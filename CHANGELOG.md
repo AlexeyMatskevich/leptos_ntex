@@ -25,6 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1.0.151, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the `tracing`
   feature, `tracing` 0.1.44. The minimums declared by 0.8.0 could not be
   resolved together.
+- Hold every ntex crate in `Cargo.lock` to its minor release line there. The
+  requirements on `ntex`, `ntex-files` and `ntex-rt` are now tilde
+  requirements (`~3.12.3`, `~3.2.0`, `~3.17.2`), and the manifest states a
+  tilde requirement for each other ntex crate in `Cargo.lock`, for example
+  `ntex-http` `~1.2.0`, `ntex-bytes` `~1.9.0` and `ntex-net` `~3.15.0`, in a
+  dependency table conditional on `cfg(any())`. Two releases outside these
+  lines did not work with the locked versions. `ntex-http` 1.3.0 removed
+  `impl FromIterator for HeaderMap`, which `ntex` 3.12.3 uses, and `ntex`
+  3.12.3 did not compile with it. With `ntex-bytes` 1.10.0 in place of 1.9.0,
+  three WebSocket specs of this crate failed on macOS: binary messages of
+  65537 and 131072 bytes ended in close code 1002 instead of being echoed, and
+  a message of 131073 bytes, one byte over the configured limit, in 1002
+  instead of 1009.
 
 ## [0.8.0] - 2026-09-13
 
