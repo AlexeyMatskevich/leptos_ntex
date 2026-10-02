@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metadata and hashes the HTML again, because the memory of verified pairs
   relies on Unix file identity. Migration: none.
 
+### Changed
+
+- Raise the minimum versions of direct dependencies: `ntex` 3.12.3, `ntex-rt`
+  3.17.2, `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn` 0.8.13,
+  `hydration_context` 0.3.1, `bytes` 1.12.1, `futures` 0.3.34, `serde_json`
+  1.0.151, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the `tracing`
+  feature, `tracing` 0.1.44. The minimums declared by 0.8.0 could not be
+  resolved together.
+
 ## [0.8.0] - 2026-09-13
 
 ### Breaking
