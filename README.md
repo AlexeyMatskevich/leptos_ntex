@@ -419,6 +419,12 @@ Opening a policy may create the root and control file before reporting an error.
 The default serving path continues to support prebuilt read-only artifacts.
 The serving helpers do not expose hidden metadata files.
 
+Targets outside Unix are checked to compile only; the test suite does not
+exercise them. Outside Unix the adapter also keeps no memory of verified
+HTML/metadata pairs, because that memory relies on Unix file identity: every
+hit on a static page that has metadata reads the metadata and hashes the HTML
+again.
+
 ### Runtime and context
 
 Wrap the selected ntex runner in `RequestRuntime`, as in the quick start.

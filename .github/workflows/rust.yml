@@ -39,6 +39,28 @@ jobs:
           fi
           cargo test --locked --no-default-features --features "$features"
 
+  # Compiles the library for a Windows target, so portable code cannot come to
+  # depend on an item that exists only on Unix. This job neither builds nor
+  # runs tests.
+  non-unix:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["--no-default-features", "--all-features"]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: "1.88.0"
+          targets: x86_64-pc-windows-gnu
+      - name: Check that the library compiles outside Unix
+        env:
+          FEATURE_SET: ${{ matrix.features }}
+        run: cargo check --locked --target x86_64-pc-windows-gnu --lib "$FEATURE_SET"
+
   # ntex-rt 3.17 changed `Runner::block_on` to return a panic result; build.rs
   # selects the signature at compile time. Cargo.lock pins the older shape, so
   # this leg resolves the newest dependencies and exercises the other one.

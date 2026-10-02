@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Build on non-Unix targets again. 0.8.0 called two Unix-only storage methods
+  from portable code, so the crate did not compile for Windows. CI now checks
+  that the library compiles for `x86_64-pc-windows-gnu`; the test suite is
+  still not run outside Unix. There, installing a storage policy remains
+  unsupported, and every hit on a static page that has metadata reads the
+  metadata and hashes the HTML again, because the memory of verified pairs
+  relies on Unix file identity. Migration: none.
+
 ## [0.8.0] - 2026-09-13
 
 ### Breaking

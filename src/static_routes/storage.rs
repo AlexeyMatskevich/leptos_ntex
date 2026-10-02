@@ -391,7 +391,6 @@ impl Storage {
     pub(super) fn canonical(&self) -> &Path {
         &self.0.canonical
     }
-    #[cfg(unix)]
     fn cached(&self, generation: u64) -> Option<Usage> {
         (*self
             .0
@@ -401,7 +400,6 @@ impl Storage {
         .filter(|cached| cached.generation == generation)
         .map(|cached| cached.usage)
     }
-    #[cfg(unix)]
     fn remember(&self, cached: Option<Cached>) {
         *self
             .0
