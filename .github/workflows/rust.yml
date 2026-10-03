@@ -5,6 +5,8 @@ on:
     branches: ["master"]
   pull_request:
     branches: ["master"]
+  schedule:
+    - cron: "17 4 * * *"
 
 permissions:
   contents: read
@@ -14,6 +16,7 @@ env:
 
 jobs:
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -43,6 +46,7 @@ jobs:
   # depend on an item that exists only on Unix. This job neither builds nor
   # runs tests.
   non-unix:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -61,8 +65,18 @@ jobs:
           FEATURE_SET: ${{ matrix.features }}
         run: cargo check --locked --target x86_64-pc-windows-gnu --lib "$FEATURE_SET"
 
+  # Runs `cargo update` on the committed Cargo.lock before the check and test
+  # steps below. It also runs on the `schedule` trigger, because a dependency
+  # release can change what `cargo update` writes without a commit to this
+  # repository.
   runner-latest:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["--no-default-features", "--all-features"]
+        runtime: ["", "ntex/tokio"]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -70,14 +84,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
         with:
           toolchain: stable
-      - name: Resolve the newest compatible dependencies
+      - name: Update Cargo.lock
         run: cargo update
-      - name: Build every target against the panic-result Runner
-        run: cargo check --all-targets --all-features
-      - name: Run the RequestRuntime specs
-        run: cargo test --test managed_request
+      - name: Check all targets
+        env:
+          FEATURE_SET: ${{ matrix.features }}
+          RUNTIME_FEATURE: ${{ matrix.runtime }}
+        run: cargo check --locked --all-targets "$FEATURE_SET" ${RUNTIME_FEATURE:+--features "$RUNTIME_FEATURE"}
+      - name: Test
+        env:
+          FEATURE_SET: ${{ matrix.features }}
+          RUNTIME_FEATURE: ${{ matrix.runtime }}
+        run: cargo test --locked "$FEATURE_SET" ${RUNTIME_FEATURE:+--features "$RUNTIME_FEATURE"}
 
   quality:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
