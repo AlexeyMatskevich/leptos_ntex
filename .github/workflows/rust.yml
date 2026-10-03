@@ -61,9 +61,6 @@ jobs:
           FEATURE_SET: ${{ matrix.features }}
         run: cargo check --locked --target x86_64-pc-windows-gnu --lib "$FEATURE_SET"
 
-  # ntex-rt 3.17 changed `Runner::block_on` to return a panic result; build.rs
-  # selects the signature at compile time. Cargo.lock pins the older shape, so
-  # this leg resolves the newest dependencies and exercises the other one.
   runner-latest:
     runs-on: ubuntu-latest
     steps:

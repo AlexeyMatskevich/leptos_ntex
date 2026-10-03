@@ -75,10 +75,6 @@ ntex-service = { version = "~4.6.0", default-features = false }
 ntex-tls = { version = "~3.8.0", default-features = false }
 ntex-util = { version = "~3.6.1", default-features = false }
 
-[build-dependencies]
-# Compile-time Runner signature detection across ntex-rt 3.14 / 3.17.
-ntex-rt = { version = "~3.17.2", default-features = false }
-
 [dev-dependencies]
 ciborium = "0.2.2"
 lets_expect = "0.5.2"

@@ -39,6 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a message of 131073 bytes, one byte over the configured limit, in 1002
   instead of 1009.
 
+### Removed
+
+- Remove the build script that selected the `ntex-rt::Runner` signature of
+  `RequestRuntime` at compile time, its build dependency on `ntex-rt`, and the
+  unit-returning implementation it chose for releases such as `ntex-rt`
+  3.15.7, which declared `Runner::block_on` without a return value.
+  `RequestRuntime` implements `block_on` as `ntex-rt` 3.17.2 declares it,
+  returning `Result<(), Box<dyn Any + Send>>`. The manifest requires `ntex-rt`
+  `~3.17.2`, which excludes 3.15.7 and every other release before 3.17.2.
+
 ## [0.8.0] - 2026-09-13
 
 ### Breaking

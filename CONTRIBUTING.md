@@ -28,10 +28,6 @@ changes when practical.
   Integration workarounds must name the affected dependency version and carry
   a regression test for the observable HTTP contract. Remove them only when
   that test passes with the corrected dependency.
-- `build.rs` probes the resolved `ntex-rt::Runner` return type without running
-  the runtime. Keep both unit and panic-result API shapes covered by locked and
-  freshly resolved consumers; changing a single trait implementation can pass
-  the repository lockfile while breaking downstream builds.
 - Server-function payload limits and WebSocket knobs belong in
   `LeptosServerFnConfig`, registered with `App::state`.
 - Keep public docs compiling with `RUSTDOCFLAGS="-D warnings"`; this crate uses

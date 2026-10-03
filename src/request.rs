@@ -393,24 +393,15 @@ impl<R> RequestRuntime<R> {
         Self { inner }
     }
 }
-// The scope boundary is identical for both ntex-rt Runner return shapes.
-macro_rules! impl_request_runner {
-    ($($output:tt)*) => {
-        impl<R: ntex::rt::Runner> ntex::rt::Runner for RequestRuntime<R> {
-            fn block_on(&self, future: ntex::rt::BlockFuture) $($output)* {
-                let scope = RequestScope::new();
-                self.inner.block_on(Box::pin(CollectingFuture {
-                    future,
-                    registry: Rc::downgrade(&scope.registry),
-                }))
-            }
-        }
-    };
+impl<R: ntex::rt::Runner> ntex::rt::Runner for RequestRuntime<R> {
+    fn block_on(&self, future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
+        let scope = RequestScope::new();
+        self.inner.block_on(Box::pin(CollectingFuture {
+            future,
+            registry: Rc::downgrade(&scope.registry),
+        }))
+    }
 }
-#[cfg(not(ntex_runner_returns_result))]
-impl_request_runner!();
-#[cfg(ntex_runner_returns_result)]
-impl_request_runner!(-> std::thread::Result<()>);
 
 struct CollectingFuture {
     future: ntex::rt::BlockFuture,

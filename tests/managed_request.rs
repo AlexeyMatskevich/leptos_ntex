@@ -440,13 +440,6 @@ impl ControlledRunner {
         ));
     }
 }
-#[cfg(not(ntex_runner_returns_result))]
-impl ntex::rt::Runner for ControlledRunner {
-    fn block_on(&self, future: ntex::rt::BlockFuture) {
-        self.run(future)
-    }
-}
-#[cfg(ntex_runner_returns_result)]
 impl ntex::rt::Runner for ControlledRunner {
     fn block_on(&self, future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
         self.run(future);
@@ -488,10 +481,7 @@ fn wakeup(window: DropWindow) -> (usize, usize, usize, bool) {
         window,
         polls: 0,
     });
-    #[cfg(ntex_runner_returns_result)]
     ntex::rt::Runner::block_on(&runner, future).expect("controlled runtime completes successfully");
-    #[cfg(not(ntex_runner_returns_result))]
-    ntex::rt::Runner::block_on(&runner, future);
     fixture.result.lock().unwrap().take().unwrap()
 }
 fn debug_is_private() -> bool {
@@ -573,7 +563,6 @@ lets_expect! {
     expect(debug_is_private()) as request_debug { to omits_sensitive_headers { be_true } }
 }
 
-#[cfg(ntex_runner_returns_result)]
 mod fallible_runner {
     use super::*;
 
