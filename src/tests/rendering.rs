@@ -422,3 +422,155 @@ lets_expect! {
         }
     }
 }
+
+/// What the request did to the lazy-route prefetch registry before the page
+/// pipeline read it.
+#[derive(Clone, Copy)]
+enum PrefetchRegistry {
+    Empty,
+    NamesTheLazyRoute,
+    WriteLocked,
+    Poisoned,
+}
+
+/// The split manifest the request provides, if any.
+#[derive(Clone, Copy)]
+enum SplitManifest {
+    Absent,
+    ListsTheLazyRoute,
+    WriteLocked,
+    Poisoned,
+}
+
+const LAZY_ROUTE: &str = "lazy_route";
+
+fn hold_write_lock<T: 'static>(value: &ArcStoredValue<T>) {
+    std::mem::forget(value.write_value());
+}
+
+fn poison<T: 'static>(value: &ArcStoredValue<T>) {
+    // `resume_unwind` unwinds without running the panic hook, so the poisoned
+    // lock leaves no panic message in the test output.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = value.write_value();
+        std::panic::resume_unwind(Box::new(()));
+    }));
+}
+
+fn prepare_prefetch_state(registry: PrefetchRegistry, manifest: SplitManifest) {
+    let prefetches = use_context::<leptos::PrefetchLazyFn>()
+        .expect("the page pipeline provides the prefetch registry before the app runs");
+    match registry {
+        PrefetchRegistry::Empty => {}
+        PrefetchRegistry::NamesTheLazyRoute => {
+            prefetches.0.write_value().insert(LAZY_ROUTE);
+        }
+        PrefetchRegistry::WriteLocked => hold_write_lock(&prefetches.0),
+        PrefetchRegistry::Poisoned => poison(&prefetches.0),
+    }
+    let listing = || {
+        leptos::WasmSplitManifest(ArcStoredValue::new((
+            "/pkg".to_string(),
+            [(
+                LAZY_ROUTE.to_string(),
+                vec!["lazy_route_module".to_string()],
+            )]
+            .into_iter()
+            .collect(),
+            "__wasm_split.js".to_string(),
+        )))
+    };
+    match manifest {
+        SplitManifest::Absent => {}
+        SplitManifest::ListsTheLazyRoute => provide_context(listing()),
+        SplitManifest::WriteLocked => {
+            let manifest = listing();
+            hold_write_lock(&manifest.0);
+            provide_context(manifest);
+        }
+        SplitManifest::Poisoned => {
+            let manifest = listing();
+            poison(&manifest.0);
+            provide_context(manifest);
+        }
+    }
+}
+
+/// Renders `/` through the page pipeline, returning the page or the message
+/// of a panic that escaped the render.
+fn prefetch_page(registry: PrefetchRegistry, manifest: SplitManifest) -> Result<Page, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_ntex(async move {
+            let route = ntex::web::get().to(move |req: ntex::web::HttpRequest| {
+                crate::handle_response_inner(
+                    move || prepare_prefetch_state(registry, manifest),
+                    unit_shell,
+                    req,
+                    crate::render::async_stream_builder,
+                )
+            });
+            let app = test::init_service(NtexApp::new().route("/", route)).await;
+            let response =
+                test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+            let status = response.status();
+            let content_type = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .map(|v| v.to_str().unwrap().to_string());
+            let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+            Page {
+                status,
+                content_type,
+                html,
+            }
+        })
+    }))
+    .map_err(|panic| {
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|m| m.to_string()))
+            .unwrap_or_default()
+    })
+}
+
+fn render_without_panic(marker: &'static str) -> impl Fn(&Result<Page, String>) -> AssertionResult {
+    move |outcome| match outcome {
+        Ok(page) => render_page(marker)(page),
+        Err(message) => Err(AssertionError::new(vec![format!(
+            "rendering panicked: {message:?}"
+        )])),
+    }
+}
+
+lets_expect! {
+    expect(prefetch_page(registry, manifest)) as the_rendered_page {
+        let registry = PrefetchRegistry::Empty;
+        let manifest = SplitManifest::Absent;
+        to renders_the_page { render_without_panic("Leptos over ntex") }
+        when a_lazy_route_was_requested_for_prefetch {
+            let registry = PrefetchRegistry::NamesTheLazyRoute;
+            to renders_the_page { render_without_panic("Leptos over ntex") }
+            when the_split_manifest_lists_its_module {
+                let manifest = SplitManifest::ListsTheLazyRoute;
+                to preloads_the_module { render_without_panic("href=\"/pkg/lazy_route_module.wasm\"") }
+            }
+            when the_split_manifest_cannot_be_read {
+                let manifest = SplitManifest::WriteLocked;
+                to still_renders_the_page { render_without_panic("Leptos over ntex") }
+                when a_writer_panicked_while_holding_it {
+                    let manifest = SplitManifest::Poisoned;
+                    to still_renders_the_page { render_without_panic("Leptos over ntex") }
+                }
+            }
+        }
+        when the_prefetch_registry_cannot_be_read {
+            let registry = PrefetchRegistry::WriteLocked;
+            to still_renders_the_page { render_without_panic("Leptos over ntex") }
+            when a_writer_panicked_while_holding_it {
+                let registry = PrefetchRegistry::Poisoned;
+                to still_renders_the_page { render_without_panic("Leptos over ntex") }
+            }
+        }
+    }
+}

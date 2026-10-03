@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unsupported, and every hit on a static page that has metadata reads the
   metadata and hashes the HTML again, because the memory of verified pairs
   relies on Unix file identity. Migration: none.
+- Render the page when the registry of lazy routes to prefetch or the split
+  manifest cannot be read because its lock is held by a writer or was
+  poisoned by a panicking writer. 0.8.0 read both with `read_value`, which
+  panicked during the render; they are now read with `try_read_value`, as in
+  `ExtendResponse::from_app` of `leptos_integration_utils` 0.8.9.
 
 ### Changed
 

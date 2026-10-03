@@ -256,7 +256,7 @@ impl ExtendResponse for NtexResponse {
     }
 
     // Local override of `ExtendResponse::from_app` from
-    // `leptos_integration_utils` 0.8.8. Its trailing cleanup item misses
+    // `leptos_integration_utils`. Its trailing cleanup item misses
     // cancellation. An integration guard is armed before the first await,
     // survives response construction, and outlives the body's destructor.
     //
@@ -307,13 +307,14 @@ impl ExtendResponse for NtexResponse {
                     pending.await;
                 }
 
-                if !prefetches.0.read_value().is_empty() {
+                if let Some(prefetches) = prefetches.0.try_read_value().filter(|p| !p.is_empty()) {
                     use leptos::prelude::*;
 
                     let nonce = use_nonce().map(|n| n.to_string()).unwrap_or_default();
-                    if let Some(manifest) = use_context::<WasmSplitManifest>() {
-                        let (pkg_path, manifest, wasm_split_file) = &*manifest.0.read_value();
-                        let prefetches = prefetches.0.read_value();
+                    if let Some(manifest) =
+                        use_context::<WasmSplitManifest>().and_then(|m| m.0.try_read_value())
+                    {
+                        let (pkg_path, manifest, wasm_split_file) = &*manifest;
 
                         let all_prefetches = prefetches
                             .iter()
