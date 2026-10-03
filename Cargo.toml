@@ -26,12 +26,10 @@ fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
 futures = "0.3.34"
 hydration_context = "0.3.1"
 leptos = { version = "0.8.20", features = ["ssr", "nonce"] }
-# NtexResponse::from_app follows ExtendResponse::from_app, with an
-# earlier cleanup guard and explicit stream/Owner lifetime and context handling.
-# Re-diff this integration when updating utils. Remove the local override only
-# when upstream preserves cleanup on cancellation, retained Owner handles,
-# destructor ordering and caller-context restoration (see lifecycle specs).
-leptos_integration_utils = "0.8.8"
+# The range lists the releases whose `ExtendResponse::from_app` this crate's
+# own page pipeline has been compared with. Extend it only together with such
+# a comparison.
+leptos_integration_utils = ">=0.8.8, <=0.8.9"
 leptos_meta = { version = "0.8.6", features = ["ssr", "nonce"] }
 leptos_router = { version = "0.8.15", features = ["ssr"] }
 mime = "0.3.17"

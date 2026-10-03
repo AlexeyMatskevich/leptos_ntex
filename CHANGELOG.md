@@ -43,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   65537 and 131072 bytes ended in close code 1002 instead of being echoed, and
   a message of 131073 bytes, one byte over the configured limit, in 1002
   instead of 1009.
+- Require `leptos_integration_utils` `>=0.8.8, <=0.8.9` instead of `0.8.8`.
+  This crate renders pages with its own pipeline in place of
+  `ExtendResponse::from_app` of `leptos_integration_utils`, and that pipeline
+  was compared with `from_app` of 0.8.8 and of 0.8.9. The previous
+  requirement, `0.8.8`, was the caret requirement `>=0.8.8, <0.9.0`.
 
 ### Removed
 
