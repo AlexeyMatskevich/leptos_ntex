@@ -771,7 +771,7 @@ fn pending_static_parameters(caller_present: bool) -> ResultState {
             .output_name("pending_static_parameters")
             .site_root(site.0.to_string_lossy().into_owned())
             .build();
-        let mut future = Box::pin(generator.generate(&options));
+        let mut future = Box::pin(generator.try_generate(&options));
         assert!(futures::poll!(future.as_mut()).is_pending());
         assert_eq!(
             *state.initial.lock().unwrap(),

@@ -135,7 +135,23 @@ fn observe(startup: bool, outcome: FactoryOutcome) -> (Vec<Option<usize>>, usize
                             || {},
                         );
                     if startup {
-                        generator.generate(&options).await;
+                        let generated = generator.try_generate(&options).await;
+                        match outcome {
+                            FactoryOutcome::Returns => {
+                                generated.expect("static generation");
+                            }
+                            FactoryOutcome::FirstPanics | FactoryOutcome::LaterPanics => {
+                                // When generation returns, the panicking factory has failed the nested page.
+                                let error =
+                                    generated.expect_err("a panicking factory fails its page");
+                                let failed: Vec<&str> = error
+                                    .failures()
+                                    .iter()
+                                    .map(|(path, _)| path.as_str())
+                                    .collect();
+                                assert_eq!(failed, ["/parent/child"]);
+                            }
+                        }
                     } else {
                         drop(generator);
                         let app = test::init_service(

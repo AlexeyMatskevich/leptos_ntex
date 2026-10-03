@@ -124,7 +124,10 @@ async fn generation_observation(kind: StaticAppKind) -> GenerationObservation {
     let root = temp_site_root("static_generation_contract");
     let app_fn = move || static_view(kind);
     let (_routes, generator) = gen_route_list_with_ssg(app_fn);
-    generator.generate(&static_options(&root)).await;
+    generator
+        .try_generate(&static_options(&root))
+        .await
+        .expect("static generation");
     GenerationObservation {
         index: std::fs::read_to_string(root.join("index.html")).ok(),
         about: std::fs::read_to_string(root.join("about.html")).ok(),
@@ -204,7 +207,10 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
     let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
     let options = static_options(&root);
     if request.pregenerate {
-        generator.generate(&options).await;
+        generator
+            .try_generate(&options)
+            .await
+            .expect("static generation");
     }
     let file = root.join(if request.uri == "/" {
         "index.html".to_owned()
@@ -587,7 +593,10 @@ async fn repeated_static_hits() -> RepeatedStaticObservation {
         }
     };
     let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
-    generator.generate(&static_options(&root)).await;
+    generator
+        .try_generate(&static_options(&root))
+        .await
+        .expect("static generation");
     let app = test::init_service(
         NtexApp::new()
             .state(static_options(&root))
@@ -993,7 +1002,10 @@ async fn regeneration_scope_inner(
         let (routes, generator) =
             gen_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, additional);
         if startup {
-            generator.generate(&options).await;
+            generator
+                .try_generate(&options)
+                .await
+                .expect("static generation");
         } else {
             drop(generator);
             let app = test::init_service(

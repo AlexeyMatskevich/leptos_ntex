@@ -304,11 +304,12 @@ adapter does not delete older artifacts automatically.
 
 On-demand generation for a route listing shares pending work and a regeneration
 subscription. A persisted HTML hit after restart does not restore a live
-subscription: call `generator.generate(&options).await` on the serving process's
-ntex runtime before accepting requests, on every startup. Keep that runtime
-alive while serving. Existing files are refreshed and the process installs its
-own regeneration subscriptions. A separate pre-build process cannot transfer
-its callbacks or reactive contexts into the server.
+subscription: call `generator.try_generate(&options).await` on the serving
+process's ntex runtime before accepting requests, on every startup, and decide
+what a failed path means for the process. Keep that runtime alive while serving.
+Existing files are refreshed and the process installs its own regeneration
+subscriptions. A separate pre-build process cannot transfer its callbacks or
+reactive contexts into the server.
 
 When a cache miss starts a new generation, its app function and
 `additional_context` become the rendering callbacks for later regeneration

@@ -144,8 +144,9 @@ async fn child_worker(role: String, root: String) {
                 generator
                     .take()
                     .expect("startup runs once")
-                    .generate(&options)
-                    .await;
+                    .try_generate(&options)
+                    .await
+                    .expect("static generation");
                 emit(
                     json!({"event":"generated", "subscriptions":state.subscriptions.load(Ordering::SeqCst)}),
                 );

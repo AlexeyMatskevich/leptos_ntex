@@ -349,9 +349,9 @@ ntex-files; requests without those controls use the original request directly.
 
 On-demand work and regeneration are owned by the route listing's shared runtime.
 A persisted HTML hit does not recreate a regeneration callback or its reactive
-Owner after restart. Call `generate` in the serving process at startup to resume
-regeneration; running a generator in a separate pre-build process does not move
-its live subscriptions into the server.
+Owner after restart. Call `try_generate` in the serving process at startup to
+resume regeneration; running a generator in a separate pre-build process does
+not move its live subscriptions into the server.
 The `isr_startup` example shows both startup paths. Skipping startup generation
 does not disable on-demand rendering for a missing or inconsistent artifact;
 read-only deployment requires complete artifacts and filesystem permissions.

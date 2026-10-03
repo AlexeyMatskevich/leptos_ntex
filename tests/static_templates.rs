@@ -94,7 +94,10 @@ async fn observe(startup: bool) -> Observation {
             provide_context(Marker(10))
         });
     if startup {
-        generator.generate(&options).await;
+        generator
+            .try_generate(&options)
+            .await
+            .expect("static generation");
     } else {
         drop(generator);
         let app = test::init_service(
