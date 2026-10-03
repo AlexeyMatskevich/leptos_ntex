@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still not run outside Unix. There, installing a storage policy remains
   unsupported, and every hit on a static page that has metadata reads the
   metadata and hashes the HTML again, because the memory of verified pairs
-  relies on Unix file identity. Migration: none.
+  relies on Unix file identity.
 - Render the page when the registry of lazy routes to prefetch or the split
   manifest cannot be read because its lock is held by a writer or was
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which
@@ -32,6 +32,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Once::call_once` panics on every call after its closure has panicked, so
   every later attempt panicked as well. Both are now emitted under a panic
   guard, and a failed write to stderr is ignored.
+- Correct the 0.8.0 release notes, which left out or only partly described
+  these changes from 0.7.1:
+  - `Request::into_inner` panics when it is called after the request scope of
+    its `Request` has closed. `Request::try_into_inner`, added in 0.8.0,
+    returns `RequestAccessError` instead.
+  - `redirect()` emits a warning and leaves the response unchanged when the
+    current request cannot be read because its scope has closed or the call
+    runs on another thread. `extract` and `extract_with_err` return
+    `ServerFnErrorErr::ServerError` in the same cases. In 0.7.1 all three
+    panicked when they ran on another thread with the request in their
+    reactive context.
+  - When 0.8.0 merges a header set through `ResponseOptions` into a response,
+    it replaces any value already on the response for `Content-Digest`,
+    `Digest`, `Repr-Digest`, `Content-Language`, `Content-Location`,
+    `Sec-WebSocket-Version`, `Retry-After`, `Age`, `Date`, `Server`,
+    `Strict-Transport-Security`, `X-Frame-Options`, `X-Content-Type-Options`
+    and `Referrer-Policy`; when 0.7.1 merged one of these fields, it added
+    the application's values beside the existing ones. When 0.8.0 merges
+    several values the application set for one of these fields, it keeps
+    only the last of them, except for `Content-Language`, where it keeps them
+    all; when 0.7.1 merged them, it kept them all. The notes named three of
+    these fields as examples of fields merged by replacement.
+  - A static page served from its published file no longer carries
+    `Content-Digest` or `Digest` set through `ResponseOptions`. 0.7.1 added
+    both to the page when the serving process held, in memory, the headers
+    it had captured while rendering that page.
+  - Static generation needs the request scope that the Breaking entry of 0.8.0
+    requires for request contexts, in a separate pre-build process as well.
+    Without one, `StaticRouteGenerator::generate` publishes nothing, and
+    `StaticRouteGenerator::try_generate`, added in 0.8.0, publishes nothing
+    and returns an error that lists every path.
+  - 0.8.0 added the dependencies `base64`, `cap-std`, `fs4`, `sha2` and, on
+    Unix targets, `rustix`, and made `serde_json`, until then a development
+    dependency, a dependency of the library. The notes listed the added
+    `ntex-rt` dependency but not these additions.
+  - When an outbound send fails, the server-function WebSocket bridge stops
+    without attempting to send a Close frame. 0.7.1 attempted to send one with
+    close code `1011` in that case, as the 0.7.0 notes describe.
+- Correct the 0.8.0 note "Share on-demand generation and regeneration per
+  route listing". 0.8.0 shares a generation and its regeneration subscription
+  per directory entry that the HTML is published to, not per route listing:
+  URLs of one parameterized listing that are published to different entries
+  each have their own, and URLs published to the same entry, such as `/x/`
+  and `/x/index`, share one.
+- Correct the 0.5.0 release notes that describe five changes as mirroring
+  `leptos_axum` or `leptos_actix`: the LRU bound on the static header cache,
+  the `Accept` parsing, the `Content-Type` hardening, the atomic static writes
+  and the `500` for an unsupported `SsrMode`. None of them is in
+  `leptos_axum` 0.8.9 or 0.9.0-alpha or in `leptos_actix` 0.8.7 or
+  0.9.0-alpha, the releases of those lines published last before 0.5.0 was
+  released on 2026-06-08, nor in `leptos_axum` 0.8.10 or `leptos_actix`
+  0.8.8. `leptos_actix` 0.9.0-beta and 0.9.0-beta2 contain all five.
+  `leptos_axum` 0.9.0-beta and 0.9.0-beta2 contain the cache bound, the
+  `Accept` parsing and the atomic writes, but not the `Content-Type`
+  hardening that the 0.5.0 notes also attribute to `leptos_axum`.
+- Withdraw the 0.5.0 statement that the local replacement of
+  `ExtendResponse::from_app` is removed once `leptos_integration_utils` ships
+  a `Drop`-based cleanup. 0.8.0 made its removal depend on further
+  guarantees, such as restoring the caller's context.
 
 ### Changed
 
