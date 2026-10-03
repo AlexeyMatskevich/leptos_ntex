@@ -71,6 +71,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `leptos_ntex_unofficial::request` and the warning with
   `leptos_ntex_unofficial::routes`. The event of the warning no longer has a
   separate `error` field; the error remains part of its message.
+  The report now ends with "requests that need one are answered with 500,
+  and static paths rendered without one are not published". 0.8.0 ended it
+  with "affected requests are answered with 500", which was not what
+  happened when static generation made the report.
+
+### Deprecated
+
+- Deprecate `StaticRouteGenerator::generate` in favor of
+  `StaticRouteGenerator::try_generate`. `generate` reports its failures
+  instead of returning them and returns as it does after a success,
+  including when static generation runs without a request scope and
+  publishes nothing. Calls to `generate` now raise the `deprecated` lint,
+  which builds that deny warnings, for example with `-D warnings`, turn
+  into an error. Migration: replace
+  `generator.generate(&options).await` with
+  `generator.try_generate(&options).await` and handle the returned `Result`;
+  its error lists each path whose generation failed.
 
 ### Removed
 

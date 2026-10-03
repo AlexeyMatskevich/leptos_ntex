@@ -311,6 +311,14 @@ Existing files are refreshed and the process installs its own regeneration
 subscriptions. A separate pre-build process cannot transfer its callbacks or
 reactive contexts into the server.
 
+Static generation renders each path in the request scope of the thread that
+runs it, in a serving process and in a pre-build process alike. Run static
+generation on an ntex System built with `RequestRuntime`, as in the quick
+start, or open a `RequestScope` on that thread before calling `try_generate`.
+Without a scope, `try_generate` returns an error that lists every path,
+nothing is published, and the missing scope is reported on stderr, at most once
+per process.
+
 When a cache miss starts a new generation, its app function and
 `additional_context` become the rendering callbacks for later regeneration
 events. Requests joining a generation already in progress share that result.
@@ -382,17 +390,18 @@ cargo run --locked --example isr_startup -- target/bounded-isr --bounded
 
 Its limits are demonstration values, not recommended capacities or library
 defaults. Choose limits for your route set, assets and publication peak.
-`try_generate` reports completed paths and typed failures; earlier artifacts and
-subscriptions survive a later failure. The existing `generate` method retains
-its unit return type and logs failures. A refused capacity on an HTTP cache miss
-returns `503`; a configuration fault, such as a publisher that is not bound to
-the installed policy, returns `500`. Cache hits continue serving existing
-artifacts. No eviction is performed. An ISR trigger waiting for a render slot is
-coalesced and resumes when a slot becomes available; filesystem admission
-failures are reported and require a later trigger or cache miss after the
-condition has been resolved. An error render, such as a `404`, holds its
-regeneration subscription like a successful one, so that a later trigger can
-publish the page once it exists.
+`try_generate` returns the number of completed paths and, when paths fail, each
+failed path with its typed cause; earlier artifacts and subscriptions survive a
+later failure. The `generate` method, which returns nothing and reports its
+failures instead of returning them, is deprecated in favor of `try_generate`.
+A refused capacity on an HTTP cache miss returns `503`; a configuration fault,
+such as a publisher that is not bound to the installed policy, returns `500`.
+Cache hits continue serving existing artifacts. No eviction is performed. An ISR
+trigger waiting for a render slot is coalesced and resumes when a slot becomes
+available; filesystem admission failures are reported and require a later
+trigger or cache miss after the condition has been resolved. An error render,
+such as a `404`, holds its regeneration subscription like a successful one, so
+that a later trigger can publish the page once it exists.
 
 Storage accounting includes existing assets, metadata, hidden locks, staging,
 crash remnants and missing parent directories. It reserves the publication peak
@@ -430,9 +439,10 @@ again.
 
 Wrap the selected ntex runner in `RequestRuntime`, as in the quick start.
 It creates a local request scope for the system and every worker. Handlers
-registered without such a scope report the misconfiguration once and answer
-every affected request with `500` rather than panicking the worker. The same
-wrapper supports ntex's default Neon backend and its Tokio backend; enable
+registered without such a scope answer every affected request with `500`
+rather than panicking the worker. The misconfiguration is reported at most
+once per process, whether a handler or static generation meets it first. The
+same wrapper supports ntex's default Neon backend and its Tokio backend; enable
 `features = ["tokio"]` on the application's `ntex` dependency to select Tokio.
 `RequestRuntime` preserves that selection and does not install a Tokio executor.
 

@@ -247,7 +247,7 @@ where
 /// Exclusions affect only the returned route **listings** (which paths get
 /// registered as handlers): an excluded path is marked `exclude` so you can
 /// mount a custom handler there. They do **not** narrow the
-/// [`StaticRouteGenerator`] — `generate()` still prerenders every
+/// [`StaticRouteGenerator`]: it still prerenders every
 /// `SsrMode::Static` route, including excluded ones. This mirrors the
 /// reference `leptos_axum`/`leptos_actix` adapters; build the generator from a
 /// filtered app if you need SSG to skip a route.

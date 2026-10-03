@@ -894,15 +894,20 @@ fn finish_static_work(work: &StaticWork, result: StaticResult, terminal: bool) {
 /// route in the application.
 ///
 /// Produced by [`generate_route_list_with_ssg`](crate::generate_route_list_with_ssg).
-/// For live regeneration, call [`StaticRouteGenerator::generate`] in each
+/// For live regeneration, call [`try_generate`](Self::try_generate) in each
 /// serving process at startup, before accepting requests. Keep that ntex runtime
 /// running while serving: subscriptions and their reactive contexts live there.
 ///
 /// A separate pre-build process can write static artifacts, but its callbacks
-/// do not survive process exit. A read-only SSG deployment serves those complete
-/// artifacts without calling `generate` or installing live subscriptions.
-/// Skipping this call does not disable on-demand rendering by serving helpers
-/// when an artifact is missing or inconsistent; enforce filesystem policy separately.
+/// do not survive process exit. A pre-build process, like a serving one, needs
+/// an active request scope from [`RequestRuntime`](crate::RequestRuntime) or
+/// [`RequestScope`](crate::RequestScope); without one, generation publishes
+/// nothing (see the errors of [`try_generate`](Self::try_generate)).
+///
+/// A read-only SSG deployment serves complete static artifacts without running
+/// the generator or installing live subscriptions. Skipping generation does not
+/// disable on-demand rendering by serving helpers when an artifact is missing
+/// or inconsistent; enforce filesystem policy separately.
 #[allow(clippy::type_complexity)]
 pub struct StaticRouteGenerator(
     // Kept alive so that any context values provided during generation stay
@@ -1108,12 +1113,18 @@ impl StaticRouteGenerator {
         Ok(self)
     }
 
-    /// Renders resolved static paths into the site root and installs their
-    /// regeneration subscriptions on the current ntex runtime.
+    /// Calls [`try_generate`](Self::try_generate) and reports its failures
+    /// instead of returning them.
     ///
-    /// Existing artifacts are refreshed too. Call this in every serving process
-    /// after restart to resume ISR; reading saved HTML alone cannot restore Rust
-    /// callbacks or their reactive owners. Skip this step for read-only SSG.
+    /// Like `try_generate`, this method needs an active request scope from
+    /// [`RequestRuntime`](crate::RequestRuntime) or
+    /// [`RequestScope`](crate::RequestScope), in a serving process and in a
+    /// pre-build process alike. Without one, nothing is published, although
+    /// this method returns as it does after a success.
+    #[deprecated(
+        since = "0.8.1",
+        note = "call `try_generate`, which returns the paths whose generation failed"
+    )]
     pub async fn generate(self, options: &LeptosOptions) {
         if let Err(error) = self.try_generate(options).await {
             for (_, failure) in error.failures() {
@@ -1122,10 +1133,31 @@ impl StaticRouteGenerator {
         }
     }
 
-    /// Generates initial paths and reports typed partial failures. With an
-    /// opt-in policy, initial renders are admitted one at a time; successful
-    /// artifacts and subscriptions survive later failures. This is not an
-    /// atomic deployment, and application parameter maps can allocate memory.
+    /// Renders resolved static paths into the site root, installs their
+    /// regeneration subscriptions on the current ntex runtime and returns typed
+    /// partial failures.
+    ///
+    /// Existing artifacts are refreshed too. Call this in every serving process
+    /// after restart to resume ISR; reading saved HTML alone cannot restore Rust
+    /// callbacks or their reactive owners. Skip this step for read-only SSG.
+    ///
+    /// Each path is rendered in the request scope active on this thread, as a
+    /// served request is: run the generation on a System built with
+    /// [`RequestRuntime`](crate::RequestRuntime), or open a
+    /// [`RequestScope`](crate::RequestScope) on this thread before calling this
+    /// method, in a serving process and in a separate pre-build process alike.
+    ///
+    /// With an opt-in policy, initial renders are admitted one at a time;
+    /// successful artifacts and subscriptions survive later failures. This is
+    /// not an atomic deployment, and application parameter maps can allocate
+    /// memory.
+    ///
+    /// # Errors
+    ///
+    /// Lists each path whose generation failed, with its cause. Without an
+    /// active request scope on this thread that is every path and nothing is
+    /// published; the missing scope is also reported on stderr, at most once
+    /// per process.
     pub async fn try_generate(
         self,
         options: &LeptosOptions,
@@ -1133,6 +1165,27 @@ impl StaticRouteGenerator {
         crate::owner::OwnerContextFuture::new(async move { (self.1)(options).await }).await
     }
 }
+
+/// A build that denies warnings accepts a call to
+/// [`StaticRouteGenerator::try_generate`]:
+///
+/// ```no_run
+/// #![deny(warnings)]
+/// # async fn prebuild(generator: leptos_ntex_unofficial::StaticRouteGenerator, options: leptos::prelude::LeptosOptions) {
+/// let _outcome = generator.try_generate(&options).await;
+/// # }
+/// ```
+///
+/// and rejects a call to [`StaticRouteGenerator::generate`]:
+///
+/// ```compile_fail
+/// #![deny(warnings)]
+/// # async fn prebuild(generator: leptos_ntex_unofficial::StaticRouteGenerator, options: leptos::prelude::LeptosOptions) {
+/// let _outcome = generator.generate(&options).await;
+/// # }
+/// ```
+#[cfg(doctest)]
+pub struct GenerationOutcome;
 
 /// Whether a static render produced an ERROR status that must NOT be cached
 /// to disk. leptos takes this as its `was_404` / `was_error` hook: when it

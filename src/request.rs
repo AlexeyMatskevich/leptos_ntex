@@ -262,13 +262,17 @@ pub(crate) fn scoped_request(req: &HttpRequest) -> Result<Request, ntex::web::Ht
 
 /// Reports the runtime misconfiguration behind a [`RequestAccessError`] once
 /// per process, through [`ReportOnce`](crate::diag::ReportOnce).
+///
+/// Handlers and static generation share the one report, and whichever meets
+/// the misconfiguration first makes it, so its text names the outcome of both.
 pub(crate) fn report_missing_scope(error: &RequestAccessError) {
     static REPORT: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
     REPORT.report(crate::diag::Level::Error, || {
         format!(
             "leptos_ntex cannot serve requests: {error}. Build the ntex System with \
              `RequestRuntime::new(DefaultRuntime)` (see the README quick start) or open a \
-             `RequestScope` around manual embedding; affected requests are answered with 500"
+             `RequestScope` around manual embedding; requests that need one are answered \
+             with 500, and static paths rendered without one are not published"
         )
     });
 }

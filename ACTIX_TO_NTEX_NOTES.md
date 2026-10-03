@@ -427,5 +427,5 @@ is unlimited. Storage admission counts the publication peak and never evicts
 existing artifacts. A root control lock coordinates installation and publication;
 its persisted policy must not be removed while writers run. Managed publication
 can return 503 on capacity refusal or lock contention. Cache hits remain readable.
-`try_generate` exposes typed partial failures while the existing `generate`
-method retains its unit-returning, error-reporting contract.
+`try_generate` exposes typed partial failures; the unit-returning `generate`
+method is deprecated in its favor.
