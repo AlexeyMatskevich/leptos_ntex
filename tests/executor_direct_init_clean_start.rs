@@ -3,8 +3,8 @@
 //!
 //! `try_init_executor()`'s own doc comment documents this exact usage: "Call
 //! this explicitly when the app mixes multiple runtimes... and you want to
-//! fail fast at startup." That is a distinct entry point from the lazy,
-//! `Once`-guarded `ensure_executor_initialized()` reached through
+//! fail fast at startup." That is a distinct entry point from the lazy
+//! `ensure_executor_initialized()` reached through
 //! `generate_route_list()` and every other rendering/SSG/file-serving call
 //! (covered by the sibling `executor_clean_start.rs` binary) — both funnel
 //! into the same `init_ntex_executor()`/`EXECUTOR_INIT_STATE` machinery, but

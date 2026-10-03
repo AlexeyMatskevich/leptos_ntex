@@ -21,6 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which
   panicked during the render; they are now read with `try_read_value`, as in
   `ExtendResponse::from_app` of `leptos_integration_utils` 0.8.9.
+- Keep a failed write to stderr and, when panics unwind, a panicking `tracing`
+  subscriber from turning the report about a missing request scope or the
+  warning about a foreign executor into a panic. 0.8.0 emitted each inside a
+  `std::sync::Once`, and the handler registration, request, static render or
+  route listing that made the report panicked when the report met a failed
+  write to stderr (the report about the scope only without the `tracing`
+  feature, the warning with or without it) or a `tracing` subscriber that
+  panicked.
+  `Once::call_once` panics on every call after its closure has panicked, so
+  every later attempt panicked as well. Both are now emitted under a panic
+  guard, and a failed write to stderr is ignored.
 
 ### Changed
 
@@ -48,6 +59,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExtendResponse::from_app` of `leptos_integration_utils`, and that pipeline
   was compared with `from_app` of 0.8.8 and of 0.8.9. The previous
   requirement, `0.8.8`, was the caret requirement `>=0.8.8, <0.9.0`.
+- Start the stderr line of the report about a missing request scope with
+  `error: `, as the line of the warning about a foreign executor starts with
+  `warning: `; in the default build, 0.8.0 wrote the report without a prefix.
+  With the `tracing` feature, the report is now written to stderr in addition
+  to its `tracing` error event, as the warning already was, so it is visible
+  before a subscriber is installed. This includes static generation run
+  without a request scope, which 0.8.0 reported only as a `tracing` event.
+  The `tracing` events of the report and of the warning now have the target
+  `leptos_ntex_unofficial::diag`; 0.8.0 recorded the report with the target
+  `leptos_ntex_unofficial::request` and the warning with
+  `leptos_ntex_unofficial::routes`. The event of the warning no longer has a
+  separate `error` field; the error remains part of its message.
 
 ### Removed
 

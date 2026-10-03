@@ -1,0 +1,435 @@
+//! Reports about the process configuration reach their sinks once, and the
+//! start that made a report finishes with the same outcome when a write to
+//! stderr fails or the `tracing` subscriber panics.
+//!
+//! Both reports are made at most once per process, so every observation runs
+//! in a fresh child process: the subject re-executes this binary for the
+//! selected leaf, the child performs one start under one sink and prints its
+//! outcome on stdout, and the parent reads the child's stderr.
+
+use leptos::prelude::*;
+use leptos_ntex_unofficial::{NtexRouteListing, generate_route_list, register_leptos_routes};
+use leptos_router::{
+    Method, SsrMode,
+    components::{Route, Router, Routes},
+    path,
+    static_routes::StaticRoute,
+};
+use lets_expect::*;
+use ntex::web::{App, test};
+use std::{
+    io::{BufRead, Read, Write},
+    process::{Command, Stdio},
+};
+
+const CHILD_START: &str = "LEPTOS_NTEX_DIAG_START";
+const CHILD_SINK: &str = "LEPTOS_NTEX_DIAG_SINK";
+const OUTCOME: &str = "outcome: ";
+const EVENT: &str = "event: ";
+/// Opening words of the report about a missing request scope.
+const MISSING_SCOPE: &str = "leptos_ntex cannot serve requests";
+/// Opening words of the report about an executor installed by someone else.
+const FOREIGN_EXECUTOR: &str = "an async executor was installed outside";
+
+/// What the child process does that reaches a report.
+#[derive(Clone, Copy, Debug)]
+enum Start {
+    /// Registers a page without a request scope and requests it twice.
+    PageHandler,
+    /// Renders two static paths without a request scope.
+    StaticGenerator,
+    /// Installs an executor first, then lists the routes twice.
+    RouteListingAfterForeignExecutor,
+}
+
+/// Where the child's diagnostics go.
+#[derive(Clone, Copy, Debug)]
+enum Sink {
+    /// stderr open, no `tracing` subscriber installed.
+    Unobserved,
+    /// A write to stderr fails: stderr is a pipe whose reading end is closed
+    /// before the start.
+    FailedWriteToStderr,
+    /// A global `tracing` subscriber records every event.
+    #[cfg(feature = "tracing")]
+    RecordingSubscriber,
+    /// A global `tracing` subscriber panics on every event.
+    #[cfg(feature = "tracing")]
+    PanickingSubscriber,
+}
+
+#[derive(Debug, PartialEq)]
+struct Observation {
+    /// Report lines on stderr, each cut after the report's opening words.
+    stderr: Vec<String>,
+    /// `<LEVEL> <target> [<sorted field names>] <opening words>` for each
+    /// recorded report event: the level, target and field names of its
+    /// `tracing::Metadata` and the opening of its message. The components
+    /// that locate the call site (name, file, line, module path) are left out.
+    events: Vec<String>,
+    /// What the start produced; `None` when the child did not finish it.
+    outcome: Option<String>,
+}
+
+fn report_openings(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            [MISSING_SCOPE, FOREIGN_EXECUTOR]
+                .iter()
+                .find_map(|opening| {
+                    line.find(opening)
+                        .map(|at| line[..at + opening.len()].to_owned())
+                })
+        })
+        .collect()
+}
+
+fn observe(start: Start, sink: Sink) -> Observation {
+    if std::env::var_os(CHILD_START).is_some() {
+        child();
+    }
+    let leaf = std::thread::current()
+        .name()
+        .expect("libtest names the selected leaf")
+        .to_owned();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
+        .env(CHILD_START, format!("{start:?}"))
+        .env(CHILD_SINK, format!("{sink:?}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn the observed process");
+    let stderr = child.stderr.take().unwrap();
+    let stderr = match sink {
+        Sink::FailedWriteToStderr => {
+            drop(stderr);
+            None
+        }
+        _ => Some(std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = { stderr }.read_to_string(&mut text);
+            text
+        })),
+    };
+    // The child waits for this line, so the reading end of its stderr is
+    // already closed when it starts.
+    writeln!(child.stdin.take().unwrap(), "start").expect("release the observed process");
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .expect("read the observed process");
+    child.wait().expect("wait for the observed process");
+    let stderr = stderr
+        .map(|reader| reader.join().expect("read stderr"))
+        .unwrap_or_default();
+    Observation {
+        stderr: report_openings(&stderr),
+        events: stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix(EVENT))
+            .map(str::to_owned)
+            .collect(),
+        outcome: stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(OUTCOME))
+            .map(str::to_owned),
+    }
+}
+
+fn child() -> ! {
+    let start = std::env::var(CHILD_START).unwrap();
+    let sink = std::env::var(CHILD_SINK).unwrap();
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .expect("wait for the parent");
+    // A technical deadline for a broken child, not a synchronization point.
+    let (finished, finished_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            finished_rx.recv_timeout(std::time::Duration::from_secs(60))
+        {
+            std::process::exit(2);
+        }
+    });
+    match sink.as_str() {
+        "Unobserved" | "FailedWriteToStderr" => {}
+        #[cfg(feature = "tracing")]
+        "RecordingSubscriber" => recording::install(false),
+        #[cfg(feature = "tracing")]
+        "PanickingSubscriber" => recording::install(true),
+        other => panic!("this spec has no sink named {other}"),
+    }
+    let outcome = match start.as_str() {
+        "PageHandler" => page_handler(),
+        "StaticGenerator" => static_generator(),
+        "RouteListingAfterForeignExecutor" => route_listing_after_foreign_executor(),
+        other => panic!("this spec has no start named {other}"),
+    };
+    let mut stdout = std::io::stdout().lock();
+    // libtest has already written this leaf's name without a line break.
+    let _ = writeln!(stdout);
+    #[cfg(feature = "tracing")]
+    for event in recording::events() {
+        let _ = writeln!(stdout, "{EVENT}{event}");
+    }
+    let _ = writeln!(stdout, "{OUTCOME}{outcome}");
+    let _ = stdout.flush();
+    let _ = finished.send(());
+    std::process::exit(0)
+}
+
+fn site_root(name: &str) -> String {
+    let root = std::env::temp_dir().join(format!("leptos_ntex_diag_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    root.to_string_lossy().into_owned()
+}
+
+fn page_handler() -> String {
+    ntex::rt::System::new("no-scope", ntex::rt::DefaultRuntime).block_on(async {
+        let root = site_root("page");
+        let options = LeptosOptions::builder()
+            .output_name("diag")
+            .site_root(root.clone())
+            .build();
+        let routes = vec![NtexRouteListing::new(
+            "/".to_owned(),
+            SsrMode::Async,
+            [Method::Get],
+            vec![],
+        )];
+        let app = test::init_service(
+            App::new()
+                .state(options)
+                .configure(|cfg| register_leptos_routes(cfg, routes, || view! { <p>"page"</p> })),
+        )
+        .await;
+        let mut statuses = Vec::new();
+        for _ in 0..2 {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri("/").to_request()).await;
+            statuses.push(response.status().as_u16().to_string());
+            let _ = test::read_body(response).await;
+        }
+        let _ = std::fs::remove_dir_all(root);
+        statuses.join(" ")
+    })
+}
+
+fn two_static_paths() -> impl IntoView {
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=path!("/one") ssr=SsrMode::Static(StaticRoute::new()) view=|| "one"/>
+                <Route path=path!("/two") ssr=SsrMode::Static(StaticRoute::new()) view=|| "two"/>
+            </Routes>
+        </Router>
+    }
+}
+
+fn static_generator() -> String {
+    ntex::rt::System::new("no-scope", ntex::rt::DefaultRuntime).block_on(async {
+        let root = site_root("static");
+        let options = LeptosOptions::builder()
+            .output_name("diag")
+            .site_root(root.clone())
+            .build();
+        let (_routes, generator) =
+            leptos_ntex_unofficial::generate_route_list_with_ssg(two_static_paths);
+        let outcome = match generator.try_generate(&options).await {
+            Ok(_) => "generated".to_owned(),
+            Err(error) => format!("{} paths failed", error.failures().len()),
+        };
+        let _ = std::fs::remove_dir_all(root);
+        outcome
+    })
+}
+
+fn route_listing_after_foreign_executor() -> String {
+    any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor)
+        .expect("the first executor installs");
+    let first = generate_route_list(two_static_paths).len();
+    let second = generate_route_list(two_static_paths).len();
+    format!("{first} and {second} routes listed")
+}
+
+#[cfg(feature = "tracing")]
+mod recording {
+    use std::sync::Mutex;
+    use tracing::{Event, Metadata, Subscriber, field::Field, span};
+
+    static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Recording {
+        panics: bool,
+    }
+
+    struct Message(String);
+    impl tracing::field::Visit for Message {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl Subscriber for Recording {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            if self.panics {
+                panic!("the tracing subscriber failed");
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            let mut fields: Vec<_> = event.metadata().fields().iter().map(|f| f.name()).collect();
+            fields.sort_unstable();
+            for opening in super::report_openings(&message.0) {
+                EVENTS.lock().unwrap().push(format!(
+                    "{} {} [{}] {opening}",
+                    event.metadata().level(),
+                    event.metadata().target(),
+                    fields.join(", ")
+                ));
+            }
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    pub(super) fn install(panics: bool) {
+        tracing::subscriber::set_global_default(Recording { panics })
+            .expect("the child installs the only subscriber");
+    }
+
+    pub(super) fn events() -> Vec<String> {
+        std::mem::take(&mut *EVENTS.lock().unwrap())
+    }
+}
+
+lets_expect! {
+    expect(observe(start, sink)) as the_missing_scope_report {
+        let start = Start::PageHandler;
+        let sink = Sink::Unobserved;
+
+        to is_written_to_stderr_once_as_an_error {
+            have(stderr) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
+        }
+        to answers_both_requests_with_500 { have(outcome) equal(Some("500 500".to_owned())) }
+
+        when a_static_generator_renders_without_a_scope {
+            let start = Start::StaticGenerator;
+            to is_written_to_stderr_once_as_an_error {
+                have(stderr) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
+            }
+            to fails_both_paths { have(outcome) equal(Some("2 paths failed".to_owned())) }
+        }
+
+        when a_write_to_stderr_fails {
+            let sink = Sink::FailedWriteToStderr;
+            to still_answers_both_requests_with_500 {
+                have(outcome) equal(Some("500 500".to_owned()))
+            }
+            when a_static_generator_renders_without_a_scope {
+                let start = Start::StaticGenerator;
+                to still_fails_both_paths { have(outcome) equal(Some("2 paths failed".to_owned())) }
+            }
+        }
+    }
+
+    expect(observe(Start::RouteListingAfterForeignExecutor, sink)) as the_foreign_executor_warning {
+        let sink = Sink::Unobserved;
+
+        to is_written_to_stderr_once_as_a_warning {
+            have(stderr) equal(vec![
+                "warning: leptos_ntex_unofficial: an async executor was installed outside".to_owned(),
+            ])
+        }
+        to lets_both_route_listings_finish {
+            have(outcome) equal(Some("2 and 2 routes listed".to_owned()))
+        }
+
+        when a_write_to_stderr_fails {
+            let sink = Sink::FailedWriteToStderr;
+            to still_lets_both_route_listings_finish {
+                have(outcome) equal(Some("2 and 2 routes listed".to_owned()))
+            }
+        }
+    }
+}
+
+#[cfg(feature = "tracing")]
+mod with_a_tracing_subscriber {
+    use super::*;
+
+    lets_expect! {
+        expect(observe(start, sink)) as the_missing_scope_report {
+            let start = Start::PageHandler;
+            let sink = Sink::RecordingSubscriber;
+
+            to is_recorded_once_as_an_error_event {
+                have(events) equal(vec!["ERROR leptos_ntex_unofficial::diag [message] leptos_ntex cannot serve requests".to_owned()])
+            }
+            to is_written_to_stderr_once_as_well {
+                have(stderr) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
+            }
+
+            when a_static_generator_renders_without_a_scope {
+                let start = Start::StaticGenerator;
+                to is_recorded_once_as_an_error_event {
+                    have(events) equal(vec!["ERROR leptos_ntex_unofficial::diag [message] leptos_ntex cannot serve requests".to_owned()])
+                }
+                to is_written_to_stderr_once_as_well {
+                    have(stderr) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
+                }
+            }
+
+            when the_subscriber_panics {
+                let sink = Sink::PanickingSubscriber;
+                to still_answers_both_requests_with_500 {
+                    have(outcome) equal(Some("500 500".to_owned()))
+                }
+                when a_static_generator_renders_without_a_scope {
+                    let start = Start::StaticGenerator;
+                    to still_fails_both_paths {
+                        have(outcome) equal(Some("2 paths failed".to_owned()))
+                    }
+                }
+            }
+        }
+
+        expect(observe(Start::RouteListingAfterForeignExecutor, sink)) as the_foreign_executor_warning {
+            let sink = Sink::RecordingSubscriber;
+
+            to is_recorded_once_as_a_warning_event_with_only_a_message {
+                have(events) equal(vec![
+                    "WARN leptos_ntex_unofficial::diag [message] leptos_ntex_unofficial: an async executor was installed outside".to_owned(),
+                ])
+            }
+            to is_written_to_stderr_once_as_well {
+                have(stderr) equal(vec![
+                    "warning: leptos_ntex_unofficial: an async executor was installed outside".to_owned(),
+                ])
+            }
+
+            when the_subscriber_panics {
+                let sink = Sink::PanickingSubscriber;
+                to still_lets_both_route_listings_finish {
+                    have(outcome) equal(Some("2 and 2 routes listed".to_owned()))
+                }
+            }
+        }
+    }
+}

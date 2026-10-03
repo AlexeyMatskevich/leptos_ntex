@@ -1,5 +1,5 @@
-//! Isolated, own-process check of the executor clean-start branch — the lazy,
-//! `Once`-guarded `ensure_executor_initialized()` reached through every
+//! Isolated, own-process check of the executor clean-start branch — the lazy
+//! `ensure_executor_initialized()` reached through every
 //! rendering/SSG/file-serving entry point (public surface: `generate_route_list`
 //! and friends).
 //!

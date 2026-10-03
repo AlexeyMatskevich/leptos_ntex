@@ -45,22 +45,6 @@ lets_expect! {
     }
 }
 
-// ----- ForeignInstalled diagnostic branch -----------------------------
-// `ensure_executor_initialized()`'s `Once` closure only reaches the
-// diagnostic-formatting branch (`emit_foreign_executor_diagnostic`) once per
-// process, on whichever test happens to touch the executor first — not
-// something a `when` in a shared test binary can force deterministically
-// (see `repeated_executor_init` below). `emit_foreign_executor_diagnostic`
-// is factored out precisely so this branch can be pinned directly, against
-// a synthetic error, independent of the process-global executor race.
-lets_expect! {
-    expect(crate::routes::emit_foreign_executor_diagnostic(
-        &any_spawner::ExecutorError::AlreadySet,
-    )) as the_foreign_executor_diagnostic {
-        to not_panic
-    }
-}
-
 // Invariant: `try_init_executor()` is idempotent — two consecutive calls
 // return the same outcome (both `Ok`, or both `AlreadySet`); they can
 // never disagree. The subject is the ATOMIC pair, because the property

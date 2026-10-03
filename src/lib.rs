@@ -4,6 +4,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod config;
+mod diag;
 pub mod extract;
 pub mod files;
 mod fs_boundary;

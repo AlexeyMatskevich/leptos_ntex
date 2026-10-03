@@ -261,50 +261,25 @@ where
     generate_route_list_with_exclusions_and_ssg_and_context(app_fn, excluded_routes, || {})
 }
 
-// Another async executor (tokio, glib, futures-executor, or a different
-// Leptos integration) was installed first. `any_spawner` is globally
-// one-shot, so Leptos tasks will now run on *that* executor instead of
-// `ntex::rt`. Apps that want to fail fast should call `try_init_executor()`
-// at startup.
-//
-// Always emit to stderr so the conflict is visible in the default feature
-// configuration (no `tracing` feature), and additionally emit a structured
-// record via `tracing` when that feature is enabled so it integrates with
-// the app's subscriber setup.
-//
-// Factored out of `ensure_executor_initialized`'s `Once` closure so it can
-// be exercised directly against a synthetic error — the `Once`/global
-// executor-state machine only ever reaches this branch once per process,
-// on whichever test happens to run first, which cannot be pinned
-// deterministically from a shared test binary.
-pub(crate) fn emit_foreign_executor_diagnostic(err: &any_spawner::ExecutorError) {
-    let msg = format!(
-        "leptos_ntex_unofficial: an async executor was installed outside this \
-         adapter's initialization path via `any_spawner` (error: {err}). \
-         Leptos async tasks will use that installed executor. Call \
-         `leptos_ntex_unofficial::try_init_executor()` at startup to surface \
-         this error deterministically. See the `Request` wrapper docs for \
-         cross-thread-drop caveats."
-    );
-    // `tracing::warn!` only lives when the feature is on; `eprintln!` runs
-    // unconditionally so the conflict is not silent in the default build.
-    #[cfg(feature = "tracing")]
-    tracing::warn!(error = ?err, "{msg}");
-    eprintln!("warning: {msg}");
-}
-
+/// Installs the ntex-backed executor on first use and warns once per process
+/// when `any_spawner` reports that another executor was installed first.
+///
+/// After the first call the outcome comes from `init_ntex_executor`'s cached
+/// state, which returns without calling `any_spawner`.
 pub(crate) fn ensure_executor_initialized() {
-    // The outer `Once` keeps this call zero-allocation on the fast path
-    // after the first init. `any_spawner::Executor::init_custom_executor`
-    // internally `Box::new`s the executor before attempting its own
-    // `OnceLock::set`, so calling it per-request would allocate every
-    // time even though the set would silently fail.
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        if let Err(err) = init_ntex_executor() {
-            emit_foreign_executor_diagnostic(&err);
-        }
-    });
+    static FOREIGN_EXECUTOR: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
+    if let Err(err) = init_ntex_executor() {
+        FOREIGN_EXECUTOR.report(crate::diag::Level::Warn, || {
+            format!(
+                "leptos_ntex_unofficial: an async executor was installed outside this \
+                 adapter's initialization path via `any_spawner` (error: {err}). \
+                 Leptos async tasks will use that installed executor. Call \
+                 `leptos_ntex_unofficial::try_init_executor()` at startup to surface \
+                 this error deterministically. See the `Request` wrapper docs for \
+                 cross-thread-drop caveats."
+            )
+        });
+    }
 }
 
 /// Attempts to install the ntex-backed executor with [`any_spawner`].
