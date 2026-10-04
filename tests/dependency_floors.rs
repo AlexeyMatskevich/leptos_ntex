@@ -249,10 +249,15 @@ lets_expect! {
         let table = "[dependencies]";
         let requirement = "1.2.3";
         let options = "";
-        let tables = format!(
-            "{}\ndep = {{ path = \"dep\", version = \"{}\"{} }}\n",
-            table, requirement, options
-        );
+        let tables = [
+            table,
+            "\ndep = { path = \"dep\", version = \"",
+            requirement,
+            "\"",
+            options,
+            " }\n",
+        ]
+        .concat();
         let version = "1.2.3";
         let members = [("dep", version)];
         let fixture = Fixture::package(&tables, &members);

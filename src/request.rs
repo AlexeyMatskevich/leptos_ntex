@@ -319,9 +319,21 @@ pub struct RequestScope {
 impl RequestScope {
     /// Opens a local scope, making it current until it is closed.
     pub fn new() -> Self {
-        let id = NEXT_SCOPE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .expect("request scope identifiers exhausted");
+        let mut current = NEXT_SCOPE.load(Ordering::Relaxed);
+        let id = loop {
+            let next = current
+                .checked_add(1)
+                .expect("request scope identifiers exhausted");
+            match NEXT_SCOPE.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(id) => break id,
+                Err(actual) => current = actual,
+            }
+        };
         let registry = Rc::new(Registry {
             id,
             next: Cell::new(0),
