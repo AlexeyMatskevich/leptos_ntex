@@ -1,23 +1,23 @@
 # Releases reported by tests/newer_releases.rs and the outcome of their
 # review. An entry and its outcome are described at `reviews_of` there.
 
-ntex-bytes =1.10 held to the locked release line
-ntex-codec =2.0 held to the locked release line
-ntex-dispatcher =4.1 held to the locked release line
-ntex-error =3.0 held to the locked release line
-ntex-files =4.0 held to the locked release line
-ntex-h2 =4.1 held to the locked release line
-ntex-http =1.3 held to the locked release line
-ntex-httparse =2.2 held to the locked release line
-ntex-io =4.1 held to the locked release line
-ntex-io-uring =0.8 held to the locked release line
-ntex-macros =4.0 held to the locked release line
-ntex-net =4.1 held to the locked release line
-ntex-polling =3.11 held to the locked release line
-ntex-polling =4.0 held to the locked release line
-ntex-router =2.0 held to the locked release line
-ntex-rt =4.1 held to the locked release line
-ntex-server =4.2 held to the locked release line
-ntex-service =5.1 held to the locked release line
-ntex-tls =4.1 held to the locked release line
-ntex-util =4.2 held to the locked release line
+ntex-bytes =1.10 held to the locked release line; with =1.10.0 in place of =1.9.0, the specs `configured_frame_size` on macOS received Close 1002 for WebSocket messages of 65537 and 131072 bytes, where they expected an echo, and for one of 131073 bytes, where they expected Close 1009
+ntex-codec =2.0 held to the locked release line; its review did not build the adapter with this line
+ntex-dispatcher =4.1 held to the locked release line; its review did not build the adapter with this line
+ntex-error =3.0 held to the locked release line; its review did not build the adapter with this line
+ntex-files =4.0 held to the locked release line; its review did not build the adapter with this line
+ntex-h2 =4.1 held to the locked release line; its review did not build the adapter with this line
+ntex-http =1.3 held to the locked release line; with =1.3.0, ntex =3.12.3 did not compile (E0277: `FromIterator` of header name and value pairs is not implemented for `HeaderMap`)
+ntex-httparse =2.2 held to the locked release line; with =2.2.0, `cargo check` of the adapter passed on macOS in a build whose `Cargo.lock` differed from that of the `v0.8.0` tag in other packages too, among them ntex-bytes =1.10.0 and ntex-polling =3.11.3
+ntex-io =4.1 held to the locked release line; its review did not build the adapter with this line
+ntex-io-uring =0.8 held to the locked release line; its review did not build the adapter with this line
+ntex-macros =4.0 held to the locked release line; its review did not build the adapter with this line
+ntex-net =4.1 held to the locked release line; its review did not build the adapter with this line
+ntex-polling =3.11 held to the locked release line; with =3.11.2, ntex-net =3.15.0 did not compile on macOS (E0277: `Poller` is not `Sync`); with =3.11.3, `cargo check` of the adapter passed on macOS in a build whose `Cargo.lock` differed from that of the `v0.8.0` tag in other packages too, among them ntex-bytes =1.10.0 and ntex-httparse =2.2.0
+ntex-polling =4.0 held to the locked release line; its review did not build the adapter with this line
+ntex-router =2.0 held to the locked release line; its review did not build the adapter with this line
+ntex-rt =4.1 held to the locked release line; its review did not build the adapter with this line
+ntex-server =4.2 held to the locked release line; its review did not build the adapter with this line
+ntex-service =5.1 held to the locked release line; its review did not build the adapter with this line
+ntex-tls =4.1 held to the locked release line; its review did not build the adapter with this line
+ntex-util =4.2 held to the locked release line; its review did not build the adapter with this line

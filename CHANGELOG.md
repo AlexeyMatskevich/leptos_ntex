@@ -88,6 +88,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   URLs of one parameterized listing that are published to different entries
   each have their own, and URLs published to the same entry, such as `/x/`
   and `/x/index`, share one.
+- Correct the 0.8.0 note "Strip `Content-Digest`, `Repr-Digest` and `Digest`
+  with the other representation fields from adapter-generated error
+  responses". 0.8.0 strips them, with `Content-Language` and
+  `Content-Location`, from the `413` and the WebSocket handshake errors of
+  the server-function handlers. From each error response that a static route
+  builds from its published file, 0.8.0 strips `Content-Digest` and `Digest`
+  but keeps the `Repr-Digest`, `Content-Language` and `Content-Location` that
+  the page set through `ResponseOptions`. With
+  `file_and_error_handler_with_context`, 0.8.0 applies every header that the
+  context callback sets through `ResponseOptions`, the three digest fields
+  included, to each response that this handler serves from a file under the
+  site root and to the `406` that it answers when the request accepts no
+  encoding in which it can serve the file.
 - Correct the 0.5.0 release notes that describe five changes as mirroring
   `leptos_axum` or `leptos_actix`: the LRU bound on the static header cache,
   the `Accept` parsing, the `Content-Type` hardening, the atomic static writes

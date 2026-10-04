@@ -140,8 +140,9 @@ struct Entry<'a> {
 /// The report passes the releases [`newer_releases`] finds for the
 /// requirements in `Cargo.toml`, so an entry stands only while a release it
 /// covers is among them. Beyond that, this function does not read the
-/// outcome. Its author writes it to hold for each release the entry covers,
-/// so it names no single release; nothing checks that rule.
+/// outcome. Its author writes it to hold for each release the entry covers:
+/// a fact measured on one release names that release, as in `=1.10.0`;
+/// nothing checks that rule.
 fn reviews_of(reviewed: &str, reported: &[(&str, Version)]) -> Result<Vec<Option<String>>, String> {
     let mut entries = Vec::new();
     for line in reviewed.lines().map(str::trim) {

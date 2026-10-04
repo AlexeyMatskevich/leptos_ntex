@@ -33,6 +33,17 @@ changes when practical.
 - Before changing a requirement in `Cargo.toml`, read the comment above it, if
   it has one, and the module documentation of `tests/dependency_requirements.rs`
   and `tests/dependency_floors.rs`.
+- When the Upstream workflow fails, act on the message of the report in
+  `tests/newer_releases.rs`. For a release that has no entry in
+  `ci/reviewed-releases.txt`, either raise the requirement in `Cargo.toml` or
+  review the release and add an entry with the outcome of the review. Remove
+  or revise an entry that the report rejects. `reviews_of` in that file
+  describes an entry and its outcome.
+- A change that raises the requirement on a crate in the report's table, or
+  removes that crate from `Cargo.toml`, removes or revises in the same change
+  each entry for the crate that then covers no release the report lists, and
+  runs the report with the command in the module documentation of
+  `tests/newer_releases.rs`.
 - Keep public docs compiling with `RUSTDOCFLAGS="-D warnings"`; this crate uses
   the README as crate-level docs.
 
