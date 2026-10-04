@@ -134,11 +134,9 @@ where
     // (ntex-3.12.3/src/http/h1/encoder.rs forces
     // `TransferEncoding::empty()`), so binding the same handler to
     // both methods produces the correct status and headers with no
-    // body on the wire. `Route::method()` pushes onto a Vec that
-    // `take_guards()` turns into AND-combined guards on the owning
-    // Resource (see ntex-3.12.3/src/web/route.rs:35-43), which makes
-    // it unusable for multi-method matching — use `Any(..).or(..)`
-    // instead.
+    // body on the wire. In ntex 3.12.3, `Route::method()` adds a guard
+    // that ntex combines with AND on the owning resource, so two methods
+    // on one route need `Any(..).or(..)`.
     let route = if matches!(method, Method::Get) {
         route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
     } else {

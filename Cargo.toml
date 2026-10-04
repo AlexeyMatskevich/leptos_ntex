@@ -11,7 +11,7 @@ readme = "README.md"
 keywords = ["leptos", "ntex", "ssr", "web", "integration"]
 categories = ["web-programming", "web-programming::http-server"]
 authors = ["Aleksey Matskevich"]
-exclude = ["ACTIX_TO_NTEX_NOTES.md", "scripts/", "flake.nix", "flake.lock", ".zed/", ".venv/"]
+exclude = ["ACTIX_TO_NTEX_NOTES.md", "scripts/", "flake.nix", "flake.lock", ".zed/", ".venv/", "tests/source_claims.rs"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -77,10 +77,14 @@ ntex-util = { version = "~3.6.1", default-features = false }
 [dev-dependencies]
 ciborium = "0.2.2"
 lets_expect = "0.5.2"
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+pulldown-cmark = { version = "0.13.4", default-features = false }
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 server_fn = { version = "0.8.13", features = ["cbor"] }
+syn = { version = "2.0.119", default-features = false, features = ["derive", "parsing"] }
 toml = { version = "1.1.6", default-features = false, features = ["parse", "serde"] }
+url = "2.5.8"
 
 [[example]]
 name = "auth_extractor"

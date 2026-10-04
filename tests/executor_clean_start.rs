@@ -1,9 +1,9 @@
 //! Isolated, own-process check of the executor clean-start branch — the lazy
 //! `ensure_executor_initialized()` reached through `generate_route_list`.
 //!
-//! Each `tests/*.rs` file is a SEPARATE test binary, so this process is
-//! guaranteed to start with no executor installed on `any_spawner`, by
-//! this crate or by anyone else.
+//! Each `.rs` file directly under `tests/` is a SEPARATE test binary, so this
+//! process is guaranteed to start with no executor installed on
+//! `any_spawner`, by this crate or by anyone else.
 //!
 //! The leaf observes the lazy installer directly, in a process where
 //! `generate_route_list` is the first thing that touches the executor.

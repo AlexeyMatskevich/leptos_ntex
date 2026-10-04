@@ -9,8 +9,8 @@
 //! first, in a clean process, actually performs the install and reports `Ok`,
 //! not some stale/cached result.
 //!
-//! Each `tests/*.rs` file is a separate test binary/process, so this process
-//! starts with no executor installed on `any_spawner`.
+//! Each `.rs` file directly under `tests/` is a separate test binary/process,
+//! so this process starts with no executor installed on `any_spawner`.
 
 lets_expect::lets_expect! {
     expect((

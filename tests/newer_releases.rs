@@ -1,4 +1,4 @@
-//! The releases of the ntex crates in `Cargo.lock` and of
+//! The releases of the ntex crates ([`in_family`]) in `Cargo.lock` and of
 //! `leptos_integration_utils` that are newer than every release the
 //! requirement on them in `Cargo.toml` admits.
 //!
@@ -22,7 +22,11 @@
 //! `Cargo.lock`, `curl` fetches the index files, `serde_json` reads their
 //! entries, and the `semver` crate reads versions and requirements.
 
+#[path = "support/ntex_family.rs"]
+mod ntex_family;
+
 use lets_expect::*;
+use ntex_family::in_family;
 use semver::{Op, Version, VersionReq};
 use serde::Deserialize;
 use std::{
@@ -255,7 +259,7 @@ fn each_newer_release_is_reviewed() {
         .package
         .into_iter()
         .map(|package| package.name)
-        .filter(|name| name == "ntex" || name.starts_with("ntex-"))
+        .filter(|name| in_family(name))
         .chain(["leptos_integration_utils".to_string()])
         .collect();
     let output = Command::new(env!("CARGO"))

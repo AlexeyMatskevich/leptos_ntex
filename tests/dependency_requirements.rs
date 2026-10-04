@@ -9,7 +9,11 @@
 //! Cargo reads the manifest, the `toml` crate reads `Cargo.lock`, and the
 //! `semver` crate reads versions and requirements.
 
+#[path = "support/ntex_family.rs"]
+mod ntex_family;
+
 use lets_expect::*;
+use ntex_family::in_family;
 use semver::{Op, Version, VersionReq};
 use serde::Deserialize;
 use std::{
@@ -48,12 +52,6 @@ struct Lockfile {
 struct Locked {
     name: String,
     version: String,
-}
-
-/// Whether `name` is an ntex crate: `ntex` itself or a name that starts with
-/// `ntex-`.
-fn in_family(name: &str) -> bool {
-    name == "ntex" || name.starts_with("ntex-")
 }
 
 /// Whether `requirement` holds a crate locked at `locked` to its release

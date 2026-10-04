@@ -354,13 +354,9 @@ where
         })
         .collect::<Vec<_>>();
 
-    // Synthesize the fallback `/` listing when the app declared no routes, so
-    // an empty app still serves the shell. Apply exclusions UNCONDITIONALLY
-    // afterwards: the previous `else`-only filter let an excluded `/` slip
-    // through in the empty case, leaving an active synthetic `/` that shadowed
-    // a custom root handler. This is a conscious divergence from the
-    // `leptos_axum` / `leptos_actix` reference adapters, which share the same
-    // gap — see UPSTREAM_ISSUES_RU.md.
+    // An app without routes still serves the shell at `/`. Exclusions apply to
+    // that synthetic listing too, so an excluded `/` leaves the root to a
+    // custom handler.
     let mut routes = if routes.is_empty() {
         vec![NtexRouteListing::new(
             "/".to_string(),

@@ -1,6 +1,6 @@
 //! Contain ntex 3.12.3 HTTP/1's attempt to write a second response after a body error.
 //!
-//! Its `src/http/h1/dispatcher.rs::poll_send_payload` routes a body error to
+//! Its HTTP/1 dispatcher (`poll_send_payload`) routes a body error to
 //! `ctl_proto_err` even after the response has started. Keep this workaround
 //! until the HTTP/1 body-error wire regression passes with a corrected ntex.
 

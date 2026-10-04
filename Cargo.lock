@@ -1236,6 +1236,8 @@ dependencies = [
  "ntex-util",
  "or_poisoned",
  "percent-encoding",
+ "proc-macro2",
+ "pulldown-cmark",
  "rustix",
  "semver",
  "send_wrapper",
@@ -1243,8 +1245,10 @@ dependencies = [
  "serde_json",
  "server_fn",
  "sha2",
+ "syn 2.0.119",
  "toml",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -2174,6 +2178,17 @@ dependencies = [
  "syn 2.0.119",
  "version_check",
  "yansi",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f068eba8e7071c5f9511831b44f32c740d5adf574e990f946ddb53db2f314e"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]

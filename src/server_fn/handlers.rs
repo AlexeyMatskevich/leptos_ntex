@@ -513,15 +513,7 @@ mod tests {
             }
 
             when the_value_is_a_bare_origin_with_no_path {
-                // Pins the business behavior: a bare-origin absolute URI
-                // (no path at all) is same-origin and resolves to `/`.
-                // NOTE: `http::Uri::path_and_query()` is `Some(&"/")` here
-                // (it is only `None` when NO scheme is present at all), so
-                // this does not actually drive the `map_or("/", ...)`
-                // default's `None` arm on line 205 — that default appears
-                // to be unreachable once `scheme_str()?` above it has
-                // already succeeded. See the audit note in this module's
-                // doc comment / task summary.
+                // A bare origin has the path "/".
                 let value = "http://example.test:8080";
                 to defaults_to_root { equal(Some("/".to_string())) }
             }
@@ -565,10 +557,7 @@ mod tests {
 
     lets_expect! {
         expect(same_origin_from_header(value.clone())) as the_same_origin_location_header_decode {
-            // `to_str()` requires visible ASCII; `0xFA` is a legal header
-            // BYTE (`from_bytes` accepts 32..=255 excluding 127) but fails
-            // `to_str()`, driving the `value.to_str().ok()?` Err arm on
-            // line 182 — unreachable from any `&str`-built fixture.
+            // 0xFA is a legal header byte that is not visible ASCII, so `to_str()` fails.
             let value = HeaderValue::from_bytes(b"hello\xfa").unwrap();
 
             to is_rejected_as_unparseable { equal(None) }
