@@ -1,0 +1,20 @@
+# An application of the adapter in this repository. It serves a page, a server
+# function and a statically generated page, sends one request to each, and
+# exits with an error unless every answer is the expected one.
+[package]
+name = "consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+leptos = { version = "0.8", features = ["ssr", "nonce"] }
+leptos_meta = { version = "0.8", features = ["ssr"] }
+leptos_router = { version = "0.8", features = ["ssr"] }
+leptos-ntex-unofficial = { path = "../.." }
+ntex = "3"
+serde = { version = "1", features = ["derive"] }
+server_fn = "0.8"
+
+# A workspace of its own, with its own lockfile.
+[workspace]

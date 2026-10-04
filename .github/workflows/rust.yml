@@ -97,6 +97,68 @@ jobs:
           RUNTIME_FEATURE: ${{ matrix.runtime }}
         run: cargo test --locked "$FEATURE_SET" ${RUNTIME_FEATURE:+--features "$RUNTIME_FEATURE"}
 
+  # Builds and runs the application in ci/consumer, which depends on the
+  # adapter in this repository by path. Each leg starts the application with
+  # no lockfile, with this repository's Cargo.lock, or with the Cargo.lock of
+  # one of the two highest release tags, by version, reachable from the
+  # checked-out commit; the step that selects the lockfile states which tags
+  # it ranks. Cargo runs without `--locked`, which lets it rewrite that
+  # lockfile for the application. The job also runs on the `schedule`
+  # trigger, because a dependency release can change what Cargo writes
+  # without a commit to this repository.
+  consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.88.0", stable]
+        lock: [none, repository, latest-tag, previous-tag]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: ${{ matrix.toolchain }}
+      - name: Select the starting lockfile
+        env:
+          LOCK_SOURCE: ${{ matrix.lock }}
+        run: |
+          case "$LOCK_SOURCE" in
+            none) ;;
+            repository) cp Cargo.lock ci/consumer/Cargo.lock ;;
+            latest-tag | previous-tag)
+              rank=1
+              if [ "$LOCK_SOURCE" = previous-tag ]; then rank=2; fi
+              tags=$(git tag --merged HEAD --list 'v*' --sort=-v:refname)
+              outside=$(printf '%s\n' "$tags" | grep -vxE 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)') || [ "$?" -eq 1 ]
+              if [ -n "$outside" ]; then
+                echo "this step ranks release tags of the form vMAJOR.MINOR.PATCH (decimal, no leading zeros) by version and has to be revised for these tags:" >&2
+                printf '%s\n' "$outside" >&2
+                exit 1
+              fi
+              tag=$(printf '%s\n' "$tags" | sed -n "${rank}p")
+              if [ -z "$tag" ]; then
+                echo "no release tag of rank $rank is reachable from HEAD" >&2
+                exit 1
+              fi
+              echo "Starting from the Cargo.lock of $tag"
+              git show "refs/tags/$tag:Cargo.lock" > ci/consumer/Cargo.lock
+              ;;
+            *)
+              echo "lock '$LOCK_SOURCE': this step takes none, repository, latest-tag or previous-tag" >&2
+              exit 1
+              ;;
+          esac
+      - name: Check
+        working-directory: ci/consumer
+        run: cargo check
+      - name: Run
+        working-directory: ci/consumer
+        run: cargo run
+
   quality:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest

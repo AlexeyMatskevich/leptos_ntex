@@ -118,6 +118,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExtendResponse::from_app` of `leptos_integration_utils`, and that pipeline
   was compared with `from_app` of 0.8.8 and of 0.8.9. The previous
   requirement, `0.8.8`, was the caret requirement `>=0.8.8, <0.9.0`.
+- Upgrading from 0.7.1 or 0.8.0 with an existing lockfile was run on
+  2026-10-04 with the application in `ci/consumer`, which depends on
+  `leptos`, `leptos_meta`, `leptos_router`, `ntex`, `server_fn`, `serde` and,
+  by path, on this crate. Starting from the `Cargo.lock` of this repository
+  at the `v0.7.1` tag or at the `v0.8.0` tag, `cargo check` without
+  `--locked` succeeded with Rust 1.88.0 on Linux and with Rust 1.92.0-beta.4
+  on macOS, and the application answered a page, a server function and a
+  statically generated page with status 200 and the expected body. From the
+  `v0.7.1` lockfile, the versions Cargo updated included `ntex` 3.9.6 to
+  3.12.3, `ntex-net` 3.12.0 to 3.15.0, `ntex-rt` 3.14.1 to 3.17.3 and `http`
+  1.4.1 to 1.5.0; from the `v0.8.0` lockfile, it updated or added no
+  dependency. On macOS, the same run from the `v0.7.1` lockfile with the
+  source of the `v0.8.0` tag in place of this crate failed: Cargo kept
+  `ntex` 3.9.6 and updated `ntex-bytes` to 1.10.0, and `ntex` did not
+  compile.
 - Start the stderr line of the report about a missing request scope with
   `error: `, as the line of the warning about a foreign executor starts with
   `warning: `; in the default build, 0.8.0 wrote the report without a prefix.
