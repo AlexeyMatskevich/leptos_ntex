@@ -1,4 +1,4 @@
-//! Contain ntex 3.9.6 HTTP/1's attempt to write a second response after a body error.
+//! Contain ntex 3.12.3 HTTP/1's attempt to write a second response after a body error.
 //!
 //! Its `src/http/h1/dispatcher.rs::poll_send_payload` routes a body error to
 //! `ctl_proto_err` even after the response has started. Keep this workaround
@@ -19,7 +19,7 @@ use std::{
 /// Preserve the body error and size, but terminate an HTTP/1 connection before
 /// ntex can serialize its protocol-error response into an already started body.
 /// HEAD retains the body's size and ownership but never polls its producer:
-/// ntex 3.9.6 suppresses its bytes while still polling a Sized/Stream body.
+/// ntex 3.12.3 suppresses its bytes while still polling a Sized/Stream body.
 /// Keep this containment until ntex closes HTTP/1 IO on response-body errors
 /// and stops evaluating content that HEAD does not send.
 pub(crate) fn terminate_on_body_error(

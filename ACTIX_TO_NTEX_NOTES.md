@@ -99,7 +99,7 @@ Public API that has no counterpart in either `leptos_actix` or
 - **Per-method server-fn routing.** When registered through
   `leptos_routes*`, every `(path, method)` gets its own `Route` with
   a method filter so a wrong method is rejected at the router level
-  (ntex 3.9.6 returns 404 for an unmatched generated route method).
+  (ntex 3.12.3 returns 404 for an unmatched generated route method).
   The catch-all `handle_server_fns()` returns `405 Method Not Allowed`
   with `Allow` when the path is known but the method is wrong; unknown
   paths still return 400 with the migration-oriented diagnostic.
@@ -426,6 +426,6 @@ process-local render, regeneration-stream and waiter counters. Default operation
 is unlimited. Storage admission counts the publication peak and never evicts
 existing artifacts. A root control lock coordinates installation and publication;
 its persisted policy must not be removed while writers run. Managed publication
-can return 503 on capacity refusal or lock contention. Cache hits remain readable.
+can return 503 on capacity refusal. Cache hits remain readable.
 `try_generate` exposes typed partial failures; the unit-returning `generate`
 method is deprecated in its favor.

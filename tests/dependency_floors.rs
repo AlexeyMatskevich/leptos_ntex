@@ -3,7 +3,7 @@
 //!
 //! The check of this repository is ignored by default, because a committed
 //! `Cargo.lock` may hold a dependency above its lower bound. Run it after
-//! `cargo update -Z direct-minimal-versions` with
+//! `RUSTC_BOOTSTRAP=1 cargo update -Z direct-minimal-versions` with
 //! `cargo test --locked --test dependency_floors -- --ignored`.
 //!
 //! Cargo reads the manifest and the resolution (`cargo metadata`),

@@ -30,6 +30,9 @@ changes when practical.
   that test passes with the corrected dependency.
 - Server-function payload limits and WebSocket knobs belong in
   `LeptosServerFnConfig`, registered with `App::state`.
+- Before changing a requirement in `Cargo.toml`, read the comment above it, if
+  it has one, and the module documentation of `tests/dependency_requirements.rs`
+  and `tests/dependency_floors.rs`.
 - Keep public docs compiling with `RUSTDOCFLAGS="-D warnings"`; this crate uses
   the README as crate-level docs.
 
@@ -83,7 +86,8 @@ regression was exercised.
    `ntex/tokio` on Linux. Test the same runtime axis locally; `--all-features`
    alone enables only this adapter's features. Verify other intended platforms
    and runtimes separately and record any gaps.
-4. Build and run a separate consumer without this repository's dev-dependencies.
+4. Build and run a separate consumer, such as `ci/consumer`, without this
+   repository's dev-dependencies.
    Check both the release lockfile and a fresh dependency resolution; dev feature
    unification must not hide missing runtime dependencies.
 5. Run `cargo audit` with a current RustSec database. Record its revision/date and

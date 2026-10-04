@@ -26,6 +26,9 @@ leptos-ntex-unofficial = "0.8"
 ntex = "3"
 ```
 
+The manifest of this crate requires `ntex` and each other ntex crate in its
+`Cargo.lock` within one release line; see its `Cargo.toml`.
+
 Define an `App`, a `shell`, and wire them up through `register_leptos_routes`:
 
 ```rust,no_run
@@ -302,11 +305,12 @@ only when needed. Migrating an existing route to that directory leaves its old
 adjacent sidecar in place; readers use the directory entry once it exists. The
 adapter does not delete older artifacts automatically.
 
-On-demand generation for a route listing shares pending work and a regeneration
-subscription. A persisted HTML hit after restart does not restore a live
-subscription: call `generator.try_generate(&options).await` on the serving
-process's ntex runtime before accepting requests, on every startup, and decide
-what a failed path means for the process. Keep that runtime alive while serving.
+On-demand generation shares pending work and a regeneration subscription per
+publication directory entry, as described below, not per route listing. A
+persisted HTML hit after restart does not restore a live subscription: call
+`generator.try_generate(&options).await` on the serving process's ntex runtime
+before accepting requests, on every startup, and decide what a failed path
+means for the process. Keep that runtime alive while serving.
 Existing files are refreshed and the process installs its own regeneration
 subscriptions. A separate pre-build process cannot transfer its callbacks or
 reactive contexts into the server.
@@ -429,11 +433,11 @@ Opening a policy may create the root and control file before reporting an error.
 The default serving path continues to support prebuilt read-only artifacts.
 The serving helpers do not expose hidden metadata files.
 
-Targets outside Unix are checked to compile only; the test suite does not
-exercise them. Outside Unix the adapter also keeps no memory of verified
-HTML/metadata pairs, because that memory relies on Unix file identity: every
-hit on a static page that has metadata reads the metadata and hashes the HTML
-again.
+Outside Unix, only the library for `x86_64-pc-windows-gnu` is checked to
+compile; the test suite does not run there. Outside Unix the adapter also keeps
+no memory of verified HTML/metadata pairs, because that memory relies on Unix
+file identity: every hit on a static page that has metadata reads the metadata
+and hashes the HTML again.
 
 ### Runtime and context
 

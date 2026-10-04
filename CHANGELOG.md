@@ -32,6 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Once::call_once` panics on every call after its closure has panicked, so
   every later attempt panicked as well. Both are now emitted under a panic
   guard, and a failed write to stderr is ignored.
+- Correct the dependency requirements of 0.8.0. With the source of the
+  `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
+  without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
+  macOS with Rust 1.92.0-beta.4: Cargo kept `ntex` 3.9.6 and updated
+  `ntex-bytes` to 1.10.0, and `ntex` 3.9.6 did not compile (no method named
+  `writer` found for `BytesMut`). The changed requirements are listed under
+  Changed. With them, the same application, started from the `Cargo.lock` of
+  the `v0.7.1` tag or of the `v0.8.0` tag, built and answered a page, a
+  server function and a statically generated page with status 200 and the
+  expected body with Rust 1.88.0 on Linux. The application depended on
+  `leptos`, `leptos_meta`, `leptos_router`, `ntex`, `server_fn`, `serde` and,
+  by path, on this crate.
 - Correct the 0.8.0 release notes, which left out or only partly described
   these changes from 0.7.1:
   - `Request::into_inner` panics when it is called after the request scope of
@@ -94,12 +106,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Raise the minimum versions of direct dependencies: `ntex` 3.12.3, `ntex-rt`
-  3.17.2, `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn` 0.8.13,
-  `hydration_context` 0.3.1, `bytes` 1.12.1, `futures` 0.3.34, `serde_json`
-  1.0.151, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the `tracing`
-  feature, `tracing` 0.1.44. The minimums declared by 0.8.0 could not be
-  resolved together.
+- Raise the minimum versions of direct dependencies to the versions that this
+  repository's `Cargo.lock` held when they were raised: `ntex` 3.12.3,
+  `ntex-rt` 3.17.2, `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn`
+  0.8.13, `hydration_context` 0.3.1, `bytes` 1.12.1, `futures` 0.3.34,
+  `serde_json` 1.0.151, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the
+  `tracing` feature, `tracing` 0.1.44. On the manifest of 0.8.0,
+  `cargo update -Z direct-minimal-versions` found no resolution: the
+  requirement `2.3` on `percent-encoding` selected 2.3.0, while `url` 2.5.0,
+  which `leptos_router` 0.8.13 required as `2.5`, required `percent-encoding`
+  2.3.1 or later.
 - Hold every ntex crate in `Cargo.lock` to its minor release line there. The
   requirements on `ntex`, `ntex-files` and `ntex-rt` are now tilde
   requirements (`~3.12.3`, `~3.2.0`, `~3.17.2`), and the manifest states a
@@ -118,21 +134,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExtendResponse::from_app` of `leptos_integration_utils`, and that pipeline
   was compared with `from_app` of 0.8.8 and of 0.8.9. The previous
   requirement, `0.8.8`, was the caret requirement `>=0.8.8, <0.9.0`.
-- Upgrading from 0.7.1 or 0.8.0 with an existing lockfile was run on
-  2026-10-04 with the application in `ci/consumer`, which depends on
-  `leptos`, `leptos_meta`, `leptos_router`, `ntex`, `server_fn`, `serde` and,
-  by path, on this crate. Starting from the `Cargo.lock` of this repository
-  at the `v0.7.1` tag or at the `v0.8.0` tag, `cargo check` without
-  `--locked` succeeded with Rust 1.88.0 on Linux and with Rust 1.92.0-beta.4
-  on macOS, and the application answered a page, a server function and a
-  statically generated page with status 200 and the expected body. From the
-  `v0.7.1` lockfile, the versions Cargo updated included `ntex` 3.9.6 to
-  3.12.3, `ntex-net` 3.12.0 to 3.15.0, `ntex-rt` 3.14.1 to 3.17.3 and `http`
-  1.4.1 to 1.5.0; from the `v0.8.0` lockfile, it updated or added no
-  dependency. On macOS, the same run from the `v0.7.1` lockfile with the
-  source of the `v0.8.0` tag in place of this crate failed: Cargo kept
-  `ntex` 3.9.6 and updated `ntex-bytes` to 1.10.0, and `ntex` did not
-  compile.
 - Start the stderr line of the report about a missing request scope with
   `error: `, as the line of the warning about a foreign executor starts with
   `warning: `; in the default build, 0.8.0 wrote the report without a prefix.

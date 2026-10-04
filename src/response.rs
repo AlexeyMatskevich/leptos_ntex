@@ -229,14 +229,9 @@ impl ExtendResponse for NtexResponse {
     fn set_default_content_type(&mut self, content_type: &str) {
         let headers = self.0.headers_mut();
         if !headers.contains_key(header::CONTENT_TYPE) {
-            // `content_type` is a `&str`, so it may not be a valid header value
-            // (e.g. an embedded NUL byte). Skip the header rather than
-            // unwrapping, which would panic and take down the worker — the same
-            // degrade-gracefully posture as `redirect()` below, and the same
-            // fix shipped for `leptos_actix` / `leptos_axum`
-            // (leptos-rs/leptos#4755). The sole in-crate caller passes a
-            // literal, so this is defensive, but it removes the foot-gun for
-            // any future dynamic caller.
+            // `content_type` may not be a valid header value (an embedded NUL,
+            // for example). Skip the header and report it instead of
+            // unwrapping.
             match HeaderValue::from_str(content_type) {
                 Ok(value) => {
                     headers.insert(header::CONTENT_TYPE, value);
@@ -256,13 +251,15 @@ impl ExtendResponse for NtexResponse {
     }
 
     // Local override of `ExtendResponse::from_app` from
-    // `leptos_integration_utils`. Its trailing cleanup item misses
-    // cancellation. An integration guard is armed before the first await,
-    // survives response construction, and outlives the body's destructor.
+    // `leptos_integration_utils`. In 0.8.8 and 0.8.9, its cleanup is a
+    // trailing item of the body stream, which misses cancellation. An
+    // integration guard is armed before the first await, survives response
+    // construction, and outlives the body's destructor.
     //
     // Remove this copy only when a released upstream implementation provides
-    // these guarantees for cancellation before headers and during the body,
-    // including retained Owner handles and thread-affine destruction.
+    // cleanup on cancellation before headers and during the body, also while
+    // Owner handles are retained, destructor ordering including thread-affine
+    // destruction, and restoration of the caller's context.
     //
     // The explicit `-> impl Future + Send` form (rather than `async fn`)
     // mirrors the upstream trait method's signature verbatim and keeps the
@@ -385,8 +382,7 @@ impl ExtendResponse for NtexResponse {
 /// range is parsed with the `mime` crate and an explicit `q=0` refusal is
 /// honoured, so `text/html;q=0` (the client refusing HTML) and
 /// `application/x-text/html-fake` (an unrelated, unparseable range) are both
-/// correctly treated as *not* accepting HTML. Mirrors the `accepts_html`
-/// parsing in `leptos_axum` / `leptos_actix`.
+/// correctly treated as *not* accepting HTML.
 pub(crate) fn accept_header_includes_html(accept: &str) -> bool {
     accept.split(',').any(|range| {
         let Ok(media) = range.trim().parse::<mime::Mime>() else {
