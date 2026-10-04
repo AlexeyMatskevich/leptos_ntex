@@ -11,6 +11,13 @@ on:
 permissions:
   contents: read
 
+# A run for a pull request is grouped by the pull request's ref, and a newer
+# run cancels the one in progress. A run for any other event has a group of
+# its own, its run id.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -65,8 +72,8 @@ jobs:
           FEATURE_SET: ${{ matrix.features }}
         run: cargo check --locked --target x86_64-pc-windows-gnu --lib "$FEATURE_SET"
 
-  # Runs `cargo update` on the committed Cargo.lock before the check and test
-  # steps below. It also runs on the `schedule` trigger, because a dependency
+  # Runs `cargo update` on the committed Cargo.lock before the test step
+  # below. It also runs on the `schedule` trigger, because a dependency
   # release can change what `cargo update` writes without a commit to this
   # repository.
   runner-latest:
@@ -86,11 +93,6 @@ jobs:
           toolchain: stable
       - name: Update Cargo.lock
         run: cargo update
-      - name: Check all targets
-        env:
-          FEATURE_SET: ${{ matrix.features }}
-          RUNTIME_FEATURE: ${{ matrix.runtime }}
-        run: cargo check --locked --all-targets "$FEATURE_SET" ${RUNTIME_FEATURE:+--features "$RUNTIME_FEATURE"}
       - name: Test
         env:
           FEATURE_SET: ${{ matrix.features }}
@@ -124,7 +126,9 @@ jobs:
           RUSTC_BOOTSTRAP: "1"
         run: cargo update -Z direct-minimal-versions
       - name: Check that each direct dependency resolved to its lower bound
-        run: cargo test --locked --test dependency_floors -- --ignored
+        env:
+          FEATURE_SET: ${{ matrix.features }}
+        run: cargo test --locked "$FEATURE_SET" --test dependency_floors -- --ignored
       - name: Test
         env:
           FEATURE_SET: ${{ matrix.features }}
@@ -185,9 +189,9 @@ jobs:
               exit 1
               ;;
           esac
-      - name: Check
+      - name: Build
         working-directory: ci/consumer
-        run: cargo check
+        run: cargo build
       - name: Run
         working-directory: ci/consumer
         run: cargo run
