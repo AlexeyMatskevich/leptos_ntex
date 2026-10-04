@@ -28,7 +28,8 @@ hydration_context = "0.3.1"
 leptos = { version = "0.8.20", features = ["ssr", "nonce"] }
 # The range lists the releases whose `ExtendResponse::from_app` this crate's
 # own page pipeline has been compared with. Extend it only together with such
-# a comparison.
+# a comparison. Its form: see the spec `the_leptos_integration_utils_requirement`
+# in tests/dependency_requirements.rs.
 leptos_integration_utils = ">=0.8.8, <=0.8.9"
 leptos_meta = { version = "0.8.6", features = ["ssr", "nonce"] }
 leptos_router = { version = "0.8.15", features = ["ssr"] }

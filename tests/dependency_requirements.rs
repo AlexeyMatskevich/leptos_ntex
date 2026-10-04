@@ -1,11 +1,9 @@
-//! The requirements this crate's manifest places on the ntex crates, compared
-//! with the versions in `Cargo.lock`.
+//! The requirements this crate's manifest places on the ntex crates and on
+//! `leptos_integration_utils`, compared with the versions in `Cargo.lock`.
 //!
-//! The rule is written for one area: `cargo metadata --no-deps
-//! --format-version 1` lists exactly one package, its `manifest_path` is
-//! `./Cargo.toml`, that package declares no optional dependency on an ntex
-//! crate ([`in_family`]), and `Cargo.lock` holds no more than one version of
-//! any ntex crate. Outside it the check reports the single line
+//! Each check, [`unheld_ntex_crates_in`] and [`unbounded_integration_utils_in`],
+//! is written for one area, which its documentation names; both share the area
+//! of [`package_and_lock`]. Outside its area a check reports the single line
 //! `the rule assumes <condition>; revisit it` and checks nothing else.
 //!
 //! Cargo reads the manifest, the `toml` crate reads `Cargo.lock`, and the
@@ -84,17 +82,18 @@ const ONE_PACKAGE: &str = "the rule assumes that `cargo metadata --no-deps` list
     the one of ./Cargo.toml; revisit it";
 const NO_OPTIONAL: &str = "the rule assumes no optional dependency on an ntex crate; revisit it";
 const ONE_VERSION: &str = "the rule assumes one locked version per ntex crate; revisit it";
+const ONE_INTEGRATION_UTILS: &str = "the rule assumes one requirement on leptos_integration_utils, \
+    a normal one that is not optional, and one locked version of it; revisit it";
 
-/// One line for each ntex crate ([`in_family`]) of `Cargo.lock` in `root`
-/// without a normal dependency on it in the manifest, for each requirement on
-/// an ntex crate that does not hold its locked line by
-/// [`holds_the_locked_line`], and for each requirement on an ntex crate that
-/// `Cargo.lock` lacks. Outside the area of this file, the one line that names
-/// the assumption. Empty where `Cargo.toml.orig` exists, the mark of a
-/// packaged copy.
-fn unheld_ntex_crates_in(root: &Path) -> Vec<String> {
+/// The package that `cargo metadata --no-deps --format-version 1` lists for
+/// the manifest in `root`, and `Cargo.lock` in `root`. Its area: `cargo
+/// metadata` lists exactly one package, and its `manifest_path` is
+/// `./Cargo.toml`. Outside it, `Err` with the one line that names the
+/// assumption; where `Cargo.toml.orig` exists, the mark of a packaged copy,
+/// `Err` with no line.
+fn package_and_lock(root: &Path) -> Result<(Package, Lockfile), Vec<String>> {
     if root.join("Cargo.toml.orig").exists() {
-        return Vec::new();
+        return Err(Vec::new());
     }
     let root = root.canonicalize().expect("the package directory resolves");
     let manifest = root.join("Cargo.toml");
@@ -111,12 +110,30 @@ fn unheld_ntex_crates_in(root: &Path) -> Vec<String> {
     );
     let metadata: Metadata =
         serde_json::from_slice(&output.stdout).expect("cargo metadata prints format 1");
-    let [package] = metadata.packages.as_slice() else {
-        return vec![ONE_PACKAGE.to_string()];
+    let Ok([package]) = <[Package; 1]>::try_from(metadata.packages) else {
+        return Err(vec![ONE_PACKAGE.to_string()]);
     };
     if package.manifest_path != manifest {
-        return vec![ONE_PACKAGE.to_string()];
+        return Err(vec![ONE_PACKAGE.to_string()]);
     }
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock is read");
+    let lock: Lockfile = toml::from_str(&lock).expect("Cargo.lock is a lockfile");
+    Ok((package, lock))
+}
+
+/// One line for each ntex crate ([`in_family`]) of `Cargo.lock` in `root`
+/// without a normal dependency on it in the manifest, for each requirement on
+/// an ntex crate that does not hold its locked line by
+/// [`holds_the_locked_line`], and for each requirement on an ntex crate that
+/// `Cargo.lock` lacks. Its area, within that of [`package_and_lock`]: the
+/// package declares no optional dependency on an ntex crate, and `Cargo.lock`
+/// holds no more than one version of any ntex crate. Outside it, the one line
+/// that names the assumption.
+fn unheld_ntex_crates_in(root: &Path) -> Vec<String> {
+    let (package, lock) = match package_and_lock(root) {
+        Ok(read) => read,
+        Err(lines) => return lines,
+    };
     let on_family: Vec<&Dependency> = package
         .dependencies
         .iter()
@@ -126,8 +143,6 @@ fn unheld_ntex_crates_in(root: &Path) -> Vec<String> {
         return vec![NO_OPTIONAL.to_string()];
     }
 
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock is read");
-    let lock: Lockfile = toml::from_str(&lock).expect("Cargo.lock is a lockfile");
     let locked: Vec<&Locked> = lock
         .package
         .iter()
@@ -172,6 +187,60 @@ fn unheld_ntex_crates_in(root: &Path) -> Vec<String> {
         }
     }
     unheld
+}
+
+/// Whether `requirement` admits a crate locked at `locked` and no release
+/// above a version it names: `semver::VersionReq::parse` reads it, one of its
+/// comparators is `Op::LessEq` with a minor and a patch number, and the
+/// requirement matches `locked`.
+fn holds_within_an_inclusive_upper_bound(requirement: &str, locked: &Version) -> bool {
+    let Ok(requirement) = VersionReq::parse(requirement) else {
+        return false;
+    };
+    requirement.comparators.iter().any(|comparator| {
+        comparator.op == Op::LessEq && comparator.minor.is_some() && comparator.patch.is_some()
+    }) && requirement.matches(locked)
+}
+
+/// One line, naming the requirement to write, where the requirement on
+/// `leptos_integration_utils` in the manifest in `root` does not hold its
+/// version in `Cargo.lock` by [`holds_within_an_inclusive_upper_bound`]. Its
+/// area, within that of [`package_and_lock`]: the package declares one
+/// dependency on `leptos_integration_utils`, a normal one that is not
+/// optional, and `Cargo.lock` holds one version of it. Outside it, the one
+/// line that names the assumption.
+fn unbounded_integration_utils_in(root: &Path) -> Vec<String> {
+    let (package, lock) = match package_and_lock(root) {
+        Ok(read) => read,
+        Err(lines) => return lines,
+    };
+    let requirements: Vec<&Dependency> = package
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.name == "leptos_integration_utils")
+        .collect();
+    let locked: Vec<&Locked> = lock
+        .package
+        .iter()
+        .filter(|package| package.name == "leptos_integration_utils")
+        .collect();
+    let ([requirement], [Locked { version, .. }]) = (requirements.as_slice(), locked.as_slice())
+    else {
+        return vec![ONE_INTEGRATION_UTILS.to_string()];
+    };
+    if requirement.kind.is_some() || requirement.optional {
+        return vec![ONE_INTEGRATION_UTILS.to_string()];
+    }
+    let parsed = Version::parse(version).expect("Cargo.lock records semver versions");
+    if holds_within_an_inclusive_upper_bound(&requirement.req, &parsed) {
+        return Vec::new();
+    }
+    vec![format!(
+        "leptos_integration_utils {version}: the requirement \"{}\" is not a range with an \
+         inclusive upper bound that holds this version; write leptos_integration_utils = \
+         \">={version}, <={version}\"",
+        requirement.req
+    )]
 }
 
 /// A package directory, removed when dropped: a manifest of the package
@@ -222,9 +291,24 @@ name = "ntex-bytes"
 version = "1.9.0"
 "#;
 
+const LOCK_WITH_INTEGRATION_UTILS: &str = r#"version = 4
+
+[[package]]
+name = "fixture"
+version = "0.1.0"
+
+[[package]]
+name = "leptos_integration_utils"
+version = "0.8.8"
+"#;
+
 lets_expect! {
     expect(unheld_ntex_crates_in(Path::new(env!("CARGO_MANIFEST_DIR")))) as the_ntex_family {
         to is_held_to_the_locked_release_lines { equal(Vec::<String>::new()) }
+    }
+
+    expect(unbounded_integration_utils_in(Path::new(env!("CARGO_MANIFEST_DIR")))) as the_leptos_integration_utils_requirement {
+        to is_a_range_with_an_inclusive_upper_bound_that_holds_the_locked_version { equal(Vec::<String>::new()) }
     }
 
     expect(holds_the_locked_line(requirement, &locked)) as a_requirement_on_a_crate_locked_at_1_9_1 {
@@ -406,6 +490,144 @@ lets_expect! {
         when it_is_a_packaged_copy {
             let extra: &[(&str, &str)] = &[("Cargo.toml.orig", "")];
             to reports_nothing { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(holds_within_an_inclusive_upper_bound(requirement, &locked)) as a_requirement_on_a_crate_locked_at_0_8_8 {
+        let locked = Version::new(0, 8, 8);
+
+        when it_is_the_range_of_the_locked_and_a_later_release {
+            let requirement = ">=0.8.8, <=0.8.9";
+            to holds_it_within_the_bound { be_true }
+        }
+        when it_is_the_range_of_the_locked_release_alone {
+            let requirement = ">=0.8.8, <=0.8.8";
+            to holds_it_within_the_bound { be_true }
+        }
+        when it_is_an_inclusive_upper_bound_alone {
+            let requirement = "<=0.8.9";
+            to holds_it_within_the_bound { be_true }
+        }
+        when it_is_a_caret_on_the_locked_version {
+            let requirement = "^0.8.8";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+        when it_is_a_tilde_on_the_locked_version {
+            let requirement = "~0.8.8";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+        when it_is_exact_on_the_locked_version {
+            let requirement = "=0.8.8";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+        when it_is_a_wildcard_over_the_locked_line {
+            let requirement = "0.8.*";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+        when it_has_only_a_lower_bound {
+            let requirement = ">=0.8.8";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+        when its_upper_bound_is_exclusive {
+            let requirement = ">=0.8.8, <0.8.10";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+        when its_inclusive_upper_bound_names_major_and_minor_only {
+            let requirement = ">=0.8.8, <=0.8";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+        when the_range_lies_above_the_locked_version {
+            let requirement = ">=0.8.9, <=0.8.9";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+        when the_range_lies_below_the_locked_version {
+            let requirement = "<=0.8.7";
+            to does_not_hold_it_within_a_bound { be_false }
+        }
+    }
+
+    expect(unbounded_integration_utils_in(&fixture.0)) as a_package_with_leptos_integration_utils_0_8_8_locked {
+        let tables = "[dependencies]\nleptos_integration_utils = \">=0.8.8, <=0.8.9\"\n";
+        let lock = LOCK_WITH_INTEGRATION_UTILS;
+        let extra: &[(&str, &str)] = &[("Cargo.lock", lock)];
+        let fixture = Fixture::package(tables, extra);
+
+        when its_requirement_is_a_range_with_an_inclusive_upper_bound {
+            to reports_nothing { equal(Vec::<String>::new()) }
+        }
+        when its_requirement_is_a_caret_one {
+            let tables = "[dependencies]\nleptos_integration_utils = \"0.8.8\"\n";
+            to names_the_requirement_to_write {
+                equal(vec![
+                    "leptos_integration_utils 0.8.8: the requirement \"^0.8.8\" is not a range with an inclusive upper bound that holds this version; write leptos_integration_utils = \">=0.8.8, <=0.8.8\"".to_string(),
+                ])
+            }
+
+            when it_is_a_packaged_copy {
+                let extra: &[(&str, &str)] = &[("Cargo.lock", lock), ("Cargo.toml.orig", "")];
+                to reports_nothing { equal(Vec::<String>::new()) }
+            }
+        }
+        when it_has_no_requirement_on_it {
+            let tables = "";
+            to names_the_assumption {
+                equal(vec![
+                    "the rule assumes one requirement on leptos_integration_utils, a normal one that is not optional, and one locked version of it; revisit it".to_string(),
+                ])
+            }
+        }
+        when its_requirement_is_optional {
+            let tables = "[dependencies]\nleptos_integration_utils = { version = \">=0.8.8, <=0.8.9\", optional = true }\n";
+            to names_the_assumption {
+                equal(vec![
+                    "the rule assumes one requirement on leptos_integration_utils, a normal one that is not optional, and one locked version of it; revisit it".to_string(),
+                ])
+            }
+        }
+        when its_only_requirement_is_a_dev_dependency {
+            let tables = "[dev-dependencies]\nleptos_integration_utils = \">=0.8.8, <=0.8.9\"\n";
+            to names_the_assumption {
+                equal(vec![
+                    "the rule assumes one requirement on leptos_integration_utils, a normal one that is not optional, and one locked version of it; revisit it".to_string(),
+                ])
+            }
+        }
+        when it_also_requires_it_as_a_dev_dependency {
+            let tables = "[dependencies]\nleptos_integration_utils = \">=0.8.8, <=0.8.9\"\n\n[dev-dependencies]\nleptos_integration_utils = \">=0.8.8, <=0.8.9\"\n";
+            to names_the_assumption {
+                equal(vec![
+                    "the rule assumes one requirement on leptos_integration_utils, a normal one that is not optional, and one locked version of it; revisit it".to_string(),
+                ])
+            }
+        }
+        when its_lockfile_lacks_it {
+            let lock = LOCK;
+            to names_the_assumption {
+                equal(vec![
+                    "the rule assumes one requirement on leptos_integration_utils, a normal one that is not optional, and one locked version of it; revisit it".to_string(),
+                ])
+            }
+        }
+        when its_lockfile_holds_two_versions_of_it {
+            let lock = "version = 4\n\n[[package]]\nname = \"fixture\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"leptos_integration_utils\"\nversion = \"0.8.8\"\n\n[[package]]\nname = \"leptos_integration_utils\"\nversion = \"0.8.9\"\n";
+            to names_the_assumption {
+                equal(vec![
+                    "the rule assumes one requirement on leptos_integration_utils, a normal one that is not optional, and one locked version of it; revisit it".to_string(),
+                ])
+            }
+        }
+        when it_is_one_of_two_packages_of_a_workspace {
+            let tables = "[dependencies]\nleptos_integration_utils = \">=0.8.8, <=0.8.9\"\n\n[workspace]\nmembers = [\"member\"]\n";
+            let extra: &[(&str, &str)] = &[
+                ("Cargo.lock", lock),
+                ("member/Cargo.toml", "[package]\nname = \"member\"\nversion = \"0.1.0\"\n"),
+                ("member/src/lib.rs", ""),
+            ];
+            to names_the_assumption {
+                equal(vec![
+                    "the rule assumes that `cargo metadata --no-deps` lists one package, the one of ./Cargo.toml; revisit it".to_string(),
+                ])
+            }
         }
     }
 }
