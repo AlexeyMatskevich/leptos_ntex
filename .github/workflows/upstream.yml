@@ -12,10 +12,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Runs every ignored test of tests/upstream_releases.rs, one at a time.
+  # Runs the ignored report of tests/newer_releases.rs on newer releases of
+  # the ntex crates and of leptos_integration_utils; the step summary shows
+  # its table.
   upstream:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -23,5 +25,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
         with:
           toolchain: stable
-      - name: Probe
-        run: cargo test --locked --test upstream_releases -- --ignored --nocapture --test-threads=1
+      - name: Report newer releases
+        run: cargo test --locked --test newer_releases -- --ignored --nocapture
