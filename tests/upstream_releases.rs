@@ -127,8 +127,8 @@ fn tilde(requirement: &str) -> Option<Comparator> {
 /// revise it for <name> = "<req>", which admits <version>`. Every entry of
 /// that name in `manifest`, of any kind and in any table, has to admit the
 /// version; for the first entry that does not, it returns
-/// `the relaxed manifest does not admit <name> <version>: <entry>`. Which
-/// versions a requirement admits is what `semver` says.
+/// `the relaxed manifest does not admit <name> <version>: <entry>; revise
+/// the probe`. Which versions a requirement admits is what `semver` says.
 fn widened(relaxed: &[Dependency], manifest: &[Dependency]) -> Result<(), String> {
     for dependency in relaxed {
         let comparator = tilde(&dependency.req).expect("a relaxed requirement is ~");
@@ -150,7 +150,7 @@ fn widened(relaxed: &[Dependency], manifest: &[Dependency]) -> Result<(), String
                 .matches(&next);
             if !admitted {
                 return Err(format!(
-                    "the relaxed manifest does not admit {} {next}: {}",
+                    "the relaxed manifest does not admit {} {next}: {}; revise the probe",
                     dependency.name,
                     entry_in_manifest(entry)
                 ));
@@ -227,7 +227,7 @@ fn lines(relaxed: &[Dependency], resolved: &[Locked]) -> Result<Vec<Line>, Strin
                         .map(|locked| locked.version.as_str())
                         .collect();
                     return Err(format!(
-                        "the probe raises one release line per crate; {} resolves to {}",
+                        "the probe raises one release line per crate; {} resolves to {}; revise the probe",
                         dependency.name,
                         versions.join(" and ")
                     ));
@@ -1288,7 +1288,7 @@ lets_expect! {
                 dependency("ntex-http", "~1.2.0", Some("cfg(any())")),
             ];
             to names_the_entry_that_excludes_it {
-                equal(Err("the relaxed manifest does not admit ntex-http 1.3.0: ntex-http = \"~1.2.0\" (target cfg(any()))".to_string()))
+                equal(Err("the relaxed manifest does not admit ntex-http 1.3.0: ntex-http = \"~1.2.0\" (target cfg(any())); revise the probe".to_string()))
             }
         }
 
@@ -1309,7 +1309,7 @@ lets_expect! {
                 let relaxed = vec![dependency("ntex-io-uring", "~0.7.120", None)];
                 let manifest = vec![dependency("ntex-io-uring", "^0.7.120", None)];
                 to names_the_entry_that_excludes_it {
-                    equal(Err("the relaxed manifest does not admit ntex-io-uring 0.8.0: ntex-io-uring = \"^0.7.120\"".to_string()))
+                    equal(Err("the relaxed manifest does not admit ntex-io-uring 0.8.0: ntex-io-uring = \"^0.7.120\"; revise the probe".to_string()))
                 }
             }
 
@@ -1317,7 +1317,7 @@ lets_expect! {
                 let relaxed = vec![dependency("unstable", "~0.0.3", None)];
                 let manifest = vec![dependency("unstable", "^0.0.3", None)];
                 to names_the_entry_that_excludes_it {
-                    equal(Err("the relaxed manifest does not admit unstable 0.1.0: unstable = \"^0.0.3\"".to_string()))
+                    equal(Err("the relaxed manifest does not admit unstable 0.1.0: unstable = \"^0.0.3\"; revise the probe".to_string()))
                 }
             }
 
@@ -1351,7 +1351,7 @@ lets_expect! {
                 },
             ];
             to names_the_entry_that_excludes_it {
-                equal(Err("the relaxed manifest does not admit rustix 1.2.0: rustix = \"~1.1.4\" (target cfg(unix))".to_string()))
+                equal(Err("the relaxed manifest does not admit rustix 1.2.0: rustix = \"~1.1.4\" (target cfg(unix)); revise the probe".to_string()))
             }
         }
 
@@ -1365,7 +1365,7 @@ lets_expect! {
                 },
             ];
             to names_the_entry_that_excludes_it {
-                equal(Err("the relaxed manifest does not admit ntex 3.13.0: ntex = \"<3.13\" (kind dev)".to_string()))
+                equal(Err("the relaxed manifest does not admit ntex 3.13.0: ntex = \"<3.13\" (kind dev); revise the probe".to_string()))
             }
         }
     }
@@ -1409,7 +1409,7 @@ lets_expect! {
         when two_versions_of_the_crate_resolve {
             let resolved = vec![locked("ntex-http", "1.2.0"), locked("ntex-http", "2.0.0")];
             to names_the_assumption {
-                equal(Err("the probe raises one release line per crate; ntex-http resolves to 1.2.0 and 2.0.0".to_string()))
+                equal(Err("the probe raises one release line per crate; ntex-http resolves to 1.2.0 and 2.0.0; revise the probe".to_string()))
             }
         }
     }

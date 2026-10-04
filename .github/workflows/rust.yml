@@ -97,6 +97,39 @@ jobs:
           RUNTIME_FEATURE: ${{ matrix.runtime }}
         run: cargo test --locked "$FEATURE_SET" ${RUNTIME_FEATURE:+--features "$RUNTIME_FEATURE"}
 
+  # Resolves each direct dependency to the lower bound of its requirement in
+  # Cargo.toml, checks that each one resolved there, and runs the tests on
+  # that resolution with Rust 1.88.0, with no features and with all of them.
+  # A lower bound with which these builds or tests fail makes the job fail.
+  # `RUSTC_BOOTSTRAP=1` lets cargo 1.88.0 accept the unstable
+  # `-Z direct-minimal-versions`. With cargo 1.88.0 the update can also move
+  # other dependencies to newer releases, so the job runs on the `schedule`
+  # trigger as well.
+  floors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["--no-default-features", "--all-features"]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: "1.88.0"
+      - name: Resolve each direct dependency to its lower bound
+        env:
+          RUSTC_BOOTSTRAP: "1"
+        run: cargo update -Z direct-minimal-versions
+      - name: Check that each direct dependency resolved to its lower bound
+        run: cargo test --locked --test dependency_floors -- --ignored
+      - name: Test
+        env:
+          FEATURE_SET: ${{ matrix.features }}
+        run: cargo test --locked "$FEATURE_SET"
+
   # Builds and runs the application in ci/consumer, which depends on the
   # adapter in this repository by path. Each leg starts the application with
   # no lockfile, with this repository's Cargo.lock, or with the Cargo.lock of
