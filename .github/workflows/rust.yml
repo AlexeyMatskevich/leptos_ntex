@@ -196,6 +196,38 @@ jobs:
         working-directory: ci/consumer
         run: cargo run
 
+  # Runs the self-test of scripts/red, then entries of the journal in red/.
+  # On a push or a pull request it runs the entries that the change touches,
+  # comparing with the commit before the push or with the base of the pull
+  # request, or every entry when that commit is not in the clone; on the
+  # `schedule` trigger it runs every entry.
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: stable
+      - name: Self-test
+        run: scripts/red --self-test
+      - name: Entries that the change touches
+        if: github.event_name != 'schedule'
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "$BASE^{commit}"; then
+            scripts/red --changed "$BASE"
+          else
+            scripts/red --all
+          fi
+      - name: Every entry
+        if: github.event_name == 'schedule'
+        run: scripts/red --all
+
   quality:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest

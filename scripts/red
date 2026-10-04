@@ -1,0 +1,1342 @@
+#!/usr/bin/env python3
+"""Run the entries of the sensitivity journal in `red/`.
+
+An entry, a file `red/<name>.toml` (`entry_files`), names one edit of the
+code and leaves of one test target that must fail under it:
+
+    about = "the defect that the edits bring in"
+    spec = "tests/example.rs"    # the file that holds the leaves
+    target = "example"           # "lib", or the name of an integration test target
+    fails = ["context::to_leaf"] # leaf names as `cargo test -- --list` prints them
+    # optional: os = "linux"; timeout = 120 (seconds)
+
+    [[edit]]                     # one or more, applied in order
+    file = "src/example.rs"
+    find = "text that occurs once in the file"
+    replace = "the text that replaces it"
+
+`about` describes what the edits do to the code, the defect that the
+leaves must catch, rather than the rule that the leaves check. `problems`
+states the form of an entry and `classify` the states of a run; only
+`Red` is evidence.
+
+Usage:
+
+    scripts/red NAME...          the entries red/NAME.toml
+    scripts/red --all            every entry
+    scripts/red --changed BASE   the entries whose own file, spec file or
+                                 edited file differs between BASE and the
+                                 tracked files of the working tree
+    scripts/red --self-test      the tables of this script
+
+Exit status: 0 when each entry that runs is `Red` or `Skipped`; 1 when one
+is in another state, or a check of `--self-test` fails; 2 when the
+arguments name no mode or an unknown entry, or when the script fails with
+an error, which it reports on a line that begins with `scripts/red:`
+(`exit_status`).
+
+The entries run in a copy of the tracked files of the working tree,
+`$RED_DIR/tree`, built in `$RED_DIR/target` with `--all-features` by
+`$CARGO`. `RED_DIR` defaults to `target/red` in the working tree and `CARGO`
+to `cargo`. The tracked files of the working tree are not written. A run
+holds `$RED_DIR/lock`, so a second run waits for the first.
+"""
+
+import contextlib
+import io
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import traceback
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+if sys.version_info < (3, 11):
+    print("scripts/red: Python 3.11 or later is needed, for tomllib", file=sys.stderr)
+    sys.exit(2)
+
+import fcntl  # noqa: E402
+import json  # noqa: E402
+import tomllib  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# The operating systems an entry may name in `os`.
+OSES = ("linux",)
+
+KEYS = ("about", "spec", "target", "fails", "edit", "os", "timeout")
+REQUIRED = ("about", "spec", "target", "fails", "edit")
+EDIT_KEYS = ("file", "find", "replace")
+DEFAULT_TIMEOUT = 120
+
+
+# ---------------------------------------------------------------- the rules
+
+
+@dataclass
+class Observed:
+    """What a run observed for an entry. `None`: not observed yet, except
+    for `os`, which is `None` when the entry has no `os`."""
+
+    problems: list  # problems of the entry's form; empty for a well-formed entry
+    os: str | None = None  # the `os` of the entry
+    host: str | None = None  # the operating system of the run
+    occurrences: list | None = None  # per edit: how often `find` occurs
+    listed: set | None = None  # leaves of the unedited binary, `--list`
+    ignored: set | None = None  # its ignored leaves, `--list --ignored`
+    baseline: dict | None = None  # leaf -> its result (`read_results`), unedited
+    built: bool | None = None  # the edited copy compiled
+    timed_out: bool | None = None
+    mutated: dict | None = None  # leaf -> its result (`read_results`) under the edit
+
+
+def problems(entry, targets):
+    """The ways `entry`, a parsed TOML table, departs from the form of an
+    entry; empty when it has that form. `targets` are the test targets of
+    the package: "lib" and the names of the integration test targets.
+
+    An entry has the keys of `REQUIRED` and may have `os` and `timeout`:
+    `about`, `spec` and `target` are strings; `target` is one of `targets`;
+    `fails` is a non-empty list of strings; `edit` is a non-empty array of
+    tables with the strings `file`, `find` and `replace`, where `file` is a
+    relative path inside the tree other than `spec` and `find` is not
+    empty; `os` is one of `OSES`; `timeout` is a positive integer.
+    """
+    found = [f"{key} is not a key of an entry" for key in entry if key not in KEYS]
+    found += [f"{key} is missing" for key in REQUIRED if key not in entry]
+    for key in ("about", "spec", "target"):
+        if key in entry and not isinstance(entry[key], str):
+            found.append(f"{key} is not a string")
+    target = entry.get("target")
+    if isinstance(target, str) and target not in targets:
+        found.append(f"target {target} is not lib or an integration test target")
+    fails = entry.get("fails")
+    if "fails" in entry and not (
+        isinstance(fails, list) and fails and all(isinstance(leaf, str) for leaf in fails)
+    ):
+        found.append("fails is not a non-empty list of strings")
+    edits = entry.get("edit")
+    if "edit" in entry and not (
+        isinstance(edits, list) and edits and all(isinstance(edit, dict) for edit in edits)
+    ):
+        found.append("edit is not a non-empty array of tables")
+        edits = []
+    for number, edit in enumerate(edits or [], start=1):
+        found += [f"edit {number}: {key} is not a key of an edit" for key in edit if key not in EDIT_KEYS]
+        for key in EDIT_KEYS:
+            if key not in edit:
+                found.append(f"edit {number}: {key} is missing")
+            elif not isinstance(edit[key], str):
+                found.append(f"edit {number}: {key} is not a string")
+        if edit.get("find") == "":
+            found.append(f"edit {number}: find is empty")
+        file = edit.get("file")
+        if isinstance(file, str):
+            parts = Path(file).parts
+            if not parts or Path(file).is_absolute() or ".." in parts:
+                found.append(f"edit {number}: file is not a relative path inside the tree")
+            elif file == entry.get("spec"):
+                found.append(f"edit {number}: file is the spec file")
+    if "os" in entry and entry["os"] not in OSES:
+        found.append(f"os {entry['os']} is not one of {', '.join(OSES)}")
+    timeout = entry.get("timeout", DEFAULT_TIMEOUT)
+    if not (isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0):
+        found.append("timeout is not a positive integer")
+    return found
+
+
+def classify(fails, seen):
+    """The state of an entry with the leaves `fails` from what a run has
+    `seen`: the first state below whose condition holds, or `None` when
+    that condition needs a field that is still `None`.
+
+    - Invalid: the entry has `problems`.
+    - Skipped: the entry has an `os` other than the operating system of
+      the run.
+    - Stale: the `find` of an edit does not occur exactly once.
+    - NotRun: a leaf is not in the listing of the unedited binary, or is in
+      its listing of ignored leaves.
+    - BaselineRed: a leaf does not pass without the edit.
+    - Unbuildable: the edited copy does not compile.
+    - Hang: the leaves did not finish within the time limit.
+    - Crashed: a leaf has no result (`read_results`).
+    - Panicked: the result of a leaf is "panicked" (`read_results`).
+    - Insensitive: a leaf passed or was ignored under the edit.
+    - Red: the result of every leaf is "asserted" (`read_results`).
+    """
+    checks = [
+        ("Invalid", (), lambda: seen.problems),
+        ("Skipped", ("host",), lambda: seen.os is not None and seen.os != seen.host),
+        ("Stale", ("occurrences",), lambda: any(count != 1 for count in seen.occurrences)),
+        (
+            "NotRun",
+            ("listed", "ignored"),
+            lambda: any(leaf not in seen.listed or leaf in seen.ignored for leaf in fails),
+        ),
+        ("BaselineRed", ("baseline",), lambda: any(seen.baseline.get(leaf) != "ok" for leaf in fails)),
+        ("Unbuildable", ("built",), lambda: not seen.built),
+        ("Hang", ("timed_out",), lambda: seen.timed_out),
+        ("Crashed", ("mutated",), lambda: any(leaf not in seen.mutated for leaf in fails)),
+        ("Panicked", ("mutated",), lambda: any(seen.mutated[leaf] == "panicked" for leaf in fails)),
+        ("Insensitive", ("mutated",), lambda: any(seen.mutated[leaf] != "asserted" for leaf in fails)),
+    ]
+    for state, needs, holds in checks:
+        if any(getattr(seen, name) is None for name in needs):
+            return None
+        if holds():
+            return state
+    return "Red"
+
+
+def read_listing(text):
+    """The leaf names in `text`, the output of a libtest binary run with
+    `--list`. Written for the lines `<name>: test`, `<name>: benchmark`,
+    the blank line and the summary `<n> tests, <m> benchmarks`; raises
+    `OutOfScope` for another line.
+    """
+    leaves = []
+    for line in text.splitlines():
+        name, kind = line.rpartition(": ")[0], line.rpartition(": ")[2]
+        if name and kind in ("test", "benchmark"):
+            leaves.append(name)
+        elif line and not re.fullmatch(r"\d+ tests?, \d+ benchmarks?", line):
+            raise OutOfScope(
+                f"the listing is read as lines `<name>: test`; revisit the reader for {line!r}"
+            )
+    return leaves
+
+
+def read_results(text):
+    """leaf -> "ok" | "asserted" | "panicked" | "ignored" from `text`, the
+    standard output of a libtest binary run as `leaf_command` and `Run`
+    run it.
+
+    A leaf has a result when a line `test <name> ... ok` or `... ignored`
+    names it. A failed leaf, one that a line `test <name> ... FAILED`
+    names, has a result only when the report is finished, that is when the
+    last line of `text` that is not blank is the summary `test result: `;
+    in output that ends earlier it has none. Its result comes from its
+    section of the failure report, from `---- <name> stdout ----` to the
+    next such header or the `failures:` line, and from nothing else: it is
+    "asserted" when the section has a line that starts with `Error:` and no
+    panic line, a line that starts with `thread '` and has ` panicked at `,
+    and "panicked" otherwise. A failed leaf without a section in a finished
+    report raises `OutOfScope`. Outside the sections, a line that starts
+    with `test ` and has ` ... ` in another form, such as the result of a
+    `should_panic` test or a line that ends before its result, raises
+    `OutOfScope`.
+    """
+    results, sections, section = {}, {}, None
+    lines = text.splitlines()
+    written = [line for line in lines if line.strip()]
+    finished = bool(written) and written[-1].startswith("test result: ")
+    for line in lines:
+        result = re.fullmatch(r"test (\S+) \.\.\. (ok|FAILED|ignored)(, .*)?", line)
+        header = re.fullmatch(r"---- (\S+) stdout ----", line)
+        if result and section is None:
+            results[result[1]] = result[2]
+        elif section is None and line.startswith("test ") and " ... " in line:
+            raise OutOfScope(
+                "the results are read as lines `test <name> ... ok|FAILED|ignored`; "
+                f"revisit the reader for {line!r}"
+            )
+        elif header:
+            section = sections.setdefault(header[1], [])
+        elif line == "failures:":
+            section = None
+        elif section is not None:
+            section.append(line)
+    for name, result in list(results.items()):
+        if result != "FAILED":
+            continue
+        if not finished:
+            del results[name]
+        elif name not in sections:
+            raise OutOfScope(
+                "a failed leaf is read from its section `---- <name> stdout ----` "
+                f"of the failure report; revisit the reader for {name}, which has none"
+            )
+        else:
+            body = sections[name]
+            errors = any(line.startswith("Error:") for line in body)
+            panics = any(line.startswith("thread '") and " panicked at " in line for line in body)
+            results[name] = "asserted" if errors and not panics else "panicked"
+    return results
+
+
+def sync(source, paths, copy):
+    """Make `copy` hold exactly the files `paths` of `source`, byte for
+    byte and with their executable bit, leaving `copy/.git` alone. A file
+    whose bytes and bit already match is left untouched, which keeps its
+    modification time and spares a rebuild; other files are written anew,
+    and files and directories that `paths` does not name are removed.
+    """
+    wanted = set(paths)
+    for path in paths:
+        origin, target = Path(source, path), Path(copy, path)
+        data, mode = origin.read_bytes(), origin.stat().st_mode & 0o777
+        if target.is_file() and target.read_bytes() == data and target.stat().st_mode & 0o777 == mode:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_dir():
+            shutil.rmtree(target)
+        target.unlink(missing_ok=True)
+        target.write_bytes(data)
+        target.chmod(mode)
+    for directory, subdirectories, files in os.walk(copy, topdown=False):
+        relative = Path(directory).relative_to(copy)
+        if relative.parts[:1] == (".git",):
+            continue
+        for name in files:
+            if str(relative / name) not in wanted:
+                Path(directory, name).unlink()
+        if relative.parts and not any(Path(directory).iterdir()):
+            Path(directory).rmdir()
+
+
+def selected(entries, changed):
+    """The names of `entries` (name -> path of the entry file, parsed
+    TOML table) that `changed` touches: their own file, their `spec` or
+    the `file` of one of their edits. A `spec` or `file` that is not a
+    string, and an `edit` that is not an array of tables, touch nothing,
+    so such an entry is selected by its own file."""
+
+    def files(path, entry):
+        spec = entry.get("spec")
+        edits = entry.get("edit")
+        edits = edits if isinstance(edits, list) else []
+        named = [spec] + [edit.get("file") for edit in edits if isinstance(edit, dict)]
+        return {path} | {name for name in named if isinstance(name, str)}
+
+    return sorted(name for name, (path, entry) in entries.items() if files(path, entry) & changed)
+
+
+class OutOfScope(Exception):
+    """An input outside what the reader is written for."""
+
+
+# ------------------------------------------------------------ the self-test
+
+LISTING = """\
+expect_a_sum::to_is_two: test
+expect_a_sum::when_it_is_compared_with_three::to_is_three: test
+is_ignored: test
+unwraps_nothing: test
+
+4 tests, 0 benchmarks
+"""
+
+LISTING_IGNORED = """\
+is_ignored: test
+
+1 test, 0 benchmarks
+"""
+
+# The output of a libtest binary with one lets_expect leaf that passes, one
+# that fails, a test that panics and an ignored test. In this sample and in
+# `RESULTS_WITH_PANICS`, the `:` that follows the file name of a panic
+# location is written `\x3a`, so that the line names no source position.
+RESULTS = """\
+
+running 4 tests
+test is_ignored ... ignored
+test expect_a_sum::to_is_two ... ok
+test unwraps_nothing ... FAILED
+test expect_a_sum::when_it_is_compared_with_three::to_is_three ... FAILED
+
+failures:
+
+---- unwraps_nothing stdout ----
+
+thread 'unwraps_nothing' (28769698) panicked at src/lib.rs\x3a15:14:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- expect_a_sum::when_it_is_compared_with_three::to_is_three stdout ----
+Error:\x20
+
+Expect 1 + 1 to
+    When it_is_compared_with_three
+        ✗ equal(3)
+            Expected: 3
+            Received: 2
+
+
+
+failures:
+    expect_a_sum::when_it_is_compared_with_three::to_is_three
+    unwraps_nothing
+
+test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+"""
+
+# The output of a libtest binary whose leaves write `Error:` lines and
+# panic lines into their sections: lets_expect leaves whose subject panics,
+# prints or spawns a thread that panics, and a test that returns `Err`.
+RESULTS_WITH_PANICS = """\
+
+running 9 tests
+test expect_a_sum::to_is_three ... FAILED
+test expect_a_panicking_subject::to_is_one ... FAILED
+test expect_a_panic_with_an_error_message::to_is_one ... FAILED
+test expect_a_plain_panic::to_not_panic ... FAILED
+test expect_an_unterminated_print::to_is_two ... FAILED
+test expect_an_error_line_then_a_panic::to_is_one ... FAILED
+test expect_a_worker_panic::to_is_one ... ok
+test expect_a_worker_panic::to_is_two ... FAILED
+test returns_a_plain_err ... FAILED
+
+failures:
+
+---- expect_a_sum::to_is_three stdout ----
+Error:\x20
+
+Expect 1 + 1 to
+    ✗ equal(3)
+        Expected: 3
+        Received: 2
+
+
+---- expect_a_panicking_subject::to_is_one stdout ----
+
+thread 'expect_a_panicking_subject::to_is_one' (29113632) panicked at tests/probe.rs\x3a4:5:
+plain message
+
+---- expect_a_panic_with_an_error_message::to_is_one stdout ----
+
+thread 'expect_a_panic_with_an_error_message::to_is_one' (29113631) panicked at tests/probe.rs\x3a4:5:
+Error: the connection was refused
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- expect_a_plain_panic::to_not_panic stdout ----
+
+thread 'expect_a_plain_panic::to_not_panic' (29113633) panicked at tests/probe.rs\x3a4:5:
+plain message
+Error:\x20
+
+Expect boom("plain message") to
+    ✗ not_panic
+        Expected subject to not panic, but it did
+
+
+---- expect_an_unterminated_print::to_is_two stdout ----
+partialError:\x20
+
+Expect partial_print_then(1) to
+    ✗ equal(2)
+        Expected: 2
+        Received: 1
+
+
+---- expect_an_error_line_then_a_panic::to_is_one stdout ----
+Error: a retry failed
+
+thread 'expect_an_error_line_then_a_panic::to_is_one' (29113638) panicked at tests/probe.rs\x3a10:10:
+called `Option::unwrap()` on a `None` value
+
+---- expect_a_worker_panic::to_is_two stdout ----
+
+thread '<unnamed>' (29113639) panicked at tests/probe.rs\x3a14:35:
+Error: the worker failed
+Error:\x20
+
+Expect worker_panics_then(1) to
+    ✗ equal(2)
+        Expected: 2
+        Received: 1
+
+
+---- returns_a_plain_err stdout ----
+Error: "expected 3, got 2"
+
+
+failures:
+    expect_a_panic_with_an_error_message::to_is_one
+    expect_a_panicking_subject::to_is_one
+    expect_a_plain_panic::to_not_panic
+    expect_a_sum::to_is_three
+    expect_a_worker_panic::to_is_two
+    expect_an_error_line_then_a_panic::to_is_one
+    expect_an_unterminated_print::to_is_two
+    returns_a_plain_err
+
+test result: FAILED. 1 passed; 8 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+"""
+
+# The output of a libtest binary whose failure report has no section for
+# its failed test.
+RESULTS_WITHOUT_SECTION = """\
+
+running 2 tests
+test passes ... ok
+test asserts ... FAILED
+
+failures:
+
+failures:
+    asserts
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+"""
+
+ENTRY = """\
+about = "a sample"
+spec = "tests/example.rs"
+target = "example"
+fails = ["a"]
+
+[[edit]]
+file = "src/example.rs"
+find = "x"
+replace = "y"
+"""
+
+TARGETS = {"lib", "example"}
+
+
+def with_keys(keys):
+    """`ENTRY` with the top-level `keys` (TOML lines) added."""
+    return ENTRY.replace("[[edit]]", keys + "\n[[edit]]")
+
+FAILS = ["a", "b"]
+
+# The observation of a run in which the entry is Red; each row of
+# `CLASSIFICATION` changes some of it.
+RED = Observed(
+    problems=[],
+    os=None,
+    host="linux",
+    occurrences=[1],
+    listed={"a", "b", "c"},
+    ignored={"c"},
+    baseline={"a": "ok", "b": "ok"},
+    built=True,
+    timed_out=False,
+    mutated={"a": "asserted", "b": "asserted"},
+)
+
+CLASSIFICATION = [
+    ("every leaf asserts under the edit", {}, "Red"),
+    ("the entry has a problem", {"problems": ["fails is empty"]}, "Invalid"),
+    ("a problem and another OS", {"problems": ["x"], "os": "linux", "host": "macos"}, "Invalid"),
+    ("another OS", {"os": "linux", "host": "macos"}, "Skipped"),
+    ("another OS and a stale edit", {"os": "linux", "host": "macos", "occurrences": [0]}, "Skipped"),
+    ("find occurs twice", {"occurrences": [2]}, "Stale"),
+    ("the second find does not occur", {"occurrences": [1, 0]}, "Stale"),
+    ("a leaf is not listed", {"listed": {"a"}}, "NotRun"),
+    ("a leaf is ignored", {"ignored": {"b"}, "baseline": {"a": "ok", "b": "ignored"}}, "NotRun"),
+    ("a leaf asserts before the edit", {"baseline": {"a": "ok", "b": "asserted"}}, "BaselineRed"),
+    ("a leaf panics before the edit", {"baseline": {"a": "ok", "b": "panicked"}}, "BaselineRed"),
+    ("a leaf has no result before the edit", {"baseline": {"a": "ok"}}, "BaselineRed"),
+    ("the edited copy does not compile", {"built": False}, "Unbuildable"),
+    ("the run times out", {"timed_out": True, "mutated": {"a": "asserted"}}, "Hang"),
+    ("a leaf has no result", {"mutated": {"a": "asserted"}}, "Crashed"),
+    ("the result of a leaf is panicked", {"mutated": {"a": "asserted", "b": "panicked"}}, "Panicked"),
+    ("one leaf passes", {"mutated": {"a": "asserted", "b": "ok"}}, "Insensitive"),
+    ("every leaf passes", {"mutated": {"a": "ok", "b": "ok"}}, "Insensitive"),
+    ("a leaf is ignored under the edit", {"mutated": {"a": "asserted", "b": "ignored"}}, "Insensitive"),
+    ("the OS of the run is not observed yet", {"host": None}, None),
+    ("the ignored leaves are not listed yet", {"ignored": None}, None),
+    ("the edit is applied, the build not observed", {"built": None, "timed_out": None, "mutated": None}, None),
+    ("a stale edit decides before the build", {"occurrences": [2], "built": None}, "Stale"),
+]
+
+PROBLEMS = [
+    ("an entry of the form", ENTRY, []),
+    ("an entry with os and timeout", with_keys('os = "linux"\ntimeout = 30\n'), []),
+    ("two edits", ENTRY + '\n[[edit]]\nfile = "src/other.rs"\nfind = "a"\nreplace = ""\n', []),
+    ("no edit", ENTRY.split("[[edit]]")[0], ["edit is missing"]),
+    ("an empty edit array", ENTRY.split("[[edit]]")[0].replace('fails = ["a"]', 'fails = ["a"]\nedit = []'), ["edit is not a non-empty array of tables"]),
+    ("no leaves", ENTRY.replace('fails = ["a"]', "fails = []"), ["fails is not a non-empty list of strings"]),
+    ("a leaf that is not a string", ENTRY.replace('fails = ["a"]', "fails = [1]"), ["fails is not a non-empty list of strings"]),
+    ("no about", ENTRY.replace('about = "a sample"\n', ""), ["about is missing"]),
+    ("an unknown key", ENTRY.replace('about = "a sample"', 'about = "a sample"\nfeatures = "cookie"'), ["features is not a key of an entry"]),
+    ("an unknown key of an edit", ENTRY + 'line = 3\n', ["edit 1: line is not a key of an edit"]),
+    ("an edit without replace", ENTRY.replace('replace = "y"\n', ""), ["edit 1: replace is missing"]),
+    ("an empty find", ENTRY.replace('find = "x"', 'find = ""'), ["edit 1: find is empty"]),
+    ("an edit of the spec file", ENTRY.replace("src/example.rs", "tests/example.rs"), ["edit 1: file is the spec file"]),
+    ("an absolute file", ENTRY.replace("src/example.rs", "/etc/hosts"), ["edit 1: file is not a relative path inside the tree"]),
+    ("a file outside the tree", ENTRY.replace("src/example.rs", "../outside.rs"), ["edit 1: file is not a relative path inside the tree"]),
+    ("an unknown target", ENTRY.replace('target = "example"', 'target = "examples"'), ["target examples is not lib or an integration test target"]),
+    ("an OS of no runner", with_keys('os = "plan9"\n'), ["os plan9 is not one of linux"]),
+    ("macOS", with_keys('os = "macos"\n'), ["os macos is not one of linux"]),
+    ("a zero timeout", with_keys("timeout = 0\n"), ["timeout is not a positive integer"]),
+    ("a timeout in words", with_keys('timeout = "long"\n'), ["timeout is not a positive integer"]),
+]
+
+SELECTION = {
+    "own": ("red/own.toml", {"spec": "tests/a.rs", "edit": [{"file": "src/a.rs"}]}),
+    "spec": ("red/spec.toml", {"spec": "tests/b.rs", "edit": [{"file": "src/b.rs"}]}),
+    "edited": ("red/edited.toml", {"spec": "tests/c.rs", "edit": [{"file": "src/c.rs"}, {"file": "src/d.rs"}]}),
+    "untouched": ("red/untouched.toml", {"spec": "tests/e.rs", "edit": [{"file": "src/e.rs"}]}),
+    # Entries of another form, selected by their own file only.
+    "edit-table": ("red/edit-table.toml", {"spec": "tests/f.rs", "edit": {"file": "src/f.rs"}}),
+    "spec-list": ("red/spec-list.toml", {"spec": ["tests/g.rs"], "edit": [{"file": "src/g.rs"}]}),
+    "edit-strings": ("red/edit-strings.toml", {"spec": "tests/h.rs", "edit": ["src/h.rs"]}),
+}
+CHANGED = {
+    "red/own.toml",
+    "tests/b.rs",
+    "src/d.rs",
+    "README.md",
+    "red/edit-table.toml",
+    "red/spec-list.toml",
+    "src/f.rs",
+    "src/h.rs",
+}
+
+# The tracked files of a repository whose working tree `changed_paths`
+# compares with the tree of its index, and entries that name them.
+REPOSITORY = ["red/e.toml", "red/other.toml", "tests/spec.rs", "src/edited.rs", "README.md"]
+NAMED = {
+    "e": ("red/e.toml", {"spec": "tests/spec.rs", "edit": [{"file": "src/edited.rs"}]}),
+    "moved": ("red/moved.toml", {"spec": "tests/other.rs", "edit": [{"file": "src/other.rs"}]}),
+}
+
+# A change of the working tree as operations on the repository, the paths
+# that then differ from the tree, and the entries of `NAMED` they touch.
+# Each row runs under each value of `diff.renames` in `RENAMES`.
+CHANGES = [
+    ("the edited file is modified", [("append", "src/edited.rs")], {"src/edited.rs"}, ["e"]),
+    ("a file is added", [("append", "src/new.rs"), ("git", "add", "src/new.rs")], {"src/new.rs"}, []),
+    ("a file that an entry names is created and not added", [("append", "src/other.rs")], set(), []),
+    (
+        "the edited file is removed from the index",
+        [("git", "rm", "--quiet", "--force", "src/edited.rs")],
+        {"src/edited.rs"},
+        ["e"],
+    ),
+    (
+        "the edited file is removed from the index and kept on disk",
+        [("git", "rm", "--quiet", "--cached", "src/edited.rs")],
+        {"src/edited.rs"},
+        ["e"],
+    ),
+    (
+        "the edited file is deleted from the working tree only",
+        [("unlink", "src/edited.rs")],
+        {"src/edited.rs"},
+        ["e"],
+    ),
+    (
+        "the edited file is renamed",
+        [("git", "mv", "src/edited.rs", "src/renamed.rs")],
+        {"src/edited.rs", "src/renamed.rs"},
+        ["e"],
+    ),
+    (
+        "the edited file is renamed and edited",
+        [("git", "mv", "src/edited.rs", "src/renamed.rs"), ("append", "src/renamed.rs")],
+        {"src/edited.rs", "src/renamed.rs"},
+        ["e"],
+    ),
+    (
+        "the edited file is copied",
+        [("copy", "src/edited.rs", "src/copied.rs"), ("git", "add", "src/copied.rs")],
+        {"src/copied.rs"},
+        [],
+    ),
+    (
+        "the edited file is copied and edited",
+        [("copy", "src/edited.rs", "src/copied.rs"), ("git", "add", "src/copied.rs"), ("append", "src/edited.rs")],
+        {"src/copied.rs", "src/edited.rs"},
+        ["e"],
+    ),
+    ("the edited file becomes executable", [("chmod", "src/edited.rs")], {"src/edited.rs"}, ["e"]),
+    (
+        "the spec file is renamed",
+        [("git", "mv", "tests/spec.rs", "tests/claims.rs")],
+        {"tests/spec.rs", "tests/claims.rs"},
+        ["e"],
+    ),
+    (
+        "an entry file is renamed",
+        [("git", "mv", "red/other.toml", "red/moved.toml")],
+        {"red/other.toml", "red/moved.toml"},
+        ["moved"],
+    ),
+    ("an unrelated file is modified", [("append", "README.md")], {"README.md"}, []),
+]
+RENAMES = [None, "true", "copies", "false"]
+
+# The tracked files of a repository and its entry files (`entry_files`).
+ENTRY_FILES = [
+    ("entries and other files", ["red/a.toml", "red/b.toml", "src/lib.rs"], ["red/a.toml", "red/b.toml"]),
+    ("no entry", ["src/lib.rs"], []),
+    ("an entry in a subdirectory of red/", ["red/a.toml", "red/x/a.toml"], OutOfScope),
+    ("a file of another kind in red/", ["red/a.toml", "red/notes.md"], OutOfScope),
+]
+
+
+def repository(root, paths):
+    """A git repository in `root` whose index lists `paths`, each a file of
+    twenty lines that name it, and the id of the tree of that index."""
+    Path(root).mkdir(parents=True, exist_ok=True)
+    git("init", "--quiet", cwd=root)
+    for path in paths:
+        Path(root, path).parent.mkdir(parents=True, exist_ok=True)
+        Path(root, path).write_text("".join(f"{path} {line}\n" for line in range(20)))
+    git("add", "--", *paths, cwd=root)
+    return git("write-tree", cwd=root).decode().strip()
+
+
+def change(root, operation):
+    """Apply `operation`, a row of the operations of `CHANGES`, in `root`."""
+    kind, *paths = operation
+    if kind == "git":
+        git(*paths, cwd=root)
+    elif kind == "append":
+        with Path(root, paths[0]).open("a") as file:
+            file.write("an added line\n")
+    elif kind == "unlink":
+        Path(root, paths[0]).unlink()
+    elif kind == "copy":
+        shutil.copyfile(Path(root, paths[0]), Path(root, paths[1]))
+    elif kind == "chmod":
+        Path(root, paths[0]).chmod(0o755)
+
+
+def raising(error):
+    """A mode that raises `error`."""
+
+    def body():
+        raise error
+
+    return body
+
+
+def self_test():
+    failures = []
+    checks = [0]
+
+    def check(name, actual, expected):
+        checks[0] += 1
+        if actual != expected:
+            failures.append(f"{name}: expected {expected!r}, got {actual!r}")
+
+    for name, changes, expected in CLASSIFICATION:
+        check(f"classify: {name}", classify(FAILS, replace(RED, **changes)), expected)
+
+    # The OS observations as `run` takes them from an entry, on two hosts.
+    for name, text, host, expected in [
+        ("an entry without os, on linux", ENTRY, "linux", "Red"),
+        ("an entry without os, on macos", ENTRY, "macos", "Red"),
+        ("an entry for linux, on linux", with_keys('os = "linux"\n'), "linux", "Red"),
+        ("an entry for linux, on macos", with_keys('os = "linux"\n'), "macos", "Skipped"),
+    ]:
+        seen = replace(RED, os=tomllib.loads(text).get("os"), host=host)
+        check(f"classify: {name}", classify(FAILS, seen), expected)
+
+    # The listings and results of a binary, as `measure` observes them.
+    for name, leaf, expected in [
+        ("a leaf that the listings run", "expect_a_sum::to_is_two", "Red"),
+        ("a leaf that the listings ignore", "is_ignored", "NotRun"),
+        ("a leaf that the listings do not name", "expect_a_sum::to_is_three", "NotRun"),
+    ]:
+        seen = replace(
+            RED,
+            listed=set(read_listing(LISTING)),
+            ignored=set(read_listing(LISTING_IGNORED)),
+            baseline=read_results(RESULTS),
+            mutated={leaf: "asserted"},
+        )
+        check(f"classify from the listings: {name}", classify([leaf], seen), expected)
+
+    for name, text, expected in PROBLEMS:
+        found = problems(tomllib.loads(text), TARGETS)
+        check(f"problems: {name}", found, expected)
+        state = classify(["a"], replace(RED, problems=found, mutated={"a": "asserted"}))
+        check(f"classify: {name}", state, "Invalid" if expected else "Red")
+
+    check(
+        "read_listing: the leaves",
+        read_listing(LISTING),
+        [
+            "expect_a_sum::to_is_two",
+            "expect_a_sum::when_it_is_compared_with_three::to_is_three",
+            "is_ignored",
+            "unwraps_nothing",
+        ],
+    )
+    check("read_listing: the ignored leaves", read_listing(LISTING_IGNORED), ["is_ignored"])
+    for name, text in [
+        ("a line of another form", "running 1 test\n"),
+        ("a name without a kind", "expect_a_sum::to_is_two\n"),
+    ]:
+        try:
+            outcome = read_listing(text)
+        except OutOfScope:
+            outcome = OutOfScope
+        check(f"read_listing: {name}", outcome, OutOfScope)
+
+    for name, text, expected in [
+        (
+            "each kind of result in a finished report",
+            RESULTS,
+            {
+                "is_ignored": "ignored",
+                "expect_a_sum::to_is_two": "ok",
+                "unwraps_nothing": "panicked",
+                "expect_a_sum::when_it_is_compared_with_three::to_is_three": "asserted",
+            },
+        ),
+        ("a failed leaf without its section in a finished report", RESULTS_WITHOUT_SECTION, OutOfScope),
+        ("output cut before the result lines", "\nrunning 2 tests\n", {}),
+        ("output cut before the failure report", "\nrunning 2 tests\ntest asserts ... FAILED\n", {}),
+        (
+            "output cut before the failure report, after a passed leaf",
+            "\nrunning 2 tests\ntest passes ... ok\ntest asserts ... FAILED\n",
+            {"passes": "ok"},
+        ),
+        ("a result line of another form", "test panics_as_declared - should panic ... ok\n", OutOfScope),
+        ("a result line that ends before its result", "\nrunning 1 test\ntest is_slow ... ", OutOfScope),
+    ]:
+        try:
+            outcome = read_results(text)
+        except OutOfScope:
+            outcome = OutOfScope
+        check(f"read_results: {name}", outcome, expected)
+
+    # A toolchain that does not print the thread id writes the panic line
+    # without `(<id>) `.
+    without_thread_ids = re.sub(r"' \(\d+\) panicked at ", "' panicked at ", RESULTS_WITH_PANICS)
+    check("the panic lines without thread ids", without_thread_ids.count("' panicked at "), 5)
+    for form, text in [("with thread ids", RESULTS_WITH_PANICS), ("without thread ids", without_thread_ids)]:
+        results = read_results(text)
+        for name, leaf, expected in [
+            ("an Error: line without a panic line", "expect_a_sum::to_is_three", "asserted"),
+            ("the Error: line of a test that returns Err", "returns_a_plain_err", "asserted"),
+            ("a panic line without an Error: line", "expect_a_panicking_subject::to_is_one", "panicked"),
+            (
+                "a panic whose message starts with Error:",
+                "expect_a_panic_with_an_error_message::to_is_one",
+                "panicked",
+            ),
+            ("an Error: line, then a panic", "expect_an_error_line_then_a_panic::to_is_one", "panicked"),
+            ("a panic, then the Error: of lets_expect", "expect_a_plain_panic::to_not_panic", "panicked"),
+            (
+                "a panic of a spawned thread, then the Error: of lets_expect",
+                "expect_a_worker_panic::to_is_two",
+                "panicked",
+            ),
+            (
+                "neither a line that starts with Error: nor a panic line",
+                "expect_an_unterminated_print::to_is_two",
+                "panicked",
+            ),
+            ("a leaf that passes", "expect_a_worker_panic::to_is_one", "ok"),
+        ]:
+            check(f"read_results {form}: {name}", results.get(leaf), expected)
+
+    for name, target, expected in [
+        (
+            "an integration test target",
+            "source_claims",
+            ["test", "--locked", "--all-features", "--test", "source_claims"],
+        ),
+        ("the library", "lib", ["test", "--locked", "--all-features", "--lib"]),
+    ]:
+        harness = ["--", "--format=pretty", "--test-threads=4"]
+        check(
+            f"leaf_command: {name}",
+            leaf_command(target, ["a::to_b", "c"]),
+            expected + harness + ["--exact", "a::to_b", "c"],
+        )
+        check(
+            f"harness_command, the ignored leaves: {name}",
+            harness_command(target, "--list", "--ignored"),
+            expected + harness + ["--list", "--ignored"],
+        )
+
+    check(
+        "Run: the environment of cargo",
+        Run(
+            Path("/runs/red"),
+            {
+                "PATH": "/bin",
+                "CARGO_TERM_QUIET": "true",
+                "RUST_TEST_NOCAPTURE": "1",
+                "RUST_TEST_THREADS": "1",
+                "RUST_BACKTRACE": "1",
+            },
+        ).environment,
+        {
+            "PATH": "/bin",
+            "CARGO_TERM_QUIET": "true",
+            "RUST_BACKTRACE": "1",
+            "CARGO_TARGET_DIR": "/runs/red/target",
+            "CARGO_TERM_COLOR": "never",
+        },
+    )
+
+    # How each way of ending a mode becomes the exit status.
+    for name, body, expected in [
+        ("a verdict of 0", lambda: 0, (0, "", False)),
+        ("a verdict of 1", lambda: 1, (1, "", False)),
+        ("a failure of the run", raising(RunError("git diff: no base")), (2, "scripts/red: git diff: no base", False)),
+        ("an input out of scope", raising(OutOfScope("revisit")), (2, "scripts/red: revisit", False)),
+        (
+            "cargo that is not there",
+            raising(FileNotFoundError(2, "No such file or directory", "/missing/cargo")),
+            (2, "scripts/red: FileNotFoundError: [Errno 2] No such file or directory: '/missing/cargo'", True),
+        ),
+        (
+            "a run directory under a file",
+            raising(NotADirectoryError(20, "Not a directory", "/file/red")),
+            (2, "scripts/red: NotADirectoryError: [Errno 20] Not a directory: '/file/red'", True),
+        ),
+        (
+            "metadata that is not JSON",
+            raising(json.JSONDecodeError("Expecting value", "", 0)),
+            (2, "scripts/red: JSONDecodeError: Expecting value: line 1 column 1 (char 0)", True),
+        ),
+        ("an interrupt", raising(KeyboardInterrupt()), "KeyboardInterrupt"),
+    ]:
+        stderr = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr):
+                status = exit_status(body)
+            text = stderr.getvalue()
+            outcome = (status, text.split("\n")[0], "Traceback (most recent call last):" in text)
+        except BaseException as error:
+            outcome = type(error).__name__
+        check(f"exit_status: {name}", outcome, expected)
+
+    # A failure of the run, here a base that git does not know, ends the
+    # run with a message that begins with `scripts/red:` and the status 2.
+    for name, base in [("a base that is no object", "0" * 40), ("an empty base", "")]:
+        stderr = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr):
+                outcome = main(["--changed", base])
+        except Exception as error:
+            outcome = type(error).__name__
+        check(f"main --changed: {name}", outcome, 2)
+        check(
+            f"main --changed: {name}, the line",
+            stderr.getvalue().startswith("scripts/red: git diff"),
+            True,
+        )
+
+    check(
+        "selected",
+        selected(SELECTION, CHANGED),
+        ["edit-table", "edited", "own", "spec", "spec-list"],
+    )
+    check("selected: nothing changed", selected(SELECTION, set()), [])
+
+    with tempfile.TemporaryDirectory() as scratch:
+        template = Path(scratch, "template")
+        tree = repository(template, REPOSITORY)
+        for renames in RENAMES:
+            for name, operations, paths, names in CHANGES:
+                root = Path(scratch, "row")
+                shutil.copytree(template, root, symlinks=True)
+                if renames is not None:
+                    git("config", "diff.renames", renames, cwd=root)
+                for operation in operations:
+                    change(root, operation)
+                changed = changed_paths(tree, root)
+                row = f"{name}, diff.renames {renames or 'unset'}"
+                check(f"changed_paths: {row}", changed, paths)
+                check(f"selected from changed_paths: {row}", selected(NAMED, changed), names)
+                shutil.rmtree(root)
+
+    for name, paths, expected in ENTRY_FILES:
+        with tempfile.TemporaryDirectory() as root:
+            repository(root, paths)
+            try:
+                outcome = entry_files(root)
+            except OutOfScope:
+                outcome = OutOfScope
+            check(f"entry_files: {name}", outcome, expected)
+
+    with tempfile.TemporaryDirectory() as scratch:
+        source, copy = Path(scratch, "source"), Path(scratch, "copy")
+        for path, text in [("same.rs", "same"), ("changed.rs", "new"), ("dir/run.sh", "#!/bin/sh\n")]:
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            (source / path).write_text(text)
+        (source / "dir/run.sh").chmod(0o755)
+        for path, text in [
+            ("same.rs", "same"),
+            ("changed.rs", "old"),
+            ("extra.rs", "extra"),
+            ("gone/deep.rs", "gone"),
+            ("dir/run.sh", "#!/bin/sh\n"),
+            (".git/HEAD", "ref: refs/heads/master\n"),
+        ]:
+            (copy / path).parent.mkdir(parents=True, exist_ok=True)
+            (copy / path).write_text(text)
+        os.utime(copy / "same.rs", ns=(1_000_000_000, 1_000_000_000))
+        sync(source, ["same.rs", "changed.rs", "dir/run.sh"], copy)
+        files = sorted(str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file())
+        check("sync: the files of the copy", files, [".git/HEAD", "changed.rs", "dir/run.sh", "same.rs"])
+        check("sync: a differing file is rewritten", (copy / "changed.rs").read_text(), "new")
+        check("sync: an equal file keeps its time", (copy / "same.rs").stat().st_mtime_ns, 1_000_000_000)
+        check("sync: a directory left empty is removed", (copy / "gone").exists(), False)
+        check("sync: the executable bit follows", os.access(copy / "dir/run.sh", os.X_OK), True)
+
+    for failure in failures:
+        print(f"FAILED {failure}")
+    print(f"self-test: {len(failures)} failed of {checks[0]} checks")
+    return 1 if failures else 0
+
+
+# -------------------------------------------------------------- the run
+
+
+class RunError(Exception):
+    """A failure of the run itself rather than a state of an entry."""
+
+
+HOST = {"Linux": "linux", "Darwin": "macos"}.get(platform.system(), platform.system().lower())
+CARGO = os.environ.get("CARGO") or "cargo"
+
+
+def git(*arguments, cwd=ROOT, stdin=None):
+    """The output of `git`, run without the `GIT_*` variables of the
+    environment, so that the directory `cwd` chooses the repository."""
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    result = subprocess.run(
+        ["git", *arguments], cwd=cwd, env=environment, input=stdin, capture_output=True
+    )
+    if result.returncode != 0:
+        raise RunError(f"git {' '.join(arguments)}: {result.stderr.decode(errors='replace')}")
+    return result.stdout
+
+
+def tracked_files(*pathspecs, root=ROOT):
+    """The tracked files of the working tree `root` that exist on disk,
+    limited to those that `pathspecs` match when there are any."""
+    listed = git("ls-files", "-z", "--", *pathspecs, cwd=root).decode().split("\0")
+    return [path for path in listed if path and Path(root, path).is_file()]
+
+
+def entry_files(root=ROOT):
+    """The entry files of the working tree `root`: its tracked files under
+    `red/`, each of the form `red/<name>.toml`. Another tracked file under
+    `red/`, such as one in a subdirectory, raises `OutOfScope`: the journal
+    is read as one directory of entries named by their files."""
+    paths = tracked_files("red/", root=root)
+    for path in paths:
+        if not re.fullmatch(r"red/[^/]+\.toml", path):
+            raise OutOfScope(f"the entries are read as files red/<name>.toml; revisit scripts/red for {path}")
+    return paths
+
+
+def changed_paths(base, root=ROOT):
+    """The paths whose content, mode or existence differs between `base`, a
+    commit or a tree, and the tracked files of the working tree `root`
+    (`tracked_files`). Rename detection is off, whatever `diff.renames`
+    says, so that a renamed file is reported by its old path as well as
+    its new one."""
+    listed = git("diff", "--no-renames", "--name-only", "-z", base, cwd=root).decode().split("\0")
+    return {path for path in listed if path}
+
+
+def selector(target):
+    return ["--lib"] if target == "lib" else ["--test", target]
+
+
+# The test threads of a test binary that the script runs (`harness_command`).
+TEST_THREADS = 4
+
+
+def harness_command(target, *arguments):
+    """The arguments of `$CARGO` that run the test binary of `target` with
+    the harness `arguments`. They fix two things of the form of its output
+    that `read_listing` and `read_results` read: the pretty format, and
+    `TEST_THREADS` test threads, since `read_results` is written for the
+    output of a run with more than one."""
+    return [
+        "test",
+        "--locked",
+        "--all-features",
+        *selector(target),
+        "--",
+        "--format=pretty",
+        f"--test-threads={TEST_THREADS}",
+        *arguments,
+    ]
+
+
+def leaf_command(target, leaves):
+    """The arguments of `$CARGO` that run `leaves` of `target`, each matched
+    exactly (`harness_command`)."""
+    return harness_command(target, "--exact", *leaves)
+
+
+class Run:
+    def __init__(self, directory, environ=os.environ):
+        """A run in `directory`. Cargo runs with the environment `environ`
+        without its `RUST_TEST_*` variables, and with the build directory
+        and the colour of cargo set."""
+        self.directory = directory
+        self.tree = directory / "tree"
+        self.environment = {k: v for k, v in environ.items() if not k.startswith("RUST_TEST_")}
+        self.environment.update(CARGO_TARGET_DIR=str(directory / "target"), CARGO_TERM_COLOR="never")
+
+    def cargo(self, *arguments):
+        return subprocess.run(
+            [CARGO, *arguments],
+            cwd=self.tree,
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+
+    def prepare(self, paths):
+        """Sync the copy and give it an index that lists `paths`, the
+        tracked files of the working tree that exist on disk, so that
+        `git ls-files` in the copy lists them."""
+        try:
+            inside = self.tree.resolve().relative_to(ROOT)
+        except ValueError:
+            inside = None
+        if inside is not None and any(Path(path).is_relative_to(inside) for path in paths):
+            raise RunError("RED_DIR holds tracked files; choose a directory outside them")
+        self.tree.mkdir(parents=True, exist_ok=True)
+        sync(ROOT, paths, self.tree)
+        if not (self.tree / ".git").is_dir():
+            git("init", "--quiet", cwd=self.tree)
+        (self.tree / ".git" / "index").unlink(missing_ok=True)
+        git("update-index", "--add", "-z", "--stdin", cwd=self.tree, stdin="\0".join(paths).encode())
+
+    def build(self, selectors):
+        result = self.cargo("test", "--locked", "--all-features", "--no-run", *selectors)
+        return result.returncode == 0, result.stderr
+
+    def listing(self, target, *flags):
+        result = self.cargo(*harness_command(target, "--list", *flags))
+        if result.returncode != 0:
+            raise RunError(f"listing the leaves of {target}:\n{result.stderr}")
+        return set(read_listing(result.stdout))
+
+    def leaves(self, target, leaves, limit):
+        """Run `leaves` of `target`: whether they ran out of `limit`
+        seconds, counted from the first line of standard output, which the
+        test binary writes when it starts; their results (`read_results`);
+        and the output."""
+        process = subprocess.Popen(
+            [CARGO, *leaf_command(target, leaves)],
+            cwd=self.tree,
+            env=self.environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        )
+        started = threading.Event()
+        output, errors = [], []
+
+        def pump(stream, lines, watch):
+            for line in stream:
+                lines.append(line)
+                if watch:
+                    started.set()
+            started.set()
+
+        readers = [
+            threading.Thread(target=pump, args=(process.stdout, output, True)),
+            threading.Thread(target=pump, args=(process.stderr, errors, False)),
+        ]
+        for reader in readers:
+            reader.start()
+        started.wait()
+        try:
+            process.wait(timeout=limit)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            timed_out = True
+        for reader in readers:
+            reader.join()
+        text = "".join(output)
+        return timed_out, read_results(text), text + "".join(errors)
+
+
+def load(paths):
+    """name -> (path, parsed entry or the error that makes it not TOML) for
+    the entry files `paths`."""
+    entries = {}
+    for path in sorted(paths):
+        try:
+            text = Path(ROOT, path).read_text(encoding="utf-8")
+            entries[Path(path).stem] = (path, tomllib.loads(text))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+            entries[Path(path).stem] = (path, error)
+    return entries
+
+
+def test_targets():
+    """"lib" and the integration test targets, from `cargo metadata`."""
+    result = subprocess.run(
+        [CARGO, "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RunError(f"cargo metadata: {result.stderr}")
+    targets = set()
+    for package in json.loads(result.stdout)["packages"]:
+        for target in package["targets"]:
+            if "lib" in target["kind"]:
+                targets.add("lib")
+            elif target["kind"] == ["test"]:
+                targets.add(target["name"])
+    return targets
+
+
+def run(names, entries):
+    targets = test_targets()
+    seen, states, details = {}, {}, {}
+    for name in names:
+        path, entry = entries[name]
+        if isinstance(entry, Exception):
+            found, entry = [f"not TOML: {entry}"], {}
+        else:
+            found = problems(entry, targets)
+        seen[name] = Observed(problems=found, os=entry.get("os"), host=HOST)
+        states[name] = classify(entry.get("fails", []), seen[name])
+        details[name] = "; ".join(seen[name].problems) or (f"os = {entry.get('os')}" if states[name] else "")
+    pending = [name for name in names if states[name] is None]
+    if pending:
+        directory = Path(os.environ.get("RED_DIR") or ROOT / "target" / "red").absolute()
+        directory.mkdir(parents=True, exist_ok=True)
+        with open(directory / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            measure(Run(directory), pending, entries, seen, states, details)
+    failed = 0
+    for name in names:
+        print(f"red/{name}.toml: {states[name]}" + (f" - {details[name]}" if details[name] else ""))
+        failed += states[name] not in ("Red", "Skipped")
+    return 1 if failed else 0
+
+
+def measure(run, names, entries, seen, states, details):
+    paths = tracked_files()
+    run.prepare(paths)
+    by_target = {}
+    for name in names:
+        by_target.setdefault(entries[name][1]["target"], []).append(name)
+    built, log = run.build([flag for target in by_target for flag in selector(target)])
+    if not built:
+        raise RunError(f"the copy without edits does not build:\n{log}")
+    listed, ignored, baseline = {}, {}, {}
+    for target, members in by_target.items():
+        listed[target] = run.listing(target)
+        ignored[target] = run.listing(target, "--ignored")
+        leaves = sorted({leaf for name in members for leaf in entries[name][1]["fails"]})
+        limit = max(entries[name][1].get("timeout", DEFAULT_TIMEOUT) for name in members)
+        _, baseline[target], _ = run.leaves(target, leaves, limit)
+    for name in names:
+        entry = entries[name][1]
+        target, fails = entry["target"], entry["fails"]
+        sync(ROOT, paths, run.tree)
+        observed = seen[name]
+        observed.occurrences = []
+        for edit in entry["edit"]:
+            file = run.tree / edit["file"]
+            text = file.read_text() if file.is_file() else ""
+            count = text.count(edit["find"])
+            observed.occurrences.append(count)
+            if count != 1:
+                details[name] = f"the find of edit {len(observed.occurrences)} occurs {count} times in {edit['file']}"
+                break
+            file.write_text(text.replace(edit["find"], edit["replace"]))
+        observed.listed, observed.ignored = listed[target], ignored[target]
+        observed.baseline = baseline[target]
+        if (state := classify(fails, observed)) is None:
+            observed.built, log = run.build(selector(target))
+            if not observed.built:
+                details[name] = "\n" + "".join(log.splitlines(keepends=True)[-20:])
+        if (state := classify(fails, observed)) is None:
+            limit = entry.get("timeout", DEFAULT_TIMEOUT)
+            observed.timed_out, observed.mutated, output = run.leaves(target, fails, limit)
+            state = classify(fails, observed)
+            if state == "Hang":
+                details[name] = f"no result within {limit} s"
+            elif state == "Crashed":
+                details[name] = "\n" + "".join(output.splitlines(keepends=True)[-20:])
+            elif state != "Red":
+                details[name] = ", ".join(f"{leaf}: {observed.mutated[leaf]}" for leaf in fails)
+        elif state == "NotRun":
+            details[name] = ", ".join(
+                f"{leaf}: {'listed' if leaf in observed.listed else 'not listed'}"
+                + (", ignored" if leaf in observed.ignored else "")
+                for leaf in fails
+            )
+        elif state == "BaselineRed":
+            details[name] = ", ".join(
+                f"{leaf}: {observed.baseline.get(leaf, 'no result')}" for leaf in fails
+            )
+        states[name] = state
+
+
+def main(arguments):
+    """Run the mode that `arguments` name; the exit status of the script."""
+    return exit_status(lambda: mode(arguments))
+
+
+def exit_status(body):
+    """The exit status for `body`, a function that runs a mode of the
+    script and returns its verdict: that verdict, or 2 when it raises an
+    `Exception`. The error is reported on a line that begins with
+    `scripts/red:`; for an error of a type that this script does not
+    define, the line names the type and a traceback follows it. Other
+    exceptions, such as `KeyboardInterrupt`, pass through."""
+    try:
+        return body()
+    except Exception as error:
+        own = isinstance(error, (RunError, OutOfScope))
+        print(f"scripts/red: {error if own else f'{type(error).__name__}: {error}'}", file=sys.stderr)
+        if not own:
+            traceback.print_exc()
+        return 2
+
+
+def mode(arguments):
+    if arguments == ["--self-test"]:
+        return self_test()
+    return run_mode(arguments)
+
+
+def run_mode(arguments):
+    entries = load(entry_files())
+    if arguments == ["--all"]:
+        names = list(entries)
+    elif len(arguments) == 2 and arguments[0] == "--changed":
+        changed = changed_paths(arguments[1])
+        valid = {n: e for n, e in entries.items() if not isinstance(e[1], Exception)}
+        names = selected(valid, changed) + [
+            n for n, (path, e) in entries.items() if isinstance(e, Exception) and path in changed
+        ]
+    elif arguments and not any(argument.startswith("-") for argument in arguments):
+        names = arguments
+        unknown = [name for name in names if name not in entries]
+        if unknown:
+            print(f"no entry red/{unknown[0]}.toml among the tracked files", file=sys.stderr)
+            return 2
+    else:
+        print(__doc__.split("Usage:")[1].split("Exit status:")[0], file=sys.stderr)
+        return 2
+    if not names:
+        print("no entries to run")
+        return 0
+    return run(names, entries)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

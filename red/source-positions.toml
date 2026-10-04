@@ -1,0 +1,9 @@
+about = "the module documentation of src/config.rs names the line src/lib.rs:205"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_source_positions::to_are_not_named_by_line_number"]
+
+[[edit]]
+file = "src/config.rs"
+find = "//! Configuration knobs for the server-function dispatcher and helpers\n"
+replace = "//! Configuration knobs for the server-function dispatcher (src/lib.rs:205) and helpers\n"

@@ -38,7 +38,9 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// [`unknown_paths`] reads as repository paths. Declared rather than read
 /// from the index, so that a span under a directory whose last tracked file
 /// is removed is still checked.
-const DIRECTORIES: [&str; 6] = [".github", "ci", "examples", "scripts", "src", "tests"];
+const DIRECTORIES: [&str; 7] = [
+    ".github", "ci", "examples", "red", "scripts", "src", "tests",
+];
 
 /// The extensions of the file positions that [`names_a_position`]
 /// recognises. Declared rather than read from the index, so that such a
@@ -110,9 +112,10 @@ fn tracked_paths(root: &Path) -> Vec<String> {
 }
 
 /// Whether the walk reads the tracked file `path`: every one except this
-/// file, whose samples are what the rules report.
+/// file, whose samples are what the rules report, and the entries under
+/// `red/`, whose edits write such samples into a copy of the tree.
 fn walked(path: &str) -> bool {
-    path != "tests/source_claims.rs"
+    path != "tests/source_claims.rs" && !path.starts_with("red/")
 }
 
 /// The index of the first line of `changelog` that begins a released
@@ -688,6 +691,11 @@ lets_expect! {
     expect(walked(path)) as a_tracked_path {
         let path = "Cargo.lock";
         to is_walked { be_true }
+
+        when it_is_an_entry_of_the_sensitivity_journal {
+            let path = "red/source-positions.toml";
+            to is_left_out { be_false }
+        }
     }
 
     expect(numbers(walked_lines(path, text))) as the_walked_lines_of_a_file {

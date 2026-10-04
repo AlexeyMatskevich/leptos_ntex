@@ -12,6 +12,8 @@ cargo test --locked
 cargo test --locked --all-features
 cargo clippy --locked --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
+scripts/red --self-test
+scripts/red --changed master
 ```
 
 `cargo fmt --all -- --check` is also expected to pass. If you run
@@ -72,21 +74,42 @@ Build unit and request/API specifications from observable behavior:
    and combinations with equivalent behavior, and explain each omission.
 3. Arrange the remaining cases in a context tree. Put defaults at the root and
    override states in nested contexts; trace each leaf to its expected behavior.
-4. Write the specification and run the selected tests. For a regression, perform
-   a manual Red check in an isolated copy: restore the defective behavior or
-   introduce a focused mutation, confirm that the intended assertion fails,
-   then restore the fix and confirm that the same test passes.
+4. Write the specification and run the selected tests. Then record what makes
+   it fail: add an entry under `red/` that names one small edit of the code and
+   the `lets_expect` leaves that must fail under it. For a fix, the edit narrows
+   the fixed rule back to the single case that was reported; for a new rule, it
+   removes the rule. Run `scripts/red` with the name of the entry. It applies
+   the edit to a copy of the tracked files, so add a new file to the index
+   first. An entry counts when the run reports it `Red`; the docstring of
+   `scripts/red` shows the form of an entry, and its `classify` names the
+   states of a run. Entries run their leaves with `--all-features`; an edit of
+   code under `cfg(not(feature = …))` is outside what an entry records.
 
 A synchronous `lets_expect` subject can run an ntex runtime fixture; do not
 switch the application runtime to satisfy a test macro. Keep temporary
 directories and other required cleanup under RAII, because `after` does not
 execute after a panic.
 
-Keep investigation notes, command logs and temporary mutations outside product
-documentation. In PRs, report the exact test commands and results, including
-filters that select zero tests and any checks that did not finish. A listing,
-compilation, timeout or successful stress run is not evidence that a particular
-regression was exercised.
+Keep investigation notes and command logs outside product documentation. In
+PRs, report the exact test commands and results, including filters that select
+zero tests and any checks that did not finish. A listing, compilation, timeout
+or successful stress run is not evidence that a particular regression was
+exercised.
+
+## Replacing a construction
+
+The leaves and the `red/` entries of the code being replaced are the list of
+what it guaranteed. Move each of them to the new code, or remove it and say in
+the commit message which guarantee is dropped.
+
+- When the new code needs a different fixture and the old code still works
+  under it, change the fixture first, in a commit of its own, with the leaves
+  green.
+- When the old fixture cannot build against the new code, remove the leaf and
+  write a new one under a new name in the replacing commit. A leaf that keeps
+  its name keeps its fixture.
+- A commit that changes production code and rewrites existing lines of a
+  specification says why in its message.
 
 ## Release Checklist
 
@@ -114,3 +137,4 @@ regression was exercised.
 9. Re-run relevant cancellation, concurrent publication and real TCP regressions
    after dependency updates. Compare performance under the same bounded workload
    when changing rendering, storage or connection buffering.
+10. Run `scripts/red --all` on Linux.

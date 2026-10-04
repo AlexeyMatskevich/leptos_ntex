@@ -1,0 +1,9 @@
+about = "a doc comment in src/config.rs names the untracked path `src/gone.rs` in a code span"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_repository_paths::to_are_not_reported"]
+
+[[edit]]
+file = "src/config.rs"
+find = "/// Tunables for the server-function dispatcher.\n"
+replace = "/// Tunables for the server-function dispatcher, read in `src/gone.rs`.\n"
