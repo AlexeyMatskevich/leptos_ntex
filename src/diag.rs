@@ -31,7 +31,7 @@ impl ReportOnce {
     }
 
     pub(crate) fn report(&self, level: Level, message: impl FnOnce() -> String) {
-        if self.0.swap(true, Ordering::Relaxed) {
+        if self.0.load(Ordering::Relaxed) || self.0.swap(true, Ordering::Relaxed) {
             return;
         }
         let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {

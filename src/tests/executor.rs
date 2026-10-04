@@ -2,13 +2,11 @@ use super::*;
 use lets_expect::lets_expect;
 
 // ----- executor one-shot initialization: regression pins -----------
-// Two process-global, monotonic one-shot invariants. The executor state
-// is shared across the whole test binary, so these pin *runtime
-// independence* and a *stable result pair* (which arm is observed
-// depends on test order and cannot be set by a `when`), not a fixed
-// value. `any_spawner::ExecutorError` derives no `PartialEq`, so the
-// pair is matched with `match_pattern!`, not `equal`. Fresh installation
-// results are checked by separate integration test binaries.
+// Two invariants over the process-global executor installation, which
+// every test in this binary shares. The leaves pin *runtime independence*
+// and a *stable result pair*, not the result of a fresh installation.
+// `any_spawner::ExecutorError` derives no `PartialEq`, so the pair is
+// matched with `match_pattern!`, not `equal`.
 
 // A trivial app whose route walk must not require a ntex arbiter.
 #[component]

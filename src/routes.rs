@@ -13,40 +13,42 @@ use leptos_router::{
     ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode, location::RequestUrl,
     static_routes::RegenerationFn,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 
 use crate::response::ResponseOptions;
 use crate::server_fn::NtexExecutor;
 use crate::static_routes::StaticRouteGenerator;
 
-#[derive(Copy, Clone, Eq, PartialEq)]
-enum ExecutorInitState {
-    Unknown,
-    NtexInstalled,
-    ForeignInstalled,
+/// Which executor `any_spawner` runs after [`init_ntex_executor`] tried to
+/// install `NtexExecutor`.
+enum Installed {
+    /// `NtexExecutor`, installed by this crate.
+    Ours,
+    /// An executor installed outside [`init_ntex_executor`].
+    Foreign,
 }
 
-static EXECUTOR_INIT_STATE: Mutex<ExecutorInitState> = Mutex::new(ExecutorInitState::Unknown);
+/// Outcome of the one installation attempt made by [`init_ntex_executor`].
+static EXECUTOR: OnceLock<Installed> = OnceLock::new();
 
+/// Makes at most one attempt per process to install `NtexExecutor` on
+/// `any_spawner` and returns the outcome of that attempt on every call.
+///
+/// The outcome is kept in [`EXECUTOR`]. Once it is known, it is read with
+/// [`OnceLock::get`], which never blocks. Which caller runs the attempt is
+/// decided by [`OnceLock::get_or_init`].
 fn init_ntex_executor() -> Result<(), any_spawner::ExecutorError> {
-    let mut state = EXECUTOR_INIT_STATE
-        .lock()
-        .expect("executor init state poisoned");
-    match *state {
-        ExecutorInitState::NtexInstalled => Ok(()),
-        ExecutorInitState::ForeignInstalled => Err(any_spawner::ExecutorError::AlreadySet),
-        ExecutorInitState::Unknown => {
-            match any_spawner::Executor::init_custom_executor(NtexExecutor) {
-                Ok(()) => {
-                    *state = ExecutorInitState::NtexInstalled;
-                    Ok(())
-                }
-                Err(err) => {
-                    *state = ExecutorInitState::ForeignInstalled;
-                    Err(err)
-                }
-            }
-        }
+    let installed = EXECUTOR.get().unwrap_or_else(|| {
+        EXECUTOR.get_or_init(
+            || match any_spawner::Executor::init_custom_executor(NtexExecutor) {
+                Ok(()) => Installed::Ours,
+                Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,
+            },
+        )
+    });
+    match installed {
+        Installed::Ours => Ok(()),
+        Installed::Foreign => Err(any_spawner::ExecutorError::AlreadySet),
     }
 }
 
@@ -264,8 +266,7 @@ where
 /// Installs the ntex-backed executor on first use and warns once per process
 /// when `any_spawner` reports that another executor was installed first.
 ///
-/// After the first call the outcome comes from `init_ntex_executor`'s cached
-/// state, which returns without calling `any_spawner`.
+/// The outcome comes from [`init_ntex_executor`].
 pub(crate) fn ensure_executor_initialized() {
     static FOREIGN_EXECUTOR: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
     if let Err(err) = init_ntex_executor() {
@@ -394,6 +395,7 @@ where
 mod tests {
     use super::*;
     use lets_expect::lets_expect;
+    use std::sync::Mutex;
 
     // ----- to_ntex_path raw-segment edge cases ---------------------------
     // `to_ntex_path` runs AFTER `expand_optionals()`, so an `OptionalParam`

@@ -1,23 +1,12 @@
 //! Isolated, own-process check of the executor clean-start branch — the lazy
-//! `ensure_executor_initialized()` reached through every
-//! rendering/SSG/file-serving entry point (public surface: `generate_route_list`
-//! and friends).
+//! `ensure_executor_initialized()` reached through `generate_route_list`.
 //!
 //! Each `tests/*.rs` file is a SEPARATE test binary, so this process is
-//! guaranteed to start with `ExecutorInitState::Unknown` and no competing
-//! `any_spawner` executor. The sibling binary
-//! `executor_direct_init_clean_start.rs` covers the OTHER first-caller entry
-//! point — a direct `try_init_executor()` call, first, in its own fresh
-//! process — in its own process, so the two documented entry points never
-//! race each other over the process-global executor state (see that file's
-//! doc comment).
+//! guaranteed to start with no executor installed on `any_spawner`, by
+//! this crate or by anyone else.
 //!
-//! The in-crate `repeated_executor_init` spec cannot pin this branch either:
-//! it shares the main test binary, whose executor state is already installed
-//! (and unknowable) by the time it runs, so it has to accept the
-//! `(Err(AlreadySet), ...)` pair. This binary closes that gap by observing
-//! the lazy installer directly, in a process where it is the only thing that
-//! touches the executor.
+//! The leaf observes the lazy installer directly, in a process where
+//! `generate_route_list` is the first thing that touches the executor.
 
 use leptos::prelude::*;
 use leptos_meta::provide_meta_context;
