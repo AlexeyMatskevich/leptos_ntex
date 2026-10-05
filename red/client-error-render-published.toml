@@ -1,0 +1,11 @@
+about = "a static render that ends with a 4xx status other than 404 is published like a successful one"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_statuses_whose_static_render_stays_out_of_the_site_root::to_are_exactly_the_client_and_server_errors",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "status.is_client_error() || status.is_server_error()"
+replace = "status == StatusCode::NOT_FOUND || status.is_server_error()"

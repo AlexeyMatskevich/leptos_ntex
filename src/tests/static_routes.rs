@@ -347,6 +347,76 @@ lets_expect::lets_expect! {
     }
 }
 
+/// The response statuses that [`StaticStatusCodeApp`] renders: `200` and every
+/// code from 400 to 599.
+fn rendered_status_codes() -> Vec<u16> {
+    std::iter::once(200).chain(400..=599).collect()
+}
+
+/// A `SsrMode::Static` route `/status/:code` whose prerendered parameters are
+/// [`rendered_status_codes`]; the page sets its `code` as the response status.
+#[component]
+fn StaticStatusCodeApp() -> impl IntoView {
+    provide_meta_context();
+    let codes = StaticRoute::new().prerender_params(|| async {
+        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+        params.insert(
+            "code",
+            rendered_status_codes()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        );
+        params
+    });
+
+    view! {
+        <Router>
+            <main>
+                <Routes fallback=|| view! { <h1>"Not Found"</h1> }>
+                    <Route
+                        path=path!("/status/:code")
+                        ssr=SsrMode::Static(codes)
+                        view=|| {
+                            let code = leptos_router::hooks::use_params_map()
+                                .with_untracked(|params| params.get("code"))
+                                .and_then(|code| code.parse::<u16>().ok())
+                                .and_then(|code| StatusCode::from_u16(code).ok())
+                                .expect("the route parameter is a status code");
+                            if let Some(res) = use_context::<crate::ResponseOptions>() {
+                                res.set_status(code);
+                            }
+                            view! { <h1>"Status Page"</h1> }
+                        }
+                    />
+                </Routes>
+            </main>
+        </Router>
+    }
+}
+
+/// The codes among [`rendered_status_codes`] whose page one `try_generate`
+/// pass of [`StaticStatusCodeApp`] left without a file `status/<code>.html` in
+/// the site root.
+async fn statuses_kept_out_of_the_site_root() -> Vec<u16> {
+    let root = temp_site_root("static_status_codes");
+    let (_routes, generator) = gen_route_list_with_ssg(StaticStatusCodeApp);
+    generator
+        .try_generate(&static_options(&root))
+        .await
+        .expect("static generation");
+    rendered_status_codes()
+        .into_iter()
+        .filter(|code| !root.join("status").join(format!("{code}.html")).exists())
+        .collect()
+}
+
+lets_expect::lets_expect! {
+    expect(run_ntex(statuses_kept_out_of_the_site_root())) as the_statuses_whose_static_render_stays_out_of_the_site_root {
+        to are_exactly_the_client_and_server_errors { equal((400..=599).collect::<Vec<u16>>()) }
+    }
+}
+
 lets_expect::lets_expect! {
     expect(run_ntex(static_request(request))) as the_static_http_response {
         let request = StaticRequest::default();
