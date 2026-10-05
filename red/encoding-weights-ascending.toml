@@ -1,0 +1,12 @@
+about = "precompressed variants are ranked from the lowest Accept-Encoding weight to the highest"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_negotiated_file_response::when_gzip_has_a_higher_weight::to_prefers_gzip",
+    "tests::file_fallback::expect_the_negotiated_file_response::when_gzip_inherits_the_wildcard_weight::to_prefers_gzip",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "weighted.sort_by(|a, b| b.0.partial_cmp(&a.0)"
+replace = "weighted.sort_by(|a, b| a.0.partial_cmp(&b.0)"

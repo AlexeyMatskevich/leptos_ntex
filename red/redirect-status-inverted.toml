@@ -1,0 +1,12 @@
+about = "redirect() sets 302 for a client that does not accept HTML and the client-side redirect header for one that does"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_explicit_redirect::when_client_accepts_json::to_signal_client_navigation",
+    "tests::server_fn_http::expect_redirect_options::to_set_redirect",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        if accepts_html {\n            res.set_status(StatusCode::FOUND);\n"
+replace = "        if !accepts_html {\n            res.set_status(StatusCode::FOUND);\n"

@@ -1,0 +1,12 @@
+about = "a static permit pool refuses demand that reaches its limit exactly"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_permit_admission::when_capacity_is_limited::to_admits_the_exact_limit_and_refuses_additional_demand",
+    "static_routes::policy::specs::expect_static_permit_admission::when_capacity_is_limited::when_capacity_is_zero::when_demand_is_zero::to_admits_empty_demand",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "if self.limit.is_some_and(|limit| next > limit) {"
+replace = "if self.limit.is_some_and(|limit| next >= limit) {"

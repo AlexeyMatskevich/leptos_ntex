@@ -1,0 +1,9 @@
+about = "a static pair is accepted without comparing the HTML with the digest that its metadata records"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_static_http_response::when_the_body_no_longer_matches_its_metadata::to_regenerates_a_valid_representation"]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "if version != 1 || digest != body_digest(&mut file)? {"
+replace = "if version != 1 {"

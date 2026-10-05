@@ -1,0 +1,12 @@
+about = "registering a server function again for the same method adds a second entry instead of replacing the first"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_explicit_registration::to_contain_one_entry",
+    "tests::server_fn_http::expect_explicit_registration::when_registration_is_repeated::to_contain_one_entry",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "find(|(m, _)| *m == method)"
+replace = "find(|(m, _)| *m == method && false)"

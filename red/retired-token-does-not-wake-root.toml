@@ -1,0 +1,12 @@
+about = "retiring a request token on a thread other than its origin marks the root dirty without waking it"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_retirement_wakeup::to_wakes_the_root_after_pending",
+    "expect_retirement_wakeup::when_drop_occurs_during_inner_poll::to_wakes_the_next_collection",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "            self.wake.waker.wake();\n"
+replace = ""

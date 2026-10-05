@@ -1,0 +1,12 @@
+about = "a rendered GET route is registered for its own method alone and no longer answers HEAD"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_head_response_parity::to_mirrors_get_status_and_content_type",
+    "tests::rendering::expect_head_response_parity_via_service_config::to_mirrors_get_status_and_content_type",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "    // on one route need `Any(..).or(..)`.\n    let route = if matches!(method, Method::Get) {\n"
+replace = "    // on one route need `Any(..).or(..)`.\n    let route = if false {\n"

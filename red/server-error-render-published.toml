@@ -1,0 +1,12 @@
+about = "a static render that ends with a 5xx status is published like a successful one"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_error_response::when_the_render_has_a_server_error::to_preserves_the_server_error_without_caching",
+    "tests::static_routes::expect_the_static_generation::when_the_routes_include_errors::to_does_not_persist_server_errors",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "status.is_some_and(|status| status.is_client_error() || status.is_server_error())"
+replace = "status.is_some_and(|status| status.is_client_error())"

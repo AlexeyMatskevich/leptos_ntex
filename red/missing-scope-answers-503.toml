@@ -1,0 +1,12 @@
+about = "the handlers that call scoped_request answer 503 instead of 500 when no request scope is active"
+spec = "tests/request_runtime_absent.rs"
+target = "request_runtime_absent"
+fails = [
+    "expect_a_handler_without_a_request_scope::to_answers_every_request_with_500",
+    "expect_a_handler_without_a_request_scope::when_the_file_fallback_renders_the_shell::to_answers_every_request_with_500",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        ntex::web::HttpResponse::InternalServerError().finish()\n"
+replace = "        ntex::web::HttpResponse::ServiceUnavailable().finish()\n"

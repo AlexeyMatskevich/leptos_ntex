@@ -1,0 +1,12 @@
+about = "static 304 responses and 206 responses to If-Range keep the Content-Language header"
+spec = "tests/static_artifacts.rs"
+target = "static_artifacts"
+fails = [
+    "expect_static_representation_metadata::when_the_range_has_a_matching_if_range::to_omits_redundant_language",
+    "expect_static_representation_metadata::when_the_request_revalidates_the_representation::to_omits_redundant_language",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                    if response.0.status() == StatusCode::NOT_MODIFIED\n                        || (response.0.status() == StatusCode::PARTIAL_CONTENT\n                            && req.headers().contains_key(header::IF_RANGE))\n                    {\n                        parts.headers.remove(header::CONTENT_LANGUAGE);\n                    }\n"
+replace = ""

@@ -1,0 +1,12 @@
+about = "the route of handle_server_fns_with_context answers a request that it rejects for its path or method without draining its body"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_unused_request_body::to_is_consumed_before_the_rejection",
+    "tests::server_fn_http::expect_unused_request_body::when_the_method_is_wrong::to_is_consumed_before_the_rejection",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "                drain_payload(payload.into_inner(), limit).await;\n"
+replace = ""

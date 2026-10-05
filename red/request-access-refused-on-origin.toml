@@ -1,0 +1,23 @@
+about = "Request::with reports WrongThread on the thread that created the handle and skips the thread check on other threads, where the scope lookup then reports Closed"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_callback_scope::to_allows_reentrant_access",
+    "expect_creation::to_reads_owned_value",
+    "expect_native_transfer_failure::when_access_is_foreign::to_reports_wrong_thread",
+    "expect_native_transfer_failure::when_scope_is_closed::to_reports_closed",
+    "expect_nested_scopes::to_restores_parent_after_inner_close",
+    "expect_nested_scopes::when_parent_closes_first::to_preserves_child_current_scope",
+    "expect_request_access::to_reads_on_origin",
+    "expect_request_access::when_access_is_foreign::to_reports_wrong_thread",
+    "expect_request_access::when_scope_is_closed::to_reports_closed",
+    "expect_request_access::when_scope_is_closed::when_access_is_foreign::to_reports_wrong_thread",
+    "expect_runtime_close::to_closes_native_before_return",
+    "fallible_runner::expect_runner_result::to_closes_scope_before_returning_success",
+    "fallible_runner::expect_runner_result::when_inner_runner_returns_error::to_closes_scope_and_preserves_the_error",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "if self.0.origin != thread::current().id() {"
+replace = "if self.0.origin == thread::current().id() {"

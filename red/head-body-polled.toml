@@ -1,0 +1,9 @@
+about = "a HEAD response wrapped by terminate_on_body_error polls its body for chunks instead of ending at once"
+spec = "src/tests/head_containment.rs"
+target = "lib"
+fails = ["tests::head_containment::expect_the_streamed_route::to_answers_head_without_running_deferred_work"]
+
+[[edit]]
+file = "src/stream.rs"
+find = "        if self.head_only {\n            return Poll::Ready(None);\n        }\n"
+replace = ""

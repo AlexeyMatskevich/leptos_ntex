@@ -1,0 +1,14 @@
+about = "the WebSocket handshake response carries chunked transfer encoding"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = ["tests::protocol_contract::expect_handshake_contract::to_omit_body_transfer_encoding"]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        .no_chunking()\n"
+replace = ""
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "    response.headers_mut().remove(header::TRANSFER_ENCODING);\n"
+replace = ""

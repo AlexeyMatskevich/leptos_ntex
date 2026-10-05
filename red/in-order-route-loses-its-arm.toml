@@ -1,0 +1,19 @@
+about = "both route registrations lose their arm for in-order mode, so an in-order route takes the catch-all arm"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_pending_resource_ssr::when_configured_in_order::to_resolves_the_value_without_the_fallback",
+    "tests::rendering::expect_pending_resource_ssr_via_service_config::when_configured_in_order::to_resolves_the_value_without_the_fallback",
+    "tests::rendering::expect_ready_ssr_modes::when_configured_in_order::to_renders_in_order",
+    "tests::rendering::expect_ready_ssr_modes_via_service_config::when_configured_in_order::to_renders_in_order",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "                    self.route(\n                        path,\n                        match mode {\n                            SsrMode::OutOfOrder => render_app_to_stream_with_context(\n                                additional_context_and_method.clone(),\n                                app_fn.clone(),\n                                method,\n                            ),\n                            SsrMode::PartiallyBlocked => {\n                                render_app_to_stream_with_context_and_replace_blocks(\n                                    additional_context_and_method.clone(),\n                                    app_fn.clone(),\n                                    method,\n                                    true,\n                                )\n                            }\n                            SsrMode::InOrder => render_app_to_stream_in_order_with_context(\n                                additional_context_and_method.clone(),\n                                app_fn.clone(),\n                                method,\n                            ),\n"
+replace = "                    self.route(\n                        path,\n                        match mode {\n                            SsrMode::OutOfOrder => render_app_to_stream_with_context(\n                                additional_context_and_method.clone(),\n                                app_fn.clone(),\n                                method,\n                            ),\n                            SsrMode::PartiallyBlocked => {\n                                render_app_to_stream_with_context_and_replace_blocks(\n                                    additional_context_and_method.clone(),\n                                    app_fn.clone(),\n                                    method,\n                                    true,\n                                )\n                            }\n"
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "                            SsrMode::InOrder => render_app_to_stream_in_order_with_context(\n                                additional_context_and_method.clone(),\n                                app_fn.clone(),\n                                method,\n                            ),\n"
+replace = ""

@@ -1,0 +1,9 @@
+about = "a response owner that another handle still retains is not cleaned up when its cleanup guard drops on the thread that created it"
+spec = "src/response.rs"
+target = "lib"
+fails = ["response::tests::expect_body_cleanup_thread_affinity::to_forces_cleanup_despite_a_retained_owner"]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                owner.unset_with_forced_cleanup();\n"
+replace = ""

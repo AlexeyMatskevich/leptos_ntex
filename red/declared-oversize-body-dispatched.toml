@@ -1,0 +1,9 @@
+about = "the route of handle_server_fns_with_context does not refuse a request that declares a body larger than the payload limit before its body is read"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = ["tests::server_fn_http::expect_declared_payload::when_declared_size_exceeds_limit::to_reject_before_reading"]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "            if content_length_exceeds(&req, limit) {\n                return oversize_response(limit);\n            }\n"
+replace = ""

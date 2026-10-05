@@ -1,0 +1,12 @@
+about = "a server function error response whose Location was removed gets 200 instead of 500"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_failed_form_fallback::when_html_has_zero_quality::when_referer_has_other_origin::to_preserve_error_status",
+    "tests::server_fn_http::expect_failed_form_fallback::when_referer_has_other_origin::to_preserve_error_status",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "*res.0.status_mut() = if was_error {"
+replace = "*res.0.status_mut() = if false {"

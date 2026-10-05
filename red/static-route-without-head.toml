@@ -1,0 +1,13 @@
+about = "a static GET route is guarded by GET alone and no longer answers HEAD"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_http_response::when_the_method_is_head::to_preserves_the_representation_metadata",
+    "tests::static_routes::expect_the_static_method_dispatch::when_registered_on_service_configuration::when_get_is_also_listed::when_the_request_is_head::to_obeys_the_method_listing",
+    "tests::static_routes::expect_the_static_method_dispatch::when_registered_on_the_app::when_get_is_also_listed::when_the_request_is_head::to_obeys_the_method_listing",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))\n"
+replace = "            route.guard(ntex::web::guard::Any(ntex::web::guard::Get()))\n"

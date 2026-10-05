@@ -1,0 +1,13 @@
+about = "get_server_fn_service returns the service of a server function without its middleware layers"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_middleware_not_modified::to_preserve_middleware_response",
+    "tests::server_fn_http::expect_middleware_redirect::to_preserve_middleware_response",
+    "tests::server_fn_http::expect_middleware_redirect::when_client_is_html_q_zero_form::to_preserve_middleware_response",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    for m in middleware {\n        service = m.layer(service);\n    }\n"
+replace = ""

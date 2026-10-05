@@ -1,0 +1,14 @@
+about = "an explicit identity;q=0 in Accept-Encoding counts as accepting the identity encoding"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_file_context_on_negotiation_failure::to_preserves_the_context_headers_on_get",
+    "tests::file_fallback::expect_file_context_on_negotiation_failure::when_the_method_is_head::to_preserves_the_context_headers_on_head",
+    "tests::file_fallback::expect_the_negotiated_file_response::when_identity_is_also_refused::to_reports_no_acceptable_representation",
+    "tests::file_fallback::expect_the_negotiated_file_response::when_identity_is_also_refused::when_the_service_is_the_package_scope::to_reports_the_same_refusal",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "identity: identity_q.map_or(wildcard_q != Some(0.0), |q| q > 0.0),"
+replace = "identity: identity_q.map_or(wildcard_q != Some(0.0), |q| q >= 0.0),"

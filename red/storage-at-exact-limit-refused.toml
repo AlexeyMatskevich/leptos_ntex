@@ -1,0 +1,15 @@
+about = "static storage refuses usage that reaches one of its limits exactly"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_cooperating_storage_process::to_waits_for_the_competing_publication_before_admitting",
+    "static_routes::storage::specs::filesystem::expect_static_storage_byte_admission::to_accepts_the_exact_peak_without_writing",
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::to_accepts_two_locks_the_metadata_directory_and_two_staging_entries",
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_locks_already_exist::to_counts_only_new_staging_entries",
+    "static_routes::storage::specs::filesystem::expect_static_storage_entry_admission::when_the_name_reaches_the_filename_limit::to_charges_no_extra_entry",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            && required > limit\n"
+replace = "            && required >= limit\n"

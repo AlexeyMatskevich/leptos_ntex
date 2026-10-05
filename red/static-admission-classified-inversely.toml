@@ -1,0 +1,16 @@
+about = "static work treats exhausted storage or work capacity as a fault and other storage errors as exhausted capacity"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_default_static_publication::when_initial_disk_write_fails::to_returns_500_and_retains_regeneration_until_eof",
+    "static_routes::work_specs::expect_managed_static_request::when_publication_exceeds_storage_capacity::to_refuses_and_preserves_existing_data",
+    "static_routes::work_specs::expect_managed_static_request::when_render_capacity_is_zero::to_refuses_without_invoking_the_factory",
+    "static_routes::work_specs::expect_managed_static_request::when_subscription_demand_exceeds_capacity::to_refuses_without_constructing_subscriptions",
+    "static_routes::work_specs::expect_managed_static_request::when_the_publisher_is_not_bound_to_the_stored_policy::to_reports_the_configuration_fault",
+    "static_routes::work_specs::expect_managed_static_request::when_waiter_capacity_is_zero::to_refuses_without_invoking_the_factory",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            Self::Storage(error) => error.is_capacity(),\n            Self::WorkCapacity { .. } => true,\n"
+replace = "            Self::Storage(error) => !error.is_capacity(),\n            Self::WorkCapacity { .. } => false,\n"

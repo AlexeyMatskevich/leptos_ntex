@@ -1,0 +1,9 @@
+about = "a request that declares a Content-Length equal to the payload limit counts as exceeding it"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = ["tests::unit_specs::expect_the_preflight::when_the_declared_length_is_exactly_the_limit::to_allows_the_body"]
+
+[[edit]]
+file = "src/config.rs"
+find = "        Some(declared) => declared > limit,\n"
+replace = "        Some(declared) => declared >= limit,\n"

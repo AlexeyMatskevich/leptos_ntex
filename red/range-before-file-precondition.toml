@@ -1,0 +1,12 @@
+about = "a file response no longer answers a failed If-Match or a matching If-None-Match before it evaluates Range"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_file_conditional_response::when_if_match_fails_and_range_is_unsatisfiable::to_evaluates_the_precondition_first",
+    "tests::file_fallback::expect_the_file_conditional_response::when_if_none_match_matches_and_range_is_unsatisfiable::to_evaluates_the_precondition_first",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        if matches!(\n            preview.status(),\n            StatusCode::NOT_MODIFIED | StatusCode::PRECONDITION_FAILED\n        ) {\n            return file.into_response(&projected);\n        }\n"
+replace = ""

@@ -1,0 +1,9 @@
+about = "a static namespace keeps the prefix that a parent-directory component exposes unresolved"
+spec = "tests/static_work_identity.rs"
+target = "static_work_identity"
+fails = ["parent_alias::expect_static_work_parent_alias::to_reuses_subscription_after_missing_parent_creation"]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        if let Ok(canonical) = namespace.canonicalize() {\n            namespace = canonical;\n        }\n"
+replace = ""
