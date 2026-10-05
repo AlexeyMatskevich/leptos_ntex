@@ -200,6 +200,40 @@ lets_expect! {
     }
 }
 
+/// Pairs of split points `(i, j)`, `i <= j`, at which `text` sent as three
+/// fragments — first `..i`, continuation `i..j`, last `j..` — is not
+/// delivered whole by the assembly.
+fn rejected_splits(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let limit = bytes.len();
+    let part = |range: std::ops::Range<usize>| NBytes::copy_from_slice(&bytes[range]);
+    let mut rejected = Vec::new();
+    for i in 0..=bytes.len() {
+        for j in i..=bytes.len() {
+            let mut assembly = Assembly::default();
+            let first = assembly.accept(Frame::Continuation(Item::FirstText(part(0..i))), limit);
+            let middle = assembly.accept(Frame::Continuation(Item::Continue(part(i..j))), limit);
+            let last =
+                assembly.accept(Frame::Continuation(Item::Last(part(j..bytes.len()))), limit);
+            let whole = matches!(first, Ok(None))
+                && matches!(middle, Ok(None))
+                && matches!(last, Ok(Some(ref message)) if message.as_ref() == bytes);
+            if !whole {
+                rejected.push((i, j));
+            }
+        }
+    }
+    rejected
+}
+
+lets_expect! {
+    expect(rejected_splits(text)) as a_text_message_split_into_three_fragments {
+        // Scalars of one, two, three and four bytes: 11 bytes, 78 pairs of split points.
+        let text = "a\u{e9}\u{20ac}\u{1f600}z";
+        to is_delivered_whole_at_every_pair_of_split_points { equal(Vec::<(usize, usize)>::new()) }
+    }
+}
+
 struct RecordingCodec {
     inner: CheckedCodec,
     capacities: std::cell::RefCell<Vec<usize>>,
