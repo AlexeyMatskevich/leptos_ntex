@@ -1,0 +1,16 @@
+about = "Res::content_type of NtexServerResponse removes the Content-Type header before it checks the value as a header value, so a refused value leaves the response without a Content-Type"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = [
+    "tests::unit_specs::expect_the_server_function_content_type::when_the_value_carries_a_delete::to_keeps_the_previous_content_type",
+    "tests::unit_specs::expect_the_server_function_content_type::when_the_value_carries_a_line_break::to_keeps_the_previous_content_type",
+    "tests::unit_specs::expect_the_server_function_content_type::when_the_value_carries_a_nul::to_keeps_the_previous_content_type",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "        match HeaderValue::from_str(content_type) {\n"
+replace = """
+        self.0.headers_mut().remove(header::CONTENT_TYPE);
+        match HeaderValue::from_str(content_type) {
+"""

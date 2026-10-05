@@ -1,0 +1,16 @@
+about = "Res::redirect of NtexServerResponse sets the 302 status before it checks the target as a header value, so a refused target leaves a 302 without a Location"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = [
+    "tests::unit_specs::expect_the_server_function_redirect::when_the_target_carries_a_delete::to_keeps_the_ok_status_without_a_location",
+    "tests::unit_specs::expect_the_server_function_redirect::when_the_target_carries_a_line_break::to_keeps_the_ok_status_without_a_location",
+    "tests::unit_specs::expect_the_server_function_redirect::when_the_target_carries_a_nul::to_keeps_the_ok_status_without_a_location",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "        match HeaderValue::from_str(path) {\n"
+replace = """
+        *self.0.status_mut() = StatusCode::FOUND;
+        match HeaderValue::from_str(path) {
+"""

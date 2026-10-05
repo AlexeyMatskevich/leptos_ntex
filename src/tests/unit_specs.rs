@@ -896,3 +896,91 @@ lets_expect! {
         to separates_parent_and_child_segments { equal(vec!["/outer/inner".to_string()]) }
     }
 }
+
+/// A `200` response with `Content-Type: text/plain`, built by
+/// `TryRes::try_from_string` of `NtexServerResponse`.
+fn server_fn_text_response() -> crate::NtexServerResponse {
+    <crate::NtexServerResponse as server_fn::response::TryRes<ServerFnError>>::try_from_string(
+        "text/plain",
+        String::new(),
+    )
+    .expect("a server function text response")
+}
+
+/// Status and `Location` of [`server_fn_text_response`] after
+/// `Res::redirect(target)`.
+fn after_redirect(target: &str) -> (StatusCode, Option<String>) {
+    let mut response = server_fn_text_response();
+    server_fn::response::Res::redirect(&mut response, target);
+    let response = response.take();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    (response.status(), location)
+}
+
+/// `Content-Type` of [`server_fn_text_response`] after
+/// `Res::content_type(value)`.
+fn after_content_type(value: &str) -> Option<String> {
+    let mut response = server_fn_text_response();
+    server_fn::response::Res::content_type(&mut response, value);
+    response
+        .take()
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+// The refused contexts hold values that `HeaderValue::from_str` refuses: a
+// line break, a NUL and a DEL.
+lets_expect! {
+    expect(after_redirect(target)) as the_server_function_redirect {
+        let target = "/next";
+        to sets_found_and_the_location { equal((StatusCode::FOUND, Some("/next".to_owned()))) }
+
+        when the_target_is_an_absolute_url {
+            let target = "https://example.com/next?page=2";
+            to sets_found_and_the_location {
+                equal((StatusCode::FOUND, Some("https://example.com/next?page=2".to_owned())))
+            }
+        }
+
+        when the_target_carries_a_line_break {
+            let target = "/next\r\nx-injected: 1";
+            to keeps_the_ok_status_without_a_location { equal((StatusCode::OK, None)) }
+        }
+
+        when the_target_carries_a_nul {
+            let target = "/next\0";
+            to keeps_the_ok_status_without_a_location { equal((StatusCode::OK, None)) }
+        }
+
+        when the_target_carries_a_delete {
+            let target = "/next\u{7f}";
+            to keeps_the_ok_status_without_a_location { equal((StatusCode::OK, None)) }
+        }
+    }
+
+    expect(after_content_type(value)) as the_server_function_content_type {
+        let value = "application/cbor";
+        to replaces_the_content_type { equal(Some("application/cbor".to_owned())) }
+
+        when the_value_carries_a_line_break {
+            let value = "text/html\n";
+            to keeps_the_previous_content_type { equal(Some("text/plain".to_owned())) }
+        }
+
+        when the_value_carries_a_nul {
+            let value = "text/html\0";
+            to keeps_the_previous_content_type { equal(Some("text/plain".to_owned())) }
+        }
+
+        when the_value_carries_a_delete {
+            let value = "text/html\u{7f}";
+            to keeps_the_previous_content_type { equal(Some("text/plain".to_owned())) }
+        }
+    }
+}
