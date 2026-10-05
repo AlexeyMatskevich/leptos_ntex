@@ -11,14 +11,17 @@ Run these before opening a PR:
 cargo test --locked
 cargo test --locked --all-features
 cargo clippy --locked --all-targets --all-features -- -D warnings
+cp Cargo.lock ci/consumer/Cargo.lock
+cargo clippy --manifest-path ci/consumer/Cargo.toml --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
 scripts/red --self-test
 scripts/red --changed master
 ```
 
-`cargo fmt --all -- --check` is also expected to pass. If you run
-`cargo fmt`, check the diff and keep format-only churn separate from behavior
-changes when practical.
+`cargo fmt --all -- --check` and
+`cargo fmt --manifest-path ci/consumer/Cargo.toml -- --check` are also expected
+to pass. If you run `cargo fmt`, check the diff and keep format-only churn
+separate from behavior changes when practical.
 
 ## Development Notes
 
