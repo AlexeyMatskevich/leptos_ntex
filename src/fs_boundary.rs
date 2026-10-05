@@ -501,3 +501,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "fs_boundary_specs.rs"]
+mod specs;

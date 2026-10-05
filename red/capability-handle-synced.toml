@@ -1,0 +1,14 @@
+about = "sync_dir syncs the handle that the directory capability holds instead of a handle reopened through it for reading, and on Linux that sync fails"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+os = "linux"
+fails = [
+    "fs_boundary::specs::expect_a_directory_capability::to_is_synced",
+    "fs_boundary::specs::expect_a_directory_capability::when_it_is_a_folder_opened_beneath_the_site_root::to_is_synced",
+    "fs_boundary::specs::expect_a_directory_capability::when_it_is_the_site_root_opened_beneath_itself::to_is_synced",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "    dir.open(\".\")?.sync_all()\n"
+replace = "    dir.try_clone()?.into_std_file().sync_all()\n"

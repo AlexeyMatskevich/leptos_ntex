@@ -1,0 +1,47 @@
+use super::*;
+use crate::tests::temp_site_root;
+use lets_expect::lets_expect;
+
+/// How the directory handed to `sync_dir` was opened.
+#[derive(Clone, Copy)]
+enum Opened {
+    /// From its own path, with ambient authority.
+    FromItsPath,
+    /// As the parent of a page at the top of the site root.
+    AsTheSiteRootBeneathItself,
+    /// As the parent of a page in a folder below the site root.
+    AsAFolderBeneathTheSiteRoot,
+}
+
+// A new entry precedes the sync, which `sync_dir` is there to record.
+fn synced_directory(opened: Opened) -> Result<(), String> {
+    let site = temp_site_root("sync_dir");
+    let dir = match opened {
+        Opened::FromItsPath => Dir::open_ambient_dir(&*site, ambient_authority()).unwrap(),
+        Opened::AsTheSiteRootBeneathItself => {
+            let root = SiteRoot::open(&site).unwrap();
+            root.parent(&site.join("page.html"), true).unwrap().0
+        }
+        Opened::AsAFolderBeneathTheSiteRoot => {
+            let root = SiteRoot::open(&site).unwrap();
+            root.parent(&site.join("folder/page.html"), true).unwrap().0
+        }
+    };
+    dir.write("page.html", "PAGE").unwrap();
+    sync_dir(&dir).map_err(|error| error.to_string())
+}
+
+lets_expect! {
+    expect(synced_directory(opened)) as a_directory_capability {
+        let opened = Opened::FromItsPath;
+        to is_synced { equal(Ok(())) }
+        when it_is_the_site_root_opened_beneath_itself {
+            let opened = Opened::AsTheSiteRootBeneathItself;
+            to is_synced { equal(Ok(())) }
+        }
+        when it_is_a_folder_opened_beneath_the_site_root {
+            let opened = Opened::AsAFolderBeneathTheSiteRoot;
+            to is_synced { equal(Ok(())) }
+        }
+    }
+}
