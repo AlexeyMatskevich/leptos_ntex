@@ -1,0 +1,9 @@
+about = "a gate awaited by blocking waits a thousand step deadlines for the arrival, so an arrival that never happens fails only by the limit of the run"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_step_that_never_happens::when_it_is_the_arrival_at_a_gate_awaited_by_blocking::to_fails_with_the_name_of_the_step"]
+
+[[edit]]
+file = "tests/support/gate.rs"
+find = "            .wait_timeout_while(state, deadline, |state| !state.arrived)\n"
+replace = "            .wait_timeout_while(state, deadline * 1000, |state| !state.arrived)\n"

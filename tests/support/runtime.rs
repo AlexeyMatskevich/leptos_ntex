@@ -1,15 +1,123 @@
-//! Runs of a specification on an ntex runtime.
+//! Runs of a specification on an ntex runtime, and the named steps of a
+//! scenario inside them.
+//!
+//! A named step ([`within`], [`Worker::finished`], and `Gate::reached` and
+//! `Gate::reached_blocking` of `super::gate`) fails the leaf after the step
+//! deadline with a message that names the step. A run ([`run`],
+//! [`run_with`]) fails the leaf after twice the step deadline, so that a
+//! step inside a run fails before its run. The step deadline is set by
+//! [`DEADLINE_VARIABLE`], whose values [`limits_from`] states.
+//!
+//! A step or a run that reaches its limit fails: it writes its message to
+//! standard error and unwinds with the message as the payload, without the
+//! panic hook, so that no panic report is printed for it.
 
 use std::{
-    future::Future,
+    cell::Cell,
+    ffi::OsStr,
+    future::{Future, poll_fn},
     panic::{self, AssertUnwindSafe},
+    pin::pin,
     sync::mpsc::{self, RecvTimeoutError},
+    task::Poll,
     thread,
     time::Duration,
 };
 
-/// The limit of [`run_with`].
-const LIMIT: Duration = Duration::from_secs(60);
+use futures::{
+    channel::oneshot,
+    future::{Either, select},
+};
+
+/// The environment variable that sets the step deadline.
+pub const DEADLINE_VARIABLE: &str = "LEPTOS_NTEX_TEST_DEADLINE_MS";
+
+/// The step deadline when [`DEADLINE_VARIABLE`] is not set.
+const DEFAULT_STEP_MS: u64 = 30_000;
+
+/// The limits of the waits of this module, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The deadline of a named step.
+    pub step_ms: u64,
+    /// The limit of a run.
+    pub run_ms: u64,
+}
+
+impl Limits {
+    /// The limits for a step deadline of `step_ms`: a run is limited to
+    /// twice that. `None` when `step_ms` is zero or when twice it does not
+    /// fit in a `u64`.
+    fn of_step(step_ms: u64) -> Option<Self> {
+        let run_ms = step_ms.checked_mul(2)?;
+        (step_ms > 0).then_some(Self { step_ms, run_ms })
+    }
+
+    fn step(self) -> Duration {
+        Duration::from_millis(self.step_ms)
+    }
+
+    fn run(self) -> Duration {
+        Duration::from_millis(self.run_ms)
+    }
+}
+
+/// The limits that `value`, the value of [`DEADLINE_VARIABLE`], gives.
+///
+/// Without a value the step deadline is 30 s. A value is a decimal number
+/// of milliseconds from 1 to 9223372036854775807, which becomes the step
+/// deadline. A run is limited to twice the step deadline.
+///
+/// # Panics
+///
+/// When `value` is any other value, with a message that names the variable
+/// and the values it takes.
+#[doc(hidden)]
+pub fn limits_from(value: Option<&OsStr>) -> Limits {
+    let Some(value) = value else {
+        return Limits::of_step(DEFAULT_STEP_MS).expect("the default step deadline is in range");
+    };
+    value
+        .to_str()
+        .and_then(|digits| digits.parse().ok())
+        .and_then(Limits::of_step)
+        .unwrap_or_else(|| {
+            panic!(
+                "{DEADLINE_VARIABLE} takes a number of milliseconds from 1 to {}, not {value:?}",
+                u64::MAX / 2
+            )
+        })
+}
+
+thread_local! {
+    /// The limits of the run or worker whose System this thread runs.
+    static LIMITS: Cell<Option<Limits>> = const { Cell::new(None) };
+}
+
+/// The limits of the run or worker on this thread; on another thread, the
+/// limits that the environment gives.
+fn limits() -> Limits {
+    LIMITS
+        .get()
+        .unwrap_or_else(|| limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref()))
+}
+
+/// The deadline of a named step on this thread.
+pub(super) fn step_deadline() -> Duration {
+    limits().step()
+}
+
+/// Fails the leaf: `step` did not happen within `deadline`.
+pub(super) fn no_progress(step: &str, deadline: Duration) -> ! {
+    expired(format!("{step}: no progress within {deadline:?}"))
+}
+
+/// Ends a step or a run that reached its limit, as the module documentation
+/// states.
+fn expired(message: String) -> ! {
+    eprintln!("{message}");
+    panic::resume_unwind(Box::new(message))
+}
 
 /// Runs the future that `make` creates on a new ntex System, built for
 /// testing, whose Runner is `RequestRuntime` around ntex's default runtime,
@@ -19,10 +127,7 @@ where
     F: Future<Output = T> + 'static,
     T: Send + 'static,
 {
-    run_with(
-        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-        make,
-    )
+    run_with(of_a_scenario(), make)
 }
 
 /// Runs the future that `make` creates on a new ntex System, built for
@@ -36,64 +141,208 @@ where
 /// # Panics
 ///
 /// When the future panics, the calling thread resumes that panic with its
-/// payload. When no outcome arrives within `LIMIT`, the calling thread
-/// panics with the message `the specification made no progress within
-/// {limit:?}`, where `limit` is that [`Duration`]; the thread of the run is
-/// left behind.
+/// payload. When no outcome arrives within the run limit, the calling
+/// thread fails with the message `the specification made no progress
+/// within {limit:?}`, where `limit` is that [`Duration`]; the thread of the
+/// run is left behind.
 pub fn run_with<R, T, F>(runner: R, make: impl FnOnce() -> F + Send + 'static) -> T
 where
     R: ntex::rt::Runner,
     F: Future<Output = T> + 'static,
     T: Send + 'static,
 {
-    watched(LIMIT, runner, make)
+    watched(limits(), runner, make)
 }
 
-/// [`run`] with a limit of `limit` milliseconds instead of `LIMIT`, for the
-/// specifications of this module.
+/// [`run`] with a step deadline of `step_ms` milliseconds instead of the
+/// one of [`limits_from`], for the specifications of this module.
 #[doc(hidden)]
-pub fn run_with_limit_ms<T, F>(limit: u64, make: impl FnOnce() -> F + Send + 'static) -> T
+pub fn run_with_deadline_ms<T, F>(step_ms: u64, make: impl FnOnce() -> F + Send + 'static) -> T
 where
     F: Future<Output = T> + 'static,
     T: Send + 'static,
 {
-    watched(
-        Duration::from_millis(limit),
-        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-        make,
-    )
+    let limits = Limits::of_step(step_ms).expect("a step deadline from 1 to u64::MAX / 2");
+    watched(limits, of_a_scenario(), make)
 }
 
-fn watched<R, T, F>(limit: Duration, runner: R, make: impl FnOnce() -> F + Send + 'static) -> T
+/// The Runner of [`run`] and [`worker`].
+fn of_a_scenario() -> impl ntex::rt::Runner {
+    leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime)
+}
+
+fn watched<R, T, F>(limits: Limits, runner: R, make: impl FnOnce() -> F + Send + 'static) -> T
 where
     R: ntex::rt::Runner,
     F: Future<Output = T> + 'static,
     T: Send + 'static,
 {
     let (sender, outcome) = mpsc::sync_channel(1);
+    start(
+        limits,
+        move || on_a_system(runner, make),
+        move |outcome| {
+            let _ = sender.send(outcome);
+        },
+    );
+    let limit = limits.run();
+    match outcome.recv_timeout(limit) {
+        Ok(Ok(output)) => output,
+        Ok(Err(payload)) => panic::resume_unwind(payload),
+        Err(RecvTimeoutError::Timeout) => expired(format!(
+            "the specification made no progress within {limit:?}"
+        )),
+        Err(RecvTimeoutError::Disconnected) => {
+            unreachable!("the thread of a run sends its outcome before it ends")
+        }
+    }
+}
+
+/// Runs `work` on a new thread that has the name of the calling thread and
+/// whose waits have `limits`, and hands its outcome, its value or the
+/// payload of its panic, to `deliver` on that thread.
+fn start<T>(
+    limits: Limits,
+    work: impl FnOnce() -> T + Send + 'static,
+    deliver: impl FnOnce(thread::Result<T>) + Send + 'static,
+) {
     let mut helper = thread::Builder::new();
     if let Some(name) = thread::current().name() {
         helper = helper.name(name.to_owned());
     }
     helper
         .spawn(move || {
-            let _ = sender.send(panic::catch_unwind(AssertUnwindSafe(|| {
-                ntex::rt::System::build()
-                    .testing()
-                    .ping_interval(0)
-                    .build(runner)
-                    .block_on(make())
-            })));
+            LIMITS.set(Some(limits));
+            deliver(panic::catch_unwind(AssertUnwindSafe(work)));
         })
         .expect("cannot spawn the thread of a run");
-    match outcome.recv_timeout(limit) {
-        Ok(Ok(output)) => output,
-        Ok(Err(payload)) => panic::resume_unwind(payload),
-        Err(RecvTimeoutError::Timeout) => {
-            panic!("the specification made no progress within {limit:?}")
+}
+
+fn on_a_system<R, T, F>(runner: R, make: impl FnOnce() -> F) -> T
+where
+    R: ntex::rt::Runner,
+    F: Future<Output = T> + 'static,
+    T: 'static,
+{
+    ntex::rt::System::build()
+        .testing()
+        .ping_interval(0)
+        .build(runner)
+        .block_on(make())
+}
+
+/// Awaits `event`, one named step of a scenario, and returns its output.
+///
+/// # Panics
+///
+/// When `event` has not happened within the step deadline, it fails with
+/// the message `{step}: no progress within {deadline:?}`. The deadline is
+/// polled before the event, so an event that becomes ready at the wake of
+/// the deadline itself fails the step too.
+pub async fn within<T>(step: &'static str, event: impl Future<Output = T>) -> T {
+    let deadline = step_deadline();
+    let expiry = ntex::time::sleep(deadline);
+    let mut event = pin!(event);
+    poll_fn(|cx| {
+        if expiry.poll_elapsed(cx).is_ready() {
+            no_progress(step, deadline);
         }
-        Err(RecvTimeoutError::Disconnected) => {
-            unreachable!("the thread of a run sends its outcome before it ends")
+        event.as_mut().poll(cx)
+    })
+    .await
+}
+
+/// [`within`] over an event that becomes ready at the deadline of the step
+/// itself, for the specifications of this module.
+#[doc(hidden)]
+pub async fn a_step_whose_event_comes_with_its_deadline(step: &'static str) {
+    let event = ntex::time::sleep(step_deadline());
+    within(step, event).await;
+}
+
+/// The number of times [`settle`] yields.
+const SETTLE_TURNS: usize = 64;
+
+/// Yields to the runtime `SETTLE_TURNS` times, so that the other tasks of
+/// the runtime run in between.
+///
+/// It uses no clock and does not wait for a timer or for another thread. It
+/// serves a negative observation, that something has not happened, whose
+/// positive twin, the same observation once that thing has happened, is
+/// made after `settle` as well. Each turn wakes the calling task, so in the
+/// root future of a run it polls that future again by itself; a leaf that
+/// observes whether a wake reaches the root future does not call it there.
+pub async fn settle() {
+    for _ in 0..SETTLE_TURNS {
+        let mut yielded = false;
+        poll_fn(|cx| {
+            if yielded {
+                Poll::Ready(())
+            } else {
+                yielded = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
+/// A second runtime thread of a scenario, made by [`worker`].
+///
+/// Dropping it before its future finishes drops the future on its thread,
+/// unless that thread is blocked; the thread is never joined.
+pub struct Worker<T> {
+    outcome: oneshot::Receiver<thread::Result<Option<T>>>,
+    _cancel: oneshot::Sender<()>,
+}
+
+/// Runs the future that `make` creates on a new ntex System, on a new
+/// thread with the name of the calling thread, as [`run`] does, while the
+/// calling thread goes on.
+pub fn worker<T, F>(make: impl FnOnce() -> F + Send + 'static) -> Worker<T>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    let (cancel, cancelled) = oneshot::channel::<()>();
+    let (sender, outcome) = oneshot::channel();
+    start(
+        limits(),
+        move || {
+            on_a_system(of_a_scenario(), move || async move {
+                match select(pin!(make()), cancelled).await {
+                    Either::Left((output, _)) => Some(output),
+                    Either::Right(_) => None,
+                }
+            })
+        },
+        move |outcome| {
+            let _ = sender.send(outcome);
+        },
+    );
+    Worker {
+        outcome,
+        _cancel: cancel,
+    }
+}
+
+impl<T> Worker<T> {
+    /// Awaits the output of the future of the worker as the named step
+    /// `step` of [`within`].
+    ///
+    /// # Panics
+    ///
+    /// As [`within`]; when the future panics, with the payload of that
+    /// panic.
+    pub async fn finished(mut self, step: &'static str) -> T {
+        match within(step, &mut self.outcome).await {
+            Ok(Ok(Some(output))) => output,
+            Ok(Err(payload)) => panic::resume_unwind(payload),
+            Ok(Ok(None)) => unreachable!("a worker is cancelled only when it drops"),
+            Err(oneshot::Canceled) => {
+                unreachable!("the thread of a worker sends its outcome before it ends")
+            }
         }
     }
 }

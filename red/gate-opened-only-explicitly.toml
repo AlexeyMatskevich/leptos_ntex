@@ -1,0 +1,14 @@
+about = "a gate lets its participant through only when the specification opens it, not when the gate drops with a failing leaf"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_gate_dropped_by_a_failing_leaf::to_releases_its_participant", "expect_a_gate_dropped_by_a_failing_leaf::when_the_participant_is_a_thread::to_releases_its_participant", "expect_a_gate_dropped_by_a_failing_leaf::when_the_participant_runs_on_a_worker::to_releases_its_participant"]
+
+[[edit]]
+file = "tests/support/gate.rs"
+find = "    pub fn open(self) {}\n"
+replace = "    pub fn open(self) {\n        let release = {\n            let mut state = self.0.state();\n            state.open = true;\n            state.release.take()\n        };\n        self.0.changed.notify_all();\n        if let Some(release) = release {\n            release.wake();\n        }\n    }\n"
+
+[[edit]]
+file = "tests/support/gate.rs"
+find = "    fn drop(&mut self) {\n        let release = {\n            let mut state = self.0.state();\n            state.open = true;\n"
+replace = "    fn drop(&mut self) {\n        let release = {\n            let mut state = self.0.state();\n"

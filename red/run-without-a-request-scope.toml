@@ -1,9 +1,9 @@
-about = "run builds its System on ntex's default runtime without RequestRuntime, so a subject of run has no request scope"
+about = "run and worker build their System on ntex's default runtime without RequestRuntime, so their subjects have no request scope"
 spec = "tests/support_specs.rs"
 target = "support_specs"
-fails = ["expect_a_request_registered_in_a_run::to_is_registered_in_the_request_scope_of_the_run"]
+fails = ["expect_a_request_registered_in_a_run::to_is_registered_in_the_request_scope_of_the_run", "expect_a_request_registered_in_a_run::when_it_is_registered_in_a_worker_of_the_run::to_is_registered_in_the_request_scope_of_the_worker"]
 
 [[edit]]
 file = "tests/support/runtime.rs"
-find = "    run_with(\n        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),\n"
-replace = "    run_with(\n        ntex::rt::DefaultRuntime,\n"
+find = "    leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime)\n"
+replace = "    ntex::rt::DefaultRuntime\n"

@@ -1,0 +1,9 @@
+about = "settle returns without yielding to the runtime"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_task_spawned_before_settle::to_has_finished_when_settle_returns", "expect_a_task_spawned_before_settle::when_it_finishes_after_eight_yields::to_has_finished_when_settle_returns"]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "const SETTLE_TURNS: usize = 64;\n"
+replace = "const SETTLE_TURNS: usize = 0;\n"

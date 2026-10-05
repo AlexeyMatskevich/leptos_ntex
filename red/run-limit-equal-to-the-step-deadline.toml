@@ -1,0 +1,9 @@
+about = "a run is limited to the step deadline instead of twice it"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_run::when_its_subject_is_never_woken::to_fails_the_leaf_with_no_progress", "expect_a_run::when_its_subject_blocks_its_runtime_thread::to_fails_the_leaf_with_no_progress", "expect_the_limits_of_the_waits::to_are_a_step_of_30_s_and_a_run_of_twice_that", "expect_the_limits_of_the_waits::when_the_deadline_variable_is_a_number_of_milliseconds::to_are_that_step_and_a_run_of_twice_that", "expect_the_limits_of_the_waits::when_the_deadline_variable_is_a_number_of_milliseconds::when_it_is_the_least_one::to_are_that_step_and_a_run_of_twice_that", "expect_the_limits_of_the_waits::when_the_deadline_variable_is_a_number_of_milliseconds::when_it_is_the_greatest_one_whose_double_fits::to_are_that_step_and_a_run_of_twice_that"]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "        let run_ms = step_ms.checked_mul(2)?;\n"
+replace = "        let run_ms = step_ms;\n"

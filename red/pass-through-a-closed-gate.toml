@@ -1,0 +1,14 @@
+about = "a participant goes through the gate as soon as it arrives, without waiting for the gate to open"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_participant_at_a_gate::to_passes_only_once_the_gate_opens", "expect_a_gate_dropped_by_a_failing_leaf::to_releases_its_participant"]
+
+[[edit]]
+file = "tests/support/gate.rs"
+find = "            if state.open {\n"
+replace = "            if state.arrived {\n"
+
+[[edit]]
+file = "tests/support/gate.rs"
+find = "            .wait_while(state, |state| !state.open)\n"
+replace = "            .wait_while(state, |state| !state.arrived)\n"

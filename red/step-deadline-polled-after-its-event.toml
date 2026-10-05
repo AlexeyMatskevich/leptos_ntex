@@ -1,0 +1,9 @@
+about = "a named step polls its event before its deadline, so an event that becomes ready at the wake of the deadline passes the step"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_step_whose_event_comes_with_its_deadline::to_fails_with_the_name_of_the_step"]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "        if expiry.poll_elapsed(cx).is_ready() {\n            no_progress(step, deadline);\n        }\n        event.as_mut().poll(cx)\n"
+replace = "        if let Poll::Ready(output) = event.as_mut().poll(cx) {\n            return Poll::Ready(output);\n        }\n        if expiry.poll_elapsed(cx).is_ready() {\n            no_progress(step, deadline);\n        }\n        Poll::Pending\n"
