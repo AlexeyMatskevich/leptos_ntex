@@ -1,0 +1,28 @@
+about = "a run executes its System on the thread of the leaf instead of a thread of its own"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_thread_of_a_run::to_is_another_thread_with_the_name_of_the_leaf_thread"]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = """    helper
+        .spawn(move || {
+            let _ = sender.send(panic::catch_unwind(AssertUnwindSafe(|| {
+                ntex::rt::System::build()
+                    .testing()
+                    .ping_interval(0)
+                    .build(runner)
+                    .block_on(make())
+            })));
+        })
+        .expect("cannot spawn the thread of a run");
+"""
+replace = """    let _ = helper;
+    let _ = sender.send(panic::catch_unwind(AssertUnwindSafe(|| {
+        ntex::rt::System::build()
+            .testing()
+            .ping_interval(0)
+            .build(runner)
+            .block_on(make())
+    })));
+"""

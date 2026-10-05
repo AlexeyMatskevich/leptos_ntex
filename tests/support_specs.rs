@@ -1,16 +1,23 @@
-//! Specifications of the temporary directories of `support::root`.
+//! Specifications of the test support module: the temporary directories of
+//! `support::root` and the runs of `support::runtime`.
 
 mod support;
 
+use leptos_ntex_unofficial::{Request, RequestAccessError, RequestRuntime};
 use lets_expect::*;
+use ntex::{rt::DefaultRuntime, web::test::TestRequest};
 use std::{
+    any::Any,
     collections::BTreeSet,
     io::ErrorKind,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     sync::Barrier,
 };
-use support::root::TempRoot;
+use support::{
+    root::TempRoot,
+    runtime::{run, run_with, run_with_limit_ms},
+};
 
 /// What a leaf finds at a path.
 #[derive(Debug, PartialEq)]
@@ -196,6 +203,117 @@ fn distinct_directories_created_together() -> usize {
         .len()
 }
 
+/// How a call ends, seen from the leaf that makes it.
+#[derive(Debug, PartialEq)]
+enum Ended<T> {
+    Returned(T),
+    Failed(String),
+}
+
+fn ended<T>(call: impl FnOnce() -> T) -> Ended<T> {
+    match std::panic::catch_unwind(AssertUnwindSafe(call)) {
+        Ok(value) => Ended::Returned(value),
+        Err(payload) => Ended::Failed(panic_message(payload)),
+    }
+}
+
+fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    match payload.downcast::<String>() {
+        Ok(message) => *message,
+        Err(payload) => match payload.downcast::<&'static str>() {
+            Ok(message) => (*message).to_owned(),
+            Err(_) => "a panic whose payload is not a message".to_owned(),
+        },
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Subject {
+    ReturningAValue,
+    Panicking,
+    NeverWoken,
+    BlockingItsRuntimeThread,
+}
+
+/// A subject that unwinds with `resume_unwind`, which does not run the panic
+/// hook, so its unwind prints no panic message.
+async fn panicking_subject() -> u8 {
+    std::panic::resume_unwind(Box::new("the subject fails"))
+}
+
+/// How a run of `subject` ends. A subject that does not finish by itself
+/// runs with a limit of 50 ms and is released once the run has ended, so
+/// that the thread it holds ends too.
+fn a_run_of(subject: Subject) -> Ended<u8> {
+    match subject {
+        Subject::ReturningAValue => ended(|| run(|| async { 7 })),
+        Subject::Panicking => ended(|| run(panicking_subject)),
+        Subject::NeverWoken => {
+            let (release, event) = futures::channel::oneshot::channel::<()>();
+            let seen = ended(|| {
+                run_with_limit_ms(50, move || async move {
+                    let _ = event.await;
+                    7
+                })
+            });
+            drop(release);
+            seen
+        }
+        Subject::BlockingItsRuntimeThread => {
+            let (release, event) = std::sync::mpsc::channel::<()>();
+            let seen = ended(|| {
+                run_with_limit_ms(50, move || async move {
+                    let _ = event.recv();
+                    7
+                })
+            });
+            drop(release);
+            seen
+        }
+    }
+}
+
+fn two_runs() -> (u8, u8) {
+    (run(|| async { 1 }), run(|| async { 2 }))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Runtime {
+    OfRun,
+    ChosenWithoutARequestScope,
+    ChosenWithARequestScope,
+}
+
+/// The result of registering a request inside a run on `runtime`.
+fn registering_a_request(runtime: Runtime) -> Result<(), RequestAccessError> {
+    let register =
+        || async { Request::try_new(&TestRequest::default().to_http_request()).map(drop) };
+    match runtime {
+        Runtime::OfRun => run(register),
+        Runtime::ChosenWithoutARequestScope => run_with(DefaultRuntime, register),
+        Runtime::ChosenWithARequestScope => run_with(RequestRuntime::new(DefaultRuntime), register),
+    }
+}
+
+/// The thread that a subject runs on, compared with the thread of the leaf.
+#[derive(Debug, PartialEq)]
+struct ThreadOfARun {
+    named_as_the_leaf_thread: bool,
+    the_leaf_thread: bool,
+}
+
+fn the_thread_of_a_run() -> ThreadOfARun {
+    let leaf = std::thread::current();
+    let (name, id) = run(|| async {
+        let thread = std::thread::current();
+        (thread.name().map(str::to_owned), thread.id())
+    });
+    ThreadOfARun {
+        named_as_the_leaf_thread: name.as_deref() == leaf.name(),
+        the_leaf_thread: id == leaf.id(),
+    }
+}
+
 lets_expect! {
     expect(created(base)) as a_new_root {
         let base = Base::SystemTemporaryDirectory;
@@ -243,5 +361,51 @@ lets_expect! {
 
     expect(distinct_directories_created_together()) as roots_created_together_on_several_threads {
         to get_a_directory_each { equal(32) }
+    }
+
+    expect(a_run_of(subject)) as a_run {
+        let subject = Subject::ReturningAValue;
+        to returns_the_value_of_its_subject { equal(Ended::Returned(7)) }
+        when its_subject_panics {
+            let subject = Subject::Panicking;
+            to fails_the_leaf_with_the_message_of_the_subject {
+                equal(Ended::Failed("the subject fails".to_owned()))
+            }
+        }
+        when its_subject_is_never_woken {
+            let subject = Subject::NeverWoken;
+            to fails_the_leaf_with_no_progress {
+                equal(Ended::Failed("the specification made no progress within 50ms".to_owned()))
+            }
+        }
+        when its_subject_blocks_its_runtime_thread {
+            let subject = Subject::BlockingItsRuntimeThread;
+            to fails_the_leaf_with_no_progress {
+                equal(Ended::Failed("the specification made no progress within 50ms".to_owned()))
+            }
+        }
+    }
+
+    expect(two_runs()) as two_runs_in_one_leaf {
+        to both_complete { equal((1, 2)) }
+    }
+
+    expect(registering_a_request(runtime)) as a_request_registered_in_a_run {
+        let runtime = Runtime::OfRun;
+        to is_registered_in_the_request_scope_of_the_run { equal(Ok(())) }
+        when the_leaf_chooses_a_runtime_without_a_request_scope {
+            let runtime = Runtime::ChosenWithoutARequestScope;
+            to is_refused_for_the_missing_scope { equal(Err(RequestAccessError::MissingScope)) }
+        }
+        when the_leaf_chooses_a_runtime_with_a_request_scope {
+            let runtime = Runtime::ChosenWithARequestScope;
+            to is_registered_in_that_scope { equal(Ok(())) }
+        }
+    }
+
+    expect(the_thread_of_a_run()) as the_thread_of_a_run {
+        to is_another_thread_with_the_name_of_the_leaf_thread {
+            equal(ThreadOfARun { named_as_the_leaf_thread: true, the_leaf_thread: false })
+        }
     }
 }

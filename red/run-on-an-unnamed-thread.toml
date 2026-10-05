@@ -1,0 +1,9 @@
+about = "the thread of a run is spawned without a name instead of the name of the leaf thread"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_thread_of_a_run::to_is_another_thread_with_the_name_of_the_leaf_thread"]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "        helper = helper.name(name.to_owned());\n"
+replace = "        let _ = name;\n"
