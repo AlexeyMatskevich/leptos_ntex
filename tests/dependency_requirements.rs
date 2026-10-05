@@ -9,11 +9,9 @@
 //! Cargo reads the manifest, the `toml` crate reads `Cargo.lock`, and the
 //! `semver` crate reads versions and requirements.
 
-#[path = "support/ntex_family.rs"]
-mod ntex_family;
+mod support;
 
 use lets_expect::*;
-use ntex_family::in_family;
 use semver::{Op, Version, VersionReq};
 use serde::Deserialize;
 use std::{
@@ -21,6 +19,7 @@ use std::{
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use support::ntex_family::in_family;
 
 /// The part of the output of `cargo metadata --format-version 1` read here.
 #[derive(Deserialize)]

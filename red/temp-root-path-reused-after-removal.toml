@@ -1,0 +1,14 @@
+about = "each new temporary root counts from zero, so it takes the path of a root of the same name that was removed before it"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_root_created_after_another_was_removed::to_takes_a_path_of_its_own"]
+
+[[edit]]
+file = "tests/support/root.rs"
+find = "        let process = std::process::id();\n"
+replace = "        let process = std::process::id();\n        let next = AtomicU64::new(0);\n"
+
+[[edit]]
+file = "tests/support/root.rs"
+find = "                NEXT.fetch_add(1, Ordering::Relaxed)\n"
+replace = "                next.fetch_add(1, Ordering::Relaxed)\n"

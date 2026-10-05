@@ -1,0 +1,9 @@
+about = "a temporary root is created in the system temporary directory whatever directory it is asked to be created in"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_new_root::when_it_is_created_in_a_given_directory::to_is_an_empty_directory_in_that_directory"]
+
+[[edit]]
+file = "tests/support/root.rs"
+find = "            let path = base.join(format!(\n"
+replace = "            let path = std::env::temp_dir().join(format!(\n"

@@ -22,11 +22,9 @@
 //! `Cargo.lock`, `curl` fetches the index files, `serde_json` reads their
 //! entries, and the `semver` crate reads versions and requirements.
 
-#[path = "support/ntex_family.rs"]
-mod ntex_family;
+mod support;
 
 use lets_expect::*;
-use ntex_family::in_family;
 use semver::{Op, Version, VersionReq};
 use serde::Deserialize;
 use std::{
@@ -35,6 +33,7 @@ use std::{
     path::Path,
     process::Command,
 };
+use support::ntex_family::in_family;
 
 /// One line of a crate's file in the crates.io index, as far as it is read here.
 #[derive(Deserialize)]

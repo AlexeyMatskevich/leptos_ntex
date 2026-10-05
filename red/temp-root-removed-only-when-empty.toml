@@ -1,0 +1,13 @@
+about = "a temporary root is removed only when it is empty, so a root with files is left behind when its last handle drops"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_root_whose_last_handle_drops::to_removes_its_directory",
+    "expect_a_root_whose_last_handle_drops::when_clones_of_it_were_made::to_keeps_its_directory_until_the_last_clone_drops",
+    "expect_a_panicking_leaf::to_still_removes_its_root",
+]
+
+[[edit]]
+file = "tests/support/root.rs"
+find = "        let _ = std::fs::remove_dir_all(&self.0);\n"
+replace = "        let _ = std::fs::remove_dir(&self.0);\n"

@@ -1,0 +1,14 @@
+about = "temporary roots of one name are all given the same path and take over the directory that exists there, so roots created together share one directory"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_roots_created_together_on_several_threads::to_get_a_directory_each"]
+
+[[edit]]
+file = "tests/support/root.rs"
+find = "                NEXT.fetch_add(1, Ordering::Relaxed)\n"
+replace = "                0\n"
+
+[[edit]]
+file = "tests/support/root.rs"
+find = "            match std::fs::create_dir(&path) {\n"
+replace = "            match std::fs::create_dir_all(&path) {\n"
