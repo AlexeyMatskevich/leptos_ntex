@@ -94,7 +94,6 @@ lets_expect! {
 
 const CHILD_SCOPE: &str = "LEPTOS_NTEX_PREBUILD_SCOPE";
 const CHILD_ROUTES: &str = "LEPTOS_NTEX_PREBUILD_ROUTES";
-const CHILD_CALLER: &str = "LEPTOS_NTEX_PREBUILD_CALLER";
 const REFUSED: &str = "refused: ";
 const ENTRIES: &str = "entries: ";
 const PAGES: &str = "pages: ";
@@ -121,18 +120,10 @@ enum StaticRoutes {
     ParameterizedPage,
 }
 
-/// The generator method the pre-build calls.
-#[derive(Clone, Copy, Debug)]
-enum Caller {
-    TryGenerate,
-    /// The deprecated method, which returns nothing.
-    Generate,
-}
-
 #[derive(Debug, PartialEq)]
 struct Prebuild {
     /// Paths listed by the error of `try_generate`, sorted; `None` when it
-    /// returned `Ok` or when `generate` was called.
+    /// returned `Ok`.
     refused: Option<Vec<String>>,
     /// Entries under the site root after generation, at any depth.
     entries: usize,
@@ -148,7 +139,7 @@ struct Prebuild {
 /// generation runs in a fresh child process: the subject re-executes this
 /// binary for the selected leaf, the child generates and prints its outcome on
 /// stdout, and the parent reads the child's stderr.
-fn prebuild(scope: Scope, routes: StaticRoutes, caller: Caller) -> Prebuild {
+fn prebuild(scope: Scope, routes: StaticRoutes) -> Prebuild {
     if std::env::var_os(CHILD_ROUTES).is_some() {
         prebuild_child();
     }
@@ -160,7 +151,6 @@ fn prebuild(scope: Scope, routes: StaticRoutes, caller: Caller) -> Prebuild {
         .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
         .env(CHILD_SCOPE, format!("{scope:?}"))
         .env(CHILD_ROUTES, format!("{routes:?}"))
-        .env(CHILD_CALLER, format!("{caller:?}"))
         .stdin(Stdio::null())
         .output()
         .expect("run the prebuild process");
@@ -296,7 +286,6 @@ fn prebuild_child() -> ! {
     });
     let scope = std::env::var(CHILD_SCOPE).unwrap();
     let routes = std::env::var(CHILD_ROUTES).unwrap();
-    let caller = std::env::var(CHILD_CALLER).unwrap();
     let (refused, entries, pages) = ntex::rt::System::new("plain", ntex::rt::DefaultRuntime)
         .block_on(async move {
             let _scope = match scope.as_str() {
@@ -317,23 +306,15 @@ fn prebuild_child() -> ! {
                 }
                 other => panic!("this spec has no static routes named {other}"),
             };
-            let refused = match caller.as_str() {
-                "TryGenerate" => generator.try_generate(&options).await.err().map(|error| {
-                    let mut paths: Vec<String> = error
-                        .failures()
-                        .iter()
-                        .map(|(path, _)| path.clone())
-                        .collect();
-                    paths.sort();
-                    paths
-                }),
-                "Generate" => {
-                    #[allow(deprecated)]
-                    generator.generate(&options).await;
-                    None
-                }
-                other => panic!("this spec has no caller named {other}"),
-            };
+            let refused = generator.try_generate(&options).await.err().map(|error| {
+                let mut paths: Vec<String> = error
+                    .failures()
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .collect();
+                paths.sort();
+                paths
+            });
             let outcome = (refused, entries(&root), pages(&root));
             let _ = std::fs::remove_dir_all(&root);
             outcome
@@ -354,9 +335,8 @@ fn prebuild_child() -> ! {
 }
 
 lets_expect! {
-    expect(prebuild(scope, routes, caller)) as static_generation_without_request_runtime {
+    expect(prebuild(scope, routes)) as static_generation_without_request_runtime {
         let routes = StaticRoutes::TwoPages;
-        let caller = Caller::TryGenerate;
 
         when no_request_scope_is_open {
             let scope = Scope::Absent;
@@ -392,15 +372,6 @@ lets_expect! {
                     have(report) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
                 }
             }
-
-            // `generate` runs `try_generate`; the route sets above are not repeated.
-            when the_deprecated_generate_is_called {
-                let caller = Caller::Generate;
-                to publishes_nothing { have(entries) equal(0) }
-                to names_the_missing_scope_on_one_stderr_line {
-                    have(report) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
-                }
-            }
         }
 
         when a_request_scope_is_opened_by_hand {
@@ -428,14 +399,6 @@ lets_expect! {
                         "item/c.html".to_owned(),
                     ])
                 }
-            }
-
-            when the_deprecated_generate_is_called {
-                let caller = Caller::Generate;
-                to publishes_every_page {
-                    have(pages) equal(vec!["one.html".to_owned(), "two.html".to_owned()])
-                }
-                to reports_no_missing_scope { have(report) equal(Vec::<String>::new()) }
             }
         }
     }

@@ -396,8 +396,7 @@ Its limits are demonstration values, not recommended capacities or library
 defaults. Choose limits for your route set, assets and publication peak.
 `try_generate` returns the number of completed paths and, when paths fail, each
 failed path with its typed cause; earlier artifacts and subscriptions survive a
-later failure. The `generate` method, which returns nothing and reports its
-failures instead of returning them, is deprecated in favor of `try_generate`.
+later failure.
 A refused capacity on an HTTP cache miss returns `503`; a configuration fault,
 such as a publisher that is not bound to the installed policy, returns `500`.
 Cache hits continue serving existing artifacts. No eviction is performed. An ISR

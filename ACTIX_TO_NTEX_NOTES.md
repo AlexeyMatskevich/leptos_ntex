@@ -19,7 +19,7 @@ actix app is close to a crate-rename:
   `render_app_async*`,
   `render_app_to_stream_with_context_and_replace_blocks`
 - `generate_route_list*` family (5 variants)
-- `StaticRouteGenerator` and all of its methods
+- `StaticRouteGenerator` and its constructor `new`
 - the `LeptosRoutes` trait with impls for `App<M, T, Err>` and for
   `&mut ServiceConfig<Err>`
 - `extract()` helper (for ntex extractors that operate on the request
@@ -416,6 +416,9 @@ islands-router = ["leptos/islands-router"]
   payload. This means
   `SsrMode::PartiallyBlocked` produces the same stream as
   `SsrMode::OutOfOrder` across all three integrations today.
+- `StaticRouteGenerator` has no `generate` method: static generation runs
+  through `try_generate`, which returns its report or its failures, where
+  `generate` of `leptos_actix` 0.8.8 and `leptos_axum` 0.8.9 returns `()`.
 
 
 ### Optional static admission
@@ -427,5 +430,4 @@ is unlimited. Storage admission counts the publication peak and never evicts
 existing artifacts. A root control lock coordinates installation and publication;
 its persisted policy must not be removed while writers run. Managed publication
 can return 503 on capacity refusal. Cache hits remain readable.
-`try_generate` exposes typed partial failures; the unit-returning `generate`
-method is deprecated in its favor.
+`try_generate` exposes typed partial failures.

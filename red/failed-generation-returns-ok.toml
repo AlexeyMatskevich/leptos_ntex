@@ -1,0 +1,13 @@
+about = "try_generate returns Ok when paths fail"
+spec = "tests/request_runtime_absent.rs"
+target = "request_runtime_absent"
+fails = [
+    "expect_static_generation_without_request_runtime::when_no_request_scope_is_open::to_refuses_every_path",
+    "expect_static_generation_without_request_runtime::when_no_request_scope_is_open::when_the_application_has_only_a_root_page::to_refuses_every_path",
+    "expect_static_generation_without_request_runtime::when_no_request_scope_is_open::when_a_page_is_prerendered_for_several_parameters::to_refuses_every_path",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "if failures.is_empty() {"
+replace = "if failures.is_empty() || !failures.is_empty() {"

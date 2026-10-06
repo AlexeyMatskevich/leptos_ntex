@@ -1163,26 +1163,6 @@ impl StaticRouteGenerator {
         Ok(self)
     }
 
-    /// Calls [`try_generate`](Self::try_generate) and reports its failures
-    /// instead of returning them.
-    ///
-    /// Like `try_generate`, this method needs an active request scope from
-    /// [`RequestRuntime`](crate::RequestRuntime) or
-    /// [`RequestScope`](crate::RequestScope), in a serving process and in a
-    /// pre-build process alike. Without one, nothing is published, although
-    /// this method returns as it does after a success.
-    #[deprecated(
-        since = "0.8.1",
-        note = "call `try_generate`, which returns the paths whose generation failed"
-    )]
-    pub async fn generate(self, options: &LeptosOptions) {
-        if let Err(error) = self.try_generate(options).await {
-            for (_, failure) in error.failures() {
-                report_static_error(&failure.to_string());
-            }
-        }
-    }
-
     /// Renders resolved static paths into the site root, installs their
     /// regeneration subscriptions on the current ntex runtime and returns typed
     /// partial failures.
@@ -1216,20 +1196,17 @@ impl StaticRouteGenerator {
     }
 }
 
-/// A build that denies warnings accepts a call to
-/// [`StaticRouteGenerator::try_generate`]:
+/// A call to [`StaticRouteGenerator::try_generate`] compiles:
 ///
 /// ```no_run
-/// #![deny(warnings)]
 /// # async fn prebuild(generator: leptos_ntex_unofficial::StaticRouteGenerator, options: leptos::prelude::LeptosOptions) {
 /// let _outcome = generator.try_generate(&options).await;
 /// # }
 /// ```
 ///
-/// and rejects a call to [`StaticRouteGenerator::generate`]:
+/// and the same call to `generate`, a method that returned nothing, does not:
 ///
 /// ```compile_fail
-/// #![deny(warnings)]
 /// # async fn prebuild(generator: leptos_ntex_unofficial::StaticRouteGenerator, options: leptos::prelude::LeptosOptions) {
 /// let _outcome = generator.generate(&options).await;
 /// # }

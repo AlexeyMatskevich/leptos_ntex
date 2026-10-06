@@ -179,6 +179,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- Remove `StaticRouteGenerator::generate`. It reported the failures of static
+  generation instead of returning them and returned as it did after a
+  success, including when static generation ran without a request scope and
+  published nothing. A call to `generate` no longer compiles. Migration:
+  replace `generator.generate(&options).await` with
+  `generator.try_generate(&options).await` and handle the returned `Result`.
 - Remove the build script that selected the `ntex-rt::Runner` signature of
   `RequestRuntime` at compile time, its build dependency on `ntex-rt`, and the
   unit-returning implementation it chose for releases such as `ntex-rt`
