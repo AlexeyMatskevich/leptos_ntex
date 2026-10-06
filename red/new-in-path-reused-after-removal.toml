@@ -1,4 +1,4 @@
-about = "each new temporary root counts from zero, so it takes the path of a root of the same name that was removed before it"
+about = "TempRoot::new_in counts the roots it creates from zero, so such a root takes the path of a root of the same name that was removed before it"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = ["expect_a_root_created_after_another_was_removed::to_takes_a_path_of_its_own"]

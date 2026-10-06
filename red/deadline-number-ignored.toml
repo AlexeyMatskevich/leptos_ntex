@@ -1,4 +1,4 @@
-about = "the limits ignore the value of the deadline variable and stay at the default"
+about = "limits_from returns the default limits for each value of the deadline variable that parses as a u64, whatever the number"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = ["expect_the_limits_of_the_waits::when_the_deadline_variable_is_a_number_of_milliseconds::to_are_that_step_and_a_run_of_twice_that", "expect_the_limits_of_the_waits::when_the_deadline_variable_is_a_number_of_milliseconds::when_it_is_the_least_one::to_are_that_step_and_a_run_of_twice_that", "expect_the_limits_of_the_waits::when_the_deadline_variable_is_a_number_of_milliseconds::when_it_is_the_greatest_one_whose_double_fits::to_are_that_step_and_a_run_of_twice_that"]

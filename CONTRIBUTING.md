@@ -18,6 +18,8 @@ scripts/red --self-test
 scripts/red --changed master
 ```
 
+`scripts/red` needs Python 3.11 or later.
+
 `cargo fmt --all -- --check` and
 `cargo fmt --manifest-path ci/consumer/Cargo.toml -- --check` are also expected
 to pass. If you run `cargo fmt`, check the diff and keep format-only churn
@@ -78,12 +80,12 @@ Build unit and request/API specifications from observable behavior:
 3. Arrange the remaining cases in a context tree. Put defaults at the root and
    override states in nested contexts; trace each leaf to its expected behavior.
 4. Write the specification and run the selected tests. Then record what makes
-   it fail: add an entry under `red/` that names one small edit of the code and
-   the `lets_expect` leaves that must fail under it. For a fix, the edit narrows
-   the fixed rule back to the single case that was reported; for a new rule, it
-   removes the rule. Run `scripts/red` with the name of the entry. It applies
-   the edit to a copy of the tracked files, so add a new file to the index
-   first. An entry counts when the run reports it `Red`; the docstring of
+   it fail: add an entry under `red/` that names small edits of the code and
+   the `lets_expect` leaves that must fail under them. For a fix, the edits
+   narrow the fixed rule back to the single case that was reported; for a new
+   rule, they remove the rule. Run `scripts/red` with the name of the entry. It
+   applies the edits to a copy of the tracked files, so add a new file to the
+   index first. An entry counts when the run reports it `Red`; the docstring of
    `scripts/red` shows the form of an entry, and its `classify` names the
    states of a run. Entries run their leaves with `--all-features`; an edit of
    code under `cfg(not(feature = …))` is outside what an entry records.
@@ -109,8 +111,8 @@ the commit message which guarantee is dropped.
   under it, change the fixture first, in a commit of its own, with the leaves
   green.
 - When the old fixture cannot build against the new code, remove the leaf and
-  write a new one under a new name in the replacing commit. A leaf that keeps
-  its name keeps its fixture.
+  write a new one under a new name in the replacing commit. In the replacing
+  commit, a leaf that keeps its name keeps its fixture.
 - A commit that changes production code and rewrites existing lines of a
   specification says why in its message.
 

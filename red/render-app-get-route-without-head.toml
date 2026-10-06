@@ -1,4 +1,4 @@
-about = "a rendered GET route is registered for its own method alone and no longer answers HEAD"
+about = "a GET route of the render_app_* builders is registered for its own method alone and no longer answers HEAD"
 spec = "src/tests/rendering.rs"
 target = "lib"
 fails = [

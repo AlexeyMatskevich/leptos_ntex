@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the entries of the sensitivity journal in `red/`.
 
-An entry, a file `red/<name>.toml` (`entry_files`), names one edit of the
-code and leaves of one test target that must fail under it:
+An entry, a file `red/<name>.toml` (`entry_files`), names edits of the code,
+each an `[[edit]]` table, and leaves of one test target that must fail
+under them:
 
     about = "the defect that the edits bring in"
     spec = "tests/example.rs"    # the file that holds the leaves
@@ -99,7 +100,7 @@ class Observed:
     baseline: dict | None = None  # leaf -> its result (`read_results`), unedited
     built: bool | None = None  # the edited copy compiled
     timed_out: bool | None = None
-    mutated: dict | None = None  # leaf -> its result (`read_results`) under the edit
+    mutated: dict | None = None  # leaf -> its result (`read_results`) under the edits
 
 
 def problems(entry, targets, tracked):
@@ -172,12 +173,12 @@ def classify(fails, seen):
     - Stale: the `find` of an edit does not occur exactly once.
     - NotRun: a leaf is not in the listing of the unedited binary, or is in
       its listing of ignored leaves.
-    - BaselineRed: a leaf does not pass without the edit.
+    - BaselineRed: a leaf does not pass without the edits.
     - Unbuildable: the edited copy does not compile.
     - Hang: the leaves did not finish within the time limit.
     - Crashed: a leaf has no result (`read_results`).
     - Panicked: the result of a leaf is "panicked" (`read_results`).
-    - Insensitive: a leaf passed or was ignored under the edit.
+    - Insensitive: a leaf passed or was ignored under the edits.
     - Red: the result of every leaf is "asserted" (`read_results`).
     """
     checks = [
@@ -319,9 +320,7 @@ def sync(files, copy):
         target.chmod(mode)
 
 
-# Files that each run of an entry reads: this script, and the manifest and
-# lockfile from which cargo builds the copy. A change of one of them
-# selects every entry (`selected`).
+# The paths whose change selects every entry (`selected`).
 RUNNER_INPUTS = {"scripts/red", "Cargo.toml", "Cargo.lock"}
 
 
@@ -557,7 +556,7 @@ RED = Observed(
 )
 
 CLASSIFICATION = [
-    ("every leaf asserts under the edit", {}, "Red"),
+    ("every leaf asserts under the edits", {}, "Red"),
     ("the entry has a problem", {"problems": ["fails is empty"]}, "Invalid"),
     ("a problem and another OS", {"problems": ["x"], "os": "linux", "host": "macos"}, "Invalid"),
     ("another OS", {"os": "linux", "host": "macos"}, "Skipped"),
@@ -566,19 +565,19 @@ CLASSIFICATION = [
     ("the second find does not occur", {"occurrences": [1, 0]}, "Stale"),
     ("a leaf is not listed", {"listed": {"a"}}, "NotRun"),
     ("a leaf is ignored", {"ignored": {"b"}, "baseline": {"a": "ok", "b": "ignored"}}, "NotRun"),
-    ("a leaf asserts before the edit", {"baseline": {"a": "ok", "b": "asserted"}}, "BaselineRed"),
-    ("a leaf panics before the edit", {"baseline": {"a": "ok", "b": "panicked"}}, "BaselineRed"),
-    ("a leaf has no result before the edit", {"baseline": {"a": "ok"}}, "BaselineRed"),
+    ("a leaf asserts before the edits", {"baseline": {"a": "ok", "b": "asserted"}}, "BaselineRed"),
+    ("a leaf panics before the edits", {"baseline": {"a": "ok", "b": "panicked"}}, "BaselineRed"),
+    ("a leaf has no result before the edits", {"baseline": {"a": "ok"}}, "BaselineRed"),
     ("the edited copy does not compile", {"built": False}, "Unbuildable"),
     ("the run times out", {"timed_out": True, "mutated": {"a": "asserted"}}, "Hang"),
     ("a leaf has no result", {"mutated": {"a": "asserted"}}, "Crashed"),
     ("the result of a leaf is panicked", {"mutated": {"a": "asserted", "b": "panicked"}}, "Panicked"),
     ("one leaf passes", {"mutated": {"a": "asserted", "b": "ok"}}, "Insensitive"),
     ("every leaf passes", {"mutated": {"a": "ok", "b": "ok"}}, "Insensitive"),
-    ("a leaf is ignored under the edit", {"mutated": {"a": "asserted", "b": "ignored"}}, "Insensitive"),
+    ("a leaf is ignored under the edits", {"mutated": {"a": "asserted", "b": "ignored"}}, "Insensitive"),
     ("the OS of the run is not observed yet", {"host": None}, None),
     ("the ignored leaves are not listed yet", {"ignored": None}, None),
-    ("the edit is applied, the build not observed", {"built": None, "timed_out": None, "mutated": None}, None),
+    ("the edits are applied, the build not observed", {"built": None, "timed_out": None, "mutated": None}, None),
     ("a stale edit decides before the build", {"occurrences": [2], "built": None}, "Stale"),
 ]
 
@@ -1481,11 +1480,10 @@ class Run:
         return execute([CARGO, *arguments], self.tree, self.environment, limit=limit)
 
     def prepare(self, paths):
-        """Read `paths`, the tracked files of the working tree that exist on
-        disk, once (`snapshot`); make the copy hold them (`restore`) and
+        """Read `paths`, the files that `tracked_files` lists, once
+        (`snapshot`); make the copy hold them (`restore`) and
         give it an index that lists them, so that `git ls-files` in the
-        copy lists them. Every later `restore` writes this snapshot, so the
-        whole run is of the files as they were read here."""
+        copy lists them. Every later `restore` writes this snapshot."""
         self.files = snapshot(self.root, paths)
         self.restore()
         if not (self.tree / ".git").is_dir():

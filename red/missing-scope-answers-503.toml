@@ -1,4 +1,4 @@
-about = "the handlers that call scoped_request answer 503 instead of 500 when no request scope is active"
+about = "scoped_request returns a 503 response instead of a 500 when no request scope is active"
 spec = "tests/request_runtime_absent.rs"
 target = "request_runtime_absent"
 fails = [

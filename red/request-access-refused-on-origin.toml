@@ -1,4 +1,4 @@
-about = "Request::with reports WrongThread on the thread that created the handle and skips the thread check on other threads, where the scope lookup then reports Closed"
+about = "Request::with reports WrongThread on the thread that created the handle and skips the thread check on other threads"
 spec = "tests/managed_request.rs"
 target = "managed_request"
 fails = [

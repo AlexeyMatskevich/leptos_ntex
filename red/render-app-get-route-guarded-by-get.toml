@@ -1,4 +1,4 @@
-about = "a rendered GET route is registered with a GET method guard and no longer answers HEAD"
+about = "a GET route of the render_app_* builders is registered with a GET method guard and no longer answers HEAD"
 spec = "src/tests/head_containment.rs"
 target = "lib"
 fails = ["tests::head_containment::expect_the_streamed_route::to_answers_head_without_running_deferred_work"]

@@ -1,4 +1,4 @@
-about = "the adapter no longer terminates the HTTP/1 connection of a response wrapped by terminate_on_body_error when its body fails, and ntex then writes a second response, a 500 with connection: close, after the started body"
+about = "a response wrapped by terminate_on_body_error no longer terminates its HTTP/1 connection when its body fails"
 spec = "src/tests/protocol_contract.rs"
 target = "lib"
 fails = [

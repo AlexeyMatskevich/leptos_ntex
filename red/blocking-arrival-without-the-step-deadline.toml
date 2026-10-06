@@ -1,4 +1,4 @@
-about = "a gate awaited by blocking waits a thousand step deadlines for the arrival, so an arrival that never happens fails only by the limit of the run"
+about = "a gate awaited by blocking waits a thousand step deadlines for the arrival, so an arrival that never happens no longer fails with the name of the step"
 spec = "tests/support_specs.rs"
 target = "support_specs"
 fails = ["expect_a_step_that_never_happens::when_it_is_the_arrival_at_a_gate_awaited_by_blocking::to_fails_with_the_name_of_the_step"]
