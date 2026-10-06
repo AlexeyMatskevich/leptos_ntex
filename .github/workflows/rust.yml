@@ -197,10 +197,10 @@ jobs:
         run: cargo run
 
   # Runs the self-test of scripts/red, then entries of the journal in red/.
-  # On a push or a pull request it runs the entries that the change touches,
-  # comparing with the commit before the push or with the base of the pull
-  # request, or every entry when that commit is not in the clone; on the
-  # `schedule` trigger it runs every entry.
+  # On a push or a pull request it runs the entries that
+  # `scripts/red --changed` selects, comparing with the commit before the
+  # push or with the base of the pull request, or every entry when that
+  # commit is not in the clone; on the `schedule` trigger it runs every entry.
   red:
     runs-on: ubuntu-latest
     timeout-minutes: 120

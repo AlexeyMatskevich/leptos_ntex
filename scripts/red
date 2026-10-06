@@ -24,9 +24,9 @@ Usage:
 
     scripts/red NAME...          the entries red/NAME.toml
     scripts/red --all            every entry
-    scripts/red --changed BASE   the entries whose own file, spec file or
-                                 edited file differs between BASE and the
-                                 tracked files of the working tree
+    scripts/red --changed BASE   the entries that the differences between
+                                 the commit BASE and the tracked files of
+                                 the working tree touch (`selected`)
     scripts/red --self-test      the tables of this script
 
 Exit status: 0 when each entry that runs is `Red` or `Skipped`; 1 when one
@@ -35,11 +35,16 @@ arguments name no mode or an unknown entry, or when the script fails with
 an error, which it reports on a line that begins with `scripts/red:`
 (`exit_status`).
 
-The entries run in a copy of the tracked files of the working tree,
+The entries run in a copy of the tracked files of the working tree as the
+run read them once, before its first build (`Run.prepare`),
 `$RED_DIR/tree`, built in `$RED_DIR/target` with `--all-features` by
-`$CARGO`. `RED_DIR` defaults to `target/red` in the working tree and `CARGO`
-to `cargo`. The tracked files of the working tree are not written. A run
-holds `$RED_DIR/lock`, so a second run waits for the first.
+`$CARGO`. `RED_DIR` defaults to `target/red` in the working tree and
+`CARGO` to `cargo`; `claim` states which directories a run takes as
+`RED_DIR`. The tracked files of the working tree are not written. A run
+holds `$RED_DIR/lock`, so a second run waits for the first. A signal of
+`INTERRUPTS` that was not ignored when the script started ends a run, and
+the process group of the command that the run waits for is killed first
+(`execute`).
 """
 
 import contextlib
@@ -53,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -96,23 +102,28 @@ class Observed:
     mutated: dict | None = None  # leaf -> its result (`read_results`) under the edit
 
 
-def problems(entry, targets):
+def problems(entry, targets, tracked):
     """The ways `entry`, a parsed TOML table, departs from the form of an
     entry; empty when it has that form. `targets` are the test targets of
-    the package: "lib" and the names of the integration test targets.
+    the package: "lib" and the names of the integration test targets;
+    `tracked` are the tracked files of the working tree (`tracked_files`).
 
     An entry has the keys of `REQUIRED` and may have `os` and `timeout`:
-    `about`, `spec` and `target` are strings; `target` is one of `targets`;
-    `fails` is a non-empty list of strings; `edit` is a non-empty array of
-    tables with the strings `file`, `find` and `replace`, where `file` is a
-    relative path inside the tree other than `spec` and `find` is not
-    empty; `os` is one of `OSES`; `timeout` is a positive integer.
+    `about`, `spec` and `target` are strings; `spec` is one of `tracked`;
+    `target` is one of `targets`; `fails` is a non-empty list of strings;
+    `edit` is a non-empty array of tables with the strings `file`, `find`
+    and `replace`, where `file` is one of `tracked` other than `spec` and
+    `find` is not empty; `os` is one of `OSES`; `timeout` is a positive
+    integer.
     """
     found = [f"{key} is not a key of an entry" for key in entry if key not in KEYS]
     found += [f"{key} is missing" for key in REQUIRED if key not in entry]
     for key in ("about", "spec", "target"):
         if key in entry and not isinstance(entry[key], str):
             found.append(f"{key} is not a string")
+    spec = entry.get("spec")
+    if isinstance(spec, str) and spec not in tracked:
+        found.append(f"spec {spec} is not a tracked file")
     target = entry.get("target")
     if isinstance(target, str) and target not in targets:
         found.append(f"target {target} is not lib or an integration test target")
@@ -138,10 +149,9 @@ def problems(entry, targets):
             found.append(f"edit {number}: find is empty")
         file = edit.get("file")
         if isinstance(file, str):
-            parts = Path(file).parts
-            if not parts or Path(file).is_absolute() or ".." in parts:
-                found.append(f"edit {number}: file is not a relative path inside the tree")
-            elif file == entry.get("spec"):
+            if file not in tracked:
+                found.append(f"edit {number}: file {file} is not a tracked file")
+            elif file == spec:
                 found.append(f"edit {number}: file is the spec file")
     if "os" in entry and entry["os"] not in OSES:
         found.append(f"os {entry['os']} is not one of {', '.join(OSES)}")
@@ -270,44 +280,65 @@ def read_results(text):
     return results
 
 
-def sync(source, paths, copy):
-    """Make `copy` hold exactly the files `paths` of `source`, byte for
-    byte and with their executable bit, leaving `copy/.git` alone. A file
-    whose bytes and bit already match is left untouched, which keeps its
-    modification time and spares a rebuild; other files are written anew,
-    and files and directories that `paths` does not name are removed.
-    """
-    wanted = set(paths)
-    for path in paths:
-        origin, target = Path(source, path), Path(copy, path)
-        data, mode = origin.read_bytes(), origin.stat().st_mode & 0o777
-        if target.is_file() and target.read_bytes() == data and target.stat().st_mode & 0o777 == mode:
+def snapshot(root, paths):
+    """path -> (bytes, permission bits) of the files `paths` under `root`."""
+    return {path: (Path(root, path).read_bytes(), Path(root, path).stat().st_mode & 0o777) for path in paths}
+
+
+def sync(files, copy):
+    """Make the directory `copy` hold exactly `files`, a `snapshot`, leaving
+    `copy/.git` alone. First everything that is neither a file of `files`
+    nor a directory on the way to one is removed, so that a file can take
+    the place of a directory and a directory the place of a file; then
+    each file of `files` whose bytes or bits differ is written. A file that
+    already matches is left untouched, which keeps its modification time
+    and spares a rebuild."""
+    directories = {str(parent) for path in files for parent in Path(path).parents if parent != Path(".")}
+
+    def prune(directory, relative):
+        for item in os.scandir(directory):
+            path = f"{relative}{item.name}"
+            if path == ".git":
+                continue
+            if item.is_dir(follow_symlinks=False) and path in directories:
+                prune(item.path, f"{path}/")
+            elif item.is_dir(follow_symlinks=False):
+                shutil.rmtree(item.path)
+            elif not (item.is_file(follow_symlinks=False) and path in files):
+                os.unlink(item.path)
+
+    Path(copy).mkdir(parents=True, exist_ok=True)
+    prune(copy, "")
+    for path, (data, mode) in files.items():
+        target = Path(copy, path)
+        if target.is_file() and target.stat().st_mode & 0o777 == mode and target.read_bytes() == data:
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_dir():
-            shutil.rmtree(target)
         target.unlink(missing_ok=True)
         target.write_bytes(data)
         target.chmod(mode)
-    for directory, subdirectories, files in os.walk(copy, topdown=False):
-        relative = Path(directory).relative_to(copy)
-        if relative.parts[:1] == (".git",):
-            continue
-        for name in files:
-            if str(relative / name) not in wanted:
-                Path(directory, name).unlink()
-        if relative.parts and not any(Path(directory).iterdir()):
-            Path(directory).rmdir()
+
+
+# Files that each run of an entry reads: this script, and the manifest and
+# lockfile from which cargo builds the copy. A change of one of them
+# selects every entry (`selected`).
+RUNNER_INPUTS = {"scripts/red", "Cargo.toml", "Cargo.lock"}
 
 
 def selected(entries, changed):
-    """The names of `entries` (name -> path of the entry file, parsed
-    TOML table) that `changed` touches: their own file, their `spec` or
-    the `file` of one of their edits. A `spec` or `file` that is not a
-    string, and an `edit` that is not an array of tables, touch nothing,
-    so such an entry is selected by its own file."""
+    """The names of `entries` (name -> path of the entry file, parsed TOML
+    table or the error that makes it not TOML) that the paths `changed`
+    touch: every entry when `changed` holds a file of `RUNNER_INPUTS`;
+    otherwise each entry whose own file, `spec` or `file` of one of its
+    edits is in `changed`. An entry that is not TOML, a `spec` or `file`
+    that is not a string, and an `edit` that is not an array of tables
+    touch nothing, so such an entry is selected by its own file."""
+    if changed & RUNNER_INPUTS:
+        return sorted(entries)
 
     def files(path, entry):
+        if isinstance(entry, Exception):
+            return {path}
         spec = entry.get("spec")
         edits = entry.get("edit")
         edits = edits if isinstance(edits, list) else []
@@ -500,6 +531,8 @@ replace = "y"
 """
 
 TARGETS = {"lib", "example"}
+# The tracked files of the working tree of `PROBLEMS`.
+TRACKED = {"tests/example.rs", "src/example.rs", "src/other.rs"}
 
 
 def with_keys(keys):
@@ -563,8 +596,11 @@ PROBLEMS = [
     ("an edit without replace", ENTRY.replace('replace = "y"\n', ""), ["edit 1: replace is missing"]),
     ("an empty find", ENTRY.replace('find = "x"', 'find = ""'), ["edit 1: find is empty"]),
     ("an edit of the spec file", ENTRY.replace("src/example.rs", "tests/example.rs"), ["edit 1: file is the spec file"]),
-    ("an absolute file", ENTRY.replace("src/example.rs", "/etc/hosts"), ["edit 1: file is not a relative path inside the tree"]),
-    ("a file outside the tree", ENTRY.replace("src/example.rs", "../outside.rs"), ["edit 1: file is not a relative path inside the tree"]),
+    ("a spec that is not tracked", ENTRY.replace("tests/example.rs", "tests/renamed.rs"), ["spec tests/renamed.rs is not a tracked file"]),
+    ("an edit of a file that is not tracked", ENTRY.replace("src/example.rs", "src/new.rs"), ["edit 1: file src/new.rs is not a tracked file"]),
+    ("an edit of the repository", ENTRY.replace("src/example.rs", ".git/config"), ["edit 1: file .git/config is not a tracked file"]),
+    ("an absolute file", ENTRY.replace("src/example.rs", "/etc/hosts"), ["edit 1: file /etc/hosts is not a tracked file"]),
+    ("a file outside the tree", ENTRY.replace("src/example.rs", "../outside.rs"), ["edit 1: file ../outside.rs is not a tracked file"]),
     ("an unknown target", ENTRY.replace('target = "example"', 'target = "examples"'), ["target examples is not lib or an integration test target"]),
     ("an OS of no runner", with_keys('os = "plan9"\n'), ["os plan9 is not one of linux"]),
     ("macOS", with_keys('os = "macos"\n'), ["os macos is not one of linux"]),
@@ -581,6 +617,8 @@ SELECTION = {
     "edit-table": ("red/edit-table.toml", {"spec": "tests/f.rs", "edit": {"file": "src/f.rs"}}),
     "spec-list": ("red/spec-list.toml", {"spec": ["tests/g.rs"], "edit": [{"file": "src/g.rs"}]}),
     "edit-strings": ("red/edit-strings.toml", {"spec": "tests/h.rs", "edit": ["src/h.rs"]}),
+    "not-toml": ("red/not-toml.toml", ValueError("not TOML")),
+    "untouched-not-toml": ("red/untouched-not-toml.toml", ValueError("not TOML")),
 }
 CHANGED = {
     "red/own.toml",
@@ -591,10 +629,19 @@ CHANGED = {
     "red/spec-list.toml",
     "src/f.rs",
     "src/h.rs",
+    "red/not-toml.toml",
 }
+# Changed paths of which each selects all of `SELECTION` or none of it.
+EVERY_ENTRY = [
+    ("the script", "scripts/red", True),
+    ("the manifest", "Cargo.toml", True),
+    ("the lockfile", "Cargo.lock", True),
+    ("the manifest of another package", "ci/consumer/Cargo.toml", False),
+    ("a copy of the script elsewhere", "ci/red", False),
+]
 
 # The tracked files of a repository whose working tree `changed_paths`
-# compares with the tree of its index, and entries that name them.
+# compares with its commit, and entries that name them.
 REPOSITORY = ["red/e.toml", "red/other.toml", "tests/spec.rs", "src/edited.rs", "README.md"]
 NAMED = {
     "e": ("red/e.toml", {"spec": "tests/spec.rs", "edit": [{"file": "src/edited.rs"}]}),
@@ -676,16 +723,144 @@ ENTRY_FILES = [
 ]
 
 
+# Bases of `--changed` that name no commit.
+BASES = [
+    ("a base that is no object", "0" * 40),
+    ("an empty base", ""),
+    ("a tracked file", "README.md"),
+    ("an option of git diff", "--cached"),
+    ("a tree", "HEAD^{tree}"),
+]
+
+# A copy before `sync` (path -> text, or "-> <path under the scratch
+# directory>" for a link), the files that it syncs (path -> text) and the
+# copy after it.
+SYNCS = [
+    ("a file becomes a directory", {"scripts/red": "old"}, {"scripts/red/main.py": "new"}, {"scripts/red/main.py": "new"}),
+    ("a directory becomes a file", {"scripts/red/main.py": "old"}, {"scripts/red": "new"}, {"scripts/red": "new"}),
+    ("a link stands where a file goes", {"a.rs": "-> outside/keep.rs"}, {"a.rs": "a"}, {"a.rs": "a"}),
+    ("a link stands where a directory goes", {"src": "-> outside"}, {"src/keep.rs": "new"}, {"src/keep.rs": "new"}),
+    (
+        "extra files and a directory left empty",
+        {"extra.rs": "x", "gone/deep.rs": "x", "kept.rs": "old"},
+        {"kept.rs": "new"},
+        {"kept.rs": "new"},
+    ),
+    ("the repository of the copy", {".git/HEAD": "ref"}, {"a.rs": "a"}, {".git/HEAD": "ref", "a.rs": "a"}),
+]
+
+# How the working tree, or the copy, changes after `Run.prepare` has read
+# the files of `REPOSITORY`; `Run.restore` then writes them as prepared.
+PREPARED = [
+    ("a file of the working tree is modified", [("append", "src/edited.rs")], []),
+    ("a file of the working tree is deleted", [("unlink", "src/edited.rs")], []),
+    ("a file of the working tree is removed from the index", [("git", "rm", "--quiet", "--cached", "src/edited.rs")], []),
+    ("a file of the copy is edited", [], [("append", "src/edited.rs")]),
+    ("a file of the copy is deleted", [], [("unlink", "src/edited.rs")]),
+]
+
+CONTAINS = "RED_DIR {} contains the working tree; choose a directory outside it"
+FOREIGN = (
+    "RED_DIR {} holds files but no scripts-red-run, the file that scripts/red writes "
+    "into its run directories; remove the directory or choose another"
+)
+# A run directory for `claim` under a scratch directory whose working tree
+# is `work/repo`; what it is before: a directory of files (path -> text),
+# a link ("-> <path>") or nothing (`None`); and the outcome: the files it
+# holds after, or the refusal and the directory that the refusal names.
+CLAIMS = [
+    ("a directory that does not exist", "new", None, {"scripts-red-run": ""}),
+    ("an empty directory", "empty", {}, {"scripts-red-run": ""}),
+    (
+        "a directory taken before",
+        "taken",
+        {"scripts-red-run": "", "lock": "", "tree/a.rs": "a"},
+        {"scripts-red-run": "", "lock": "", "tree/a.rs": "a"},
+    ),
+    ("a directory of other files", "other", {"notes.txt": "x"}, (FOREIGN, "other")),
+    ("the working tree", "work/repo", None, (CONTAINS, "work/repo")),
+    ("a directory that contains the working tree", "work", None, (CONTAINS, "work")),
+    ("a link to the working tree", "link", "-> work/repo", (CONTAINS, "work/repo")),
+]
+
+# Commands for `execute` (`sh -c`), their input, limit and the signal
+# whose handler is `interrupt` while they run, and how the call ends. Each
+# command leaves a `sleep 30` behind that holds its output, so a call that
+# left its process group alive would last until that sleep ends.
+EXECUTIONS = [
+    ("the command ends", "sleep 30 & echo up", b"", None, None, ("returned", 0, b"up\n", False)),
+    ("the command reads its input", 'read line; sleep 30 & echo "$line"', b"in\n", None, None, ("returned", 0, b"in\n", False)),
+    ("the command passes its limit", "echo up; sleep 30", b"", 0.5, None, ("returned", -9, b"up\n", True)),
+    ("SIGINT arrives", "read go; kill -INT $PPID; sleep 30", b"go\n", None, signal.SIGINT, ("raised", "KeyboardInterrupt")),
+    ("SIGTERM arrives", "read go; kill -TERM $PPID; sleep 30", b"go\n", None, signal.SIGTERM, ("raised", "KeyboardInterrupt")),
+    ("SIGHUP arrives", "read go; kill -HUP $PPID; sleep 30", b"go\n", None, signal.SIGHUP, ("raised", "KeyboardInterrupt")),
+]
+
+# Two entries of the tree of `REPOSITORY` for `measure`, the answers of
+# `Stand.leaves` in the order of its calls, and how `measure` ends with what
+# it has printed.
+MEASURED = {
+    "first": ("red/first.toml", {"target": "lib", "fails": ["a"], "edit": [{"file": "src/edited.rs", "find": "src/edited.rs 1\n", "replace": ""}]}),
+    "second": ("red/second.toml", {"target": "lib", "fails": ["b"], "edit": [{"file": "src/edited.rs", "find": "src/edited.rs 2\n", "replace": ""}]}),
+}
+MEASURES = [
+    (
+        "an interrupt while the second entry runs",
+        [(False, {"a": "ok", "b": "ok"}, ""), (False, {"a": "asserted"}, ""), KeyboardInterrupt()],
+        ("KeyboardInterrupt", "red/first.toml: Red\n"),
+    ),
+    (
+        "the run without the edits passes its limit",
+        [(True, {"a": "ok"}, ""), (False, {"a": "asserted"}, "")],
+        (
+            None,
+            "red/first.toml: Red\n"
+            "red/second.toml: BaselineRed - b: no result; the run without the edits ended at its limit of 120 s\n",
+        ),
+    ),
+]
+
+
+def lay(directory, files, scratch):
+    """Write `files` (path -> text, or "-> <path under `scratch`>" for a
+    link) under `directory`."""
+    for path, text in files.items():
+        target = Path(directory, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if text.startswith("-> "):
+            target.symlink_to(Path(scratch, text[3:]))
+        else:
+            target.write_text(text)
+
+
+def contents(directory):
+    """path -> text of each file under `directory`, or "-> <target>" for a
+    link, which is not followed."""
+    found = {}
+    for parent, directories, files in os.walk(directory):
+        for name in directories + files:
+            path = Path(parent, name)
+            relative = str(path.relative_to(directory))
+            if path.is_symlink():
+                found[relative] = f"-> {os.readlink(path)}"
+            elif path.is_file():
+                found[relative] = path.read_text(errors="replace")
+    return found
+
+
 def repository(root, paths):
     """A git repository in `root` whose index lists `paths`, each a file of
-    twenty lines that name it, and the id of the tree of that index."""
+    twenty lines that name it, and the id of a commit of that index, which
+    no branch holds."""
     Path(root).mkdir(parents=True, exist_ok=True)
     git("init", "--quiet", cwd=root)
     for path in paths:
         Path(root, path).parent.mkdir(parents=True, exist_ok=True)
         Path(root, path).write_text("".join(f"{path} {line}\n" for line in range(20)))
     git("add", "--", *paths, cwd=root)
-    return git("write-tree", cwd=root).decode().strip()
+    tree = git("write-tree", cwd=root).decode().strip()
+    identity = ["-c", "user.name=scripts/red", "-c", "user.email=self-test@scripts-red.invalid"]
+    return git(*identity, "commit-tree", "--no-gpg-sign", "-m", "base", tree, cwd=root).decode().strip()
 
 
 def change(root, operation):
@@ -714,6 +889,27 @@ def raising(error):
 
 
 def self_test():
+    class Stand(Run):
+        """A `Run` without cargo: the copy builds, the leaves "a" and "b" are
+        listed and none is ignored, and each call of `leaves` takes the next of
+        `answers`, raising it when it is an exception."""
+
+        def __init__(self, directory, root, answers):
+            super().__init__(directory, {}, root)
+            self.answers = list(answers)
+
+        def build(self, selectors):
+            return True, ""
+
+        def listing(self, target, *flags):
+            return set() if flags else {"a", "b"}
+
+        def leaves(self, target, leaves, limit):
+            answer = self.answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
     failures = []
     checks = [0]
 
@@ -751,7 +947,7 @@ def self_test():
         check(f"classify from the listings: {name}", classify([leaf], seen), expected)
 
     for name, text, expected in PROBLEMS:
-        found = problems(tomllib.loads(text), TARGETS)
+        found = problems(tomllib.loads(text), TARGETS, TRACKED)
         check(f"problems: {name}", found, expected)
         state = classify(["a"], replace(RED, problems=found, mutated={"a": "asserted"}))
         check(f"classify: {name}", state, "Invalid" if expected else "Red")
@@ -910,32 +1106,32 @@ def self_test():
             outcome = type(error).__name__
         check(f"exit_status: {name}", outcome, expected)
 
-    # A failure of the run, here a base that git does not know, ends the
-    # run with a message that begins with `scripts/red:` and the status 2.
-    for name, base in [("a base that is no object", "0" * 40), ("an empty base", "")]:
-        stderr = io.StringIO()
+    # A base that names no commit ends the run with the status 2.
+    for name, base in BASES:
+        stderr, stdout = io.StringIO(), io.StringIO()
         try:
-            with contextlib.redirect_stderr(stderr):
+            with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout):
                 outcome = main(["--changed", base])
         except Exception as error:
             outcome = type(error).__name__
-        check(f"main --changed: {name}", outcome, 2)
-        check(
-            f"main --changed: {name}, the line",
-            stderr.getvalue().startswith("scripts/red: git diff"),
-            True,
-        )
+        line = stderr.getvalue().split("\n")[0]
+        check(f"main --changed: {name}", (outcome, line), (2, f"scripts/red: --changed {base!r}: the base names no commit"))
 
     check(
         "selected",
         selected(SELECTION, CHANGED),
-        ["edit-table", "edited", "own", "spec", "spec-list"],
+        ["edit-table", "edited", "not-toml", "own", "spec", "spec-list"],
     )
     check("selected: nothing changed", selected(SELECTION, set()), [])
+    every = [
+        "edit-strings", "edit-table", "edited", "not-toml", "own", "spec", "spec-list", "untouched", "untouched-not-toml",
+    ]
+    for name, path, all_of_them in EVERY_ENTRY:
+        check(f"selected: {name} changes", selected(SELECTION, {path}), every if all_of_them else [])
 
     with tempfile.TemporaryDirectory() as scratch:
         template = Path(scratch, "template")
-        tree = repository(template, REPOSITORY)
+        base = repository(template, REPOSITORY)
         for renames in RENAMES:
             for name, operations, paths, names in CHANGES:
                 root = Path(scratch, "row")
@@ -944,7 +1140,7 @@ def self_test():
                     git("config", "diff.renames", renames, cwd=root)
                 for operation in operations:
                     change(root, operation)
-                changed = changed_paths(tree, root)
+                changed = changed_paths(base, root)
                 row = f"{name}, diff.renames {renames or 'unset'}"
                 check(f"changed_paths: {row}", changed, paths)
                 check(f"selected from changed_paths: {row}", selected(NAMED, changed), names)
@@ -960,11 +1156,7 @@ def self_test():
             check(f"entry_files: {name}", outcome, expected)
 
     with tempfile.TemporaryDirectory() as scratch:
-        source, copy = Path(scratch, "source"), Path(scratch, "copy")
-        for path, text in [("same.rs", "same"), ("changed.rs", "new"), ("dir/run.sh", "#!/bin/sh\n")]:
-            (source / path).parent.mkdir(parents=True, exist_ok=True)
-            (source / path).write_text(text)
-        (source / "dir/run.sh").chmod(0o755)
+        copy = Path(scratch, "copy")
         for path, text in [
             ("same.rs", "same"),
             ("changed.rs", "old"),
@@ -975,14 +1167,94 @@ def self_test():
         ]:
             (copy / path).parent.mkdir(parents=True, exist_ok=True)
             (copy / path).write_text(text)
+        (copy / "same.rs").chmod(0o644)
         os.utime(copy / "same.rs", ns=(1_000_000_000, 1_000_000_000))
-        sync(source, ["same.rs", "changed.rs", "dir/run.sh"], copy)
+        sync({"same.rs": (b"same", 0o644), "changed.rs": (b"new", 0o644), "dir/run.sh": (b"#!/bin/sh\n", 0o755)}, copy)
         files = sorted(str(p.relative_to(copy)) for p in copy.rglob("*") if p.is_file())
         check("sync: the files of the copy", files, [".git/HEAD", "changed.rs", "dir/run.sh", "same.rs"])
         check("sync: a differing file is rewritten", (copy / "changed.rs").read_text(), "new")
         check("sync: an equal file keeps its time", (copy / "same.rs").stat().st_mtime_ns, 1_000_000_000)
         check("sync: a directory left empty is removed", (copy / "gone").exists(), False)
         check("sync: the executable bit follows", os.access(copy / "dir/run.sh", os.X_OK), True)
+
+    for name, before, files, after in SYNCS:
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = Path(scratch, "copy")
+            lay(Path(scratch, "outside"), {"keep.rs": "kept"}, scratch)
+            lay(copy, before, scratch)
+            try:
+                sync({path: (text.encode(), 0o644) for path, text in files.items()}, copy)
+                outcome = contents(copy)
+            except OSError as error:
+                outcome = type(error).__name__
+            check(f"sync: {name}", outcome, after)
+            check(f"sync: {name}, the target of a link", contents(Path(scratch, "outside")), {"keep.rs": "kept"})
+
+    prepared = {path: "".join(f"{path} {line}\n" for line in range(20)) for path in REPOSITORY}
+    for name, in_tree, in_copy in PREPARED:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch, "root")
+            repository(root, REPOSITORY)
+            run = Run(Path(scratch, "run"), {}, root)
+            run.prepare(REPOSITORY)
+            for operation in in_tree:
+                change(root, operation)
+            for operation in in_copy:
+                change(run.tree, operation)
+            try:
+                run.restore()
+                outcome = {path: text for path, text in contents(run.tree).items() if not path.startswith(".git")}
+            except OSError as error:
+                outcome = type(error).__name__
+            check(f"Run.restore: {name}", outcome, prepared)
+
+    for name, path, before, expected in CLAIMS:
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch).resolve()
+            root = scratch / "work" / "repo"
+            root.mkdir(parents=True)
+            if isinstance(before, str):
+                lay(scratch, {path: before}, scratch)
+            elif before is not None:
+                Path(scratch, path).mkdir(parents=True, exist_ok=True)
+                lay(scratch, {str(Path(path, name)): text for name, text in before.items()}, scratch)
+            try:
+                claim(scratch / path, root)
+                outcome = contents(scratch / path)
+            except RunError as error:
+                outcome = (str(error), (scratch / path / MARKER).exists())
+            if isinstance(expected, tuple):
+                expected = (expected[0].format(scratch / expected[1]), False)
+            check(f"claim: {name}", outcome, expected)
+
+    for name, command, stdin, limit, number, expected in EXECUTIONS:
+        previous = signal.signal(number, interrupt) if number else None
+        started = time.monotonic()
+        try:
+            result = execute(["sh", "-c", command], ROOT, stdin=stdin, limit=limit)
+            outcome = ("returned", result.status, result.output, result.timed_out)
+        except KeyboardInterrupt:
+            outcome = ("raised", "KeyboardInterrupt")
+        finally:
+            if number:
+                signal.signal(number, previous)
+        check(f"execute: {name}", outcome, expected)
+        check(f"execute: {name}, ended before the sleep that holds its output", time.monotonic() - started < 10, True)
+
+    for name, answers, expected in MEASURES:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch, "root")
+            repository(root, REPOSITORY)
+            seen = {entry: Observed(problems=[], host=HOST) for entry in MEASURED}
+            states, details = {}, {entry: "" for entry in MEASURED}
+            stdout = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(stdout):
+                    measure(Stand(Path(scratch, "run"), root, answers), list(MEASURED), MEASURED, REPOSITORY, seen, states, details)
+                raised = None
+            except KeyboardInterrupt:
+                raised = "KeyboardInterrupt"
+            check(f"measure: {name}", (raised, stdout.getvalue()), expected)
 
     for failure in failures:
         print(f"FAILED {failure}")
@@ -1001,16 +1273,107 @@ HOST = {"Linux": "linux", "Darwin": "macos"}.get(platform.system(), platform.sys
 CARGO = os.environ.get("CARGO") or "cargo"
 
 
-def git(*arguments, cwd=ROOT, stdin=None):
+# The signals that end a run. When the script starts, each of them that is
+# not ignored raises `KeyboardInterrupt` (`interrupt`), so that it ends a
+# call of `execute` as an exception does.
+INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def interrupt(number, frame):
+    raise KeyboardInterrupt
+
+
+@dataclass
+class Finished:
+    """How a command that `execute` ran ended."""
+
+    status: int  # the exit status; the negated signal number when a signal ended it
+    output: bytes  # the standard output
+    errors: bytes  # the standard error
+    timed_out: bool  # `execute` killed it at the end of its time limit
+
+
+def execute(command, cwd, environment=None, stdin=b"", limit=None):
+    """Run `command` in the directory `cwd` with `environment` (that of
+    the script when `None`) and the bytes `stdin` as its standard input,
+    in a process group of its own, and wait until it ends or until `limit`
+    seconds have passed since the first line of its standard output.
+
+    However the wait ends, by the end of the command, by the limit, or by
+    an exception such as the `KeyboardInterrupt` of a signal of
+    `INTERRUPTS`, the process group of the command is killed and the
+    threads that write its input and read its output have ended before
+    the call returns or the exception leaves it. The command is reaped
+    only after its group has been killed, so the group id cannot have
+    passed to another process."""
+    output, errors, timers, threads, expired = [], [], [], [], threading.Event()
+
+    def kill():
+        # macOS refuses a group whose only member is the unreaped command.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+    def expire():
+        expired.set()
+        kill()
+
+    def read(stream, chunks, clock):
+        for line in stream:
+            chunks.append(line)
+            if clock and not timers:
+                timers.append(threading.Timer(limit, expire))
+                timers[0].start()
+
+    def write():
+        with contextlib.suppress(BrokenPipeError):
+            process.stdin.write(stdin)
+        with contextlib.suppress(BrokenPipeError):
+            process.stdin.close()
+
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        threads += [
+            threading.Thread(target=read, args=(process.stdout, output, limit is not None)),
+            threading.Thread(target=read, args=(process.stderr, errors, False)),
+            threading.Thread(target=write),
+        ]
+        # The threads, and the timer that a reader starts, inherit the
+        # blocked signals, so a signal reaches the thread that waits.
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
+        try:
+            for thread in threads:
+                thread.start()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+    finally:
+        kill()
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join()
+        for timer in timers:
+            timer.cancel()
+            timer.join()
+        process.wait()
+    return Finished(process.returncode, b"".join(output), b"".join(errors), expired.is_set())
+
+
+def git(*arguments, cwd=ROOT, stdin=b""):
     """The output of `git`, run without the `GIT_*` variables of the
     environment, so that the directory `cwd` chooses the repository."""
     environment = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    result = subprocess.run(
-        ["git", *arguments], cwd=cwd, env=environment, input=stdin, capture_output=True
-    )
-    if result.returncode != 0:
-        raise RunError(f"git {' '.join(arguments)}: {result.stderr.decode(errors='replace')}")
-    return result.stdout
+    result = execute(["git", *arguments], cwd, environment, stdin)
+    if result.status != 0:
+        raise RunError(f"git {' '.join(arguments)}: {result.errors.decode(errors='replace')}")
+    return result.output
 
 
 def tracked_files(*pathspecs, root=ROOT):
@@ -1033,13 +1396,17 @@ def entry_files(root=ROOT):
 
 
 def changed_paths(base, root=ROOT):
-    """The paths whose content, mode or existence differs between `base`, a
-    commit or a tree, and the tracked files of the working tree `root`
-    (`tracked_files`). Rename detection is off, whatever `diff.renames`
-    says, so that a renamed file is reported by its old path as well as
-    its new one."""
-    listed = git("diff", "--no-renames", "--name-only", "-z", base, cwd=root).decode().split("\0")
-    return {path for path in listed if path}
+    """The paths whose content, mode or existence differs between the
+    commit `base` and the tracked files of the working tree `root`
+    (`tracked_files`). A `base` that names no commit raises `RunError`.
+    Rename detection is off, whatever `diff.renames` says, so that a
+    renamed file is reported by its old path as well as its new one."""
+    try:
+        commit = git("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}", cwd=root)
+    except RunError:
+        raise RunError(f"--changed {base!r}: the base names no commit") from None
+    listed = git("diff", "--no-renames", "--name-only", "-z", commit.decode().strip(), "--", cwd=root)
+    return {path for path in listed.decode().split("\0") if path}
 
 
 def selector(target):
@@ -1074,96 +1441,80 @@ def leaf_command(target, leaves):
     return harness_command(target, "--exact", *leaves)
 
 
+# The file by which `claim` knows a run directory of this script.
+MARKER = "scripts-red-run"
+
+
+def claim(directory, root=ROOT):
+    """`directory`, resolved, taken as the run directory: created when it
+    does not exist, and marked with the file `MARKER`. It is refused with
+    `RunError` when it is the working tree `root` or a directory that
+    contains it, or when it holds files but no `MARKER`, since the run
+    would replace files that the script did not write."""
+    directory = Path(directory).resolve()
+    if directory == root or directory in root.parents:
+        raise RunError(f"RED_DIR {directory} contains the working tree; choose a directory outside it")
+    directory.mkdir(parents=True, exist_ok=True)
+    if not (directory / MARKER).is_file() and any(directory.iterdir()):
+        raise RunError(
+            f"RED_DIR {directory} holds files but no {MARKER}, the file that scripts/red "
+            "writes into its run directories; remove the directory or choose another"
+        )
+    (directory / MARKER).touch()
+    return directory
+
+
 class Run:
-    def __init__(self, directory, environ=os.environ):
-        """A run in `directory`. Cargo runs with the environment `environ`
-        without its `RUST_TEST_*` variables, and with the build directory
-        and the colour of cargo set."""
+    def __init__(self, directory, environ=os.environ, root=ROOT):
+        """A run of the entries of the working tree `root` in `directory`.
+        Cargo runs with the environment `environ` without its `RUST_TEST_*`
+        variables, and with the build directory and the colour of cargo
+        set."""
+        self.root = root
         self.directory = directory
         self.tree = directory / "tree"
+        self.files = {}
         self.environment = {k: v for k, v in environ.items() if not k.startswith("RUST_TEST_")}
         self.environment.update(CARGO_TARGET_DIR=str(directory / "target"), CARGO_TERM_COLOR="never")
 
-    def cargo(self, *arguments):
-        return subprocess.run(
-            [CARGO, *arguments],
-            cwd=self.tree,
-            env=self.environment,
-            capture_output=True,
-            text=True,
-            errors="replace",
-        )
+    def cargo(self, *arguments, limit=None):
+        return execute([CARGO, *arguments], self.tree, self.environment, limit=limit)
 
     def prepare(self, paths):
-        """Sync the copy and give it an index that lists `paths`, the
-        tracked files of the working tree that exist on disk, so that
-        `git ls-files` in the copy lists them."""
-        try:
-            inside = self.tree.resolve().relative_to(ROOT)
-        except ValueError:
-            inside = None
-        if inside is not None and any(Path(path).is_relative_to(inside) for path in paths):
-            raise RunError("RED_DIR holds tracked files; choose a directory outside them")
-        self.tree.mkdir(parents=True, exist_ok=True)
-        sync(ROOT, paths, self.tree)
+        """Read `paths`, the tracked files of the working tree that exist on
+        disk, once (`snapshot`); make the copy hold them (`restore`) and
+        give it an index that lists them, so that `git ls-files` in the
+        copy lists them. Every later `restore` writes this snapshot, so the
+        whole run is of the files as they were read here."""
+        self.files = snapshot(self.root, paths)
+        self.restore()
         if not (self.tree / ".git").is_dir():
             git("init", "--quiet", cwd=self.tree)
         (self.tree / ".git" / "index").unlink(missing_ok=True)
         git("update-index", "--add", "-z", "--stdin", cwd=self.tree, stdin="\0".join(paths).encode())
 
+    def restore(self):
+        """Make the copy hold the files that `prepare` read (`sync`)."""
+        sync(self.files, self.tree)
+
     def build(self, selectors):
         result = self.cargo("test", "--locked", "--all-features", "--no-run", *selectors)
-        return result.returncode == 0, result.stderr
+        return result.status == 0, result.errors.decode(errors="replace")
 
     def listing(self, target, *flags):
         result = self.cargo(*harness_command(target, "--list", *flags))
-        if result.returncode != 0:
-            raise RunError(f"listing the leaves of {target}:\n{result.stderr}")
-        return set(read_listing(result.stdout))
+        if result.status != 0:
+            raise RunError(f"listing the leaves of {target}:\n{result.errors.decode(errors='replace')}")
+        return set(read_listing(result.output.decode(errors="replace")))
 
     def leaves(self, target, leaves, limit):
         """Run `leaves` of `target`: whether they ran out of `limit`
         seconds, counted from the first line of standard output, which the
         test binary writes when it starts; their results (`read_results`);
         and the output."""
-        process = subprocess.Popen(
-            [CARGO, *leaf_command(target, leaves)],
-            cwd=self.tree,
-            env=self.environment,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",
-            start_new_session=True,
-        )
-        started = threading.Event()
-        output, errors = [], []
-
-        def pump(stream, lines, watch):
-            for line in stream:
-                lines.append(line)
-                if watch:
-                    started.set()
-            started.set()
-
-        readers = [
-            threading.Thread(target=pump, args=(process.stdout, output, True)),
-            threading.Thread(target=pump, args=(process.stderr, errors, False)),
-        ]
-        for reader in readers:
-            reader.start()
-        started.wait()
-        try:
-            process.wait(timeout=limit)
-            timed_out = False
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
-            timed_out = True
-        for reader in readers:
-            reader.join()
-        text = "".join(output)
-        return timed_out, read_results(text), text + "".join(errors)
+        result = self.cargo(*leaf_command(target, leaves), limit=limit)
+        text = result.output.decode(errors="replace")
+        return result.timed_out, read_results(text), text + result.errors.decode(errors="replace")
 
 
 def load(paths):
@@ -1181,16 +1532,11 @@ def load(paths):
 
 def test_targets():
     """"lib" and the integration test targets, from `cargo metadata`."""
-    result = subprocess.run(
-        [CARGO, "metadata", "--locked", "--no-deps", "--format-version", "1"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RunError(f"cargo metadata: {result.stderr}")
+    result = execute([CARGO, "metadata", "--locked", "--no-deps", "--format-version", "1"], ROOT)
+    if result.status != 0:
+        raise RunError(f"cargo metadata: {result.errors.decode(errors='replace')}")
     targets = set()
-    for package in json.loads(result.stdout)["packages"]:
+    for package in json.loads(result.output)["packages"]:
         for target in package["targets"]:
             if "lib" in target["kind"]:
                 targets.add("lib")
@@ -1199,34 +1545,39 @@ def test_targets():
     return targets
 
 
+def report(name, state, detail):
+    """Print the state of the entry `name` as soon as it is known."""
+    print(f"red/{name}.toml: {state}" + (f" - {detail}" if detail else ""), flush=True)
+
+
 def run(names, entries):
     targets = test_targets()
+    paths = tracked_files()
+    tracked = set(paths)
     seen, states, details = {}, {}, {}
     for name in names:
         path, entry = entries[name]
         if isinstance(entry, Exception):
             found, entry = [f"not TOML: {entry}"], {}
         else:
-            found = problems(entry, targets)
+            found = problems(entry, targets, tracked)
         seen[name] = Observed(problems=found, os=entry.get("os"), host=HOST)
         states[name] = classify(entry.get("fails", []), seen[name])
         details[name] = "; ".join(seen[name].problems) or (f"os = {entry.get('os')}" if states[name] else "")
+        if states[name] is not None:
+            report(name, states[name], details[name])
     pending = [name for name in names if states[name] is None]
     if pending:
-        directory = Path(os.environ.get("RED_DIR") or ROOT / "target" / "red").absolute()
-        directory.mkdir(parents=True, exist_ok=True)
+        directory = claim(os.environ.get("RED_DIR") or ROOT / "target" / "red")
         with open(directory / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            measure(Run(directory), pending, entries, seen, states, details)
-    failed = 0
-    for name in names:
-        print(f"red/{name}.toml: {states[name]}" + (f" - {details[name]}" if details[name] else ""))
-        failed += states[name] not in ("Red", "Skipped")
-    return 1 if failed else 0
+            measure(Run(directory), pending, entries, paths, seen, states, details)
+    return 1 if any(states[name] not in ("Red", "Skipped") for name in names) else 0
 
 
-def measure(run, names, entries, seen, states, details):
-    paths = tracked_files()
+def measure(run, names, entries, paths, seen, states, details):
+    """Measure the entries `names` in `run` from the tracked files `paths`
+    and report the state of each as it is decided."""
     run.prepare(paths)
     by_target = {}
     for name in names:
@@ -1234,17 +1585,18 @@ def measure(run, names, entries, seen, states, details):
     built, log = run.build([flag for target in by_target for flag in selector(target)])
     if not built:
         raise RunError(f"the copy without edits does not build:\n{log}")
-    listed, ignored, baseline = {}, {}, {}
+    listed, ignored, baseline, late = {}, {}, {}, {}
     for target, members in by_target.items():
         listed[target] = run.listing(target)
         ignored[target] = run.listing(target, "--ignored")
         leaves = sorted({leaf for name in members for leaf in entries[name][1]["fails"]})
         limit = max(entries[name][1].get("timeout", DEFAULT_TIMEOUT) for name in members)
-        _, baseline[target], _ = run.leaves(target, leaves, limit)
+        timed_out, baseline[target], _ = run.leaves(target, leaves, limit)
+        late[target] = limit if timed_out else None
     for name in names:
         entry = entries[name][1]
         target, fails = entry["target"], entry["fails"]
-        sync(ROOT, paths, run.tree)
+        run.restore()
         observed = seen[name]
         observed.occurrences = []
         for edit in entry["edit"]:
@@ -1282,7 +1634,10 @@ def measure(run, names, entries, seen, states, details):
             details[name] = ", ".join(
                 f"{leaf}: {observed.baseline.get(leaf, 'no result')}" for leaf in fails
             )
+            if late[target] is not None:
+                details[name] += f"; the run without the edits ended at its limit of {late[target]} s"
         states[name] = state
+        report(name, state, details[name])
 
 
 def main(arguments):
@@ -1318,11 +1673,7 @@ def run_mode(arguments):
     if arguments == ["--all"]:
         names = list(entries)
     elif len(arguments) == 2 and arguments[0] == "--changed":
-        changed = changed_paths(arguments[1])
-        valid = {n: e for n, e in entries.items() if not isinstance(e[1], Exception)}
-        names = selected(valid, changed) + [
-            n for n, (path, e) in entries.items() if isinstance(e, Exception) and path in changed
-        ]
+        names = selected(entries, changed_paths(arguments[1]))
     elif arguments and not any(argument.startswith("-") for argument in arguments):
         names = arguments
         unknown = [name for name in names if name not in entries]
@@ -1339,4 +1690,7 @@ def run_mode(arguments):
 
 
 if __name__ == "__main__":
+    for number in INTERRUPTS:
+        if signal.getsignal(number) is not signal.SIG_IGN:
+            signal.signal(number, interrupt)
     sys.exit(main(sys.argv[1:]))
