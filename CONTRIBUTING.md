@@ -38,8 +38,8 @@ separate from behavior changes when practical.
 - Server-function payload limits and WebSocket knobs belong in
   `LeptosServerFnConfig`, registered with `App::state`.
 - Before changing a requirement in `Cargo.toml`, read the comment above it, if
-  it has one, and the module documentation of `tests/dependency_requirements.rs`
-  and `tests/dependency_floors.rs`.
+  it has one, and the module documentation of `tests/dependency_requirements.rs`,
+  `tests/dependency_floors.rs` and `tests/locked_packages.rs`.
 - When the Upstream workflow fails, act on the message of the report in
   `tests/newer_releases.rs`. For a release that has no entry in
   `ci/reviewed-releases.txt`, either raise the requirement in `Cargo.toml` or
