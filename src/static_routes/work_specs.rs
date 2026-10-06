@@ -574,14 +574,7 @@ async fn pending_regeneration() -> (bool, usize, bool) {
         .unbounded_send(())
         .unwrap();
     futures::future::poll_fn(|cx| {
-        let blocked = live
-            .runtime
-            .work
-            .lock()
-            .unwrap()
-            .values()
-            .filter_map(std::sync::Weak::upgrade)
-            .any(|work| work.state.lock().unwrap().blocked_render);
+        let blocked = live.runtime.snapshot().iter().any(|row| row.awaiting_slot);
         if blocked {
             Poll::Ready(())
         } else {
@@ -607,21 +600,7 @@ async fn pending_regeneration() -> (bool, usize, bool) {
                 })
             ));
         }
-        let accepted = live
-            .runtime
-            .work
-            .lock()
-            .unwrap()
-            .values()
-            .filter_map(std::sync::Weak::upgrade)
-            .any(|work| {
-                work.state
-                    .lock()
-                    .unwrap()
-                    .waiters
-                    .iter()
-                    .any(|waiter| !waiter.is_canceled())
-            });
+        let accepted = live.runtime.snapshot().iter().any(|row| row.callers > 0);
         if accepted {
             Poll::Ready(false)
         } else {

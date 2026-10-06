@@ -380,27 +380,16 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
                     responses.as_mut().poll(cx).is_pending(),
                     "SSR cannot finish before gate release"
                 );
-                let entries = runtime.work.lock().unwrap();
                 let mut waiters = 0;
                 // One work may be registered under more than one spelling.
                 let mut works = std::collections::HashSet::new();
-                for (key, weak) in entries
-                    .iter()
-                    .filter(|(key, _)| key.starts_with(&canonical_root))
+                for row in runtime
+                    .snapshot()
+                    .into_iter()
+                    .filter(|row| row.key.starts_with(&canonical_root))
                 {
-                    let _ = key;
-                    if let Some(work) = weak.upgrade() {
-                        if !works.insert(Arc::as_ptr(&work)) {
-                            continue;
-                        }
-                        waiters += work
-                            .state
-                            .lock()
-                            .unwrap()
-                            .waiters
-                            .iter()
-                            .filter(|sender| !sender.is_canceled())
-                            .count();
+                    if works.insert(row.work) {
+                        waiters += row.callers;
                     }
                 }
                 if waiters == 2 {

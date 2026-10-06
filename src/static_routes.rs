@@ -65,6 +65,56 @@ impl StaticRuntime {
     }
 }
 
+/// One registry entry of a [`StaticRuntime`], as [`StaticRuntime::snapshot`]
+/// reads it.
+#[cfg(test)]
+#[derive(Debug)]
+struct WorkSnapshot {
+    /// The spelling the entry is registered under.
+    key: PathBuf,
+    /// The address of the work behind the entry, equal for every entry of
+    /// one work.
+    work: usize,
+    /// Whether a render the work scheduled was refused a slot, with neither
+    /// admission reopened nor a render begun since, and the work has not
+    /// recorded its final result; a caller that arrives meanwhile is refused
+    /// with a capacity error.
+    awaiting_slot: bool,
+    /// The admitted callers the work still holds for a result, leaving out
+    /// those whose futures were dropped.
+    callers: usize,
+}
+
+#[cfg(test)]
+impl StaticRuntime {
+    /// Reads the state of static work for a specification: one row per
+    /// registry entry, in no particular order.
+    fn snapshot(&self) -> Vec<WorkSnapshot> {
+        let entries = self.work.lock().unwrap();
+        entries
+            .iter()
+            .map(|(key, entry)| {
+                let (awaiting_slot, callers) = entry.upgrade().map_or((false, 0), |work| {
+                    let state = work.state.lock().unwrap();
+                    let awaiting_slot = state.terminal.is_none() && state.blocked_render;
+                    let callers = state
+                        .waiters
+                        .iter()
+                        .filter(|waiter| !waiter.is_canceled())
+                        .count();
+                    (awaiting_slot, callers)
+                });
+                WorkSnapshot {
+                    key: key.clone(),
+                    work: entry.as_ptr().addr(),
+                    awaiting_slot,
+                    callers,
+                }
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 #[derive(Debug)]
 struct RegistrationPause {
@@ -2100,12 +2150,9 @@ mod tests {
             futures::future::poll_fn(|cx| {
                 assert!(second.as_mut().poll(cx).is_pending());
                 let count = runtime
-                    .work
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter_map(std::sync::Weak::upgrade)
-                    .map(|work| work.state.lock().unwrap().waiters.len())
+                    .snapshot()
+                    .iter()
+                    .map(|row| row.callers)
                     .sum::<usize>();
                 if count == 2 {
                     std::task::Poll::Ready(())
@@ -2129,7 +2176,7 @@ mod tests {
         ntex::time::timeout(
             ntex::time::Millis(1000),
             futures::future::poll_fn(|cx| {
-                if runtime.work.lock().unwrap().is_empty() {
+                if runtime.snapshot().is_empty() {
                     std::task::Poll::Ready(())
                 } else {
                     cx.waker().wake_by_ref();
@@ -4213,20 +4260,9 @@ mod waiter_registration_contract {
         if matches!(arrival, Arrival::Before) {
             poll_fn(|cx| {
                 let waiters = runtime
-                    .work
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter_map(std::sync::Weak::upgrade)
-                    .map(|work| {
-                        work.state
-                            .lock()
-                            .unwrap()
-                            .waiters
-                            .iter()
-                            .filter(|waiter| !waiter.is_canceled())
-                            .count()
-                    })
+                    .snapshot()
+                    .iter()
+                    .map(|row| row.callers)
                     .sum::<usize>();
                 if waiters == 2 {
                     std::task::Poll::Ready(())
@@ -4331,13 +4367,7 @@ mod waiter_registration_contract {
             let mut resume = ResumeOnDrop(Some(resume));
             poll_fn(|cx| {
                 let result = future.as_mut().poll(cx);
-                let registered = second_runtime
-                    .work
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter_map(std::sync::Weak::upgrade)
-                    .any(|work| !work.state.lock().unwrap().waiters.is_empty());
+                let registered = second_runtime.snapshot().iter().any(|row| row.callers > 0);
                 if registered {
                     resume.release();
                 }
