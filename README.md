@@ -165,10 +165,15 @@ signatures, and runnable snippets.
 | Feature | Effect |
 |---|---|
 | `tracing` | Emit `tracing` spans around route rendering and server-fn dispatch |
-| `islands-router` | Forwards to `leptos/islands-router` |
+| `islands-router` | Forwards to `leptos/islands-router` and enables `tachys/islands`; see the note on `<For>` keys below |
 | `cookie` | Enable ntex's cookie support (`ntex/cookie`) for cookie-reading extractors; required to build `examples/auth_extractor.rs` |
 
 Nothing is enabled by default.
+
+With `islands-router`, the keys of `<For>` items can be written into HTML
+comments of the page without escaping, so a key that holds user input can end
+such a comment and inject markup. Key `<For>` items by values that hold no
+user input, such as numeric ids.
 
 ## Configuring server-fn limits
 

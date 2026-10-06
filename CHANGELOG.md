@@ -163,6 +163,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and static paths rendered without one are not published". 0.8.0 ended it
   with "affected requests are answered with 500", which was not what
   happened when static generation made the report.
+- With the `islands-router` feature, also enable `tachys/islands`, through a
+  new optional dependency on `tachys`, required as `0.2.18`, the version that
+  this repository's `Cargo.lock` held when it was added. With
+  `tachys/islands`, the streamed rendering of a keyed list in `tachys`
+  0.2.18 (`to_html_async_with_buf`) wrote the key of each item, serialized
+  as JSON, into the branch marker of the item, for example
+  `<!--bo-item-1-->`. 0.8.0 enabled only `leptos/islands-router`
+  and rendered these markers with an empty key, `<!--bo-item--->`.
+  `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8 enable `tachys/islands` under
+  their `islands-router` feature. `<For>` of `leptos` 0.8.20 requires its key
+  type to implement `SerializableKey`; with `tachys/islands`, `tachys` 0.2.18
+  implements it only for types that implement `serde::Serialize`, and
+  without it for every type. `tachys` 0.2.18 wrote the key into the marker,
+  an HTML comment, without escaping it, so a key whose JSON contains `-->`
+  ends the comment, and the rest of the key is parsed as markup of the page.
+  With this feature, key `<For>` items by values that hold no user input,
+  such as numeric ids.
 
 ### Deprecated
 

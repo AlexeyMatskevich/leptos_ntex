@@ -377,7 +377,7 @@ lifecycle regressions.
 default = []
 cookie = ["ntex/cookie"]
 tracing = ["dep:tracing"]
-islands-router = ["leptos/islands-router"]
+islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
 ```
 
 - `cookie` enables ntex's cookie support (`ntex/cookie`), giving
@@ -389,10 +389,11 @@ islands-router = ["leptos/islands-router"]
   hit stderr via `eprintln!`.
 - `islands-router` switches the stream builders to the
   `*_branching()` variants and activates header-based
-  island-navigation detection. Note that upstream actix/axum wire this
-  through `tachys/islands` / `tachys/mark_branches` directly; here we
-  forward through `leptos/islands-router` because this crate sits
-  outside the workspace.
+  island-navigation detection. It forwards to `leptos/islands-router`,
+  which in `leptos` 0.8.20 enables `tachys/mark_branches`, and enables
+  `tachys/islands`.
+  `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8 enable only
+  `tachys/islands` under their `islands-router` feature.
 
 ## Known remaining divergences
 

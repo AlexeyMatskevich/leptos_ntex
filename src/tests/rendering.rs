@@ -574,3 +574,154 @@ lets_expect! {
         }
     }
 }
+
+#[cfg(feature = "islands-router")]
+mod keyed_lists {
+    use super::*;
+
+    /// The render mode of the route that holds the list.
+    #[derive(Clone, Copy)]
+    enum Mode {
+        OutOfOrder,
+        PartiallyBlocked,
+        InOrder,
+        Async,
+    }
+
+    /// The type of the keys the `<For>` gives its items.
+    #[derive(Clone, Copy)]
+    enum Keys {
+        Integers,
+        Strings,
+        /// Strings that hold the end of an HTML comment and an element.
+        Markup,
+    }
+
+    fn keyed_list_uri(mode: Mode, keys: Keys) -> &'static str {
+        match (mode, keys) {
+            (Mode::OutOfOrder, Keys::Integers) => "/out/integers",
+            (Mode::OutOfOrder, Keys::Strings) => "/out/strings",
+            (Mode::OutOfOrder, Keys::Markup) => "/out/markup",
+            (Mode::PartiallyBlocked, Keys::Integers) => "/partial/integers",
+            (Mode::PartiallyBlocked, Keys::Strings) => "/partial/strings",
+            (Mode::PartiallyBlocked, Keys::Markup) => "/partial/markup",
+            (Mode::InOrder, Keys::Integers) => "/in/integers",
+            (Mode::InOrder, Keys::Strings) => "/in/strings",
+            (Mode::InOrder, Keys::Markup) => "/in/markup",
+            (Mode::Async, Keys::Integers) => "/async/integers",
+            (Mode::Async, Keys::Strings) => "/async/strings",
+            (Mode::Async, Keys::Markup) => "/async/markup",
+        }
+    }
+
+    #[component]
+    fn IntegerKeys() -> impl IntoView {
+        view! {
+            <ul>
+                <For each=|| [1, 2] key=|number| *number children=|number| view! { <li>{number}</li> }/>
+            </ul>
+        }
+    }
+
+    #[component]
+    fn StringKeys() -> impl IntoView {
+        view! {
+            <ul>
+                <For each=|| ["ada", "bob"] key=|name| *name children=|name| view! { <li>{name}</li> }/>
+            </ul>
+        }
+    }
+
+    #[component]
+    fn MarkupKeys() -> impl IntoView {
+        view! {
+            <ul>
+                <For each=|| ["--><b>ada</b>"] key=|name| *name children=|_| view! { <li>"item"</li> }/>
+            </ul>
+        }
+    }
+
+    #[component]
+    fn KeyedListApp() -> impl IntoView {
+        provide_meta_context();
+        view! {
+            <Router><main><Routes fallback=|| ()>
+                <Route path=path!("/out/integers") view=IntegerKeys/>
+                <Route path=path!("/out/strings") view=StringKeys/>
+                <Route path=path!("/out/markup") view=MarkupKeys/>
+                <Route path=path!("/partial/integers") ssr=SsrMode::PartiallyBlocked view=IntegerKeys/>
+                <Route path=path!("/partial/strings") ssr=SsrMode::PartiallyBlocked view=StringKeys/>
+                <Route path=path!("/partial/markup") ssr=SsrMode::PartiallyBlocked view=MarkupKeys/>
+                <Route path=path!("/in/integers") ssr=SsrMode::InOrder view=IntegerKeys/>
+                <Route path=path!("/in/strings") ssr=SsrMode::InOrder view=StringKeys/>
+                <Route path=path!("/in/markup") ssr=SsrMode::InOrder view=MarkupKeys/>
+                <Route path=path!("/async/integers") ssr=SsrMode::Async view=IntegerKeys/>
+                <Route path=path!("/async/strings") ssr=SsrMode::Async view=StringKeys/>
+                <Route path=path!("/async/markup") ssr=SsrMode::Async view=MarkupKeys/>
+            </Routes></main></Router>
+        }
+    }
+
+    fn keyed_list_shell() -> impl IntoView {
+        view! { <!DOCTYPE html><html><head><MetaTags/></head><body><KeyedListApp/></body></html> }
+    }
+
+    const INTEGER_ITEMS: &str =
+        "<!--bo-item-1--><li>1</li><!--bc-item-1--><!--bo-item-2--><li>2</li><!--bc-item-2-->";
+    const STRING_ITEMS: &str = r#"<!--bo-item-"ada"--><li>ada</li><!--bc-item-"ada"--><!--bo-item-"bob"--><li>bob</li><!--bc-item-"bob"-->"#;
+    const MARKUP_ITEMS: &str =
+        r#"<!--bo-item-"--><b>ada</b>"--><li>item</li><!--bc-item-"--><b>ada</b>"-->"#;
+
+    lets_expect! {
+        expect(run_ntex(registered_page(Registration::App, KeyedListApp, keyed_list_shell, uri, HttpMethod::GET, false))) as keyed_list_markers {
+            let mode = Mode::OutOfOrder;
+            let keys = Keys::Integers;
+            let uri = keyed_list_uri(mode, keys);
+            to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+            when the_keys_are_strings {
+                let keys = Keys::Strings;
+                to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+            }
+            when the_keys_hold_markup {
+                let keys = Keys::Markup;
+                to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+            }
+            when the_route_renders_partially_blocked {
+                let mode = Mode::PartiallyBlocked;
+                to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                when the_keys_are_strings {
+                    let keys = Keys::Strings;
+                    to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                }
+                when the_keys_hold_markup {
+                    let keys = Keys::Markup;
+                    to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                }
+            }
+            when the_route_renders_in_order {
+                let mode = Mode::InOrder;
+                to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                when the_keys_are_strings {
+                    let keys = Keys::Strings;
+                    to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                }
+                when the_keys_hold_markup {
+                    let keys = Keys::Markup;
+                    to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                }
+            }
+            when the_route_renders_async {
+                let mode = Mode::Async;
+                to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                when the_keys_are_strings {
+                    let keys = Keys::Strings;
+                    to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                }
+                when the_keys_hold_markup {
+                    let keys = Keys::Markup;
+                    to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                }
+            }
+        }
+    }
+}
