@@ -5,8 +5,8 @@ fails = ["expect_roots_created_together_on_several_threads::to_get_a_directory_e
 
 [[edit]]
 file = "tests/support/root.rs"
-find = "                NEXT.fetch_add(1, Ordering::Relaxed)\n"
-replace = "                0\n"
+find = "                counter.fetch_add(1, Ordering::Relaxed)\n"
+replace = "                counter.load(Ordering::Relaxed)\n"
 
 [[edit]]
 file = "tests/support/root.rs"

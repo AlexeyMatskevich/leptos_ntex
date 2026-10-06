@@ -112,8 +112,9 @@ impl Gate {
     ///
     /// # Panics
     ///
-    /// When the participant has not arrived within the step deadline of the
-    /// calling thread, it fails as [`within`] does.
+    /// It waits for the arrival on a condition variable with the step
+    /// deadline of the calling thread as the timeout; when that wait times
+    /// out, it fails with the message of [`within`].
     pub fn reached_blocking(&mut self, step: &'static str) {
         let deadline = step_deadline();
         let state = self.0.state();

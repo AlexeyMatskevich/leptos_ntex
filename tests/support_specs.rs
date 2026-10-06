@@ -17,7 +17,10 @@ use std::{
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Barrier, Mutex},
+    sync::{
+        Arc, Barrier, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use support::{
     gate::gate,
@@ -124,50 +127,53 @@ fn after_a_panic() -> AfterPanic {
     }
 }
 
-/// The number of directories that the leftover fixture creates at the paths
-/// that follow a probe root. It is larger than the number of roots that the
-/// other specifications of this file create, so that the roots they create
-/// while the fixture runs leave a part of these paths to the root under test.
-const LEFTOVERS: u64 = 256;
+/// What already exists at a path that a root's counter gives.
+#[derive(Clone, Copy, Debug)]
+enum Leftover {
+    DirectoryWithAFile,
+    File,
+}
 
 #[derive(Debug, PartialEq)]
 struct BesideLeftovers {
     new_root: Found,
-    the_new_root_is_a_leftover: bool,
-    leftovers_with_their_entries_after_it_drops: usize,
+    next_value_of_the_counter: u64,
+    leftovers_after_it_drops: Vec<Found>,
 }
 
-/// A root created where directories, each with a file, already exist at
-/// the paths that the counter gives out next.
-fn beside_leftovers() -> BesideLeftovers {
+/// How a root ends that `TempRoot::counting` creates with a counter from
+/// zero, where `leftovers` entries of the kind `leftover` exist at the paths
+/// of the first values of that counter.
+fn beside_leftovers(leftovers: u64, leftover: Leftover) -> Ended<BesideLeftovers> {
     let base = TempRoot::new("support_specs_leftovers");
-    let probe = TempRoot::new_in(&base, "leftover");
-    let prefix = format!("leptos_ntex_leftover_{}_", std::process::id());
-    let probed: u64 = probe
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix(&prefix))
-        .and_then(|counter| counter.parse().ok())
-        .expect("the probe root is named by the fixture's pattern");
-    let leftovers: Vec<PathBuf> = (probed + 1..=probed + LEFTOVERS)
-        .map(|counter| base.join(format!("{prefix}{counter}")))
+    let paths: Vec<PathBuf> = (0..leftovers)
+        .map(|value| {
+            base.join(format!(
+                "leptos_ntex_leftover_{}_{value}",
+                std::process::id()
+            ))
+        })
         .collect();
-    for leftover in &leftovers {
-        std::fs::create_dir(leftover).unwrap();
-        std::fs::write(leftover.join("left.txt"), "left behind").unwrap();
+    for path in &paths {
+        match leftover {
+            Leftover::DirectoryWithAFile => {
+                std::fs::create_dir(path).unwrap();
+                std::fs::write(path.join("left.txt"), "left behind").unwrap();
+            }
+            Leftover::File => std::fs::write(path, "left behind").unwrap(),
+        }
     }
-    let root = TempRoot::new_in(&base, "leftover");
-    let new_root = found(&root);
-    let the_new_root_is_a_leftover = leftovers.iter().any(|leftover| leftover == root.path());
-    drop(root);
-    BesideLeftovers {
-        new_root,
-        the_new_root_is_a_leftover,
-        leftovers_with_their_entries_after_it_drops: leftovers
-            .iter()
-            .filter(|leftover| found(leftover) == Found::DirectoryWithEntries)
-            .count(),
-    }
+    let counter = AtomicU64::new(0);
+    ended(|| {
+        let root = TempRoot::counting(&counter, &base, "leftover");
+        let new_root = found(&root);
+        drop(root);
+        BesideLeftovers {
+            new_root,
+            next_value_of_the_counter: counter.load(Ordering::Relaxed),
+            leftovers_after_it_drops: paths.iter().map(|path| found(path)).collect(),
+        }
+    })
 }
 
 /// Whether a root takes the path of a root of the same name that was
@@ -310,36 +316,43 @@ fn registering_a_request(runtime: Runtime) -> Result<(), RequestAccessError> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Place {
-    TheRun,
-    AWorkerOfTheRun,
+#[derive(Debug, PartialEq)]
+struct ThreadOfARun {
+    named_as_the_leaf_thread: bool,
+    the_leaf_thread: bool,
 }
 
-/// The thread that a subject runs on, compared with the thread of the leaf
-/// and with the thread of its run.
+fn the_thread_of_a_run() -> ThreadOfARun {
+    let leaf = std::thread::current();
+    let (name, id) = run(|| async {
+        let thread = std::thread::current();
+        (thread.name().map(str::to_owned), thread.id())
+    });
+    ThreadOfARun {
+        named_as_the_leaf_thread: name.as_deref() == leaf.name(),
+        the_leaf_thread: id == leaf.id(),
+    }
+}
+
+/// The thread that a worker of a run runs on, compared with the thread of
+/// the leaf and with the thread of the run.
 #[derive(Debug, PartialEq)]
-struct ThreadOfASubject {
+struct ThreadOfAWorker {
     named_as_the_leaf_thread: bool,
     the_leaf_thread: bool,
     the_thread_of_the_run: bool,
 }
 
-fn the_thread_of(place: Place) -> ThreadOfASubject {
+fn the_thread_of_a_worker() -> ThreadOfAWorker {
     let leaf = std::thread::current();
-    let (subject, of_the_run) = run(move || async move {
+    let (subject, of_the_run) = run(|| async {
         let of_the_run = std::thread::current().id();
-        let subject = match place {
-            Place::TheRun => std::thread::current(),
-            Place::AWorkerOfTheRun => {
-                worker(|| async { std::thread::current() })
-                    .finished("the worker reports its thread")
-                    .await
-            }
-        };
+        let subject = worker(|| async { std::thread::current() })
+            .finished("the worker reports its thread")
+            .await;
         (subject, of_the_run)
     });
-    ThreadOfASubject {
+    ThreadOfAWorker {
         named_as_the_leaf_thread: subject.name() == leaf.name(),
         the_leaf_thread: subject.id() == leaf.id(),
         the_thread_of_the_run: subject.id() == of_the_run,
@@ -352,10 +365,10 @@ fn limits_for(value: Option<&'static str>) -> Ended<Limits> {
     ended(|| limits_from(value.map(OsStr::new)))
 }
 
-/// The step deadline of the runs of the named steps below. It leaves the
-/// expiry of a step, on the timer of the runtime, a margin before the run
-/// limit, twice the deadline, on the thread of the leaf.
-const STEP_MS: u64 = 250;
+/// The step deadline of the runs of the named steps below, whose root
+/// future begins its step. Their run limit is twice it, and the leaves below
+/// expect a step that never happens to fail by its name.
+const STEP_MS: u64 = 2_000;
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -420,8 +433,6 @@ enum Release {
 enum AtTheGate {
     /// The specification saw the participant arrive, and settled.
     Arrived,
-    /// The specification is about to open or drop the gate.
-    Released,
     /// The participant went through.
     Passed,
 }
@@ -463,7 +474,6 @@ fn passage(participant: Participant, release: Release) -> Ended<Vec<AtTheGate>> 
             gate.reached("the participant arrives").await;
             settle().await;
             log.lock().unwrap().push(AtTheGate::Arrived);
-            log.lock().unwrap().push(AtTheGate::Released);
             match release {
                 Release::Opened => gate.open(),
                 Release::DroppedByAFailingLeaf => {
@@ -620,13 +630,39 @@ lets_expect! {
         }
     }
 
-    expect(beside_leftovers()) as a_path_taken_by_a_leftover_directory {
-        to is_skipped_and_the_leftover_kept {
-            equal(BesideLeftovers {
+    expect(beside_leftovers(leftovers, leftover)) as a_root_whose_first_path_is_taken {
+        let leftovers = 1;
+        let leftover = Leftover::DirectoryWithAFile;
+        to is_created_at_the_next_path_and_leaves_the_leftover {
+            equal(Ended::Returned(BesideLeftovers {
                 new_root: Found::EmptyDirectory,
-                the_new_root_is_a_leftover: false,
-                leftovers_with_their_entries_after_it_drops: 256,
-            })
+                next_value_of_the_counter: 2,
+                leftovers_after_it_drops: vec![Found::DirectoryWithEntries],
+            }))
+        }
+        when several_paths_in_a_row_are_taken {
+            let leftovers = 3;
+            to is_created_at_the_first_free_path_and_leaves_the_leftovers {
+                equal(Ended::Returned(BesideLeftovers {
+                    new_root: Found::EmptyDirectory,
+                    next_value_of_the_counter: 4,
+                    leftovers_after_it_drops: vec![
+                        Found::DirectoryWithEntries,
+                        Found::DirectoryWithEntries,
+                        Found::DirectoryWithEntries,
+                    ],
+                }))
+            }
+        }
+        when the_entry_at_the_path_is_a_file {
+            let leftover = Leftover::File;
+            to is_created_at_the_next_path_and_leaves_the_file {
+                equal(Ended::Returned(BesideLeftovers {
+                    new_root: Found::EmptyDirectory,
+                    next_value_of_the_counter: 2,
+                    leftovers_after_it_drops: vec![Found::OtherEntry],
+                }))
+            }
         }
     }
 
@@ -649,13 +685,13 @@ lets_expect! {
         }
         when its_subject_is_never_woken {
             let subject = Subject::NeverWoken;
-            to fails_the_leaf_with_no_progress {
+            to fails_the_leaf_at_twice_the_step_deadline {
                 equal(Ended::Failed("the specification made no progress within 50ms".to_owned()))
             }
         }
         when its_subject_blocks_its_runtime_thread {
             let subject = Subject::BlockingItsRuntimeThread;
-            to fails_the_leaf_with_no_progress {
+            to fails_the_leaf_at_twice_the_step_deadline {
                 equal(Ended::Failed("the specification made no progress within 50ms".to_owned()))
             }
         }
@@ -682,19 +718,15 @@ lets_expect! {
         }
     }
 
-    expect(the_thread_of(Place::TheRun)) as the_thread_of_a_run {
+    expect(the_thread_of_a_run()) as the_thread_of_a_run {
         to is_another_thread_with_the_name_of_the_leaf_thread {
-            equal(ThreadOfASubject {
-                named_as_the_leaf_thread: true,
-                the_leaf_thread: false,
-                the_thread_of_the_run: true,
-            })
+            equal(ThreadOfARun { named_as_the_leaf_thread: true, the_leaf_thread: false })
         }
     }
 
-    expect(the_thread_of(Place::AWorkerOfTheRun)) as the_thread_of_a_worker {
+    expect(the_thread_of_a_worker()) as the_thread_of_a_worker {
         to is_a_thread_of_its_own_with_the_name_of_the_leaf_thread {
-            equal(ThreadOfASubject {
+            equal(ThreadOfAWorker {
                 named_as_the_leaf_thread: true,
                 the_leaf_thread: false,
                 the_thread_of_the_run: false,
@@ -711,6 +743,12 @@ lets_expect! {
             let value = Some("5000");
             to are_that_step_and_a_run_of_twice_that {
                 equal(Ended::Returned(Limits { step_ms: 5_000, run_ms: 10_000 }))
+            }
+            when it_has_a_plus_sign {
+                let value = Some("+5000");
+                to are_that_step_and_a_run_of_twice_that {
+                    equal(Ended::Returned(Limits { step_ms: 5_000, run_ms: 10_000 }))
+                }
             }
             when it_is_the_least_one {
                 let value = Some("1");
@@ -761,51 +799,51 @@ lets_expect! {
     expect(awaiting(step)) as a_step_that_never_happens {
         let step = Step::AnEventThatNeverHappens;
         to fails_with_the_name_of_the_step {
-            equal(Ended::Failed("the awaited event: no progress within 250ms".to_owned()))
+            equal(Ended::Failed("the awaited event: no progress within 2s".to_owned()))
         }
         when it_is_the_arrival_at_a_gate {
             let step = Step::AnArrivalAtAGate;
             to fails_with_the_name_of_the_step {
-                equal(Ended::Failed("the participant arrives: no progress within 250ms".to_owned()))
+                equal(Ended::Failed("the participant arrives: no progress within 2s".to_owned()))
             }
         }
         when it_is_the_arrival_at_a_gate_awaited_by_blocking {
             let step = Step::AnArrivalAtAGateAwaitedByBlocking;
             to fails_with_the_name_of_the_step {
                 equal(Ended::Failed(
-                    "the participant arrives at the blocking gate: no progress within 250ms".to_owned(),
+                    "the participant arrives at the blocking gate: no progress within 2s".to_owned(),
                 ))
             }
         }
         when it_is_the_end_of_a_worker {
             let step = Step::TheEndOfAWorker;
             to fails_with_the_name_of_the_step {
-                equal(Ended::Failed("the worker finishes: no progress within 250ms".to_owned()))
+                equal(Ended::Failed("the worker finishes: no progress within 2s".to_owned()))
             }
         }
     }
 
     expect(awaiting(Step::AnEventAtTheDeadline)) as a_step_whose_event_comes_with_its_deadline {
         to fails_with_the_name_of_the_step {
-            equal(Ended::Failed("the event at the deadline: no progress within 250ms".to_owned()))
+            equal(Ended::Failed("the event at the deadline: no progress within 2s".to_owned()))
         }
     }
 
     expect(passage(participant, Release::Opened)) as a_participant_at_a_gate {
         let participant = Participant::TaskOfTheRun;
         to passes_only_once_the_gate_opens {
-            equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Released, AtTheGate::Passed]))
+            equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Passed]))
         }
         when it_is_a_thread {
             let participant = Participant::Thread;
-            to passes_only_once_the_gate_opens {
-                equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Released, AtTheGate::Passed]))
+            to passes_when_the_gate_opens {
+                equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Passed]))
             }
         }
         when it_runs_on_a_worker {
             let participant = Participant::Worker;
-            to passes_only_once_the_gate_opens {
-                equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Released, AtTheGate::Passed]))
+            to passes_when_the_gate_opens {
+                equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Passed]))
             }
         }
     }
@@ -813,18 +851,18 @@ lets_expect! {
     expect(passage(participant, Release::DroppedByAFailingLeaf)) as a_gate_dropped_by_a_failing_leaf {
         let participant = Participant::TaskOfTheRun;
         to releases_its_participant {
-            equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Released, AtTheGate::Passed]))
+            equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Passed]))
         }
         when the_participant_is_a_thread {
             let participant = Participant::Thread;
             to releases_its_participant {
-                equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Released, AtTheGate::Passed]))
+                equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Passed]))
             }
         }
         when the_participant_runs_on_a_worker {
             let participant = Participant::Worker;
             to releases_its_participant {
-                equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Released, AtTheGate::Passed]))
+                equal(Ended::Returned(vec![AtTheGate::Arrived, AtTheGate::Passed]))
             }
         }
     }

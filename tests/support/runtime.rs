@@ -2,11 +2,14 @@
 //! scenario inside them.
 //!
 //! A named step ([`within`], [`Worker::finished`], and `Gate::reached` and
-//! `Gate::reached_blocking` of `super::gate`) fails the leaf after the step
-//! deadline with a message that names the step. A run ([`run`],
-//! [`run_with`]) fails the leaf after twice the step deadline, so that a
-//! step inside a run fails before its run. The step deadline is set by
-//! [`DEADLINE_VARIABLE`], whose values [`limits_from`] states.
+//! `Gate::reached_blocking` of `super::gate`) waits with the step deadline
+//! and fails the leaf with a message that names the step. [`within`],
+//! through which the other async steps await, checks its deadline when its
+//! runtime polls it; `Gate::reached_blocking` waits on the thread that calls
+//! it. A run ([`run`], [`run_with`]) is waited for on the thread of the leaf
+//! with twice the step deadline as the timeout, and fails the leaf with a
+//! message of its own. The step deadline is set by [`DEADLINE_VARIABLE`],
+//! whose values [`limits_from`] states.
 //!
 //! A step or a run that reaches its limit fails: it writes its message to
 //! standard error and unwinds with the message as the payload, without the
@@ -64,9 +67,10 @@ impl Limits {
 
 /// The limits that `value`, the value of [`DEADLINE_VARIABLE`], gives.
 ///
-/// Without a value the step deadline is 30 s. A value is a decimal number
-/// of milliseconds from 1 to 9223372036854775807, which becomes the step
-/// deadline. A run is limited to twice the step deadline.
+/// Without a value the step deadline is 30 s. A value is a number of
+/// milliseconds, read by the [`FromStr`](std::str::FromStr) of `u64`, from 1
+/// to 9223372036854775807, which becomes the step deadline. A run is limited
+/// to twice the step deadline.
 ///
 /// # Panics
 ///
@@ -79,7 +83,7 @@ pub fn limits_from(value: Option<&OsStr>) -> Limits {
     };
     value
         .to_str()
-        .and_then(|digits| digits.parse().ok())
+        .and_then(|text| text.parse().ok())
         .and_then(Limits::of_step)
         .unwrap_or_else(|| {
             panic!(
@@ -141,10 +145,10 @@ where
 /// # Panics
 ///
 /// When the future panics, the calling thread resumes that panic with its
-/// payload. When no outcome arrives within the run limit, the calling
-/// thread fails with the message `the specification made no progress
-/// within {limit:?}`, where `limit` is that [`Duration`]; the thread of the
-/// run is left behind.
+/// payload. The calling thread waits for the outcome with the run limit as
+/// the timeout; when that wait times out, it fails with the message
+/// `the specification made no progress within {limit:?}`, where `limit` is
+/// that [`Duration`], and the thread of the run is left behind.
 pub fn run_with<R, T, F>(runner: R, make: impl FnOnce() -> F + Send + 'static) -> T
 where
     R: ntex::rt::Runner,
@@ -235,10 +239,11 @@ where
 ///
 /// # Panics
 ///
-/// When `event` has not happened within the step deadline, it fails with
-/// the message `{step}: no progress within {deadline:?}`. The deadline is
-/// polled before the event, so an event that becomes ready at the wake of
-/// the deadline itself fails the step too.
+/// At its first poll it creates an `ntex::time::sleep` of the step
+/// deadline, and at each poll it polls that sleep before `event`. When the
+/// sleep is ready, it fails with the message
+/// `{step}: no progress within {deadline:?}`, so an event that becomes
+/// ready at the wake of the sleep itself fails the step too.
 pub async fn within<T>(step: &'static str, event: impl Future<Output = T>) -> T {
     let deadline = step_deadline();
     let expiry = ntex::time::sleep(deadline);

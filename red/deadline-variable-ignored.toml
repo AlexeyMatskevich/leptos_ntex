@@ -5,5 +5,5 @@ fails = ["expect_the_limits_of_the_waits::when_the_deadline_variable_is_a_number
 
 [[edit]]
 file = "tests/support/runtime.rs"
-find = "        .and_then(|digits| digits.parse().ok())\n        .and_then(Limits::of_step)\n"
-replace = "        .and_then(|digits| digits.parse::<u64>().ok())\n        .and_then(|_| Limits::of_step(DEFAULT_STEP_MS))\n"
+find = "        .and_then(|text| text.parse().ok())\n        .and_then(Limits::of_step)\n"
+replace = "        .and_then(|text| text.parse::<u64>().ok())\n        .and_then(|_| Limits::of_step(DEFAULT_STEP_MS))\n"

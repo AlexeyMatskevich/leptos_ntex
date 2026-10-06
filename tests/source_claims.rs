@@ -8,8 +8,8 @@
 //! - a code span that is a repository path ([`unknown_paths`]);
 //! - a file position written with a line number ([`numbered_positions`]).
 //!
-//! The walk ([`tracked_files`], [`walked`]) lists the tracked files with
-//! `git ls-files` ([`tracked_paths`]), so the specifications over it need a
+//! The walk ([`tracked_files`], [`walked`]) reads the tracked files of the
+//! working tree ([`tracked_paths`]), so the specifications over it need a
 //! git checkout.
 //!
 //! Outside these rules: a path without a line number, written in that
@@ -89,8 +89,10 @@ fn git() -> Command {
     command
 }
 
-/// Every tracked path under `root`, as `git ls-files -z` lists them. Panics
-/// with the error of the command when it fails.
+/// The tracked files of the working tree `root`: the paths that
+/// `git ls-files -z` lists, except those absent from the working tree, for
+/// which `std::fs::symlink_metadata` reports `NotFound`. Panics with the
+/// error of the command when it fails.
 fn tracked_paths(root: &Path) -> Vec<String> {
     let output = git()
         .args(["ls-files", "-z"])
@@ -106,7 +108,11 @@ fn tracked_paths(root: &Path) -> Vec<String> {
     String::from_utf8(output.stdout)
         .expect("`git ls-files` lists UTF-8 paths")
         .split('\0')
-        .filter(|path| !path.is_empty())
+        .filter(|path| {
+            !path.is_empty()
+                && !std::fs::symlink_metadata(root.join(path))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        })
         .map(str::to_string)
         .collect()
 }
@@ -175,21 +181,39 @@ fn lines(path: &str, text: &str) -> Vec<Line> {
 }
 
 /// The tracked files under `root` that [`walked`] admits, each with its
-/// [`walked_text`]. Written for tracked files that are UTF-8 text; panics
-/// naming any other.
+/// [`walked_text`].
+///
+/// Written for tracked files that are UTF-8 text in the working tree: each
+/// path of [`tracked_paths`] whose `std::fs::metadata` is that of a regular
+/// file is read, and any other path panics with a message that names it and
+/// the cause: the kind of the error of `std::fs::metadata` or of the read,
+/// `not a regular file`, or `not UTF-8`.
 fn tracked_files(root: &Path) -> Vec<(String, String)> {
     tracked_paths(root)
         .into_iter()
         .filter(|path| walked(path))
         .map(|path| {
-            let bytes = std::fs::read(root.join(&path))
-                .unwrap_or_else(|error| panic!("{path} is read: {error}"));
-            let text = String::from_utf8(bytes)
-                .unwrap_or_else(|_| panic!("the walk assumes UTF-8 text; revisit it for {path}"));
+            let text = utf8_file(&root.join(&path)).unwrap_or_else(|cause| {
+                panic!(
+                    "the walk assumes tracked files that are UTF-8 text in the working tree; \
+                     revisit it for {path}: {cause}"
+                )
+            });
             let walked = walked_text(&path, &text).to_string();
             (path, walked)
         })
         .collect()
+}
+
+/// The contents of `file` when it is a regular file of UTF-8 text, or the
+/// cause stated in [`tracked_files`].
+fn utf8_file(file: &Path) -> Result<String, String> {
+    let metadata = std::fs::metadata(file).map_err(|error| error.kind().to_string())?;
+    if !metadata.is_file() {
+        return Err("not a regular file".to_string());
+    }
+    let bytes = std::fs::read(file).map_err(|error| error.kind().to_string())?;
+    String::from_utf8(bytes).map_err(|_| "not UTF-8".to_string())
 }
 
 /// The lines of the files of [`tracked_files`].
@@ -641,6 +665,69 @@ fn run_git(directory: &Path, arguments: &[&str]) {
     );
 }
 
+/// What becomes of `src/lib.rs` in the working tree after it is staged.
+#[derive(Clone, Copy, Debug)]
+enum AfterStaging {
+    Kept,
+    Rewritten,
+    Removed,
+    ReplacedByADirectory,
+    ReplacedByALinkToNothing,
+    RewrittenWithBytesThatAreNotUtf8,
+}
+
+/// Makes `link` a symbolic link to a path that does not exist.
+#[cfg(unix)]
+fn link_to_nothing(link: &Path) {
+    std::os::unix::fs::symlink("nothing", link).expect("create the link");
+}
+
+/// Makes `link` a symbolic link to a path that does not exist.
+#[cfg(windows)]
+fn link_to_nothing(link: &Path) {
+    std::os::windows::fs::symlink_file("nothing", link).expect("create the link");
+}
+
+/// The value of `call`, or the message of its panic.
+fn outcome<T>(call: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|payload| {
+        match payload.downcast::<String>() {
+            Ok(message) => *message,
+            Err(payload) => payload
+                .downcast::<&'static str>()
+                .map(|message| (*message).to_string())
+                .unwrap_or_else(|_| "a panic whose payload is not a message".to_string()),
+        }
+    })
+}
+
+/// How [`tracked_files`] ends for a repository whose index holds `README.md`
+/// and `src/lib.rs`, once `src/lib.rs` is `after` in its working tree.
+fn walk_after(after: AfterStaging) -> Result<Vec<(String, String)>, String> {
+    let repository = repository_with(
+        &[("README.md", "the readme\n"), ("src/lib.rs", "staged\n")],
+        &[],
+    );
+    let file = repository.0.join("src/lib.rs");
+    match after {
+        AfterStaging::Kept => {}
+        AfterStaging::Rewritten => std::fs::write(&file, "rewritten\n").expect("rewrite the file"),
+        AfterStaging::Removed => std::fs::remove_file(&file).expect("remove the file"),
+        AfterStaging::ReplacedByADirectory => {
+            std::fs::remove_file(&file).expect("remove the file");
+            std::fs::create_dir(&file).expect("create the directory");
+        }
+        AfterStaging::ReplacedByALinkToNothing => {
+            std::fs::remove_file(&file).expect("remove the file");
+            link_to_nothing(&file);
+        }
+        AfterStaging::RewrittenWithBytesThatAreNotUtf8 => {
+            std::fs::write(&file, [0xff, 0xfe]).expect("rewrite the file")
+        }
+    }
+    outcome(|| tracked_files(&repository.0))
+}
+
 const CHANGELOG: &str = "# Changelog\n\n## [Unreleased]\n\n- see src/new.rs\n\n## [0.8.0] - 2026-09-13\n\n- see src/old.rs\n";
 
 lets_expect! {
@@ -671,6 +758,50 @@ lets_expect! {
         when the_path_is_this_specification {
             let path = "tests/source_claims.rs";
             to leaves_out_its_samples { be_false }
+        }
+    }
+
+    expect(walk_after(after)) as the_walk_of_a_repository {
+        let after = AfterStaging::Kept;
+        to reads_each_tracked_file {
+            equal(Ok(vec![
+                ("README.md".to_string(), "the readme\n".to_string()),
+                ("src/lib.rs".to_string(), "staged\n".to_string()),
+            ]))
+        }
+
+        when a_tracked_file_is_rewritten_after_it_is_staged {
+            let after = AfterStaging::Rewritten;
+            to reads_the_text_of_the_working_tree {
+                equal(Ok(vec![
+                    ("README.md".to_string(), "the readme\n".to_string()),
+                    ("src/lib.rs".to_string(), "rewritten\n".to_string()),
+                ]))
+            }
+        }
+        when a_tracked_file_is_removed_from_the_working_tree {
+            let after = AfterStaging::Removed;
+            to leaves_it_out {
+                equal(Ok(vec![("README.md".to_string(), "the readme\n".to_string())]))
+            }
+        }
+        when a_directory_takes_the_place_of_a_tracked_file {
+            let after = AfterStaging::ReplacedByADirectory;
+            to fails_naming_the_path_that_is_not_a_regular_file {
+                equal(Err("the walk assumes tracked files that are UTF-8 text in the working tree; revisit it for src/lib.rs: not a regular file".to_string()))
+            }
+        }
+        when a_symbolic_link_to_nothing_takes_the_place_of_a_tracked_file {
+            let after = AfterStaging::ReplacedByALinkToNothing;
+            to fails_naming_the_link_whose_target_is_not_found {
+                equal(Err("the walk assumes tracked files that are UTF-8 text in the working tree; revisit it for src/lib.rs: entity not found".to_string()))
+            }
+        }
+        when a_tracked_file_is_rewritten_with_bytes_that_are_not_utf8 {
+            let after = AfterStaging::RewrittenWithBytesThatAreNotUtf8;
+            to fails_naming_the_file_that_is_not_utf8 {
+                equal(Err("the walk assumes tracked files that are UTF-8 text in the working tree; revisit it for src/lib.rs: not UTF-8".to_string()))
+            }
         }
     }
 

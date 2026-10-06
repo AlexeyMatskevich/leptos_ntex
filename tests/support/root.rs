@@ -9,16 +9,10 @@ use std::{
     },
 };
 
-/// A directory created for a test. When the last of its handles drops,
-/// also in a drop during a panic, the directory is removed with
-/// [`std::fs::remove_dir_all`], and a failure of that removal is ignored.
-///
-/// The directory is `<base>/leptos_ntex_<name>_<process id>_<n>`, where `n`
-/// is the next value of a counter of the process, which no two roots of the
-/// process share. The directory is created with [`std::fs::create_dir`];
-/// when a directory already exists at the path, such as one that an earlier
-/// process with the same id left behind, the path is skipped for the next
-/// value of the counter.
+/// A directory created for a test, at a path that [`TempRoot::counting`]
+/// chooses. When the last of its handles drops, also in a drop during a
+/// panic, the directory is removed with [`std::fs::remove_dir_all`], and a
+/// failure of that removal is ignored.
 #[derive(Clone, Debug)]
 pub struct TempRoot(Arc<Inner>);
 
@@ -31,6 +25,8 @@ impl Drop for Inner {
     }
 }
 
+/// The counter of the process, which [`TempRoot::new_in`] gives to
+/// [`TempRoot::counting`].
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 impl TempRoot {
@@ -43,18 +39,36 @@ impl TempRoot {
         Self::new_in(&std::env::temp_dir(), name)
     }
 
-    /// A root in the existing directory `base`.
+    /// A root in the existing directory `base`: [`TempRoot::counting`] with
+    /// the counter of the process.
     ///
     /// # Panics
     ///
-    /// When the directory cannot be created for another reason than an
-    /// existing entry at its path.
+    /// As [`TempRoot::counting`].
     pub fn new_in(base: &Path, name: &str) -> Self {
+        Self::counting(&NEXT, base, name)
+    }
+
+    /// A root in the existing directory `base` whose path takes the values
+    /// of `counter`.
+    ///
+    /// The path is `<base>/leptos_ntex_<name>_<process id>_<n>`, where `n` is
+    /// the next value of `counter`. The directory is created with
+    /// [`std::fs::create_dir`]; a path at which an entry already exists, such
+    /// as a directory that an earlier process with the same id left behind,
+    /// is skipped for the next value of `counter`.
+    ///
+    /// # Panics
+    ///
+    /// When [`std::fs::create_dir`] fails for another reason than an
+    /// existing entry at the path.
+    #[doc(hidden)]
+    pub fn counting(counter: &AtomicU64, base: &Path, name: &str) -> Self {
         let process = std::process::id();
         loop {
             let path = base.join(format!(
                 "leptos_ntex_{name}_{process}_{}",
-                NEXT.fetch_add(1, Ordering::Relaxed)
+                counter.fetch_add(1, Ordering::Relaxed)
             ));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Self(Arc::new(Inner(path))),
