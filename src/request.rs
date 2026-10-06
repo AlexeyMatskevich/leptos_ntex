@@ -232,22 +232,10 @@ fn registry(id: usize) -> Option<Rc<Registry>> {
         .flatten()
 }
 
-// Native destructors run after all our borrows have ended. Complete the selected
-// cleanup batch before propagating its first panic; avoid a second panic while
-// unwinding. Arbitrarily panicking panic-payload destructors remain user code.
+// Native destructors run after all our borrows have ended, under the panic
+// policy that `crate::owner::finish_all` documents.
 fn drop_entries(entries: impl IntoIterator<Item = Entry>) {
-    let unwinding = thread::panicking();
-    let mut first_panic = None;
-    for entry in entries {
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(entry)))
-            && first_panic.is_none()
-        {
-            first_panic = Some(payload);
-        }
-    }
-    if !unwinding && let Some(payload) = first_panic {
-        std::panic::resume_unwind(payload);
-    }
+    crate::owner::finish_all(entries.into_iter().map(|entry| move || drop(entry)));
 }
 
 /// Registers the request for an adapter handler, or produces the `500` that

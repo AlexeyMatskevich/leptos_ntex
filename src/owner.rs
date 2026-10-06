@@ -56,7 +56,7 @@ impl Drop for OwnerCleanup {
         if let Some(owner) = self.owner.take() {
             if std::thread::current().id() == self.origin_thread {
                 let _restore = RestoreOwner::capture();
-                owner.unset_with_forced_cleanup();
+                finish_all([|| owner.unset_with_forced_cleanup()]);
             } else {
                 let msg = "reactive response owner dropped off its origin thread; leaking the Owner to avoid thread-affine cleanup";
                 #[cfg(feature = "tracing")]
@@ -66,6 +66,30 @@ impl Drop for OwnerCleanup {
                 std::mem::forget(owner);
             }
         }
+    }
+}
+
+/// Runs a batch of destructor steps that application code can make panic.
+///
+/// Every step runs, even after an earlier step panicked. When the batch
+/// started on a thread that was not unwinding, the first panic is resumed
+/// after the last step; the payloads of later panics are dropped. When the
+/// thread was already unwinding, every panic of the batch is dropped and the
+/// existing unwind continues, instead of a second panic leaving a destructor
+/// and aborting the process. A dropped payload's own destructor runs outside
+/// this policy.
+pub(crate) fn finish_all<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
+    let unwinding = std::thread::panicking();
+    let mut first_panic = None;
+    for step in steps {
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step))
+            && first_panic.is_none()
+        {
+            first_panic = Some(payload);
+        }
+    }
+    if !unwinding && let Some(payload) = first_panic {
+        std::panic::resume_unwind(payload);
     }
 }
 

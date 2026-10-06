@@ -1,0 +1,9 @@
+about = "a batch of destructor steps resumes its first panic even when the thread is already unwinding, so a cleanup hook that panics while a page panic unwinds aborts the process"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = ["expect_the_page_owner_cleanup::when_the_page_panics::when_the_hook_panics_as_well::to_keeps_unwinding_with_the_page_panic"]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    if !unwinding && let Some(payload) = first_panic {\n"
+replace = "    if let Some(payload) = first_panic {\n"

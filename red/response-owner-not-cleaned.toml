@@ -5,5 +5,5 @@ fails = ["response::tests::expect_body_cleanup_thread_affinity::to_forces_cleanu
 
 [[edit]]
 file = "src/owner.rs"
-find = "                owner.unset_with_forced_cleanup();\n"
+find = "                finish_all([|| owner.unset_with_forced_cleanup()]);\n"
 replace = ""

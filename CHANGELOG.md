@@ -32,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Once::call_once` panics on every call after its closure has panicked, so
   every later attempt panicked as well. Both are now emitted under a panic
   guard, and a failed write to stderr is ignored.
+- Keep a page whose `app_fn` panics from aborting the process when an
+  `on_cleanup` hook registered on the page's reactive Owner panics as well.
+  0.8.0 cleaned up that Owner while the page's panic unwound, without catching
+  a panic, so the hook's panic left a destructor during the unwind and the
+  process aborted. Now, while the page's panic unwinds, the hook's panic is
+  dropped and that unwind continues; when no panic unwinds, the hook's panic
+  continues.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
