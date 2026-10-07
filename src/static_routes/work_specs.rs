@@ -480,7 +480,7 @@ async fn canceled_publication() -> (bool, bool) {
     let mut pending = Box::pin(write_static_route_managed(
         &options,
         None,
-        "/page",
+        "/page".into(),
         "written".into(),
         Some(policy.clone()),
         Some(policy.render().unwrap()),

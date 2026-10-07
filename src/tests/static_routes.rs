@@ -58,11 +58,7 @@ fn StaticFramingHeaderApp() -> impl IntoView {
 
 /// A `SsrMode::Static` route registered with a terminal `*splat` segment —
 /// matched by every distinct URL under `/files/` (the "wildcard static
-/// route" scenario), unlike every other fixture
-/// in this file, which registers a literal path. Needed to drive a
-/// traversal/dotfile URL past ntex's own router (which only ever matches a
-/// literal-path route with that exact string) and into `static_path`'s own
-/// rejection guard inside `handle_static_route`.
+/// route" scenario).
 #[component]
 fn StaticSplatApp() -> impl IntoView {
     provide_meta_context();
@@ -1313,6 +1309,733 @@ lets_expect::lets_expect! {
             let slug = "a\u{85}b";
             let file = "docs/a\u{85}b.html";
             to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/a\u{85}b".to_owned()]), have(published) be_false }
+        }
+        when the_value_holds_an_empty_segment {
+            let slug = "a//b";
+            let file = "docs/a/b.html";
+            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/a//b".to_owned()]), have(published) be_false }
+        }
+    }
+}
+
+/// Static routes `/`, `/about` and `/:slug`, each of which renders its own
+/// marker.
+#[component]
+fn StaticAliasApp() -> impl IntoView {
+    provide_meta_context();
+
+    view! {
+        <Router>
+            <main>
+                <Routes fallback=|| view! { <h1>"Not Found"</h1> }>
+                    <Route
+                        path=path!("/")
+                        ssr=SsrMode::Static(StaticRoute::new())
+                        view=|| view! { <h1>"HOME-PAGE"</h1> }
+                    />
+                    <Route
+                        path=path!("/about")
+                        ssr=SsrMode::Static(StaticRoute::new())
+                        view=|| view! { <h1>"ABOUT-PAGE"</h1> }
+                    />
+                    <Route
+                        path=path!("/:slug")
+                        ssr=SsrMode::Static(StaticRoute::new())
+                        view=|| view! { <h1>"SLUG-PAGE"</h1> }
+                    />
+                </Routes>
+            </main>
+        </Router>
+    }
+}
+
+/// The marker of the [`StaticAliasApp`] page that `body` holds.
+fn alias_page(body: &str) -> Option<&'static str> {
+    ["HOME-PAGE", "ABOUT-PAGE", "SLUG-PAGE"]
+        .into_iter()
+        .find(|marker| body.contains(marker))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct AliasObservation {
+    /// The status and page of the response to the first request.
+    first: (StatusCode, Option<&'static str>),
+    /// The page served for `/about` after the first request.
+    about: Option<&'static str>,
+    /// The page served for `/` after the first request.
+    home: Option<&'static str>,
+}
+
+/// Requests `first` from [`StaticAliasApp`] on an empty site root, then
+/// `/about` and `/`.
+async fn alias_request(first: &'static str) -> AliasObservation {
+    let root = temp_site_root("static_alias");
+    let (routes, _generator) = gen_route_list_with_ssg(StaticAliasApp);
+    let app = test::init_service(
+        NtexApp::new()
+            .state(static_options(&root))
+            .configure(|cfg| register_leptos_routes(cfg, routes.clone(), StaticAliasApp)),
+    )
+    .await;
+    let mut pages = Vec::new();
+    for uri in [first, "/about", "/"] {
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+        let status = response.status();
+        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        pages.push((status, alias_page(&body)));
+    }
+    AliasObservation {
+        first: pages[0],
+        about: pages[1].1,
+        home: pages[2].1,
+    }
+}
+
+lets_expect::lets_expect! {
+    expect(run_ntex(alias_request(first))) as the_static_alias_request {
+        let first = "/about";
+        to serves_each_page_under_its_own_path {
+            equal(AliasObservation {
+                first: (StatusCode::OK, Some("ABOUT-PAGE")),
+                about: Some("ABOUT-PAGE"),
+                home: Some("HOME-PAGE"),
+            })
+        }
+        when the_first_request_percent_encodes_a_letter {
+            let first = "/%61bout";
+            to renders_the_page_of_the_decoded_path_and_keeps_each_page {
+                equal(AliasObservation {
+                    first: (StatusCode::OK, Some("ABOUT-PAGE")),
+                    about: Some("ABOUT-PAGE"),
+                    home: Some("HOME-PAGE"),
+                })
+            }
+        }
+        when the_first_request_encodes_a_letter_in_lowercase_hex {
+            let first = "/abou%74";
+            to renders_the_page_of_the_decoded_path_and_keeps_each_page {
+                equal(AliasObservation {
+                    first: (StatusCode::OK, Some("ABOUT-PAGE")),
+                    about: Some("ABOUT-PAGE"),
+                    home: Some("HOME-PAGE"),
+                })
+            }
+        }
+    }
+}
+
+/// A static route `/files/*rest` whose page shows the value of `rest` as
+/// `REST[<value>]`.
+#[component]
+fn StaticRestApp() -> impl IntoView {
+    provide_meta_context();
+
+    view! {
+        <Router>
+            <main>
+                <Routes fallback=|| view! { <h1>"Not Found"</h1> }>
+                    <Route
+                        path=path!("/files/*rest")
+                        ssr=SsrMode::Static(StaticRoute::new())
+                        view=|| {
+                            let rest = leptos_router::hooks::use_params_map()
+                                .with_untracked(|params| params.get("rest"))
+                                .unwrap_or_default();
+                            view! { <p>{format!("REST[{rest}]")}</p> }
+                        }
+                    />
+                </Routes>
+            </main>
+        </Router>
+    }
+}
+
+/// The value of `rest` that a [`StaticRestApp`] page shows.
+fn shown_rest(body: &str) -> Option<String> {
+    let start = body.find("REST[")? + "REST[".len();
+    let end = start + body[start..].find(']')?;
+    Some(body[start..end].to_owned())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct EmptySegmentObservation {
+    /// The status of the response to the first request, the value its page
+    /// shows, and how many times the app rendered for it.
+    first: (StatusCode, Option<String>, usize),
+    /// The value that the page served for the path without empty segments
+    /// shows after the first request.
+    canonical: Option<String>,
+}
+
+/// Requests `first` from [`StaticRestApp`] on an empty site root, then
+/// `canonical`.
+async fn empty_segment_request(
+    first: &'static str,
+    canonical: &'static str,
+) -> EmptySegmentObservation {
+    let root = temp_site_root("static_empty_segment");
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app_fn = {
+        let count = count.clone();
+        move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            StaticRestApp()
+        }
+    };
+    let (routes, _generator) = gen_route_list_with_ssg(app_fn.clone());
+    let app = test::init_service(
+        NtexApp::new()
+            .state(static_options(&root))
+            .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+    )
+    .await;
+    let mut pages = Vec::new();
+    for uri in [first, canonical] {
+        let before = count.load(std::sync::atomic::Ordering::Relaxed);
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+        let status = response.status();
+        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        let rendered = count.load(std::sync::atomic::Ordering::Relaxed) - before;
+        pages.push((status, shown_rest(&body), rendered));
+    }
+    let canonical = pages.pop().and_then(|(_, shown, _)| shown);
+    EmptySegmentObservation {
+        first: pages.pop().unwrap(),
+        canonical,
+    }
+}
+
+lets_expect::lets_expect! {
+    expect(run_ntex(empty_segment_request(first, canonical))) as the_static_request_with_empty_segments {
+        let first = "/files/a/x";
+        let canonical = "/files/a/x";
+        to serves_the_page_of_its_path {
+            equal(EmptySegmentObservation {
+                first: (StatusCode::OK, Some("a/x".to_owned()), 1),
+                canonical: Some("a/x".to_owned()),
+            })
+        }
+        when the_first_request_has_an_empty_segment_after_the_route_prefix {
+            let first = "/files//a/x";
+            to is_refused_without_rendering_and_keeps_the_page_of_the_path_without_it {
+                equal(EmptySegmentObservation {
+                    first: (StatusCode::NOT_FOUND, None, 0),
+                    canonical: Some("a/x".to_owned()),
+                })
+            }
+        }
+        when the_first_request_has_an_empty_interior_segment {
+            let first = "/files/a//x";
+            to is_refused_without_rendering_and_keeps_the_page_of_the_path_without_it {
+                equal(EmptySegmentObservation {
+                    first: (StatusCode::NOT_FOUND, None, 0),
+                    canonical: Some("a/x".to_owned()),
+                })
+            }
+        }
+    }
+}
+
+/// The pages under `dir`, as paths relative to it, in order: the files in it
+/// and in its subdirectories, leaving out the entries whose names begin with
+/// `.`, which belong to the storage.
+fn pages_under(dir: &std::path::Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.map(Result::unwrap) {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(path);
+            } else {
+                let relative = path.strip_prefix(dir).unwrap();
+                files.push(relative.to_string_lossy().into_owned());
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Set in a child process that [`observed_in_a_child`] starts.
+const CHILD_RUN: &str = "LEPTOS_NTEX_STATIC_CHILD_RUN";
+/// The start of the line that the child prints about its run.
+const OUTCOME: &str = "outcome: ";
+
+/// What `run` gives, as `Debug` text, or `escaped <payload>` when a panic
+/// leaves it; `None` when the child prints neither.
+///
+/// A panic in `run` prints a panic message, which would make the report of
+/// a failed leaf read as a crash rather than as a failed expectation, so
+/// `run` takes a process of its own: the subject re-executes this test
+/// binary for the selected leaf, the child runs `run` and prints the line,
+/// and the parent reads it and drops what the child wrote to stderr.
+fn observed_in_a_child<T: std::fmt::Debug>(run: impl FnOnce() -> T) -> Option<String> {
+    use std::io::Read;
+    if std::env::var_os(CHILD_RUN).is_some() {
+        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+            Ok(value) => format!("{value:?}"),
+            Err(payload) => {
+                let payload = payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "a payload that is not text".to_owned());
+                format!("escaped {payload}")
+            }
+        };
+        // libtest has already written this leaf's name without a line break.
+        println!();
+        println!("{OUTCOME}{outcome}");
+        std::process::exit(0);
+    }
+    let leaf = std::thread::current()
+        .name()
+        .expect("libtest names the selected leaf")
+        .to_owned();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
+        .env(CHILD_RUN, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn the child process");
+    let mut stderr = child.stderr.take().unwrap();
+    let stderr = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+    });
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .expect("read the child process");
+    child.wait().expect("wait for the child process");
+    stderr.join().expect("read stderr");
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(OUTCOME))
+        .map(str::to_owned)
+}
+
+/// The line that a child prints about a run that gives `value`.
+fn outcome(value: impl std::fmt::Debug) -> Option<String> {
+    Some(format!("{value:?}"))
+}
+
+#[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "a child prints the fields as the `Debug` text of its outcome"
+)]
+struct LongRouteRequest {
+    status: StatusCode,
+    rendered: usize,
+    /// The pages under `files/` of the site root after the request.
+    published: Vec<String>,
+}
+
+/// Requests `uri` from the wildcard static route of [`StaticSplatApp`] on an
+/// empty site root, in a child process ([`observed_in_a_child`]).
+fn long_route_request(uri: String) -> Option<String> {
+    observed_in_a_child(move || {
+        run_ntex(async move {
+            let root = temp_site_root("static_long_route");
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let app_fn = {
+                let count = count.clone();
+                move || {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    StaticSplatApp()
+                }
+            };
+            let (routes, _generator) = gen_route_list_with_ssg(app_fn.clone());
+            let app = test::init_service(
+                NtexApp::new()
+                    .state(static_options(&root))
+                    .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+            )
+            .await;
+            let before = count.load(std::sync::atomic::Ordering::Relaxed);
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
+            LongRouteRequest {
+                status: response.status(),
+                rendered: count.load(std::sync::atomic::Ordering::Relaxed) - before,
+                published: pages_under(&root.join("files")),
+            }
+        })
+    })
+}
+
+// The route that `RoutePath::canonical` writes is up to three times as long
+// as the request path, and `http::Uri` accepts at most 65534 bytes. A name
+// this long cannot be stored, so a page that is rendered fails to be
+// published.
+lets_expect::lets_expect! {
+    expect(long_route_request(uri)) as the_static_request_for_a_long_route {
+        // The route is the path: 7 + 65527 = 65534 bytes.
+        let uri = format!("/files/{}", "x".repeat(65_527));
+
+        to renders_the_page_and_fails_to_store_it {
+            equal(outcome(LongRouteRequest {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                rendered: 1,
+                published: Vec::new(),
+            }))
+        }
+
+        when the_route_grows_by_percent_signs_to_the_most_that_the_uri_parser_accepts {
+            // 8 + 3 × 21842 = 65534 bytes.
+            let uri = format!("/files/x{}", "%".repeat(21_842));
+            to renders_the_page_and_fails_to_store_it {
+                equal(outcome(LongRouteRequest {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    rendered: 1,
+                    published: Vec::new(),
+                }))
+            }
+
+            when the_route_is_one_byte_longer {
+                let uri = format!("/files/xx{}", "%".repeat(21_842));
+                to fails_without_rendering {
+                    equal(outcome(LongRouteRequest {
+                        status: StatusCode::INTERNAL_SERVER_ERROR,
+                        rendered: 0,
+                        published: Vec::new(),
+                    }))
+                }
+            }
+        }
+
+        when the_route_grows_by_text_outside_ascii_to_the_most_that_the_uri_parser_accepts {
+            // 8 + 6 × 10921 = 65534 bytes.
+            let uri = format!("/files/x{}", "é".repeat(10_921));
+            to renders_the_page_and_fails_to_store_it {
+                equal(outcome(LongRouteRequest {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    rendered: 1,
+                    published: Vec::new(),
+                }))
+            }
+
+            when the_route_is_one_byte_longer {
+                let uri = format!("/files/xx{}", "é".repeat(10_921));
+                to fails_without_rendering {
+                    equal(outcome(LongRouteRequest {
+                        status: StatusCode::INTERNAL_SERVER_ERROR,
+                        rendered: 0,
+                        published: Vec::new(),
+                    }))
+                }
+            }
+        }
+    }
+}
+
+/// A `SsrMode::Static` route `/docs/:slug` whose prerendered parameter values
+/// are `slugs`.
+#[component]
+fn StaticSlugsApp(slugs: Vec<String>) -> impl IntoView {
+    provide_meta_context();
+    let slugs = StaticRoute::new().prerender_params(move || {
+        let slugs = slugs.clone();
+        async move {
+            let mut params = leptos_router::static_routes::StaticParamsMap::new();
+            params.insert("slug", slugs);
+            params
+        }
+    });
+
+    view! {
+        <Router>
+            <main>
+                <Routes fallback=|| view! { <h1>"Not Found"</h1> }>
+                    <Route
+                        path=path!("/docs/:slug")
+                        ssr=SsrMode::Static(slugs)
+                        view=|| view! { <h1>"Static Slugs Page"</h1> }
+                    />
+                </Routes>
+            </main>
+        </Router>
+    }
+}
+
+#[derive(Debug)]
+#[allow(
+    dead_code,
+    reason = "a child prints the fields as the `Debug` text of its outcome"
+)]
+struct LongRouteGeneration {
+    /// The paths that `try_generate` returned as failed.
+    failed: Vec<String>,
+    /// How many times the app rendered during `try_generate`.
+    rendered: usize,
+    /// The pages under `docs/` of the site root after generation.
+    published: Vec<String>,
+}
+
+/// Runs `try_generate` over [`StaticSlugsApp`] with the values `plain` and
+/// `slug`, in a child process ([`observed_in_a_child`]).
+fn long_route_generation(slug: String) -> Option<String> {
+    observed_in_a_child(move || {
+        run_ntex(async move {
+            let root = temp_site_root("static_long_route_generation");
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let slugs = vec!["plain".to_owned(), slug];
+            let app_fn = {
+                let count = count.clone();
+                move || {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    view! { <StaticSlugsApp slugs=slugs.clone() /> }
+                }
+            };
+            let (_routes, generator) = gen_route_list_with_ssg(app_fn);
+            let before = count.load(std::sync::atomic::Ordering::Relaxed);
+            let failed = match generator.try_generate(&static_options(&root)).await {
+                Ok(_) => Vec::new(),
+                Err(error) => error
+                    .failures()
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .collect(),
+            };
+            LongRouteGeneration {
+                failed,
+                rendered: count.load(std::sync::atomic::Ordering::Relaxed) - before,
+                published: pages_under(&root.join("docs")),
+            }
+        })
+    })
+}
+
+lets_expect::lets_expect! {
+    expect(long_route_generation(slug)) as the_generated_long_route {
+        // The route is 6 + 2 + 3 × 21842 = 65534 bytes, the most that
+        // `http::Uri` accepts.
+        let slug = format!("xx{}", "%".repeat(21_842));
+
+        to renders_the_page_fails_to_store_it_and_publishes_the_others {
+            equal(outcome(LongRouteGeneration {
+                failed: vec![format!("/docs/xx{}", "%".repeat(21_842))],
+                rendered: 2,
+                published: vec!["plain.html".to_owned()],
+            }))
+        }
+
+        when the_route_is_one_byte_longer {
+            let slug = format!("xxx{}", "%".repeat(21_842));
+            to fails_without_rendering_and_publishes_the_others {
+                equal(outcome(LongRouteGeneration {
+                    failed: vec![format!("/docs/xxx{}", "%".repeat(21_842))],
+                    rendered: 1,
+                    published: vec!["plain.html".to_owned()],
+                }))
+            }
+        }
+    }
+}
+
+/// A static route `/t/:slug` whose only prerendered parameter is `slug`, and
+/// whose page shows the value of the parameter as `SLUG[<value>]`.
+#[component]
+fn StaticParamApp(slug: &'static str) -> impl IntoView {
+    provide_meta_context();
+    let slugs = StaticRoute::new().prerender_params(move || async move {
+        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+        params.insert("slug", vec![slug.to_owned()]);
+        params
+    });
+
+    view! {
+        <Router>
+            <main>
+                <Routes fallback=|| view! { <h1>"Not Found"</h1> }>
+                    <Route
+                        path=path!("/t/:slug")
+                        ssr=SsrMode::Static(slugs)
+                        view=|| {
+                            let slug = leptos_router::hooks::use_params_map()
+                                .with_untracked(|params| params.get("slug"))
+                                .unwrap_or_default();
+                            view! { <p>{format!("SLUG[{slug}]")}</p> }
+                        }
+                    />
+                </Routes>
+            </main>
+        </Router>
+    }
+}
+
+/// The parameter value that a [`StaticParamApp`] page shows.
+fn shown_slug(body: &str) -> Option<String> {
+    let start = body.find("SLUG[")? + "SLUG[".len();
+    let end = start + body[start..].find(']')?;
+    Some(body[start..end].to_owned())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParamGeneration {
+    /// What `try_generate` returned: the count of completed paths, or the
+    /// paths that failed.
+    generated: Result<usize, Vec<String>>,
+    /// The value that the page stored as `file` under the site root shows.
+    stored: Option<String>,
+    /// The status of a request for `uri` after generation, the value its
+    /// page shows, and how many times the app rendered for it.
+    served: (StatusCode, Option<String>, usize),
+}
+
+/// Runs `try_generate` over [`StaticParamApp`] with `slug`, reads the page
+/// stored as `file`, then requests `uri`. The run takes a thread of its own,
+/// so that a panic in it is observed as `Err`.
+fn param_generation(
+    slug: &'static str,
+    file: &'static str,
+    uri: &'static str,
+) -> Result<ParamGeneration, &'static str> {
+    std::thread::spawn(move || {
+        run_ntex(async move {
+            let root = temp_site_root("static_param_generation");
+            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let app_fn = {
+                let count = count.clone();
+                move || {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    view! { <StaticParamApp slug /> }
+                }
+            };
+            let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+            let options = static_options(&root);
+            let generated = match generator.try_generate(&options).await {
+                Ok(report) => Ok(report.completed),
+                Err(error) => Err(error
+                    .failures()
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .collect()),
+            };
+            let stored = std::fs::read_to_string(root.join(file))
+                .ok()
+                .and_then(|body| shown_slug(&body));
+            let app = test::init_service(
+                NtexApp::new()
+                    .state(options)
+                    .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+            )
+            .await;
+            let before = count.load(std::sync::atomic::Ordering::Relaxed);
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+            let status = response.status();
+            let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+            let rendered = count.load(std::sync::atomic::Ordering::Relaxed) - before;
+            ParamGeneration {
+                generated,
+                stored,
+                served: (status, shown_slug(&body), rendered),
+            }
+        })
+    })
+    .join()
+    .map_err(|_| "the run panicked")
+}
+
+lets_expect::lets_expect! {
+    expect(param_generation(slug, file, uri)) as the_generated_parameter_value {
+        let slug = "plain";
+        let file = "t/plain.html";
+        let uri = "/t/plain";
+        to is_stored_and_served_under_its_name {
+            equal(Ok(ParamGeneration {
+                generated: Ok(1),
+                stored: Some("plain".to_owned()),
+                served: (StatusCode::OK, Some("plain".to_owned()), 0),
+            }))
+        }
+        when the_value_holds_a_space {
+            let slug = "hello world";
+            let file = "t/hello world.html";
+            let uri = "/t/hello%20world";
+            to is_stored_and_served_under_its_name {
+                equal(Ok(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("hello world".to_owned()),
+                    served: (StatusCode::OK, Some("hello world".to_owned()), 0),
+                }))
+            }
+        }
+        when the_value_holds_a_question_mark {
+            let slug = "x?y";
+            let file = "t/x?y.html";
+            let uri = "/t/x%3Fy";
+            to is_stored_and_served_under_its_name {
+                equal(Ok(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("x?y".to_owned()),
+                    served: (StatusCode::OK, Some("x?y".to_owned()), 0),
+                }))
+            }
+        }
+        when the_value_holds_a_number_sign {
+            let slug = "x#y";
+            let file = "t/x#y.html";
+            let uri = "/t/x%23y";
+            to is_stored_and_served_under_its_name {
+                equal(Ok(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("x#y".to_owned()),
+                    served: (StatusCode::OK, Some("x#y".to_owned()), 0),
+                }))
+            }
+        }
+        when the_value_holds_text_outside_ascii {
+            let slug = "été";
+            let file = "t/été.html";
+            let uri = "/t/%C3%A9t%C3%A9";
+            to is_stored_and_served_under_its_name {
+                equal(Ok(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("été".to_owned()),
+                    served: (StatusCode::OK, Some("été".to_owned()), 0),
+                }))
+            }
+        }
+        when the_value_is_percent_encoded_text {
+            let slug = "a%41";
+            let file = "t/aA.html";
+            let uri = "/t/aA";
+            to is_stored_and_served_under_its_decoded_name {
+                equal(Ok(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("aA".to_owned()),
+                    served: (StatusCode::OK, Some("aA".to_owned()), 0),
+                }))
+            }
+        }
+        when the_value_holds_a_percent_sign_that_encodes_nothing {
+            let slug = "50%";
+            let file = "t/50%.html";
+            let uri = "/t/50%25";
+            to is_stored_and_served_under_its_name {
+                equal(Ok(ParamGeneration {
+                    generated: Ok(1),
+                    stored: Some("50%".to_owned()),
+                    served: (StatusCode::OK, Some("50%".to_owned()), 0),
+                }))
+            }
         }
     }
 }

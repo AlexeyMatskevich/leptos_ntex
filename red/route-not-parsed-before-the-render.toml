@@ -1,0 +1,12 @@
+about = "the render builds its request from the route without parsing the route as a URI first, so a route longer than the URI parser accepts panics the request builder"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_static_request_for_a_long_route::when_the_route_grows_by_percent_signs_to_the_most_that_the_uri_parser_accepts::when_the_route_is_one_byte_longer::to_fails_without_rendering", "tests::static_routes::expect_the_static_request_for_a_long_route::when_the_route_grows_by_text_outside_ascii_to_the_most_that_the_uri_parser_accepts::when_the_route_is_one_byte_longer::to_fails_without_rendering", "tests::static_routes::expect_the_generated_long_route::when_the_route_is_one_byte_longer::to_fails_without_rendering_and_publishes_the_others"]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """        route.as_str().parse::<ntex::http::Uri>().map_err(|error| {
+            StaticPolicyError::Render(format!("the route of a static page is not a URI: {error}"))
+        })?;
+"""
+replace = ""

@@ -282,39 +282,65 @@ lets_expect! {
     }
 }
 
-fn page_file(path: &str) -> Result<PathBuf, PathRefusal> {
-    static_page_file(path).map(|file| file.as_path().to_owned())
+fn artifact(path: &str) -> Result<(String, PathBuf), PathRefusal> {
+    ArtifactPath::parse(path).map(|artifact| {
+        (
+            artifact.route().as_str().to_owned(),
+            artifact.file().as_path().to_owned(),
+        )
+    })
+}
+
+fn page(route: &str, file: &str) -> Result<(String, PathBuf), PathRefusal> {
+    Ok((route.to_owned(), PathBuf::from(file)))
 }
 
 lets_expect! {
-    expect(page_file(path)) as the_static_page_file {
+    expect(artifact(path)) as the_artifact_path {
         let path = "/about";
 
-        to appends_html_to_the_last_segment { equal(Ok(PathBuf::from("about.html"))) }
+        to renders_the_path_and_appends_html_to_the_last_segment { equal(page("/about", "about.html")) }
 
         when the_path_is_nested {
             let path = "/blog/post-1";
-            to appends_html_to_the_last_segment { equal(Ok(PathBuf::from("blog/post-1.html"))) }
+            to renders_the_path_and_appends_html_to_the_last_segment {
+                equal(page("/blog/post-1", "blog/post-1.html"))
+            }
         }
 
         when the_path_is_the_root {
             let path = "/";
-            to names_the_index_file { equal(Ok(PathBuf::from("index.html"))) }
+            to renders_the_root_and_names_the_index_file { equal(page("/", "index.html")) }
         }
 
         when the_path_is_empty {
             let path = "";
-            to names_the_index_file { equal(Ok(PathBuf::from("index.html"))) }
+            to renders_the_root_and_names_the_index_file { equal(page("/", "index.html")) }
         }
 
         when the_path_ends_with_a_slash {
             let path = "/blog/";
-            to names_the_index_file_of_the_directory { equal(Ok(PathBuf::from("blog/index.html"))) }
+            to names_the_index_file_of_the_directory { equal(page("/blog/", "blog/index.html")) }
         }
 
-        when the_path_has_empty_segments {
-            let path = "//blog//post-1";
-            to skips_them { equal(Ok(PathBuf::from("blog/post-1.html"))) }
+        when the_path_does_not_begin_with_a_slash {
+            let path = "about";
+            to is_refused_as_not_absolute { equal(Err(PathRefusal::NotAbsolute)) }
+        }
+
+        when the_path_has_an_empty_leading_segment {
+            let path = "//about";
+            to is_refused_as_empty { equal(Err(PathRefusal::Empty)) }
+        }
+
+        when the_path_has_an_empty_interior_segment {
+            let path = "/blog//post-1";
+            to is_refused_as_empty { equal(Err(PathRefusal::Empty)) }
+        }
+
+        when the_path_ends_with_an_empty_segment_after_a_slash {
+            let path = "/blog//";
+            to is_refused_as_empty { equal(Err(PathRefusal::Empty)) }
         }
 
         when a_segment_is_the_current_directory {
@@ -322,19 +348,121 @@ lets_expect! {
             to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
         }
 
-        when a_segment_is_an_encoded_parent_traversal {
-            let path = "/blog/%2e%2e/post-1";
+        when a_segment_is_a_parent_traversal {
+            let path = "/static/../outside";
             to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
+        }
+
+        when a_segment_is_an_encoded_parent_traversal {
+            let path = "/blog/%2e%2E/post-1";
+            to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
+
+            when the_hex_digits_are_lowercase {
+                let path = "/blog/%2e%2e/post-1";
+                to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
+            }
+
+            when the_hex_digits_are_uppercase {
+                let path = "/a/%2E%2E/b";
+                to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
+            }
+        }
+
+        when a_letter_is_percent_encoded {
+            let path = "/%61bout";
+            to renders_the_decoded_path_and_names_its_file { equal(page("/about", "about.html")) }
+        }
+
+        when a_segment_encodes_a_space {
+            let path = "/foo%20bar";
+            to renders_the_encoded_path_and_names_the_decoded_file {
+                equal(page("/foo%20bar", "foo bar.html"))
+            }
+        }
+
+        when a_segment_holds_a_space {
+            let path = "/foo bar";
+            to renders_the_encoded_path_and_names_the_decoded_file {
+                equal(page("/foo%20bar", "foo bar.html"))
+            }
+        }
+
+        when a_segment_encodes_utf8_outside_ascii_in_lowercase_hex {
+            let path = "/r%c3%a9sum%c3%a9";
+            to renders_uppercase_hex_and_names_the_decoded_file {
+                equal(page("/r%C3%A9sum%C3%A9", "résumé.html"))
+            }
+        }
+
+        when a_segment_encodes_utf8_outside_ascii_in_uppercase_hex {
+            let path = "/r%C3%A9sum%C3%A9";
+            to renders_the_path_and_names_the_decoded_file {
+                equal(page("/r%C3%A9sum%C3%A9", "résumé.html"))
+            }
+        }
+
+        when a_segment_holds_text_outside_ascii {
+            let path = "/résumé";
+            to renders_the_encoded_path_and_names_the_text {
+                equal(page("/r%C3%A9sum%C3%A9", "résumé.html"))
+            }
+        }
+
+        when a_segment_holds_a_question_mark {
+            let path = "/x?y";
+            to renders_the_encoded_path_and_names_the_text { equal(page("/x%3Fy", "x?y.html")) }
+        }
+
+        when a_segment_holds_a_number_sign {
+            let path = "/x#y";
+            to renders_the_encoded_path_and_names_the_text { equal(page("/x%23y", "x#y.html")) }
+        }
+
+        when a_segment_holds_a_percent_sign_that_encodes_nothing {
+            let path = "/50%";
+            to renders_the_encoded_sign_and_names_the_text { equal(page("/50%25", "50%.html")) }
+        }
+
+        when a_segment_encodes_a_percent_sign {
+            let path = "/a%2541";
+            to renders_the_encoded_sign_and_names_the_decoded_text {
+                equal(page("/a%2541", "a%41.html"))
+            }
         }
 
         when a_segment_is_not_utf8_after_decoding {
             let path = "/%FF";
             to is_refused_as_not_utf8 { equal(Err(PathRefusal::NotUtf8)) }
+
+            when the_byte_is_inside_a_name {
+                let path = "/file%FFname";
+                to is_refused_as_not_utf8 { equal(Err(PathRefusal::NotUtf8)) }
+            }
+        }
+
+        when a_segment_holds_a_nul {
+            let path = "/a\0b";
+            to is_refused_for_the_character { equal(Err(PathRefusal::ForbiddenCharacter)) }
         }
 
         when a_segment_holds_a_backslash {
             let path = "/a\\b";
             to is_refused_for_the_character { equal(Err(PathRefusal::ForbiddenCharacter)) }
+        }
+
+        when a_segment_encodes_a_backslash {
+            let path = "/a%5Cb";
+            to is_refused_for_the_character { equal(Err(PathRefusal::ForbiddenCharacter)) }
+        }
+
+        when a_segment_encodes_a_separator {
+            let path = "/static/subdir%2F.env";
+            to is_refused_for_the_character { equal(Err(PathRefusal::ForbiddenCharacter)) }
+
+            when the_separator_begins_the_first_segment {
+                let path = "/%2Fetc";
+                to is_refused_for_the_character { equal(Err(PathRefusal::ForbiddenCharacter)) }
+            }
         }
 
         when a_segment_encodes_a_c0_control_character {
@@ -347,13 +475,30 @@ lets_expect! {
             to is_refused_for_the_character { equal(Err(PathRefusal::ForbiddenCharacter)) }
         }
 
+        when a_segment_is_a_dotfile {
+            let path = "/static/.env";
+            to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
+        }
+
         when the_well_known_directory_is_the_first_segment {
             let path = "/.well-known/acme-challenge/token";
-            to names_the_page_in_it { equal(Ok(PathBuf::from(".well-known/acme-challenge/token.html"))) }
+            to names_the_page_in_it {
+                equal(page("/.well-known/acme-challenge/token", ".well-known/acme-challenge/token.html"))
+            }
 
             when the_path_ends_with_a_slash {
                 let path = "/.well-known/";
-                to names_the_index_file_in_it { equal(Ok(PathBuf::from(".well-known/index.html"))) }
+                to names_the_index_file_in_it { equal(page("/.well-known/", ".well-known/index.html")) }
+            }
+
+            when the_page_in_it_is_a_dotfile {
+                let path = "/.well-known/.secret";
+                to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
+            }
+
+            when a_parent_traversal_follows_it {
+                let path = "/.well-known/../etc/passwd";
+                to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
             }
         }
 
@@ -365,6 +510,316 @@ lets_expect! {
         when the_well_known_directory_is_below_the_first_segment {
             let path = "/blog/.well-known/x";
             to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
+        }
+    }
+}
+
+fn route(raw: &str) -> Result<String, PathRefusal> {
+    RoutePath::canonical(raw).map(|route| route.as_str().to_owned())
+}
+
+lets_expect! {
+    expect(route(raw)) as the_route_path {
+        let raw = "/about";
+
+        to keeps_the_path { equal(Ok("/about".to_owned())) }
+
+        when the_path_is_empty {
+            let raw = "";
+            to is_the_root { equal(Ok("/".to_owned())) }
+        }
+
+        when the_path_has_empty_segments {
+            let raw = "//a//b/";
+            to keeps_them { equal(Ok("//a//b/".to_owned())) }
+        }
+
+        when the_path_does_not_begin_with_a_slash {
+            let raw = "a/b";
+            to is_refused_as_not_absolute { equal(Err(PathRefusal::NotAbsolute)) }
+        }
+
+        when a_segment_is_a_dot_segment {
+            let raw = "/a/./b";
+            to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
+        }
+
+        when a_segment_is_an_encoded_parent_traversal {
+            let raw = "/a/%2E%2e/b";
+            to is_refused_as_a_dot_segment { equal(Err(PathRefusal::DotSegment)) }
+        }
+
+        when a_segment_begins_with_dots {
+            let raw = "/a/..b";
+            to keeps_the_path { equal(Ok("/a/..b".to_owned())) }
+        }
+
+        when a_segment_encodes_a_separator_in_lowercase_hex {
+            let raw = "/a%2fb";
+            to keeps_the_separator_encoded_in_uppercase_hex { equal(Ok("/a%2Fb".to_owned())) }
+        }
+
+        when a_segment_is_not_utf8_after_decoding {
+            let raw = "/a%ff";
+            to keeps_the_bytes_encoded_in_uppercase_hex { equal(Ok("/a%FF".to_owned())) }
+        }
+
+        when a_percent_sign_encodes_nothing {
+            let raw = "/%zz%4";
+            to encodes_the_sign { equal(Ok("/%25zz%254".to_owned())) }
+        }
+    }
+}
+
+/// The bytes of a segment that [`RoutePath::canonical`] writes as they are
+/// when the segment spells them `%XX`, as a string of those characters.
+fn literal_bytes() -> String {
+    (0x00..=0xFF_u8)
+        .filter(|byte| {
+            route(&format!("/a%{byte:02X}b")).as_deref()
+                == Ok(format!("/a{}b", char::from(*byte)).as_str())
+        })
+        .map(char::from)
+        .collect()
+}
+
+lets_expect! {
+    expect(literal_bytes()) as the_bytes_a_route_writes_as_they_are {
+        to are_printable_ascii_but_the_delimiters_and_the_characters_that_url_parsers_encode {
+            equal(
+                "!$&'()*+,-.0123456789:;=@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz|~"
+                    .to_owned()
+            )
+        }
+    }
+}
+
+/// How one byte is written in a path segment.
+#[derive(Clone, Copy, Debug)]
+enum Spelling {
+    /// The byte itself; only an ASCII byte other than `/`, which separates
+    /// segments.
+    Literal,
+    /// `%xx`.
+    Lowercase,
+    /// `%XX`.
+    Uppercase,
+}
+
+/// The path `/a<byte>b` with the byte written as `spelling`, if the spelling
+/// can write it.
+fn spelled(byte: u8, spelling: Spelling) -> Option<String> {
+    match spelling {
+        Spelling::Literal => {
+            (byte.is_ascii() && byte != b'/').then(|| format!("/a{}b", char::from(byte)))
+        }
+        Spelling::Lowercase => Some(format!("/a%{byte:02x}b")),
+        Spelling::Uppercase => Some(format!("/a%{byte:02X}b")),
+    }
+}
+
+/// A property of the route of one byte.
+#[derive(Clone, Copy, Debug)]
+enum RouteProperty {
+    /// The route is its own route.
+    Idempotent,
+    /// Every spelling of the byte gives the route of `%XX`.
+    OneSpelling,
+    /// The path of the URL that Leptos parses from `http://leptos<route>` is
+    /// the route.
+    KeptByLeptos,
+    /// `ntex::http::Uri` accepts the route, with no query, and its path is
+    /// the route.
+    KeptByTheUri,
+}
+
+/// The bytes 0x00 to 0xFF for which a spelling of the byte has a route that
+/// does not have `property`.
+fn bytes_without(property: RouteProperty) -> Vec<u8> {
+    let spellings = [Spelling::Literal, Spelling::Lowercase, Spelling::Uppercase];
+    (0x00..=0xFF_u8)
+        .filter(|&byte| {
+            let reference = spelled(byte, Spelling::Uppercase).map(|path| route(&path));
+            spellings.iter().any(|&spelling| {
+                let Some(path) = spelled(byte, spelling) else {
+                    return false;
+                };
+                let Ok(route) = route(&path) else {
+                    return true;
+                };
+                match property {
+                    RouteProperty::Idempotent => {
+                        self::route(&route).as_deref() != Ok(route.as_str())
+                    }
+                    RouteProperty::OneSpelling => reference.as_ref() != Some(&Ok(route.clone())),
+                    RouteProperty::KeptByLeptos => {
+                        leptos_router::location::RequestUrl::new(&format!("http://leptos{route}"))
+                            .parse()
+                            .map(|url| url.path().to_owned())
+                            .as_deref()
+                            != Ok(route.as_str())
+                    }
+                    RouteProperty::KeptByTheUri => !route
+                        .parse::<ntex::http::Uri>()
+                        .is_ok_and(|uri| uri.query().is_none() && uri.path() == route),
+                }
+            })
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(bytes_without(property)) as the_route_of_one_byte {
+        let property = RouteProperty::Idempotent;
+
+        to is_its_own_route_for_each_byte { equal(Vec::<u8>::new()) }
+
+        when the_byte_is_spelled_in_each_way {
+            let property = RouteProperty::OneSpelling;
+            to is_one_route_for_each_byte { equal(Vec::<u8>::new()) }
+        }
+
+        when leptos_parses_it_from_a_url {
+            let property = RouteProperty::KeptByLeptos;
+            to is_kept_as_the_path_for_each_byte { equal(Vec::<u8>::new()) }
+        }
+
+        when the_uri_parser_parses_it {
+            let property = RouteProperty::KeptByTheUri;
+            to is_kept_as_the_path_without_a_query_for_each_byte { equal(Vec::<u8>::new()) }
+        }
+    }
+}
+
+/// Paths that static generation resolves or that requests name; none is
+/// longer than 4 KiB.
+const PATH_STRINGS: &[&str] = &[
+    "/about",
+    "/",
+    "",
+    "/blog/",
+    "/hello world",
+    "/x?y",
+    "/x?",
+    "/x#y",
+    "/#",
+    "/50%",
+    "/%",
+    "/a%41",
+    "/a%2541",
+    "/foo%20bar",
+    "/caf%C3%A9",
+    "/café",
+    "/界/%E7%95%8C",
+    "/😀",
+    "/a/b",
+    "/a b/c?d#e%f",
+    "/[x]{y}|^`\"<>",
+];
+
+/// The strings of [`PATH_STRINGS`], and the same strings repeated to 4 KiB,
+/// whose artifact has a route that `ntex::http::Uri` does not accept with no
+/// query as its own path, or whose segments decode to bytes other than those
+/// of the string.
+fn paths_whose_route_differs() -> Vec<String> {
+    let decoded = |path: &str| {
+        path.split('/')
+            .map(|segment| percent_encoding::percent_decode_str(segment).collect::<Vec<u8>>())
+            .collect::<Vec<_>>()
+    };
+    let paths: Vec<String> = PATH_STRINGS
+        .iter()
+        .map(|path| path.to_string())
+        .chain(
+            PATH_STRINGS
+                .iter()
+                .filter(|path| path.len() > 1)
+                .map(|path| path.repeat(4096 / path.len())),
+        )
+        .collect();
+    assert!(
+        paths.iter().all(|path| path.len() <= 4096),
+        "the property is written for paths of at most 4 KiB; revisit it for longer paths"
+    );
+    paths
+        .into_iter()
+        .filter(|path| {
+            let Ok(artifact) = ArtifactPath::parse(path) else {
+                return false;
+            };
+            let route = artifact.route().as_str();
+            let input = if path.is_empty() { "/" } else { path.as_str() };
+            let kept = route
+                .parse::<ntex::http::Uri>()
+                .is_ok_and(|uri| uri.query().is_none() && uri.path() == route);
+            !kept || decoded(route) != decoded(input)
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(paths_whose_route_differs()) as the_route_of_a_path_string {
+        to is_a_uri_path_that_decodes_to_the_string { equal(Vec::<String>::new()) }
+    }
+}
+
+/// Two paths.
+type PathPair = (&'static str, &'static str);
+
+/// Pairs of paths that both name an artifact.
+const ARTIFACT_PAIRS: &[PathPair] = &[
+    ("/about", "/%61bout"),
+    ("/about", "/abou%74"),
+    ("/about", "/About"),
+    ("/r%C3%A9sum%C3%A9", "/r%c3%a9sum%c3%a9"),
+    ("/résumé", "/r%C3%A9sum%C3%A9"),
+    ("/a b", "/a%20b"),
+    ("/x?y", "/x%3Fy"),
+    ("/x?y", "/x"),
+    ("/50%", "/50%25"),
+    ("/a%2541", "/aA"),
+    ("/x/", "/x"),
+    ("/x/y", "/x-y"),
+    ("/", ""),
+];
+
+/// The pairs of [`ARTIFACT_PAIRS`] whose artifacts share a file, and
+/// separately those whose artifacts share a file but not a route or a route
+/// but not a file.
+fn shared_artifacts() -> (Vec<PathPair>, Vec<PathPair>) {
+    let mut shared = Vec::new();
+    let mut split = Vec::new();
+    for &(first, second) in ARTIFACT_PAIRS {
+        let (first_artifact, second_artifact) =
+            (artifact(first).unwrap(), artifact(second).unwrap());
+        let same_route = first_artifact.0 == second_artifact.0;
+        let same_file = first_artifact.1 == second_artifact.1;
+        if same_file {
+            shared.push((first, second));
+        }
+        if same_file != same_route {
+            split.push((first, second));
+        }
+    }
+    (shared, split)
+}
+
+lets_expect! {
+    expect(shared_artifacts()) as the_artifact_identity {
+        to shares_the_file_exactly_where_the_route_is_shared {
+            equal((
+                vec![
+                    ("/about", "/%61bout"),
+                    ("/about", "/abou%74"),
+                    ("/r%C3%A9sum%C3%A9", "/r%c3%a9sum%c3%a9"),
+                    ("/résumé", "/r%C3%A9sum%C3%A9"),
+                    ("/a b", "/a%20b"),
+                    ("/x?y", "/x%3Fy"),
+                    ("/50%", "/50%25"),
+                    ("/", ""),
+                ],
+                Vec::new(),
+            ))
         }
     }
 }

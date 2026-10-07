@@ -1,13 +1,15 @@
-//! Files under a site root, named by the segments of a request path.
+//! Files under a site root, named by the segments of a request path, and the
+//! spelling of a path that a static page is rendered for.
 //!
 //! A [`Relative`] path is built only here, and only from names that
 //! [`storable`] accepts at their position below the site root.
 
+use percent_encoding::{AsciiSet, CONTROLS};
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-/// Why a request path names no file under the site root.
+/// Why a path names no file under the site root, or no route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathRefusal {
     /// The path has no name of a file, or a name is empty.
@@ -22,6 +24,8 @@ pub(crate) enum PathRefusal {
     /// A name holds a control character, `/` or `\`, or is not a single
     /// plain component of a path.
     ForbiddenCharacter,
+    /// The path is neither empty nor begins with `/`.
+    NotAbsolute,
 }
 
 /// The directory of well-known URIs (RFC 8615), which is defined only in the
@@ -120,26 +124,117 @@ impl AssetPath {
     }
 }
 
-/// The HTML file under the site root that a static route stores the page of
-/// the request path `path` in. Empty segments are skipped; a path that ends
-/// with `/`, or has no segment, names its `index.html`; any other path
-/// names its last segment with `.html` appended. `.` and `..` are refused.
-pub(crate) fn static_page_file(path: &str) -> Result<Relative, PathRefusal> {
-    let mut names = Vec::new();
-    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
-        let name = decoded(segment)?;
-        if name == "." || name == ".." {
-            return Err(PathRefusal::DotSegment);
+/// The ASCII bytes that [`RoutePath::canonical`] writes as `%XX`;
+/// `percent_encode` writes every byte outside ASCII that way as well.
+const ROUTE_ENCODED: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'/')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'\\')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
+
+/// A path in the one spelling that a static page is rendered for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RoutePath(String);
+
+impl RoutePath {
+    /// The spelling of `raw`, a path that begins with `/`; the empty path is
+    /// `/`.
+    ///
+    /// Each segment of `raw` is percent-decoded, where a `%` that two hex
+    /// digits do not follow stays the character `%`, and is encoded again:
+    /// ASCII from `!` to `~` other than `"`, `#`, `%`, `/`, `<`, `>`, `?`,
+    /// `\`, `` ` ``, `{` and `}` is written as it is, and every other byte as
+    /// `%XX` with uppercase hex digits. Two paths whose segments decode to the
+    /// same bytes therefore have one spelling. Empty segments and a final `/`
+    /// are kept. A segment that decodes to `.` or `..` is refused.
+    pub(crate) fn canonical(raw: &str) -> Result<Self, PathRefusal> {
+        let rest = if raw.is_empty() {
+            ""
+        } else {
+            raw.strip_prefix('/').ok_or(PathRefusal::NotAbsolute)?
+        };
+        let mut spelling = String::with_capacity(raw.len() + 1);
+        for segment in rest.split('/') {
+            let bytes: Cow<'_, [u8]> = percent_encoding::percent_decode_str(segment).into();
+            if *bytes == *b"." || *bytes == *b".." {
+                return Err(PathRefusal::DotSegment);
+            }
+            spelling.push('/');
+            spelling.extend(percent_encoding::percent_encode(&bytes, ROUTE_ENCODED));
         }
-        names.push(name);
+        Ok(Self(spelling))
     }
-    if names.is_empty() || path.ends_with('/') {
-        names.push("index".to_owned());
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
     }
-    if let Some(last) = names.last_mut() {
-        last.push_str(".html");
+
+    /// The segments after the leading `/`, as they are spelled.
+    fn segments(&self) -> std::str::Split<'_, char> {
+        self.0[1..].split('/')
     }
-    Relative::of_names(0, &names)
+}
+
+/// A static page: the path it is rendered for and the HTML file under the
+/// site root it is stored in, both from one parse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArtifactPath {
+    route: RoutePath,
+    file: Relative,
+}
+
+impl ArtifactPath {
+    /// Parses `path`, a request path or a path that static generation
+    /// resolved, which is URL text: characters that a URL path cannot hold
+    /// are part of a name, and `%XX` is percent-encoded text.
+    ///
+    /// The route is [`RoutePath::canonical`] of `path`, and the file is named
+    /// by the percent-decoded segments of the route: a route that ends with
+    /// `/` names its `index.html`, and any other route names its last segment
+    /// with `.html` appended. Each name of the file must be UTF-8 and pass
+    /// [`storable`], so an empty segment other than the last one is refused.
+    pub(crate) fn parse(path: &str) -> Result<Self, PathRefusal> {
+        let route = RoutePath::canonical(path)?;
+        let mut names = route
+            .segments()
+            .map(decoded)
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(last) = names.last_mut() {
+            if last.is_empty() {
+                last.push_str("index");
+            }
+            last.push_str(".html");
+        }
+        let file = Relative::of_names(0, &names)?;
+        Ok(Self { route, file })
+    }
+
+    /// The path that the page is rendered for.
+    pub(crate) fn route(&self) -> &RoutePath {
+        &self.route
+    }
+
+    /// The file under the site root that the page is stored in.
+    pub(crate) fn file(&self) -> &Relative {
+        &self.file
+    }
+}
+
+/// Specifications name a static page by a path literal; a literal that
+/// [`ArtifactPath::parse`] refuses fails the specification.
+#[cfg(test)]
+impl From<&str> for ArtifactPath {
+    fn from(path: &str) -> Self {
+        Self::parse(path).unwrap_or_else(|refusal| panic!("{path:?} is refused: {refusal:?}"))
+    }
 }
 
 #[cfg(test)]

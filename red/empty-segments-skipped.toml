@@ -1,0 +1,12 @@
+about = "a static page path skips its empty segments, so a path with an empty segment is rendered under its own route into the file of the path without it"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_static_request_with_empty_segments::when_the_first_request_has_an_empty_segment_after_the_route_prefix::to_is_refused_without_rendering_and_keeps_the_page_of_the_path_without_it", "tests::static_routes::expect_the_static_request_with_empty_segments::when_the_first_request_has_an_empty_interior_segment::to_is_refused_without_rendering_and_keeps_the_page_of_the_path_without_it", "tests::static_routes::expect_the_generated_static_page_name::when_the_value_holds_an_empty_segment::to_fails_the_path_without_publishing", "path::specs::expect_the_artifact_path::when_the_path_has_an_empty_leading_segment::to_is_refused_as_empty", "path::specs::expect_the_artifact_path::when_the_path_has_an_empty_interior_segment::to_is_refused_as_empty"]
+
+[[edit]]
+file = "src/path.rs"
+find = """            .segments()
+            .map(decoded)"""
+replace = """            .segments()
+            .filter(|segment| !segment.is_empty())
+            .map(decoded)"""

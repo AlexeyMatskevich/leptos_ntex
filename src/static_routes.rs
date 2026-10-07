@@ -38,6 +38,7 @@ use std::{
 };
 
 use crate::owner::ScopedWork;
+use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::request::Request;
 use crate::response::{NtexResponse, ResponseOptions, ResponseParts};
@@ -142,7 +143,7 @@ type RenderedRoute = Result<(Owner, String), StaticPolicyError>;
 // the future it creates is polled locally with its own rendering Owner.
 struct RenderTemplate {
     options: LeptosOptions,
-    path: String,
+    artifact: ArtifactPath,
     render: Box<dyn Fn() -> futures::future::LocalBoxFuture<'static, RenderedRoute> + Send>,
 }
 
@@ -533,7 +534,7 @@ impl StaticRuntime {
     async fn render<IV: IntoView + 'static>(
         self: &Arc<Self>,
         options: LeptosOptions,
-        path: String,
+        artifact: ArtifactPath,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
         additional_context: impl Fn() + Clone + Send + 'static,
         regenerate: Vec<RegenerationFn>,
@@ -544,18 +545,17 @@ impl StaticRuntime {
             .or_poisoned()
             .start(Path::new(&*options.site_root));
         let _waiter_permit = policy.as_ref().map(StaticRoutePolicy::waiter).transpose()?;
-        let key =
-            static_path(&options, &path).ok_or_else(|| "invalid static route path".to_owned())?;
+        let key = Path::new(&*options.site_root).join(artifact.file().as_path());
         let key = ntex::rt::spawn_blocking(move || static_work_key(&key))
             .await
             .map_err(|err| err.to_string())?;
-        let render_path = path.clone();
+        let route = artifact.route().clone();
         let mut template = Some(RenderTemplate {
             options,
-            path,
+            artifact,
             render: Box::new(move || {
                 Box::pin(StaticRouteGenerator::render_route(
-                    render_path.clone(),
+                    route.clone(),
                     app_fn.clone(),
                     additional_context.clone(),
                 ))
@@ -877,7 +877,7 @@ impl Generation {
         write_static_route_managed(
             &template.options,
             parts,
-            &template.path,
+            template.artifact.clone(),
             html,
             policy,
             render_permit,
@@ -1017,13 +1017,18 @@ impl std::error::Error for StaticGenerationError {
 
 impl StaticRouteGenerator {
     pub(crate) async fn render_route<IV: IntoView + 'static>(
-        path: String,
+        route: RoutePath,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
         additional_context: impl Fn() + Clone + Send + 'static,
     ) -> RenderedRoute {
         let (meta_context, meta_output) = ServerMetaContext::new();
-        let request_path = if path.is_empty() { "/" } else { path.as_str() };
-        let mock_req = ntex::web::test::TestRequest::with_uri(request_path)
+        // The route can be longer than the URI parser accepts, also when the
+        // path it was parsed from is not; the request builder panics on such
+        // a route, so it fails the render here.
+        route.as_str().parse::<ntex::http::Uri>().map_err(|error| {
+            StaticPolicyError::Render(format!("the route of a static page is not a URI: {error}"))
+        })?;
+        let mock_req = ntex::web::test::TestRequest::with_uri(route.as_str())
             .header("Accept", "text/html")
             .to_http_request();
         // The synthetic request joins the worker's scope like a served one; a
@@ -1118,13 +1123,22 @@ impl StaticRouteGenerator {
                                 };
                                 for path in paths {
                                     let path = path.to_string();
-                                    let render = runtime.render(
-                                        options.clone(),
-                                        path.clone(),
-                                        app_fn.clone(),
-                                        additional_context.clone(),
-                                        regenerate.clone(),
-                                    );
+                                    let render = match ArtifactPath::parse(&path) {
+                                        Ok(artifact) => {
+                                            futures::future::Either::Left(runtime.render(
+                                                options.clone(),
+                                                artifact,
+                                                app_fn.clone(),
+                                                additional_context.clone(),
+                                                regenerate.clone(),
+                                            ))
+                                        }
+                                        Err(_) => {
+                                            futures::future::Either::Right(futures::future::ready(
+                                                Err("invalid static route path".into()),
+                                            ))
+                                        }
+                                    };
                                     if managed {
                                         match render.await {
                                             Ok(_) => report.completed += 1,
@@ -1231,11 +1245,12 @@ fn was_error_status(owner: &Owner) -> bool {
     status.is_some_and(|status| status.is_client_error() || status.is_server_error())
 }
 
-/// The file under `options.site_root` that the page of the request path
-/// `path` is stored in, as [`crate::path::static_page_file`] names it.
+/// The file under `options.site_root` that the page of `path` is stored in,
+/// as [`ArtifactPath::parse`] names it; for specifications.
+#[cfg(test)]
 fn static_path(options: &LeptosOptions, path: &str) -> Option<PathBuf> {
-    let file = crate::path::static_page_file(path).ok()?;
-    Some(Path::new(&*options.site_root).join(file.as_path()))
+    let artifact = ArtifactPath::parse(path).ok()?;
+    Some(Path::new(&*options.site_root).join(artifact.file().as_path()))
 }
 
 #[cfg(test)]
@@ -1636,7 +1651,9 @@ async fn write_static_route(
     path: &str,
     html: String,
 ) -> io::Result<()> {
-    write_static_route_managed(options, response_options, path, html, None, None)
+    let artifact = ArtifactPath::parse(path)
+        .map_err(|refusal| io::Error::other(format!("{path:?} is refused: {refusal:?}")))?;
+    write_static_route_managed(options, response_options, artifact, html, None, None)
         .await
         .map_err(|error| match error {
             StaticPolicyError::Storage(StaticStorageError::Io(error)) => {
@@ -1649,7 +1666,7 @@ async fn write_static_route(
 async fn write_static_route_managed(
     options: &LeptosOptions,
     response_options: Option<ResponseOptions>,
-    path: &str,
+    artifact: ArtifactPath,
     html: String,
     policy: Option<StaticRoutePolicy>,
     render_permit: Option<Permit>,
@@ -1658,8 +1675,7 @@ async fn write_static_route_managed(
     let snapshot = response_options
         .map(|options| options.0.read().or_poisoned().clone())
         .unwrap_or_default();
-    let file_path = static_path(options, path)
-        .ok_or_else(|| StaticPolicyError::Render("invalid static route path".into()))?;
+    let file_path = Path::new(&*options.site_root).join(artifact.file().as_path());
     let root_path = PathBuf::from(&*options.site_root);
     ntex::rt::spawn_blocking(move || {
         // The blocking operation owns its render permit even if its async
@@ -1879,11 +1895,11 @@ where
         let runtime = runtime.clone();
         async move {
             let options = state.get_ref().clone();
-            let path = req.uri().path().to_owned();
-            let Some(file_path) = static_path(&options, &path) else {
+            let Ok(artifact) = ArtifactPath::parse(req.uri().path()) else {
                 return HttpResponse::NotFound().finish();
             };
             let root = PathBuf::from(&*options.site_root);
+            let file_path = root.join(artifact.file().as_path());
             let (mut opened, mut parts) =
                 open_static_response(root.clone(), file_path.clone()).await;
             let mut inline = None;
@@ -1891,7 +1907,7 @@ where
                 #[cfg(test)]
                 test_hooks::after_miss(&root).await;
                 let outcome = match runtime
-                    .render(options, path, app_fn, additional_context, regenerate)
+                    .render(options, artifact, app_fn, additional_context, regenerate)
                     .await
                 {
                     Ok(outcome) => outcome,
@@ -2134,160 +2150,6 @@ mod tests {
             when another_waiter_remains {
                 let survivor = true;
                 to completes_for_the_survivor_before_cleanup { equal((0_usize, 1_usize, true)) }
-            }
-        }
-    }
-
-    const TEST_SITE_ROOT: &str = "/tmp/leptos_ntex_static_path_test";
-
-    fn options() -> LeptosOptions {
-        LeptosOptions::builder()
-            .output_name("leptos_ntex_static_path_test")
-            .site_root(TEST_SITE_ROOT)
-            .site_pkg_dir("pkg")
-            .build()
-    }
-
-    /// The on-disk path `static_path` is expected to resolve `rel` to, under
-    /// the test `site_root`. `static_path` is pure (no filesystem access), so
-    /// the directory need not exist for these assertions.
-    fn under_site_root(rel: &str) -> Option<PathBuf> {
-        Some(Path::new(TEST_SITE_ROOT).join(rel))
-    }
-
-    // ----- static_path: exhaustive spec --------------------------------
-    // A pure URL-path -> on-disk-path resolver with two jobs: resolve the
-    // happy path (append `.html`; map `/`, the empty path and trailing
-    // slashes to `index.html`) and REJECT every traversal / dotfile /
-    // smuggling shape. The old tests asserted only rejection (`None`); all
-    // nine `Some` leaves below — the `.html` suffixing and the index
-    // resolution — were previously unpinned, so a regression dropping
-    // `.html` or mangling the join would not have been caught.
-    lets_expect! {
-        expect(static_path(&options(), path)) as the_resolved_static_path {
-            let path = "/about";
-
-            to resolves_to_the_html_file { equal(under_site_root("about.html")) }
-
-            when the_path_is_the_site_root {
-                let path = "/";
-                to resolves_to_the_index_file { equal(under_site_root("index.html")) }
-            }
-
-            when the_path_is_empty {
-                let path = "";
-                to resolves_to_the_index_file { equal(under_site_root("index.html")) }
-            }
-
-            when the_path_has_a_trailing_slash {
-                let path = "/blog/";
-                to resolves_to_a_nested_index_file { equal(under_site_root("blog/index.html")) }
-            }
-
-            when the_path_has_redundant_leading_slashes {
-                let path = "//about";
-                to collapses_them_and_resolves_the_html_file {
-                    equal(under_site_root("about.html"))
-                }
-            }
-
-            // Every empty segment is skipped, so a redundant slash is NOT
-            // special-cased to the leading position — an interior doubled "/"
-            // collapses exactly like a leading one, rather than being rejected
-            // as malformed input.
-            when the_path_has_a_redundant_interior_slash {
-                let path = "/blog//post-1";
-                to collapses_it_and_resolves_the_same_file_as_a_single_slash {
-                    equal(under_site_root("blog/post-1.html"))
-                }
-            }
-
-            when the_path_is_nested {
-                let path = "/blog/post-1";
-                to resolves_to_the_nested_html_file {
-                    equal(under_site_root("blog/post-1.html"))
-                }
-            }
-
-            when a_segment_is_percent_encoded {
-                let path = "/foo%20bar";
-                to decodes_the_segment_before_resolving { equal(under_site_root("foo bar.html")) }
-            }
-
-            when a_segment_decodes_to_non_ascii_utf8 {
-                let path = "/r%C3%A9sum%C3%A9";
-                to decodes_the_utf8_segment { equal(under_site_root("résumé.html")) }
-            }
-
-            when a_segment_is_the_current_directory {
-                let path = "/sub/./x";
-                to is_rejected { be_none }
-            }
-
-            when a_segment_is_a_parent_traversal {
-                let path = "/static/../outside";
-                to is_rejected { be_none }
-            }
-
-            when a_segment_is_an_encoded_parent_traversal {
-                let path = "/static/%2e%2e/outside";
-                to is_rejected { be_none }
-            }
-
-            when an_encoded_parent_traversal_is_uppercase {
-                let path = "/a/%2E%2E/b";
-                to is_rejected { be_none }
-            }
-
-            when a_segment_is_a_dotfile {
-                let path = "/static/.env";
-                to is_rejected { be_none }
-            }
-
-            // RFC 8615: the `.well-known` directory in the first segment is
-            // exempt from the rule for hidden names (`crate::path::storable`),
-            // so ACME challenges / security.txt resolve. The exemption is
-            // narrow — see the two rejection leaves below.
-            when the_path_is_a_well_known_uri {
-                let path = "/.well-known/acme-challenge/token";
-                to resolves_under_well_known {
-                    equal(under_site_root(".well-known/acme-challenge/token.html"))
-                }
-            }
-
-            when a_dotfile_is_nested_inside_well_known {
-                let path = "/.well-known/.secret";
-                to is_still_rejected { be_none }
-            }
-
-            when a_traversal_hides_behind_well_known {
-                let path = "/.well-known/../etc/passwd";
-                to is_still_rejected { be_none }
-            }
-
-            when a_segment_contains_a_nul_byte {
-                let path = "/a\0b";
-                to is_rejected { be_none }
-            }
-
-            when a_segment_encodes_a_path_separator {
-                let path = "/static/subdir%2F.env";
-                to is_rejected { be_none }
-            }
-
-            when an_encoded_separator_is_leading {
-                let path = "/%2Fetc";
-                to is_rejected { be_none }
-            }
-
-            when a_segment_contains_a_backslash {
-                let path = "/a\\b";
-                to is_rejected { be_none }
-            }
-
-            when a_segment_is_not_valid_utf8_after_decoding {
-                let path = "/file%FFname";
-                to is_rejected { be_none }
             }
         }
     }
