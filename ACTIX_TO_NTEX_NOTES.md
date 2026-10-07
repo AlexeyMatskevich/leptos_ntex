@@ -421,6 +421,18 @@ islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
 - `StaticRouteGenerator` has no `generate` method: static generation runs
   through `try_generate`, which returns its report or its failures, where
   `generate` of `leptos_actix` 0.8.8 and `leptos_axum` 0.8.9 returns `()`.
+- Static page paths: a static route answers a path whose last segment is
+  `index`, a path with a segment ending in `.html` before its last segment,
+  and a path with an empty segment before its last segment with 404 without
+  rendering, and `try_generate` returns such a resolved path among its
+  failures without publishing it. `leptos_actix` 0.8.8 names the file of such
+  a path without refusing it and stores the page of `/x/index` in
+  `x/index.html`, the file of `/x/`.
+- A static page is rendered for its path percent-encoded in one way, so
+  spellings of a path whose segments decode to the same text share one page
+  and one file, which is named by the decoded segments. `leptos_actix` 0.8.8
+  renders a static page for the path as it was requested or resolved and
+  names its file by that spelling.
 
 
 ### Optional static admission

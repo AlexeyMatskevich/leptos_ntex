@@ -170,10 +170,13 @@ signatures, and runnable snippets.
 
 Nothing is enabled by default.
 
-With `islands-router`, the keys of `<For>` items can be written into HTML
-comments of the page without escaping, so a key that holds user input can end
-such a comment and inject markup. Key `<For>` items by values that hold no
-user input, such as numeric ids.
+With `islands-router`, `tachys` 0.2.18 implements `SerializableKey`, which
+`<For>` requires of its key type, only for types that implement
+`serde::Serialize`; implement it for the key type, for example by deriving it.
+With this feature, the keys of `<For>` items can be written into HTML comments
+of the page without escaping, so a key that holds user input can end such a
+comment and inject markup. Key `<For>` items by values that hold no user input,
+such as numeric ids.
 
 ## Configuring server-fn limits
 
@@ -356,7 +359,11 @@ answer a path whose last segment is `index`, which would share the file of the
 path that ends with `/`, or a path with a segment ending in `.html` before its
 last segment, which would need a directory at the name of the file of another
 page, with `404` without rendering it; `try_generate` returns such a resolved
-path among its failures without publishing it.
+path among its failures without publishing it, with an error that does not say
+what makes the path invalid. A request for `/x.html` or `/x/index.html` that
+reaches `file_and_error_handler` is answered from the published file of `/x`
+or `/x/` like any other file under `site_root`, without the status and headers
+that the page set through `ResponseOptions` when it was rendered.
 
 Static routes match `index` and `.html` in any ASCII case and without the code
 points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,
@@ -419,8 +426,8 @@ cargo run --locked --example isr_startup -- target/bounded-isr --bounded
 Its limits are demonstration values, not recommended capacities or library
 defaults. Choose limits for your route set, assets and publication peak.
 `try_generate` returns the number of completed paths and, when paths fail, each
-failed path with its typed cause; earlier artifacts and subscriptions survive a
-later failure.
+failed path with the `StaticPolicyError` that failed it; earlier artifacts and
+subscriptions survive a later failure.
 A refused capacity on an HTTP cache miss returns `503`; a configuration fault,
 such as a publisher that is not bound to the installed policy, returns `500`.
 Cache hits continue serving existing artifacts. No eviction is performed. An ISR

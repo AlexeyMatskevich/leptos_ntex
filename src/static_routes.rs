@@ -1194,7 +1194,10 @@ impl StaticRouteGenerator {
     /// Lists each path whose generation failed, with its cause. Without an
     /// active request scope on this thread that is every path and nothing is
     /// published; the missing scope is also reported on stderr, at most once
-    /// per process.
+    /// per process. A resolved path that cannot name the file of a static
+    /// page, such as one whose last segment is `index`, is listed without
+    /// being rendered or published; its error does not say what makes the
+    /// path invalid.
     pub async fn try_generate(
         self,
         options: &LeptosOptions,

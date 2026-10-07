@@ -7,6 +7,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Render a static page for the path that its file is named after. A static
+  route parses the request path, and `StaticRouteGenerator::try_generate` each
+  resolved path, once into the path that the page is rendered for and the file
+  that the page is stored in, which is named by the percent-decoded segments
+  of that path. The path is percent-encoded in one way, so spellings of a path
+  whose segments decode to the same text share one page and one file. 0.8.0
+  named the file by the decoded segments but rendered the path as it was
+  spelled: a first request for `/%61bout` that a static route answered stored
+  in `about.html` the page of the route that Leptos matched for `/%61bout`
+  (with the routes `/about` and `/:slug` and `leptos_router` 0.8.15, the page
+  of `/:slug`), and later requests for `/about` were served that page. The
+  render of a resolved path that held a space panicked, and a resolved path
+  that held `?` or `#` was rendered as the path before that character; such
+  paths are now rendered in their percent-encoded form, and the page reads a
+  parameter value that holds a space, `?` or `#` as it was resolved. A path
+  whose percent-encoded form is longer than 65534 bytes, the most that
+  `http::Uri` accepts, is not rendered: a static route answers its request
+  with 500, and `try_generate` returns it among its failures; the render of a
+  resolved path longer than 65534 bytes panicked in 0.8.0. 0.8.0 also left
+  empty segments out of the name of the file: a request for `/files//a/x` that
+  a static route answered stored the page rendered for that path in
+  `files/a/x.html`. A static route now answers a path with an empty segment
+  before its last segment with 404 without rendering, and `try_generate`
+  returns such a resolved path among its failures without publishing it.
+  Migration: resolve, and link to, paths without an empty segment before the
+  last segment, for example `/files/a/x` in place of `/files//a/x`.
+- Keep a static page out of the file of another static page and out of a
+  directory at the name of the file of another page. A static route answers a
+  path whose last segment is `index`, or a path with a segment ending in
+  `.html` before its last segment, with 404 without rendering, and
+  `StaticRouteGenerator::try_generate` returns such a resolved path among its
+  failures without publishing it. 0.8.0 stored the page of `/index` in
+  `index.html`, the file of `/`, and the page of `/x/index` in the file of
+  `/x/`: a first request for `/index` that a static route answered stored in
+  `index.html` the page of the route that Leptos matched for `/index` (with
+  the routes `/`, `/about` and `/:slug` and `leptos_router` 0.8.15, the page
+  of `/:slug`), and later requests for `/` were served that page. 0.8.0 stored
+  the page of `/docs/guide.html/x` in the directory `docs/guide.html`: after a
+  request for it, requests for `/docs/guide` were answered with 500, and after
+  a request for `/docs/guide`, requests for `/docs/guide.html/x` were.
+  `index` and `.html` are matched in any ASCII case and without the code
+  points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,
+  U+206A to U+206F and U+FEFF), so `/Index`, `/ind%E2%80%8Cex` and
+  `/docs/guide.HTML/x` are refused as well. On a file system that opens one
+  file for names that differ only in case, in Unicode normalization or in
+  code points that it ignores, other paths whose names differ only in that
+  way, such as `/About` and `/about`, still share one file: once the page of
+  one of them is published, requests for the other are served that page. Keep
+  the site root of static pages on a file system that distinguishes case and
+  Unicode normalization and ignores no code points in names.
+  Migration: serve the page of a path whose last segment is `index` at the
+  path that ends with `/` in its place, for example `/x/` in place of
+  `/x/index`, which stores its page in `x/index.html`, and give a segment
+  before the last one that ends with `.html` another name, for example
+  `/docs/guide/x` in place of `/docs/guide.html/x`.
+- Refuse a path whose decoded segments hold a control character in static
+  routes, `file_and_error_handler`, `file_and_error_handler_with_context` and
+  `site_pkg_dir_service`. A static route answers such a request with 404
+  without rendering, and `StaticRouteGenerator::try_generate` returns such a
+  resolved path among its failures without publishing it. 0.8.0 refused only
+  NUL among the control characters: a static route rendered a request path
+  such as `/blog/a%1Bb` and published the page under a file name that held
+  the character, and `try_generate` published a resolved path that held
+  U+0085 and panicked on one that held U+001B.
+  Migration: give the paths that a static route resolves, and the files that
+  these handlers serve, names without control characters.
+- Exempt `.well-known` from the refusal of hidden names only as a directory
+  in the first segment of the path, where RFC 8615 defines well-known URIs.
+  0.8.0 exempted a `.well-known` segment at any position: a static route
+  rendered and published a page under `.well-known` below the first segment,
+  `try_generate` published such a resolved path, `file_and_error_handler`
+  served `/a/.well-known/x`, and `site_pkg_dir_service` served files from a
+  `.well-known` directory inside its own directory.
+  Migration: serve well-known resources from the directory `.well-known` at
+  the top of the site root, and give other pages and files directories whose
+  names do not begin with `.`.
+- Refuse as hidden a name that begins with `.` once the code points that HFS
+  Plus ignores in names (U+200C to U+200F, U+202A to U+202E, U+206A to U+206F
+  and U+FEFF) are removed, in static routes, `file_and_error_handler`,
+  `file_and_error_handler_with_context` and `site_pkg_dir_service`. A static
+  route answers such a request with 404 without rendering, and
+  `StaticRouteGenerator::try_generate` returns such a resolved path among its
+  failures without publishing it. 0.8.0 hid a name only when it began with
+  `.` as it was spelled, so `file_and_error_handler` opened a request for
+  `/%E2%80%8C.env` as the file named U+200C followed by `.env`, and a
+  case-insensitive HFS Plus volume, which compares names without these code
+  points, opens `.env` for that name. Other names that hold these code points
+  are accepted as they are.
+  Migration: give the paths that a static route resolves, and the files that
+  these handlers serve, names that do not begin with `.` once these code
+  points are removed.
+- With the `islands-router` feature, also enable `tachys/islands`, through a
+  new optional dependency on `tachys`, required as `0.2.18`, the version that
+  this repository's `Cargo.lock` held when it was added. With
+  `tachys/islands`, the streamed rendering of a keyed list in `tachys`
+  0.2.18 (`to_html_async_with_buf`) wrote the key of each item, serialized
+  as JSON, into the branch marker of the item, for example
+  `<!--bo-item-1-->`. 0.8.0 enabled only `leptos/islands-router`
+  and rendered these markers with an empty key, `<!--bo-item--->`.
+  `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8 enable `tachys/islands` under
+  their `islands-router` feature. `<For>` of `leptos` 0.8.20 requires its key
+  type to implement `SerializableKey`; with `tachys/islands`, `tachys` 0.2.18
+  implements it only for types that implement `serde::Serialize`, and
+  without it for every type. `tachys` 0.2.18 wrote the key into the marker,
+  an HTML comment, without escaping it, so a key whose JSON contains `-->`
+  ends the comment, and the rest of the key is parsed as markup of the page.
+  With this feature, key `<For>` items by values that hold no user input, such
+  as numeric ids. Migration: implement `serde::Serialize` for the key type of
+  each `<For>`, for example by deriving it.
+
 ### Fixed
 
 - Build on non-Unix targets again. 0.8.0 called two Unix-only storage methods
@@ -39,54 +151,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process aborted. Now, while the page's panic unwinds, the hook's panic is
   dropped and that unwind continues; when no panic unwinds, the hook's panic
   continues.
-- Render a static page for the path that its file is named after. A static
-  route parses the request path, and `StaticRouteGenerator::try_generate` each
-  resolved path, once into the path that the page is rendered for and the file
-  that the page is stored in, which is named by the percent-decoded segments
-  of that path. The path is percent-encoded in one way, so spellings of a path
-  whose segments decode to the same text share one page and one file. 0.8.0
-  named the file by the decoded segments but rendered the path as it was
-  spelled: a first request for `/%61bout` that a static route answered stored
-  in `about.html` the page of the route that Leptos matched for `/%61bout`
-  (with the routes `/about` and `/:slug` and `leptos_router` 0.8.15, the page
-  of `/:slug`), and later requests for `/about` were served that page. The
-  render of a resolved path that held a space panicked, and a resolved path
-  that held `?` or `#` was rendered as the path before that character; such
-  paths are now rendered in their percent-encoded form, and the page reads a
-  parameter value that holds a space, `?` or `#` as it was resolved. A path
-  whose percent-encoded form is longer than 65534 bytes, the most that
-  `http::Uri` accepts, is not rendered: a static route answers its request
-  with 500, and `try_generate` returns it among its failures; the render of a
-  resolved path longer than 65534 bytes panicked in 0.8.0. 0.8.0 also left
-  empty segments out of the name of the file: a request for `/files//a/x` that
-  a static route answered stored the page rendered for that path in
-  `files/a/x.html`. A static route now answers a path with an empty segment
-  before its last segment with 404 without rendering, and `try_generate`
-  returns such a resolved path among its failures without publishing it.
-- Keep a static page out of the file of another static page and out of a
-  directory at the name of the file of another page. A static route answers a
-  path whose last segment is `index`, or a path with a segment ending in
-  `.html` before its last segment, with 404 without rendering, and
-  `StaticRouteGenerator::try_generate` returns such a resolved path among its
-  failures without publishing it. 0.8.0 stored the page of `/index` in
-  `index.html`, the file of `/`, and the page of `/x/index` in the file of
-  `/x/`: a first request for `/index` that a static route answered stored in
-  `index.html` the page of the route that Leptos matched for `/index` (with
-  the routes `/`, `/about` and `/:slug` and `leptos_router` 0.8.15, the page
-  of `/:slug`), and later requests for `/` were served that page. 0.8.0 stored
-  the page of `/docs/guide.html/x` in the directory `docs/guide.html`: after a
-  request for it, requests for `/docs/guide` were answered with 500, and after
-  a request for `/docs/guide`, requests for `/docs/guide.html/x` were.
-  `index` and `.html` are matched in any ASCII case and without the code
-  points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,
-  U+206A to U+206F and U+FEFF), so `/Index`, `/ind%E2%80%8Cex` and
-  `/docs/guide.HTML/x` are refused as well. On a file system that opens one
-  file for names that differ only in case, in Unicode normalization or in
-  code points that it ignores, other paths whose names differ only in that
-  way, such as `/About` and `/about`, still share one file: once the page of
-  one of them is published, requests for the other are served that page. Keep
-  the site root of static pages on a file system that distinguishes case and
-  Unicode normalization and ignores no code points in names.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
@@ -218,51 +282,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and static paths rendered without one are not published". 0.8.0 ended it
   with "affected requests are answered with 500", which was not what
   happened when static generation made the report.
-- With the `islands-router` feature, also enable `tachys/islands`, through a
-  new optional dependency on `tachys`, required as `0.2.18`, the version that
-  this repository's `Cargo.lock` held when it was added. With
-  `tachys/islands`, the streamed rendering of a keyed list in `tachys`
-  0.2.18 (`to_html_async_with_buf`) wrote the key of each item, serialized
-  as JSON, into the branch marker of the item, for example
-  `<!--bo-item-1-->`. 0.8.0 enabled only `leptos/islands-router`
-  and rendered these markers with an empty key, `<!--bo-item--->`.
-  `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8 enable `tachys/islands` under
-  their `islands-router` feature. `<For>` of `leptos` 0.8.20 requires its key
-  type to implement `SerializableKey`; with `tachys/islands`, `tachys` 0.2.18
-  implements it only for types that implement `serde::Serialize`, and
-  without it for every type. `tachys` 0.2.18 wrote the key into the marker,
-  an HTML comment, without escaping it, so a key whose JSON contains `-->`
-  ends the comment, and the rest of the key is parsed as markup of the page.
-  With this feature, key `<For>` items by values that hold no user input,
-  such as numeric ids.
-- Refuse a path whose decoded segments hold a control character in static
-  routes, `file_and_error_handler`, `file_and_error_handler_with_context` and
-  `site_pkg_dir_service`. A static route answers such a request with 404
-  without rendering, and `StaticRouteGenerator::try_generate` returns such a
-  resolved path among its failures without publishing it. 0.8.0 refused only
-  NUL among the control characters: a static route rendered a request path
-  such as `/blog/a%1Bb` and published the page under a file name that held
-  the character, and `try_generate` published a resolved path that held
-  U+0085 and panicked on one that held U+001B.
-- Exempt `.well-known` from the refusal of hidden names only as a directory
-  in the first segment of the path, where RFC 8615 defines well-known URIs.
-  0.8.0 exempted a `.well-known` segment at any position: a static route
-  rendered and published a page under `.well-known` below the first segment,
-  `try_generate` published such a resolved path, `file_and_error_handler`
-  served `/a/.well-known/x`, and `site_pkg_dir_service` served files from a
-  `.well-known` directory inside its own directory.
-- Refuse as hidden a name that begins with `.` once the code points that HFS
-  Plus ignores in names (U+200C to U+200F, U+202A to U+202E, U+206A to U+206F
-  and U+FEFF) are removed, in static routes, `file_and_error_handler`,
-  `file_and_error_handler_with_context` and `site_pkg_dir_service`. A static
-  route answers such a request with 404 without rendering, and
-  `StaticRouteGenerator::try_generate` returns such a resolved path among its
-  failures without publishing it. 0.8.0 hid a name only when it began with
-  `.` as it was spelled, so `file_and_error_handler` opened a request for
-  `/%E2%80%8C.env` as the file named U+200C followed by `.env`, and a
-  case-insensitive HFS Plus volume, which compares names without these code
-  points, opens `.env` for that name. Other names that hold these code points
-  are accepted as they are.
 - Give the request that a static render observes the header
   `Host: localhost:8080`. Its header lines are now `Host: localhost:8080` and
   `Accept: text/html`, its method is `GET` and ntex resolves its scheme as
@@ -270,19 +289,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheme of its own starts the render. The request in 0.8.0 had only the
   header line `Accept: text/html`, so a page that read the `Host` header during
   a static render found none.
-
-### Deprecated
-
-- Deprecate `StaticRouteGenerator::generate` in favor of
-  `StaticRouteGenerator::try_generate`. `generate` reports its failures
-  instead of returning them and returns as it does after a success,
-  including when static generation runs without a request scope and
-  publishes nothing. Calls to `generate` now raise the `deprecated` lint,
-  which builds that deny warnings, for example with `-D warnings`, turn
-  into an error. Migration: replace
-  `generator.generate(&options).await` with
-  `generator.try_generate(&options).await` and handle the returned `Result`;
-  its error lists each path whose generation failed.
 
 ### Removed
 
