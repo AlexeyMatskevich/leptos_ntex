@@ -26,6 +26,9 @@ pub(crate) enum PathRefusal {
     ForbiddenCharacter,
     /// The path is neither empty nor begins with `/`.
     NotAbsolute,
+    /// A segment that [`ArtifactPath::parse`] reserves: it would name the
+    /// file of another static page or a directory of one.
+    ReservedName,
 }
 
 /// The directory of well-known URIs (RFC 8615), which is defined only in the
@@ -201,12 +204,30 @@ impl ArtifactPath {
     /// `/` names its `index.html`, and any other route names its last segment
     /// with `.html` appended. Each name of the file must be UTF-8 and pass
     /// [`storable`], so an empty segment other than the last one is refused.
+    ///
+    /// A last segment that decodes to `index` and a segment before the last
+    /// that decodes to a name ending with `.html` are refused as
+    /// [`PathRefusal::ReservedName`]. The name of the file of a page then
+    /// ends with `.html` and the name of a directory does not, and
+    /// `index.html` is named only by a route that ends with `/`, so two
+    /// routes do not name one file, and the file of one route is not a
+    /// directory of the file of another. Both comparisons are by bytes:
+    /// names that a file system treats as one, such as names that differ only
+    /// in case, are not compared.
     pub(crate) fn parse(path: &str) -> Result<Self, PathRefusal> {
         let route = RoutePath::canonical(path)?;
         let mut names = route
             .segments()
             .map(decoded)
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some((last, directories)) = names.split_last() {
+            if last == "index" {
+                return Err(PathRefusal::ReservedName);
+            }
+            if directories.iter().any(|name| name.ends_with(".html")) {
+                return Err(PathRefusal::ReservedName);
+            }
+        }
         if let Some(last) = names.last_mut() {
             if last.is_empty() {
                 last.push_str("index");

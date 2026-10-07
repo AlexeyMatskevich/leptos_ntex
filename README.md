@@ -346,9 +346,22 @@ Unicode-normalization aliases of a still-missing entry, and directories whose
 case rule cannot be observed (an empty directory at a volume root); such
 aliases run separate generations until an entry exists.
 
-URL aliases that map to one HTML file, such as `/x/` and `/x/index`, share that
-artifact. Static rendering and its context must describe shared content; use
-dynamic SSR for representations that vary by visitor or request.
+The page of `/x` is stored in `x.html` and the page of `/x/` in `x/index.html`,
+the file names being the percent-decoded segments of the path. Static routes
+answer a path whose last segment is `index`, which would share the file of the
+path that ends with `/`, or a path with a segment ending in `.html` before its
+last segment, which would need a directory at the name of the file of another
+page, with `404` without rendering it; `try_generate` returns such a resolved
+path among its failures without publishing it.
+
+Static routes match `index` and `.html` by their bytes. On a file system that
+opens one file for names that differ only in case or Unicode normalization,
+paths whose names differ only in that way, such as `/About` and `/about`, share
+one file: once the page of one of them is published, requests for the other are
+served that page. Keep the site root of static pages on a file system that
+distinguishes case and Unicode normalization. Static rendering and its context
+must describe shared content; use dynamic SSR for representations that vary by
+visitor or request.
 
 The [`isr_startup` example](https://github.com/AlexeyMatskevich/leptos_ntex/blob/master/examples/isr_startup.rs) demonstrates this sequence
 and a bounded refresh notification channel:

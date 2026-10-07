@@ -1235,6 +1235,73 @@ lets_expect::lets_expect! {
             let file = "files/a\u{85}b.html";
             to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
         }
+        when the_last_segment_is_index {
+            let uri = "/files/index";
+            let file = "files/index.html";
+            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+        }
+        when a_directory_segment_ends_with_html {
+            let uri = "/files/guide.html/x";
+            let file = "files/guide.html/x.html";
+            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CollidingDirectoryObservation {
+    /// The statuses of the responses to the two requests, in order.
+    statuses: (StatusCode, StatusCode),
+    /// Whether `files/guide.html` under the site root is a file after both.
+    page_is_a_file: bool,
+}
+
+/// Requests `first` and then `second` from the wildcard static route of
+/// [`StaticSplatApp`] on an empty site root.
+async fn colliding_directory_request(
+    first: &'static str,
+    second: &'static str,
+) -> CollidingDirectoryObservation {
+    let root = temp_site_root("static_colliding_directory");
+    let (routes, _generator) = gen_route_list_with_ssg(StaticSplatApp);
+    let app = test::init_service(
+        NtexApp::new()
+            .state(static_options(&root))
+            .configure(|cfg| register_leptos_routes(cfg, routes.clone(), StaticSplatApp)),
+    )
+    .await;
+    let mut statuses = Vec::new();
+    for uri in [first, second] {
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+        statuses.push(response.status());
+    }
+    CollidingDirectoryObservation {
+        statuses: (statuses[0], statuses[1]),
+        page_is_a_file: root.join("files/guide.html").is_file(),
+    }
+}
+
+lets_expect::lets_expect! {
+    expect(run_ntex(colliding_directory_request(first, second))) as the_colliding_directory_request {
+        let first = "/files/guide.html/x";
+        let second = "/files/guide";
+        to refuses_the_path_below_the_page_and_publishes_the_page {
+            equal(CollidingDirectoryObservation {
+                statuses: (StatusCode::NOT_FOUND, StatusCode::OK),
+                page_is_a_file: true,
+            })
+        }
+        when the_page_is_requested_first {
+            let first = "/files/guide";
+            let second = "/files/guide.html/x";
+            to publishes_the_page_and_refuses_the_path_below_it {
+                equal(CollidingDirectoryObservation {
+                    statuses: (StatusCode::OK, StatusCode::NOT_FOUND),
+                    page_is_a_file: true,
+                })
+            }
+        }
     }
 }
 
@@ -1314,6 +1381,16 @@ lets_expect::lets_expect! {
             let slug = "a//b";
             let file = "docs/a/b.html";
             to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/a//b".to_owned()]), have(published) be_false }
+        }
+        when the_value_is_index {
+            let slug = "index";
+            let file = "docs/index.html";
+            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/index".to_owned()]), have(published) be_false }
+        }
+        when the_value_has_a_directory_segment_that_ends_with_html {
+            let slug = "guide.html/x";
+            let file = "docs/guide.html/x.html";
+            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/guide.html/x".to_owned()]), have(published) be_false }
         }
     }
 }
@@ -1417,6 +1494,16 @@ lets_expect::lets_expect! {
             to renders_the_page_of_the_decoded_path_and_keeps_each_page {
                 equal(AliasObservation {
                     first: (StatusCode::OK, Some("ABOUT-PAGE")),
+                    about: Some("ABOUT-PAGE"),
+                    home: Some("HOME-PAGE"),
+                })
+            }
+        }
+        when the_first_request_names_the_index_file_of_the_root {
+            let first = "/index";
+            to is_refused_and_keeps_each_page {
+                equal(AliasObservation {
+                    first: (StatusCode::NOT_FOUND, None),
                     about: Some("ABOUT-PAGE"),
                     home: Some("HOME-PAGE"),
                 })
@@ -1533,6 +1620,104 @@ lets_expect::lets_expect! {
                     first: (StatusCode::NOT_FOUND, None, 0),
                     canonical: Some("a/x".to_owned()),
                 })
+            }
+        }
+    }
+}
+
+/// A request to [`StaticRestApp`] and the value of `rest` that it names.
+type RestRequest = (&'static str, &'static str);
+
+/// Whether the file system of the site root opens one file for two names.
+/// Measured on the site root of the fixture, not assumed from the platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileNames {
+    OneFile,
+    Distinct,
+}
+
+#[derive(Debug)]
+struct SpellingAliasObservation {
+    /// The values of `rest` that the two requests name, in order.
+    values: (&'static str, &'static str),
+    /// Whether the file system of the site root opens a file that the
+    /// fixture names by the first value for the second value.
+    names: FileNames,
+    /// The status of the response to the first request.
+    first: StatusCode,
+    /// The value that the page served for the second request shows.
+    second: Option<String>,
+}
+
+/// Requests `first` and then `second` from [`StaticRestApp`] on an empty site
+/// root.
+async fn spelling_alias_request(
+    first: RestRequest,
+    second: RestRequest,
+) -> SpellingAliasObservation {
+    let root = temp_site_root("static_spelling_alias");
+    let probe = root.join("probe");
+    std::fs::create_dir(&probe).unwrap();
+    std::fs::write(probe.join(first.1), "").unwrap();
+    let names = if probe.join(second.1).exists() {
+        FileNames::OneFile
+    } else {
+        FileNames::Distinct
+    };
+    let (routes, _generator) = gen_route_list_with_ssg(StaticRestApp);
+    let app = test::init_service(
+        NtexApp::new()
+            .state(static_options(&root))
+            .configure(|cfg| register_leptos_routes(cfg, routes.clone(), StaticRestApp)),
+    )
+    .await;
+    let first_status = test::call_service(&app, test::TestRequest::with_uri(first.0).to_request())
+        .await
+        .status();
+    let response =
+        test::call_service(&app, test::TestRequest::with_uri(second.0).to_request()).await;
+    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+    SpellingAliasObservation {
+        values: (first.1, second.1),
+        names,
+        first: first_status,
+        second: shown_rest(&body),
+    }
+}
+
+/// The first page is served, and the page served for the second request
+/// shows the value of the first where the file system opens one file for both
+/// names, and its own value otherwise.
+fn show_the_first_value_where_the_names_open_one_file(
+    actual: &SpellingAliasObservation,
+) -> lets_expect::AssertionResult {
+    let expected = match actual.names {
+        FileNames::OneFile => actual.values.0,
+        FileNames::Distinct => actual.values.1,
+    };
+    if actual.first == StatusCode::OK && actual.second.as_deref() == Some(expected) {
+        Ok(())
+    } else {
+        Err(lets_expect::AssertionError {
+            message: vec![format!(
+                "Expected the first page to be served with 200 and the second page to show {expected:?}; received {actual:?}"
+            )],
+        })
+    }
+}
+
+lets_expect::lets_expect! {
+    expect(run_ntex(spelling_alias_request(first, second))) as the_static_spelling_alias_request {
+        let first = ("/files/About", "About");
+        let second = ("/files/about", "about");
+        to serves_the_page_of_the_first_spelling_where_the_file_system_folds_case {
+            show_the_first_value_where_the_names_open_one_file
+        }
+        when the_spellings_differ_in_unicode_normalization {
+            let first = ("/files/cafe%CC%81", "cafe\u{301}");
+            let second = ("/files/caf%C3%A9", "caf\u{e9}");
+            to serves_the_page_of_the_first_spelling_where_the_file_system_normalizes {
+                show_the_first_value_where_the_names_open_one_file
             }
         }
     }

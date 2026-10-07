@@ -1,0 +1,12 @@
+about = "a static page path names its file by its decoded segments in lowercase, so on a file system that distinguishes case /About and /about share one file and the second is served the page of the first"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+os = "linux"
+fails = ["tests::static_routes::expect_the_static_spelling_alias_request::to_serves_the_page_of_the_first_spelling_where_the_file_system_folds_case"]
+
+[[edit]]
+file = "src/path.rs"
+find = """            .map(decoded)
+            .collect::<Result<Vec<_>, _>>()?;"""
+replace = """            .map(|segment| decoded(segment).map(|name| name.to_lowercase()))
+            .collect::<Result<Vec<_>, _>>()?;"""

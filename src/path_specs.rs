@@ -511,6 +511,90 @@ lets_expect! {
             let path = "/blog/.well-known/x";
             to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
         }
+
+        when the_last_segment_is_index {
+            let path = "/index";
+            to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+
+            when the_path_is_nested {
+                let path = "/blog/index";
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+            }
+
+            when a_letter_of_it_is_percent_encoded {
+                let path = "/%69ndex";
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+            }
+
+            when it_differs_in_case {
+                let path = "/Index";
+                to renders_the_path_and_appends_html_to_the_last_segment {
+                    equal(page("/Index", "Index.html"))
+                }
+            }
+        }
+
+        when the_last_segment_extends_index {
+            let path = "/indexes";
+            to renders_the_path_and_appends_html_to_the_last_segment {
+                equal(page("/indexes", "indexes.html"))
+            }
+
+            when it_is_the_name_of_the_index_file {
+                let path = "/index.html";
+                to renders_the_path_and_appends_html_to_the_last_segment {
+                    equal(page("/index.html", "index.html.html"))
+                }
+            }
+        }
+
+        when a_directory_segment_is_index {
+            let path = "/index/x";
+            to renders_the_path_and_appends_html_to_the_last_segment {
+                equal(page("/index/x", "index/x.html"))
+            }
+        }
+
+        when a_directory_segment_ends_with_html {
+            let path = "/docs/guide.html/x";
+            to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+
+            when the_path_ends_with_a_slash_after_it {
+                let path = "/docs/guide.html/";
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+            }
+
+            when it_is_above_the_parent_of_the_page {
+                let path = "/a.html/b/c";
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+            }
+
+            when its_dot_is_percent_encoded {
+                let path = "/docs/guide%2Ehtml/x";
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+            }
+
+            when the_suffix_differs_in_case {
+                let path = "/docs/guide.HTML/x";
+                to renders_the_path_and_appends_html_to_the_last_segment {
+                    equal(page("/docs/guide.HTML/x", "docs/guide.HTML/x.html"))
+                }
+            }
+        }
+
+        when a_directory_segment_ends_with_another_suffix {
+            let path = "/docs/guide.htm/x";
+            to renders_the_path_and_appends_html_to_the_last_segment {
+                equal(page("/docs/guide.htm/x", "docs/guide.htm/x.html"))
+            }
+        }
+
+        when the_last_segment_ends_with_html {
+            let path = "/docs/guide.html";
+            to renders_the_path_and_appends_html_to_the_last_segment {
+                equal(page("/docs/guide.html", "docs/guide.html.html"))
+            }
+        }
     }
 }
 
@@ -766,7 +850,8 @@ lets_expect! {
 /// Two paths.
 type PathPair = (&'static str, &'static str);
 
-/// Pairs of paths that both name an artifact.
+/// Pairs of paths. A path that [`ArtifactPath::parse`] refuses names no
+/// artifact, so a pair with such a path shares nothing.
 const ARTIFACT_PAIRS: &[PathPair] = &[
     ("/about", "/%61bout"),
     ("/about", "/abou%74"),
@@ -781,7 +866,21 @@ const ARTIFACT_PAIRS: &[PathPair] = &[
     ("/x/", "/x"),
     ("/x/y", "/x-y"),
     ("/", ""),
+    ("/", "/index"),
+    ("/", "/%69ndex"),
+    ("/", "/index.html"),
+    ("/x/", "/x/index"),
+    ("/x/", "/x/index.html"),
+    ("/docs/guide", "/docs/guide.html/x"),
+    ("/docs/guide", "/docs/guide.html/"),
+    ("/docs/guide", "/docs/guide/"),
+    ("/a", "/a.html/b/c"),
 ];
+
+/// The artifacts of both paths of `pair`, or `None` when a path is refused.
+fn artifact_pair(pair: PathPair) -> Option<((String, PathBuf), (String, PathBuf))> {
+    Some((artifact(pair.0).ok()?, artifact(pair.1).ok()?))
+}
 
 /// The pairs of [`ARTIFACT_PAIRS`] whose artifacts share a file, and
 /// separately those whose artifacts share a file but not a route or a route
@@ -789,19 +888,34 @@ const ARTIFACT_PAIRS: &[PathPair] = &[
 fn shared_artifacts() -> (Vec<PathPair>, Vec<PathPair>) {
     let mut shared = Vec::new();
     let mut split = Vec::new();
-    for &(first, second) in ARTIFACT_PAIRS {
-        let (first_artifact, second_artifact) =
-            (artifact(first).unwrap(), artifact(second).unwrap());
+    for &pair in ARTIFACT_PAIRS {
+        let Some((first_artifact, second_artifact)) = artifact_pair(pair) else {
+            continue;
+        };
         let same_route = first_artifact.0 == second_artifact.0;
         let same_file = first_artifact.1 == second_artifact.1;
         if same_file {
-            shared.push((first, second));
+            shared.push(pair);
         }
         if same_file != same_route {
-            split.push((first, second));
+            split.push(pair);
         }
     }
     (shared, split)
+}
+
+/// The pairs of [`ARTIFACT_PAIRS`] where the file of one artifact is a
+/// directory of the file of the other.
+fn nested_artifacts() -> Vec<PathPair> {
+    ARTIFACT_PAIRS
+        .iter()
+        .copied()
+        .filter(|&pair| {
+            artifact_pair(pair).is_some_and(|((_, first), (_, second))| {
+                first != second && (first.starts_with(&second) || second.starts_with(&first))
+            })
+        })
+        .collect()
 }
 
 lets_expect! {
@@ -821,5 +935,11 @@ lets_expect! {
                 Vec::new(),
             ))
         }
+    }
+}
+
+lets_expect! {
+    expect(nested_artifacts()) as the_artifact_nesting {
+        to stores_no_page_in_a_directory_of_another_page { equal(Vec::<PathPair>::new()) }
     }
 }

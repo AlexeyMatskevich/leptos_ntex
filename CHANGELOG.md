@@ -63,6 +63,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `files/a/x.html`. A static route now answers a path with an empty segment
   before its last segment with 404 without rendering, and `try_generate`
   returns such a resolved path among its failures without publishing it.
+- Keep a static page out of the file of another static page and out of a
+  directory at the name of the file of another page. A static route answers a
+  path whose last segment is `index`, or a path with a segment ending in
+  `.html` before its last segment, with 404 without rendering, and
+  `StaticRouteGenerator::try_generate` returns such a resolved path among its
+  failures without publishing it. 0.8.0 stored the page of `/index` in
+  `index.html`, the file of `/`, and the page of `/x/index` in the file of
+  `/x/`: a first request for `/index` that a static route answered stored in
+  `index.html` the page of the route that Leptos matched for `/index` (with
+  the routes `/`, `/about` and `/:slug` and `leptos_router` 0.8.15, the page
+  of `/:slug`), and later requests for `/` were served that page. 0.8.0 stored
+  the page of `/docs/guide.html/x` in the directory `docs/guide.html`: after a
+  request for it, requests for `/docs/guide` were answered with 500, and after
+  a request for `/docs/guide`, requests for `/docs/guide.html/x` were.
+  `index` and `.html` are matched by their bytes. On a file system that opens
+  one file for names that differ only in case or Unicode normalization, paths
+  whose names differ only in that way, such as `/About` and `/about`, still
+  share one file: once the page of one of them is published, requests for the
+  other are served that page. Keep the site root of static pages on a file
+  system that distinguishes case and Unicode normalization.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
