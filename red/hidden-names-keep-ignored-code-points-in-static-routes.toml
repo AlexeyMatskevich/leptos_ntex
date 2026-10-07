@@ -1,0 +1,9 @@
+about = "the rule for names tests for a leading dot with the code points that HFS Plus ignores left in the name, so the file handlers open /%E2%80%8C.env, which HFS Plus opens as .env, and a static route publishes a page under such a name"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_static_page_name::when_the_name_begins_with_a_dot_after_a_code_point_that_hfs_plus_ignores::to_refuses_the_path_without_rendering", "tests::static_routes::expect_the_generated_static_page_name::when_the_value_begins_with_a_dot_after_a_code_point_that_hfs_plus_ignores::to_fails_the_path_without_publishing"]
+
+[[edit]]
+file = "src/path.rs"
+find = "if without_ignored(name).starts_with('.')"
+replace = "if name.starts_with('.')"

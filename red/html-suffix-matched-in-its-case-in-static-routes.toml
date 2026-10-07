@@ -1,0 +1,9 @@
+about = "the rule for page paths reserves a directory segment ending in .html only in lowercase, so the page of /docs/guide.HTML/x is stored in a directory that a file system that ignores case opens as docs/guide.html, the file of /docs/guide"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_static_page_name::when_a_directory_segment_ends_with_html::when_the_suffix_differs_in_case::to_refuses_the_path_without_rendering", "tests::static_routes::expect_the_generated_static_page_name::when_the_value_has_a_directory_segment_that_ends_with_html::when_the_suffix_differs_in_case::to_fails_the_path_without_publishing"]
+
+[[edit]]
+file = "src/path.rs"
+find = "[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)"
+replace = "[name.len() - suffix.len()..] == *suffix"

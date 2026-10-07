@@ -1,4 +1,4 @@
-about = "the route refuses a dot segment except after the .well-known directory, so a parent traversal that follows it is not refused as a dot segment"
+about = "the route lets a dot segment follow the .well-known directory and the rule for names accepts .. as a directory, so the page path /.well-known/../etc/passwd is accepted and names the file .well-known/../etc/passwd.html"
 spec = "src/path_specs.rs"
 target = "lib"
 fails = ["path::specs::expect_the_artifact_path::when_the_well_known_directory_is_the_first_segment::when_a_parent_traversal_follows_it::to_is_refused_as_a_dot_segment"]
@@ -7,3 +7,17 @@ fails = ["path::specs::expect_the_artifact_path::when_the_well_known_directory_i
 file = "src/path.rs"
 find = """            if *bytes == *b"." || *bytes == *b".." {"""
 replace = """            if (*bytes == *b"." || *bytes == *b"..") && !spelling.ends_with("/.well-known") {"""
+
+[[edit]]
+file = "src/path.rs"
+find = """    if name.is_empty() {
+        return Err(PathRefusal::Empty);
+    }
+"""
+replace = """    if directory && name == ".." {
+        return Ok(());
+    }
+    if name.is_empty() {
+        return Err(PathRefusal::Empty);
+    }
+"""

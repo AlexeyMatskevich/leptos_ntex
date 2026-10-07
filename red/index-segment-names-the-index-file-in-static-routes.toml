@@ -1,0 +1,12 @@
+about = "a static page path whose last segment is index names the index.html of its directory, the file of the path that ends with /, so a first request for /index stores the page that Leptos matches for it in the file of /"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_static_alias_request::when_the_first_request_names_the_index_file_of_the_root::to_is_refused_and_keeps_each_page", "tests::static_routes::expect_the_static_page_name::when_the_last_segment_is_index::to_refuses_the_path_without_rendering", "tests::static_routes::expect_the_generated_static_page_name::when_the_value_is_index::to_fails_the_path_without_publishing"]
+
+[[edit]]
+file = "src/path.rs"
+find = """            if without_ignored(last).eq_ignore_ascii_case("index") {
+                return Err(PathRefusal::ReservedName);
+            }
+"""
+replace = ""

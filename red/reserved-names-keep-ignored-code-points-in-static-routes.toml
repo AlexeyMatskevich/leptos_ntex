@@ -1,0 +1,14 @@
+about = "the rule for page paths compares index and the .html suffix with the code points that HFS Plus ignores left in the name, so the page of /ind%E2%80%8Cex is stored in a file that HFS Plus opens as index.html, the file of /"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_static_page_name::when_the_last_segment_is_index::when_a_code_point_that_hfs_plus_ignores_is_inside_it::to_refuses_the_path_without_rendering", "tests::static_routes::expect_the_generated_static_page_name::when_the_value_has_a_directory_segment_that_ends_with_html::when_a_code_point_that_hfs_plus_ignores_follows_it::to_fails_the_path_without_publishing"]
+
+[[edit]]
+file = "src/path.rs"
+find = "without_ignored(last).eq_ignore_ascii_case"
+replace = "last.eq_ignore_ascii_case"
+
+[[edit]]
+file = "src/path.rs"
+find = "ends_with_html(&without_ignored(name))"
+replace = "ends_with_html(name)"

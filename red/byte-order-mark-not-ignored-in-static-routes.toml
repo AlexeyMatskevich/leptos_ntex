@@ -1,0 +1,14 @@
+about = "the list of code points that HFS Plus ignores lacks U+FEFF, so a name that begins with U+FEFF and a dot is not hidden and index with U+FEFF is not reserved"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_generated_static_page_name::when_the_value_begins_with_a_dot_after_a_code_point_that_hfs_plus_ignores::to_fails_the_path_without_publishing"]
+
+[[edit]]
+file = "src/path.rs"
+find = "const HFS_PLUS_IGNORED: [char; 16]"
+replace = "const HFS_PLUS_IGNORED: [char; 15]"
+
+[[edit]]
+file = "src/path.rs"
+find = "'\\u{206F}', '\\u{FEFF}',"
+replace = "'\\u{206F}',"

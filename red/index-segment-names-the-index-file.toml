@@ -1,7 +1,7 @@
 about = "a static page path whose last segment is index names the index.html of its directory, the file of the path that ends with /, so a first request for /index stores the page that Leptos matches for it in the file of /"
 spec = "src/path_specs.rs"
 target = "lib"
-fails = ["path::specs::expect_the_artifact_path::when_the_last_segment_is_index::to_is_refused_as_a_reserved_name", "path::specs::expect_the_artifact_path::when_the_last_segment_is_index::when_the_path_is_nested::to_is_refused_as_a_reserved_name", "path::specs::expect_the_artifact_path::when_the_last_segment_is_index::when_a_letter_of_it_is_percent_encoded::to_is_refused_as_a_reserved_name", "path::specs::expect_the_artifact_identity::to_shares_the_file_exactly_where_the_route_is_shared", "tests::static_routes::expect_the_static_alias_request::when_the_first_request_names_the_index_file_of_the_root::to_is_refused_and_keeps_each_page", "tests::static_routes::expect_the_static_page_name::when_the_last_segment_is_index::to_refuses_the_path_without_rendering", "tests::static_routes::expect_the_generated_static_page_name::when_the_value_is_index::to_fails_the_path_without_publishing"]
+fails = ["path::specs::expect_the_artifact_path::when_the_last_segment_is_index::to_is_refused_as_a_reserved_name", "path::specs::expect_the_artifact_path::when_the_last_segment_is_index::when_the_path_is_nested::to_is_refused_as_a_reserved_name", "path::specs::expect_the_artifact_path::when_the_last_segment_is_index::when_a_letter_of_it_is_percent_encoded::to_is_refused_as_a_reserved_name", "path::specs::expect_the_artifact_identity::to_shares_the_file_exactly_where_the_route_is_shared"]
 
 [[edit]]
 file = "src/path.rs"

@@ -1,0 +1,15 @@
+about = "a static page path may have a segment ending in .html before its last segment, so the page of /docs/guide.html/x is stored in a directory at the name of the file of /docs/guide"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_colliding_directory_request::to_refuses_the_path_below_the_page_and_publishes_the_page", "tests::static_routes::expect_the_colliding_directory_request::when_the_page_is_requested_first::to_publishes_the_page_and_refuses_the_path_below_it", "tests::static_routes::expect_the_static_page_name::when_a_directory_segment_ends_with_html::to_refuses_the_path_without_rendering", "tests::static_routes::expect_the_generated_static_page_name::when_the_value_has_a_directory_segment_that_ends_with_html::to_fails_the_path_without_publishing"]
+
+[[edit]]
+file = "src/path.rs"
+find = """            if directories
+                .iter()
+                .any(|name| ends_with_html(&without_ignored(name)))
+            {
+                return Err(PathRefusal::ReservedName);
+            }
+"""
+replace = ""

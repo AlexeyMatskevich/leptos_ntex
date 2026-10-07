@@ -88,8 +88,9 @@ Build unit and request/API specifications from observable behavior:
    applies the edits to a copy of the tracked files, so add a new file to the
    index first. An entry counts when the run reports it `Red`; the docstring of
    `scripts/red` shows the form of an entry, and its `classify` names the
-   states of a run. Entries run their leaves with `--all-features`; an edit of
-   code under `cfg(not(feature = …))` is outside what an entry records.
+   states of a run; an entry holds the leaves of its `spec` only (`Misfiled`).
+   Entries run their leaves with `--all-features`; an edit of code under
+   `cfg(not(feature = …))` is outside what an entry records.
 
 A synchronous `lets_expect` subject can run an ntex runtime fixture; do not
 switch the application runtime to satisfy a test macro. Keep temporary

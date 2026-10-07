@@ -1,7 +1,7 @@
 about = "the rule for page paths reserves a last segment that is index only in lowercase, so the page of /Index is stored in Index.html, which a file system that ignores case opens as index.html, the file of /"
 spec = "src/path_specs.rs"
 target = "lib"
-fails = ["path::specs::expect_the_ascii_case_of_a_reserved_name::to_refuses_each_of_the_32_spellings", "path::specs::expect_the_ascii_case_of_a_reserved_name::when_the_page_is_nested::to_refuses_each_of_the_32_spellings", "path::specs::expect_the_artifact_path::when_the_last_segment_is_index::when_it_differs_in_case::to_is_refused_as_a_reserved_name", "tests::static_routes::expect_the_static_page_name::when_the_last_segment_is_index::when_it_differs_in_case::to_refuses_the_path_without_rendering", "tests::static_routes::expect_the_generated_static_page_name::when_the_value_is_index::when_it_differs_in_case::to_fails_the_path_without_publishing", "tests::static_routes::expect_the_static_alias_request::when_the_first_request_names_the_index_file_of_the_root::when_it_differs_in_case::to_is_refused_and_keeps_each_page"]
+fails = ["path::specs::expect_the_ascii_case_of_a_reserved_name::to_refuses_each_of_the_32_spellings", "path::specs::expect_the_ascii_case_of_a_reserved_name::when_the_page_is_nested::to_refuses_each_of_the_32_spellings", "path::specs::expect_the_artifact_path::when_the_last_segment_is_index::when_it_differs_in_case::to_is_refused_as_a_reserved_name"]
 
 [[edit]]
 file = "src/path.rs"

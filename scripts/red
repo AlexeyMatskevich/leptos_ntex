@@ -89,14 +89,17 @@ DEFAULT_TIMEOUT = 120
 @dataclass
 class Observed:
     """What a run observed for an entry. `None`: not observed yet, except
-    for `os`, which is `None` when the entry has no `os`."""
+    for `os` and `spec`, the keys of the entry, which are `None` when the
+    entry does not have them."""
 
     problems: list  # problems of the entry's form; empty for a well-formed entry
     os: str | None = None  # the `os` of the entry
+    spec: str | None = None  # the `spec` of the entry
     host: str | None = None  # the operating system of the run
     occurrences: list | None = None  # per edit: how often `find` occurs
-    listed: set | None = None  # leaves of the unedited binary, `--list`
-    ignored: set | None = None  # its ignored leaves, `--list --ignored`
+    listed: set | None = None  # leaves of the unedited binary (`read_listing`)
+    ignored: set | None = None  # its ignored leaves
+    sources: dict | None = None  # leaf -> the file that defines it
     baseline: dict | None = None  # leaf -> its result (`read_results`), unedited
     built: bool | None = None  # the edited copy compiled
     timed_out: bool | None = None
@@ -171,8 +174,13 @@ def classify(fails, seen):
     - Skipped: the entry has an `os` other than the operating system of
       the run.
     - Stale: the `find` of an edit does not occur exactly once.
-    - NotRun: a leaf is not in the listing of the unedited binary, or is in
-      its listing of ignored leaves.
+    - NotRun: a leaf is not in the listing of the unedited binary, or is
+      ignored in it.
+    - Misfiled: a leaf is defined in a file other than `spec`, by the
+      listing of the unedited binary. `selected` reads the files that an
+      entry touches from its `spec`, so an entry is Red only when `spec`
+      names the file of each of its leaves; leaves of several files take
+      an entry per file.
     - BaselineRed: a leaf does not pass without the edits.
     - Unbuildable: the edited copy does not compile.
     - Hang: the leaves did not finish within the time limit.
@@ -190,6 +198,7 @@ def classify(fails, seen):
             ("listed", "ignored"),
             lambda: any(leaf not in seen.listed or leaf in seen.ignored for leaf in fails),
         ),
+        ("Misfiled", ("sources",), lambda: any(seen.sources[leaf] != seen.spec for leaf in fails)),
         ("BaselineRed", ("baseline",), lambda: any(seen.baseline.get(leaf) != "ok" for leaf in fails)),
         ("Unbuildable", ("built",), lambda: not seen.built),
         ("Hang", ("timed_out",), lambda: seen.timed_out),
@@ -206,20 +215,39 @@ def classify(fails, seen):
 
 
 def read_listing(text):
-    """The leaf names in `text`, the output of a libtest binary run with
-    `--list`. Written for the lines `<name>: test`, `<name>: benchmark`,
-    the blank line and the summary `<n> tests, <m> benchmarks`; raises
-    `OutOfScope` for another line.
+    """leaf -> (whether it is ignored, the file that defines it) from
+    `text`, the standard output of a libtest binary run as
+    `listing_command` runs it: one JSON object per line. Written for the
+    events of the suite, `{"type": "suite", "event": "discovery"}` and
+    `{"type": "suite", "event": "completed", ...}`, and the event of a leaf,
+    `{"type": "test", "event": "discovered", ...}` or the same with the
+    type "bench", whose `name` and `source_path` are strings and `ignore`
+    is a boolean; raises `OutOfScope` for a line that is not JSON, another
+    event, and a leaf event without those keys.
     """
-    leaves = []
+    leaves = {}
     for line in text.splitlines():
-        name, kind = line.rpartition(": ")[0], line.rpartition(": ")[2]
-        if name and kind in ("test", "benchmark"):
-            leaves.append(name)
-        elif line and not re.fullmatch(r"\d+ tests?, \d+ benchmarks?", line):
-            raise OutOfScope(
-                f"the listing is read as lines `<name>: test`; revisit the reader for {line!r}"
-            )
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            event = None
+        if not isinstance(event, dict):
+            pass
+        elif event.get("type") == "suite" and event.get("event") in ("discovery", "completed"):
+            continue
+        elif (
+            event.get("type") in ("test", "bench")
+            and event.get("event") == "discovered"
+            and isinstance(event.get("name"), str)
+            and isinstance(event.get("source_path"), str)
+            and isinstance(event.get("ignore"), bool)
+        ):
+            leaves[event["name"]] = (event["ignore"], event["source_path"])
+            continue
+        raise OutOfScope(
+            "the listing is read as the JSON events `discovered` of libtest with "
+            f"`name`, `ignore` and `source_path`; revisit the reader for {line!r}"
+        )
     return leaves
 
 
@@ -353,19 +381,15 @@ class OutOfScope(Exception):
 
 # ------------------------------------------------------------ the self-test
 
+# The listing of a libtest binary (`listing_command`) with two lets_expect
+# leaves, an ignored test and a test of another file.
 LISTING = """\
-expect_a_sum::to_is_two: test
-expect_a_sum::when_it_is_compared_with_three::to_is_three: test
-is_ignored: test
-unwraps_nothing: test
-
-4 tests, 0 benchmarks
-"""
-
-LISTING_IGNORED = """\
-is_ignored: test
-
-1 test, 0 benchmarks
+{ "type": "suite", "event": "discovery" }
+{ "type": "test", "event": "discovered", "name": "expect_a_sum::to_is_two", "ignore": false, "ignore_message": "", "source_path": "tests/example.rs", "start_line": 4, "start_col": 12, "end_line": 4, "end_col": 18 }
+{ "type": "test", "event": "discovered", "name": "expect_a_sum::when_it_is_compared_with_three::to_is_three", "ignore": false, "ignore_message": "", "source_path": "tests/example.rs", "start_line": 7, "start_col": 16, "end_line": 7, "end_col": 24 }
+{ "type": "test", "event": "discovered", "name": "is_ignored", "ignore": true, "ignore_message": "", "source_path": "tests/example.rs", "start_line": 11, "start_col": 4, "end_line": 11, "end_col": 14 }
+{ "type": "test", "event": "discovered", "name": "unwraps_nothing", "ignore": false, "ignore_message": "", "source_path": "tests/example/support.rs", "start_line": 2, "start_col": 4, "end_line": 2, "end_col": 19 }
+{ "type": "suite", "event": "completed", "tests": 4, "benchmarks": 0, "total": 4, "ignored": 1 }
 """
 
 # The output of a libtest binary with one lets_expect leaf that passes, one
@@ -545,10 +569,12 @@ FAILS = ["a", "b"]
 RED = Observed(
     problems=[],
     os=None,
+    spec="tests/example.rs",
     host="linux",
     occurrences=[1],
     listed={"a", "b", "c"},
     ignored={"c"},
+    sources={"a": "tests/example.rs", "b": "tests/example.rs", "c": "tests/other.rs"},
     baseline={"a": "ok", "b": "ok"},
     built=True,
     timed_out=False,
@@ -565,6 +591,14 @@ CLASSIFICATION = [
     ("the second find does not occur", {"occurrences": [1, 0]}, "Stale"),
     ("a leaf is not listed", {"listed": {"a"}}, "NotRun"),
     ("a leaf is ignored", {"ignored": {"b"}, "baseline": {"a": "ok", "b": "ignored"}}, "NotRun"),
+    ("a leaf is defined in another file", {"sources": {"a": "tests/example.rs", "b": "tests/other.rs"}}, "Misfiled"),
+    ("each leaf is defined in another file", {"sources": {"a": "tests/other.rs", "b": "src/lib.rs"}}, "Misfiled"),
+    (
+        "a leaf is defined in another file and passes under the edits",
+        {"sources": {"a": "tests/example.rs", "b": "tests/other.rs"}, "mutated": {"a": "asserted", "b": "ok"}},
+        "Misfiled",
+    ),
+    ("a leaf is not listed and another is defined elsewhere", {"listed": {"b"}, "sources": {"b": "tests/other.rs"}}, "NotRun"),
     ("a leaf asserts before the edits", {"baseline": {"a": "ok", "b": "asserted"}}, "BaselineRed"),
     ("a leaf panics before the edits", {"baseline": {"a": "ok", "b": "panicked"}}, "BaselineRed"),
     ("a leaf has no result before the edits", {"baseline": {"a": "ok"}}, "BaselineRed"),
@@ -577,6 +611,7 @@ CLASSIFICATION = [
     ("a leaf is ignored under the edits", {"mutated": {"a": "asserted", "b": "ignored"}}, "Insensitive"),
     ("the OS of the run is not observed yet", {"host": None}, None),
     ("the ignored leaves are not listed yet", {"ignored": None}, None),
+    ("the files of the leaves are not listed yet", {"sources": None}, None),
     ("the edits are applied, the build not observed", {"built": None, "timed_out": None, "mutated": None}, None),
     ("a stale edit decides before the build", {"occurrences": [2], "built": None}, "Stale"),
 ]
@@ -795,21 +830,29 @@ EXECUTIONS = [
     ("SIGHUP arrives", "read go; kill -HUP $PPID; sleep 30", b"go\n", None, signal.SIGHUP, ("raised", "KeyboardInterrupt")),
 ]
 
-# Two entries of the tree of `REPOSITORY` for `measure`, the answers of
-# `Stand.leaves` in the order of its calls, and how `measure` ends with what
-# it has printed.
+# Two entries of the tree of `REPOSITORY` for `measure`; the file that
+# `Stand.listing` gives the leaf "b", the answers of `Stand.leaves` in the
+# order of its calls, and how `measure` ends with what it has printed.
 MEASURED = {
-    "first": ("red/first.toml", {"target": "lib", "fails": ["a"], "edit": [{"file": "src/edited.rs", "find": "src/edited.rs 1\n", "replace": ""}]}),
-    "second": ("red/second.toml", {"target": "lib", "fails": ["b"], "edit": [{"file": "src/edited.rs", "find": "src/edited.rs 2\n", "replace": ""}]}),
+    "first": ("red/first.toml", {"spec": "tests/spec.rs", "target": "lib", "fails": ["a"], "edit": [{"file": "src/edited.rs", "find": "src/edited.rs 1\n", "replace": ""}]}),
+    "second": ("red/second.toml", {"spec": "tests/spec.rs", "target": "lib", "fails": ["b"], "edit": [{"file": "src/edited.rs", "find": "src/edited.rs 2\n", "replace": ""}]}),
 }
 MEASURES = [
     (
         "an interrupt while the second entry runs",
+        "tests/spec.rs",
         [(False, {"a": "ok", "b": "ok"}, ""), (False, {"a": "asserted"}, ""), KeyboardInterrupt()],
         ("KeyboardInterrupt", "red/first.toml: Red\n"),
     ),
     (
+        "a leaf of the second entry is defined in another file",
+        "tests/other.rs",
+        [(False, {"a": "ok", "b": "ok"}, ""), (False, {"a": "asserted"}, ""), (False, {"b": "asserted"}, "")],
+        (None, "red/first.toml: Red\nred/second.toml: Misfiled - spec is tests/spec.rs; b: tests/other.rs\n"),
+    ),
+    (
         "the run without the edits passes its limit",
+        "tests/spec.rs",
         [(True, {"a": "ok"}, ""), (False, {"a": "asserted"}, "")],
         (
             None,
@@ -890,18 +933,20 @@ def raising(error):
 def self_test():
     class Stand(Run):
         """A `Run` without cargo: the copy builds, the leaves "a" and "b" are
-        listed and none is ignored, and each call of `leaves` takes the next of
-        `answers`, raising it when it is an exception."""
+        listed and none is ignored, "a" is defined in tests/spec.rs and "b"
+        in `source`, and each call of `leaves` takes the next of `answers`,
+        raising it when it is an exception."""
 
-        def __init__(self, directory, root, answers):
+        def __init__(self, directory, root, source, answers):
             super().__init__(directory, {}, root)
+            self.source = source
             self.answers = list(answers)
 
         def build(self, selectors):
             return True, ""
 
-        def listing(self, target, *flags):
-            return set() if flags else {"a", "b"}
+        def listing(self, target):
+            return {"a": (False, "tests/spec.rs"), "b": (False, self.source)}
 
         def leaves(self, target, leaves, limit):
             answer = self.answers.pop(0)
@@ -930,20 +975,23 @@ def self_test():
         seen = replace(RED, os=tomllib.loads(text).get("os"), host=host)
         check(f"classify: {name}", classify(FAILS, seen), expected)
 
-    # The listings and results of a binary, as `measure` observes them.
+    # The listing and results of a binary, as `measure` observes them.
     for name, leaf, expected in [
-        ("a leaf that the listings run", "expect_a_sum::to_is_two", "Red"),
-        ("a leaf that the listings ignore", "is_ignored", "NotRun"),
-        ("a leaf that the listings do not name", "expect_a_sum::to_is_three", "NotRun"),
+        ("a leaf that the listing runs", "expect_a_sum::to_is_two", "Red"),
+        ("a leaf that the listing ignores", "is_ignored", "NotRun"),
+        ("a leaf that the listing does not name", "expect_a_sum::to_is_three", "NotRun"),
+        ("a leaf that the listing places in another file", "unwraps_nothing", "Misfiled"),
     ]:
+        listing = read_listing(LISTING)
         seen = replace(
             RED,
-            listed=set(read_listing(LISTING)),
-            ignored=set(read_listing(LISTING_IGNORED)),
+            listed=set(listing),
+            ignored={leaf for leaf, (ignore, _) in listing.items() if ignore},
+            sources={leaf: source for leaf, (_, source) in listing.items()},
             baseline=read_results(RESULTS),
             mutated={leaf: "asserted"},
         )
-        check(f"classify from the listings: {name}", classify([leaf], seen), expected)
+        check(f"classify from the listing: {name}", classify([leaf], seen), expected)
 
     for name, text, expected in PROBLEMS:
         found = problems(tomllib.loads(text), TARGETS, TRACKED)
@@ -954,17 +1002,28 @@ def self_test():
     check(
         "read_listing: the leaves",
         read_listing(LISTING),
-        [
-            "expect_a_sum::to_is_two",
-            "expect_a_sum::when_it_is_compared_with_three::to_is_three",
-            "is_ignored",
-            "unwraps_nothing",
-        ],
+        {
+            "expect_a_sum::to_is_two": (False, "tests/example.rs"),
+            "expect_a_sum::when_it_is_compared_with_three::to_is_three": (False, "tests/example.rs"),
+            "is_ignored": (True, "tests/example.rs"),
+            "unwraps_nothing": (False, "tests/example/support.rs"),
+        },
     )
-    check("read_listing: the ignored leaves", read_listing(LISTING_IGNORED), ["is_ignored"])
+    check(
+        "read_listing: a benchmark",
+        read_listing('{ "type": "bench", "event": "discovered", "name": "b", "ignore": false, "source_path": "benches/b.rs" }\n'),
+        {"b": (False, "benches/b.rs")},
+    )
     for name, text in [
-        ("a line of another form", "running 1 test\n"),
-        ("a name without a kind", "expect_a_sum::to_is_two\n"),
+        ("a line of the listing in the pretty format", "expect_a_sum::to_is_two: test\n"),
+        ("a blank line", "\n"),
+        ("JSON that is not an object", "[1]\n"),
+        ("an event of a run", '{ "type": "test", "event": "started", "name": "a" }\n'),
+        ("a leaf without its file", '{ "type": "test", "event": "discovered", "name": "a", "ignore": false }\n'),
+        (
+            "a leaf whose ignore is not a boolean",
+            '{ "type": "test", "event": "discovered", "name": "a", "ignore": "no", "source_path": "tests/a.rs" }\n',
+        ),
     ]:
         try:
             outcome = read_listing(text)
@@ -1046,9 +1105,11 @@ def self_test():
             expected + harness + ["--exact", "a::to_b", "c"],
         )
         check(
-            f"harness_command, the ignored leaves: {name}",
-            harness_command(target, "--list", "--ignored"),
-            expected + harness + ["--list", "--ignored"],
+            f"listing_command: {name}",
+            listing_command(target),
+            ["--config", 'target."cfg(all())".runner = ["env", "RUSTC_BOOTSTRAP=1"]']
+            + expected
+            + ["--", "--list", "--format=json", "-Z", "unstable-options"],
         )
 
     check(
@@ -1240,16 +1301,16 @@ def self_test():
         check(f"execute: {name}", outcome, expected)
         check(f"execute: {name}, ended before the sleep that holds its output", time.monotonic() - started < 10, True)
 
-    for name, answers, expected in MEASURES:
+    for name, source, answers, expected in MEASURES:
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch, "root")
             repository(root, REPOSITORY)
-            seen = {entry: Observed(problems=[], host=HOST) for entry in MEASURED}
+            seen = {entry: Observed(problems=[], spec=MEASURED[entry][1]["spec"], host=HOST) for entry in MEASURED}
             states, details = {}, {entry: "" for entry in MEASURED}
             stdout = io.StringIO()
             try:
                 with contextlib.redirect_stdout(stdout):
-                    measure(Stand(Path(scratch, "run"), root, answers), list(MEASURED), MEASURED, REPOSITORY, seen, states, details)
+                    measure(Stand(Path(scratch, "run"), root, source, answers), list(MEASURED), MEASURED, REPOSITORY, seen, states, details)
                 raised = None
             except KeyboardInterrupt:
                 raised = "KeyboardInterrupt"
@@ -1412,16 +1473,16 @@ def selector(target):
     return ["--lib"] if target == "lib" else ["--test", target]
 
 
-# The test threads of a test binary that the script runs (`harness_command`).
+# The test threads of the test binary that `harness_command` runs.
 TEST_THREADS = 4
 
 
 def harness_command(target, *arguments):
     """The arguments of `$CARGO` that run the test binary of `target` with
     the harness `arguments`. They fix two things of the form of its output
-    that `read_listing` and `read_results` read: the pretty format, and
-    `TEST_THREADS` test threads, since `read_results` is written for the
-    output of a run with more than one."""
+    that `read_results` reads: the pretty format, and `TEST_THREADS` test
+    threads, since `read_results` is written for the output of a run with
+    more than one."""
     return [
         "test",
         "--locked",
@@ -1431,6 +1492,32 @@ def harness_command(target, *arguments):
         "--format=pretty",
         f"--test-threads={TEST_THREADS}",
         *arguments,
+    ]
+
+
+# The runner through which `listing_command` runs a test binary. A test
+# binary of a stable or beta toolchain prints the JSON listing that
+# `read_listing` reads when `RUSTC_BOOTSTRAP` is set; the runner sets it for
+# the test binary alone, so the build runs in the environment that
+# `harness_command` builds in.
+LISTING_RUNNER = 'target."cfg(all())".runner = ["env", "RUSTC_BOOTSTRAP=1"]'
+
+
+def listing_command(target):
+    """The arguments of `$CARGO` that list the leaves of `target` in the
+    form that `read_listing` reads, through `LISTING_RUNNER`."""
+    return [
+        "--config",
+        LISTING_RUNNER,
+        "test",
+        "--locked",
+        "--all-features",
+        *selector(target),
+        "--",
+        "--list",
+        "--format=json",
+        "-Z",
+        "unstable-options",
     ]
 
 
@@ -1499,11 +1586,12 @@ class Run:
         result = self.cargo("test", "--locked", "--all-features", "--no-run", *selectors)
         return result.status == 0, result.errors.decode(errors="replace")
 
-    def listing(self, target, *flags):
-        result = self.cargo(*harness_command(target, "--list", *flags))
+    def listing(self, target):
+        """The leaves of `target` (`read_listing`)."""
+        result = self.cargo(*listing_command(target))
         if result.status != 0:
             raise RunError(f"listing the leaves of {target}:\n{result.errors.decode(errors='replace')}")
-        return set(read_listing(result.output.decode(errors="replace")))
+        return read_listing(result.output.decode(errors="replace"))
 
     def leaves(self, target, leaves, limit):
         """Run `leaves` of `target`: whether they ran out of `limit`
@@ -1559,7 +1647,7 @@ def run(names, entries):
             found, entry = [f"not TOML: {entry}"], {}
         else:
             found = problems(entry, targets, tracked)
-        seen[name] = Observed(problems=found, os=entry.get("os"), host=HOST)
+        seen[name] = Observed(problems=found, os=entry.get("os"), spec=entry.get("spec"), host=HOST)
         states[name] = classify(entry.get("fails", []), seen[name])
         details[name] = "; ".join(seen[name].problems) or (f"os = {entry.get('os')}" if states[name] else "")
         if states[name] is not None:
@@ -1583,10 +1671,12 @@ def measure(run, names, entries, paths, seen, states, details):
     built, log = run.build([flag for target in by_target for flag in selector(target)])
     if not built:
         raise RunError(f"the copy without edits does not build:\n{log}")
-    listed, ignored, baseline, late = {}, {}, {}, {}
+    listed, ignored, sources, baseline, late = {}, {}, {}, {}, {}
     for target, members in by_target.items():
-        listed[target] = run.listing(target)
-        ignored[target] = run.listing(target, "--ignored")
+        discovered = run.listing(target)
+        listed[target] = set(discovered)
+        ignored[target] = {leaf for leaf, (ignore, _) in discovered.items() if ignore}
+        sources[target] = {leaf: source for leaf, (_, source) in discovered.items()}
         leaves = sorted({leaf for name in members for leaf in entries[name][1]["fails"]})
         limit = max(entries[name][1].get("timeout", DEFAULT_TIMEOUT) for name in members)
         timed_out, baseline[target], _ = run.leaves(target, leaves, limit)
@@ -1607,6 +1697,7 @@ def measure(run, names, entries, paths, seen, states, details):
                 break
             file.write_text(text.replace(edit["find"], edit["replace"]))
         observed.listed, observed.ignored = listed[target], ignored[target]
+        observed.sources = sources[target]
         observed.baseline = baseline[target]
         if (state := classify(fails, observed)) is None:
             observed.built, log = run.build(selector(target))
@@ -1627,6 +1718,10 @@ def measure(run, names, entries, paths, seen, states, details):
                 f"{leaf}: {'listed' if leaf in observed.listed else 'not listed'}"
                 + (", ignored" if leaf in observed.ignored else "")
                 for leaf in fails
+            )
+        elif state == "Misfiled":
+            details[name] = f"spec is {entry['spec']}; " + ", ".join(
+                f"{leaf}: {observed.sources[leaf]}" for leaf in fails if observed.sources[leaf] != entry["spec"]
             )
         elif state == "BaselineRed":
             details[name] = ", ".join(
