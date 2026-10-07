@@ -77,12 +77,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the page of `/docs/guide.html/x` in the directory `docs/guide.html`: after a
   request for it, requests for `/docs/guide` were answered with 500, and after
   a request for `/docs/guide`, requests for `/docs/guide.html/x` were.
-  `index` and `.html` are matched by their bytes. On a file system that opens
-  one file for names that differ only in case or Unicode normalization, paths
-  whose names differ only in that way, such as `/About` and `/about`, still
-  share one file: once the page of one of them is published, requests for the
-  other are served that page. Keep the site root of static pages on a file
-  system that distinguishes case and Unicode normalization.
+  `index` and `.html` are matched in any ASCII case and without the code
+  points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,
+  U+206A to U+206F and U+FEFF), so `/Index`, `/ind%E2%80%8Cex` and
+  `/docs/guide.HTML/x` are refused as well. On a file system that opens one
+  file for names that differ only in case, in Unicode normalization or in
+  code points that it ignores, other paths whose names differ only in that
+  way, such as `/About` and `/about`, still share one file: once the page of
+  one of them is published, requests for the other are served that page. Keep
+  the site root of static pages on a file system that distinguishes case and
+  Unicode normalization and ignores no code points in names.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
@@ -247,6 +251,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `try_generate` published such a resolved path, `file_and_error_handler`
   served `/a/.well-known/x`, and `site_pkg_dir_service` served files from a
   `.well-known` directory inside its own directory.
+- Refuse as hidden a name that begins with `.` once the code points that HFS
+  Plus ignores in names (U+200C to U+200F, U+202A to U+202E, U+206A to U+206F
+  and U+FEFF) are removed, in static routes, `file_and_error_handler`,
+  `file_and_error_handler_with_context` and `site_pkg_dir_service`. A static
+  route answers such a request with 404 without rendering, and
+  `StaticRouteGenerator::try_generate` returns such a resolved path among its
+  failures without publishing it. 0.8.0 hid a name only when it began with
+  `.` as it was spelled, so `file_and_error_handler` opened a request for
+  `/%E2%80%8C.env` as the file named U+200C followed by `.env`, and a
+  case-insensitive HFS Plus volume, which compares names without these code
+  points, opens `.env` for that name. Other names that hold these code points
+  are accepted as they are.
 - Give the request that a static render observes the header
   `Host: localhost:8080`. Its header lines are now `Host: localhost:8080` and
   `Accept: text/html`, its method is `GET` and ntex resolves its scheme as

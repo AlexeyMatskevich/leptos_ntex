@@ -49,6 +49,8 @@ async fn file_request(request: FileRequest) -> FileObservation {
     std::fs::write(root.join(".well-known/acme-challenge/token"), "acme-proof").unwrap();
     std::fs::write(root.join(".env"), "SECRET").unwrap();
     std::fs::write(root.join("subdir/.env"), "SECRET").unwrap();
+    std::fs::write(root.join("\u{200C}.env"), "SECRET").unwrap();
+    std::fs::write(root.join("assets/\u{FEFF}.env"), "SECRET").unwrap();
     std::fs::write(parent.join("secret.txt"), "SECRET").unwrap();
     std::fs::write(root.join("app.js"), "console.log('plain');").unwrap();
     std::fs::write(root.join("app.js.br"), "br-bytes").unwrap();
@@ -265,6 +267,14 @@ lets_expect! {
         when the_dotfile_is_nested {
             let uri = "/subdir/.env";
             to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+        }
+        when a_code_point_that_hfs_plus_ignores_comes_before_the_dot {
+            let uri = "/%E2%80%8C.env";
+            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+        }
+        when the_dotfile_is_in_the_package_directory_behind_a_code_point_that_hfs_plus_ignores {
+            let uri = "/assets/%EF%BB%BF.env";
+            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text("SECRET") }
         }
         when the_separator_is_encoded {
             let uri = "/subdir%2F.env";

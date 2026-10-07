@@ -5,7 +5,10 @@ fails = ["path::specs::expect_the_artifact_path::when_a_directory_segment_ends_w
 
 [[edit]]
 file = "src/path.rs"
-find = """            if directories.iter().any(|name| name.ends_with(".html")) {
+find = """            if directories
+                .iter()
+                .any(|name| ends_with_html(&without_ignored(name)))
+            {
                 return Err(PathRefusal::ReservedName);
             }
 """

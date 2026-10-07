@@ -1239,11 +1239,36 @@ lets_expect::lets_expect! {
             let uri = "/files/index";
             let file = "files/index.html";
             to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            when it_differs_in_case {
+                let uri = "/files/Index";
+                let file = "files/Index.html";
+                to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            }
+            when a_code_point_that_hfs_plus_ignores_is_inside_it {
+                let uri = "/files/ind%E2%80%8Cex";
+                let file = "files/ind\u{200C}ex.html";
+                to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            }
         }
         when a_directory_segment_ends_with_html {
             let uri = "/files/guide.html/x";
             let file = "files/guide.html/x.html";
             to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            when the_suffix_differs_in_case {
+                let uri = "/files/guide.HTML/x";
+                let file = "files/guide.HTML/x.html";
+                to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+            }
+        }
+        when the_name_begins_with_a_dot_after_a_code_point_that_hfs_plus_ignores {
+            let uri = "/files/%E2%80%8C.x";
+            let file = "files/\u{200C}.x.html";
+            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+        }
+        when the_name_holds_a_code_point_that_hfs_plus_ignores {
+            let uri = "/files/a%E2%80%8Cb";
+            let file = "files/a\u{200C}b.html";
+            to publishes_the_page { have(status) equal(StatusCode::OK), have(published) be_true }
         }
     }
 }
@@ -1386,11 +1411,36 @@ lets_expect::lets_expect! {
             let slug = "index";
             let file = "docs/index.html";
             to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/index".to_owned()]), have(published) be_false }
+            when it_differs_in_case {
+                let slug = "INDEX";
+                let file = "docs/INDEX.html";
+                to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/INDEX".to_owned()]), have(published) be_false }
+            }
         }
         when the_value_has_a_directory_segment_that_ends_with_html {
             let slug = "guide.html/x";
             let file = "docs/guide.html/x.html";
             to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/guide.html/x".to_owned()]), have(published) be_false }
+            when the_suffix_differs_in_case {
+                let slug = "guide.Html/x";
+                let file = "docs/guide.Html/x.html";
+                to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/guide.Html/x".to_owned()]), have(published) be_false }
+            }
+            when a_code_point_that_hfs_plus_ignores_follows_it {
+                let slug = "guide.html\u{FEFF}/x";
+                let file = "docs/guide.html\u{FEFF}/x.html";
+                to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/guide.html\u{FEFF}/x".to_owned()]), have(published) be_false }
+            }
+        }
+        when the_value_begins_with_a_dot_after_a_code_point_that_hfs_plus_ignores {
+            let slug = "\u{FEFF}.x";
+            let file = "docs/\u{FEFF}.x.html";
+            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/\u{FEFF}.x".to_owned()]), have(published) be_false }
+        }
+        when the_value_holds_a_code_point_that_hfs_plus_ignores {
+            let slug = "a\u{FEFF}b";
+            let file = "docs/a\u{FEFF}b.html";
+            to publishes_the_page { have(failed) equal(Vec::<String>::new()), have(published) be_true }
         }
     }
 }
@@ -1507,6 +1557,16 @@ lets_expect::lets_expect! {
                     about: Some("ABOUT-PAGE"),
                     home: Some("HOME-PAGE"),
                 })
+            }
+            when it_differs_in_case {
+                let first = "/Index";
+                to is_refused_and_keeps_each_page {
+                    equal(AliasObservation {
+                        first: (StatusCode::NOT_FOUND, None),
+                        about: Some("ABOUT-PAGE"),
+                        home: Some("HOME-PAGE"),
+                    })
+                }
             }
         }
     }

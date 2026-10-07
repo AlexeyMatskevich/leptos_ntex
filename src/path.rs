@@ -18,8 +18,7 @@ pub(crate) enum PathRefusal {
     NotUtf8,
     /// A segment is `..`, or a `.` that the path does not skip.
     DotSegment,
-    /// A name begins with `.` and is not the `.well-known` directory in the
-    /// first position.
+    /// A name that [`storable`] hides.
     Hidden,
     /// A name holds a control character, `/` or `\`, or is not a single
     /// plain component of a path.
@@ -35,15 +34,37 @@ pub(crate) enum PathRefusal {
 /// first segment of a path.
 const WELL_KNOWN: &str = ".well-known";
 
+/// The code points that HFS Plus ignores when it compares two names, as the
+/// string comparison algorithm of Apple Technical Note TN1150, "HFS Plus
+/// Volume Format", lists them:
+/// <https://developer.apple.com/library/archive/technotes/tn/tn1150.html#StringComparisonAlgorithm>.
+const HFS_PLUS_IGNORED: [char; 16] = [
+    '\u{200C}', '\u{200D}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+    '\u{202E}', '\u{206A}', '\u{206B}', '\u{206C}', '\u{206D}', '\u{206E}', '\u{206F}', '\u{FEFF}',
+];
+
+/// `name` without the code points of [`HFS_PLUS_IGNORED`]: the form in
+/// which [`storable`] and [`ArtifactPath::parse`] test whether a name is
+/// hidden or reserved. Their other checks read the name as it is.
+fn without_ignored(name: &str) -> Cow<'_, str> {
+    if name.contains(HFS_PLUS_IGNORED) {
+        Cow::Owned(name.replace(HFS_PLUS_IGNORED, ""))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
 /// Whether `name` may name a component of a file under the site root.
 ///
 /// `position` is the number of components between the site root and this
 /// one, so the first component of a path under the site root is at position
 /// 0; `directory` tells whether the component is a directory of the file
 /// rather than the file itself. The name is accepted when it is not empty,
-/// holds no control character (`char::is_control`), no `/` and no `\`, does
-/// not begin with `.` unless it is the directory `.well-known` at position
-/// 0, and is a single plain component of a path on the target platform.
+/// holds no control character (`char::is_control`), no `/` and no `\`, is
+/// not hidden, and is a single plain component of a path on the target
+/// platform. A name is hidden when it begins with `.` once the code points of
+/// [`HFS_PLUS_IGNORED`] are removed, unless it is exactly the directory
+/// `.well-known` at position 0.
 ///
 /// The rule is applied to the names of the file that is opened or written,
 /// not to the segments of the request, so a page whose file name would
@@ -58,7 +79,8 @@ pub(crate) fn storable(name: &str, position: usize, directory: bool) -> Result<(
     {
         return Err(PathRefusal::ForbiddenCharacter);
     }
-    if name.starts_with('.') && !(directory && position == 0 && name == WELL_KNOWN) {
+    if without_ignored(name).starts_with('.') && !(directory && position == 0 && name == WELL_KNOWN)
+    {
         return Err(PathRefusal::Hidden);
     }
     let mut components = Path::new(name).components();
@@ -186,6 +208,13 @@ impl RoutePath {
     }
 }
 
+/// Whether `name` ends with `.html` in any ASCII case.
+fn ends_with_html(name: &str) -> bool {
+    let suffix = b".html";
+    name.len() >= suffix.len()
+        && name.as_bytes()[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
 /// A static page: the path it is rendered for and the HTML file under the
 /// site root it is stored in, both from one parse.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,9 +240,10 @@ impl ArtifactPath {
     /// ends with `.html` and the name of a directory does not, and
     /// `index.html` is named only by a route that ends with `/`, so two
     /// routes do not name one file, and the file of one route is not a
-    /// directory of the file of another. Both comparisons are by bytes:
-    /// names that a file system treats as one, such as names that differ only
-    /// in case, are not compared.
+    /// directory of the file of another. Both comparisons ignore ASCII case
+    /// and the code points of [`HFS_PLUS_IGNORED`]; other names that a file
+    /// system may treat as one, such as names that differ in the case of
+    /// letters outside ASCII or in Unicode normalization, are not compared.
     pub(crate) fn parse(path: &str) -> Result<Self, PathRefusal> {
         let route = RoutePath::canonical(path)?;
         let mut names = route
@@ -221,10 +251,13 @@ impl ArtifactPath {
             .map(decoded)
             .collect::<Result<Vec<_>, _>>()?;
         if let Some((last, directories)) = names.split_last() {
-            if last == "index" {
+            if without_ignored(last).eq_ignore_ascii_case("index") {
                 return Err(PathRefusal::ReservedName);
             }
-            if directories.iter().any(|name| name.ends_with(".html")) {
+            if directories
+                .iter()
+                .any(|name| ends_with_html(&without_ignored(name)))
+            {
                 return Err(PathRefusal::ReservedName);
             }
         }

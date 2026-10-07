@@ -1,14 +1,18 @@
 use super::*;
 use lets_expect::lets_expect;
 
-/// The names of one character, U+0000 to U+00FF, that [`storable`] refuses,
-/// as runs `(first, last, refusal)` of consecutive code points with one
-/// refusal.
-fn refused_one_character_names(position: usize, directory: bool) -> Vec<(u32, u32, PathRefusal)> {
-    let mut runs: Vec<(u32, u32, PathRefusal)> = Vec::new();
-    for code in 0x00..=0xFF_u32 {
-        let name = char::from_u32(code).unwrap().to_string();
-        let Err(refusal) = storable(&name, position, directory) else {
+/// Consecutive code points `(first, last, refusal)` with one refusal.
+type Run = (u32, u32, PathRefusal);
+
+/// The characters of `codes` for which `outcome` is a refusal, as runs.
+fn refusal_runs(
+    codes: std::ops::RangeInclusive<u32>,
+    outcome: impl Fn(char) -> Result<(), PathRefusal>,
+) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for character in codes.filter_map(char::from_u32) {
+        let code = u32::from(character);
+        let Err(refusal) = outcome(character) else {
             continue;
         };
         match runs.last_mut() {
@@ -17,6 +21,14 @@ fn refused_one_character_names(position: usize, directory: bool) -> Vec<(u32, u3
         }
     }
     runs
+}
+
+/// The names of one character, U+0000 to U+00FF, that [`storable`] refuses,
+/// as runs.
+fn refused_one_character_names(position: usize, directory: bool) -> Vec<Run> {
+    refusal_runs(0x00..=0xFF, |character| {
+        storable(&character.to_string(), position, directory)
+    })
 }
 
 lets_expect! {
@@ -70,6 +82,11 @@ lets_expect! {
                 let directory = true;
                 to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
             }
+
+            when code_points_that_hfs_plus_ignores_come_before_it {
+                let name = "\u{200C}\u{FEFF}.env";
+                to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
+            }
         }
 
         when the_name_is_well_known {
@@ -77,6 +94,11 @@ lets_expect! {
             let directory = true;
 
             to accepts_the_directory_in_the_first_position { be_ok }
+
+            when a_code_point_that_hfs_plus_ignores_comes_before_it {
+                let name = "\u{200C}.well-known";
+                to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
+            }
 
             when the_directory_is_below_the_first_position {
                 let position = 1_usize;
@@ -263,6 +285,11 @@ lets_expect! {
                 let depth = 1_usize;
                 to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
             }
+        }
+
+        when a_directory_is_hidden_behind_a_code_point_that_hfs_plus_ignores {
+            let raw_tail = "/%E2%80%8C.leptos-static-metadata/about.html";
+            to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
         }
 
         when the_well_known_name_is_the_file {
@@ -478,6 +505,18 @@ lets_expect! {
         when a_segment_is_a_dotfile {
             let path = "/static/.env";
             to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
+
+            when a_code_point_that_hfs_plus_ignores_comes_before_its_dot {
+                let path = "/static/%E2%80%8C.env";
+                to is_refused_as_hidden { equal(Err(PathRefusal::Hidden)) }
+            }
+        }
+
+        when a_segment_holds_an_emoji_joined_by_a_zero_width_joiner {
+            let path = "/\u{1F469}\u{200D}\u{1F4BB}";
+            to renders_the_encoded_path_and_names_the_text {
+                equal(page("/%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB", "\u{1F469}\u{200D}\u{1F4BB}.html"))
+            }
         }
 
         when the_well_known_directory_is_the_first_segment {
@@ -528,9 +567,12 @@ lets_expect! {
 
             when it_differs_in_case {
                 let path = "/Index";
-                to renders_the_path_and_appends_html_to_the_last_segment {
-                    equal(page("/Index", "Index.html"))
-                }
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+            }
+
+            when a_code_point_that_hfs_plus_ignores_is_inside_it {
+                let path = "/ind%E2%80%8Cex";
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
             }
         }
 
@@ -576,9 +618,19 @@ lets_expect! {
 
             when the_suffix_differs_in_case {
                 let path = "/docs/guide.HTML/x";
-                to renders_the_path_and_appends_html_to_the_last_segment {
-                    equal(page("/docs/guide.HTML/x", "docs/guide.HTML/x.html"))
-                }
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+            }
+
+            when a_code_point_that_hfs_plus_ignores_follows_it {
+                let path = "/docs/guide.html%EF%BB%BF/x";
+                to is_refused_as_a_reserved_name { equal(Err(PathRefusal::ReservedName)) }
+            }
+        }
+
+        when a_directory_segment_ends_with_text_outside_ascii {
+            let path = "/docs/\u{754C}\u{754C}/x";
+            to renders_the_encoded_path_and_names_the_text {
+                equal(page("/docs/%E7%95%8C%E7%95%8C/x", "docs/\u{754C}\u{754C}/x.html"))
             }
         }
 
@@ -593,6 +645,285 @@ lets_expect! {
             let path = "/docs/guide.html";
             to renders_the_path_and_appends_html_to_the_last_segment {
                 equal(page("/docs/guide.html", "docs/guide.html.html"))
+            }
+        }
+    }
+}
+
+/// Where a text is put for the rule for names.
+#[derive(Clone, Copy, Debug)]
+enum Spot {
+    /// The last segment of the page path `/<text>`.
+    LastSegment,
+    /// The last segment of the page path `/blog/<text>`.
+    NestedLastSegment,
+    /// After `guide` in a segment before the last one: `/docs/guide<text>/x`.
+    DirectorySuffix,
+    /// As [`Spot::DirectorySuffix`], in the path `/docs/guide<text>/`.
+    DirectorySuffixBeforeSlash,
+    /// After `guide` in the last segment: `/docs/guide<text>`.
+    LastSegmentSuffix,
+    /// The name of a file in the first position below the site root.
+    FileName,
+    /// The name of a directory in the first position below the site root.
+    DirectoryName,
+}
+
+/// Whether the rule for names accepts `text` at `spot`.
+fn outcome_at(spot: Spot, text: &str) -> Result<(), PathRefusal> {
+    let page = |path: String| ArtifactPath::parse(&path).map(|_| ());
+    match spot {
+        Spot::LastSegment => page(format!("/{text}")),
+        Spot::NestedLastSegment => page(format!("/blog/{text}")),
+        Spot::DirectorySuffix => page(format!("/docs/guide{text}/x")),
+        Spot::DirectorySuffixBeforeSlash => page(format!("/docs/guide{text}/")),
+        Spot::LastSegmentSuffix => page(format!("/docs/guide{text}")),
+        Spot::FileName => storable(text, 0, false),
+        Spot::DirectoryName => storable(text, 0, true),
+    }
+}
+
+/// The spellings of `word` in each combination of the ASCII case of its
+/// letters.
+fn case_spellings(word: &str) -> Vec<String> {
+    word.chars()
+        .fold(vec![String::new()], |spellings, character| {
+            let mut forms = vec![
+                character.to_ascii_lowercase(),
+                character.to_ascii_uppercase(),
+            ];
+            forms.dedup();
+            spellings
+                .iter()
+                .flat_map(|spelling| forms.iter().map(move |form| format!("{spelling}{form}")))
+                .collect()
+        })
+}
+
+/// The outcomes of the rule for names for each spelling of
+/// [`case_spellings`] of `word` at `spot`, each outcome once, and the number
+/// of spellings.
+fn case_spelling_outcomes(word: &str, spot: Spot) -> (Vec<Result<(), PathRefusal>>, usize) {
+    let spellings = case_spellings(word);
+    let mut outcomes = Vec::new();
+    for spelling in &spellings {
+        let outcome = outcome_at(spot, spelling);
+        if !outcomes.contains(&outcome) {
+            outcomes.push(outcome);
+        }
+    }
+    (outcomes, spellings.len())
+}
+
+lets_expect! {
+    expect(case_spelling_outcomes(word, spot)) as the_ascii_case_of_a_reserved_name {
+        let word = "index";
+        let spot = Spot::LastSegment;
+
+        to refuses_each_of_the_32_spellings {
+            equal((vec![Err(PathRefusal::ReservedName)], 32))
+        }
+
+        when the_page_is_nested {
+            let spot = Spot::NestedLastSegment;
+            to refuses_each_of_the_32_spellings {
+                equal((vec![Err(PathRefusal::ReservedName)], 32))
+            }
+        }
+
+        when the_word_extends_index {
+            let word = "indexes";
+            to accepts_each_of_the_128_spellings { equal((vec![Ok(())], 128)) }
+        }
+
+        when the_word_is_the_suffix_of_a_directory {
+            let word = ".html";
+            let spot = Spot::DirectorySuffix;
+
+            to refuses_each_of_the_16_spellings {
+                equal((vec![Err(PathRefusal::ReservedName)], 16))
+            }
+
+            when the_path_ends_with_a_slash_after_it {
+                let spot = Spot::DirectorySuffixBeforeSlash;
+                to refuses_each_of_the_16_spellings {
+                    equal((vec![Err(PathRefusal::ReservedName)], 16))
+                }
+            }
+
+            when the_suffix_is_another {
+                let word = ".htm";
+                to accepts_each_of_the_8_spellings { equal((vec![Ok(())], 8)) }
+            }
+
+            when the_suffix_ends_the_last_segment {
+                let spot = Spot::LastSegmentSuffix;
+                to accepts_each_of_the_16_spellings { equal((vec![Ok(())], 16)) }
+            }
+        }
+    }
+}
+
+/// Where [`placed`] puts a code point in a word.
+#[derive(Clone, Copy, Debug)]
+enum Placement {
+    /// Before the first character.
+    Start,
+    /// After the first half of the bytes of the word, which is ASCII.
+    Middle,
+    /// After the last character.
+    End,
+}
+
+/// `word` with `character` at `placement`.
+fn placed(word: &str, character: char, placement: Placement) -> String {
+    let (head, tail) = match placement {
+        Placement::Start => ("", word),
+        Placement::Middle => word.split_at(word.len() / 2),
+        Placement::End => (word, ""),
+    };
+    format!("{head}{character}{tail}")
+}
+
+/// The code points of the basic multilingual plane above ASCII, U+0080 to
+/// U+FFFF, for which the rule for names refuses `word` at `spot` with the
+/// code point at `placement`, as runs.
+fn refused_code_points(word: &str, spot: Spot, placement: Placement) -> Vec<Run> {
+    refusal_runs(0x80..=0xFFFF, |character| {
+        outcome_at(spot, &placed(word, character, placement))
+    })
+}
+
+lets_expect! {
+    expect(refused_code_points(word, spot, placement)) as the_code_point_in_a_name {
+        let word = "page";
+        let spot = Spot::LastSegment;
+        let placement = Placement::Start;
+
+        to refuses_only_the_c1_control_characters {
+            equal(vec![(0x80, 0x9F, PathRefusal::ForbiddenCharacter)])
+        }
+
+        when the_code_point_is_in_the_middle {
+            let placement = Placement::Middle;
+            to refuses_only_the_c1_control_characters {
+                equal(vec![(0x80, 0x9F, PathRefusal::ForbiddenCharacter)])
+            }
+        }
+
+        when the_code_point_is_at_the_end {
+            let placement = Placement::End;
+            to refuses_only_the_c1_control_characters {
+                equal(vec![(0x80, 0x9F, PathRefusal::ForbiddenCharacter)])
+            }
+        }
+
+        when the_word_is_index {
+            let word = "index";
+
+            to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
+                equal(vec![
+                    (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
+                    (0x200C, 0x200F, PathRefusal::ReservedName),
+                    (0x202A, 0x202E, PathRefusal::ReservedName),
+                    (0x206A, 0x206F, PathRefusal::ReservedName),
+                    (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                ])
+            }
+
+            when the_code_point_is_in_the_middle {
+                let placement = Placement::Middle;
+                to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
+                    equal(vec![
+                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
+                        (0x200C, 0x200F, PathRefusal::ReservedName),
+                        (0x202A, 0x202E, PathRefusal::ReservedName),
+                        (0x206A, 0x206F, PathRefusal::ReservedName),
+                        (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                    ])
+                }
+            }
+
+            when the_code_point_is_at_the_end {
+                let placement = Placement::End;
+                to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
+                    equal(vec![
+                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
+                        (0x200C, 0x200F, PathRefusal::ReservedName),
+                        (0x202A, 0x202E, PathRefusal::ReservedName),
+                        (0x206A, 0x206F, PathRefusal::ReservedName),
+                        (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                    ])
+                }
+            }
+        }
+
+        when the_word_is_the_suffix_of_a_directory {
+            let word = ".html";
+            let spot = Spot::DirectorySuffix;
+
+            to reserves_the_name_whatever_code_point_comes_before_the_suffix {
+                equal(vec![
+                    (0x80, 0xD7FF, PathRefusal::ReservedName),
+                    (0xE000, 0xFFFF, PathRefusal::ReservedName),
+                ])
+            }
+
+            when the_code_point_is_in_the_middle {
+                let placement = Placement::Middle;
+                to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
+                    equal(vec![
+                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
+                        (0x200C, 0x200F, PathRefusal::ReservedName),
+                        (0x202A, 0x202E, PathRefusal::ReservedName),
+                        (0x206A, 0x206F, PathRefusal::ReservedName),
+                        (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                    ])
+                }
+            }
+
+            when the_code_point_is_at_the_end {
+                let placement = Placement::End;
+                to reserves_the_name_with_a_code_point_that_hfs_plus_ignores {
+                    equal(vec![
+                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
+                        (0x200C, 0x200F, PathRefusal::ReservedName),
+                        (0x202A, 0x202E, PathRefusal::ReservedName),
+                        (0x206A, 0x206F, PathRefusal::ReservedName),
+                        (0xFEFF, 0xFEFF, PathRefusal::ReservedName),
+                    ])
+                }
+            }
+        }
+
+        // A name that begins with `.` is hidden whatever follows the dot, so
+        // only a code point before the dot is a state of this word.
+        when the_word_begins_with_a_dot {
+            let word = ".env";
+            let spot = Spot::FileName;
+
+            to hides_the_name_with_a_code_point_that_hfs_plus_ignores_before_it {
+                equal(vec![
+                    (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
+                    (0x200C, 0x200F, PathRefusal::Hidden),
+                    (0x202A, 0x202E, PathRefusal::Hidden),
+                    (0x206A, 0x206F, PathRefusal::Hidden),
+                    (0xFEFF, 0xFEFF, PathRefusal::Hidden),
+                ])
+            }
+
+            when the_component_is_a_directory {
+                let word = ".leptos-static-metadata";
+                let spot = Spot::DirectoryName;
+                to hides_the_name_with_a_code_point_that_hfs_plus_ignores_before_it {
+                    equal(vec![
+                        (0x80, 0x9F, PathRefusal::ForbiddenCharacter),
+                        (0x200C, 0x200F, PathRefusal::Hidden),
+                        (0x202A, 0x202E, PathRefusal::Hidden),
+                        (0x206A, 0x206F, PathRefusal::Hidden),
+                        (0xFEFF, 0xFEFF, PathRefusal::Hidden),
+                    ])
+                }
             }
         }
     }
