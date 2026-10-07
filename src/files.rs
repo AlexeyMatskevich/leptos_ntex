@@ -10,7 +10,7 @@ use ntex::http::{
 };
 use ntex::web::error::StateExtractorError;
 use ntex::web::{self, ErrorRenderer, HttpRequest, HttpResponse, Route};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use crate::render::{async_stream_builder, provide_contexts};
@@ -45,6 +45,12 @@ where
 {
     let pkg_segment = options.site_pkg_dir.trim_start_matches('/');
     let prefix = format!("/{pkg_segment}");
+    // The number of path segments between the site root and the served
+    // directory, where the names of a request start.
+    let depth = prefix
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .count();
     let dir = PathBuf::from(&*options.site_root).join(pkg_segment);
     // Canonicalize the served directory ONCE (lazily, on the first request
     // that finds it on disk) and reuse it, instead of re-resolving the whole
@@ -69,8 +75,9 @@ where
                         .to_owned();
                     let encodings = accepted_encodings(&req);
                     let opened = ntex::rt::spawn_blocking(move || {
+                        let asset = crate::path::AssetPath::parse(&raw_path, depth).ok()?;
                         let root = cached_site_root(&canon_root, &dir)?;
-                        open_static_file(&root, &raw_path, encodings)
+                        open_static_file(&root, &asset, encodings)
                     })
                     .await
                     .unwrap_or_else(|join_err| {
@@ -140,79 +147,20 @@ where
     file_and_error_handler_with_context(|| {}, shell)
 }
 
-/// RFC 8615 well-known URI prefix. The dotfile guards in [`safe_subpath`] and
-/// in `static_path` (`crate::static_routes`) reject every decoded path segment
-/// beginning with `.` — so `.env`, `.htaccess`, and friends stay hidden —
-/// EXCEPT this exact segment, so ACME challenges and `security.txt` under
-/// `/.well-known/...` can be served. Only the literal `.well-known` segment is
-/// exempt: nested dotfiles (`/.well-known/.secret`) and `..` traversal
-/// (`/.well-known/../etc`) remain rejected.
-pub(crate) const WELL_KNOWN_SEGMENT: &str = ".well-known";
-
-/// Whether a decoded path segment beginning with `.` must be rejected by the
-/// dotfile guard. `.`, `..`, and every dotfile are blocked; only the exact
-/// [`WELL_KNOWN_SEGMENT`] is allowed through.
-pub(crate) fn is_blocked_dot_segment(segment: &str) -> bool {
-    segment.starts_with('.') && segment != WELL_KNOWN_SEGMENT
-}
-
-/// Resolves a URL path to a safe absolute filesystem path under `site_root`,
-/// returning `None` if the request attempts to escape the root or reference
-/// hidden entries.
+/// Resolves the file that `asset` names to an absolute path under the
+/// already-canonical served directory `canon_root`, returning `None` when the
+/// target is not a regular file or resolves outside the directory.
 ///
-/// Rejects `..` (parent), dotfiles (`.env`), NUL bytes, Windows backslashes,
-/// and any non-`Normal` path component. Percent-decodes each URL segment
-/// before comparison, so `%2e%2e` and similar encodings cannot bypass the
-/// filter. Finally canonicalizes the resolved path and verifies that it stays
-/// under the already-canonical `site_root` — defense against symlink-escape
-/// and against `Path::join` replacing the root when the request contains an
-/// absolute path.
+/// The names of `asset` already follow [`crate::path::storable`]. The resolved
+/// target is canonicalized and checked against `canon_root` as a defense
+/// against an escape through a symlink.
 ///
 /// This is blocking I/O (`canonicalize` for the target). Callers must run it
 /// on a blocking executor via [`ntex::rt::spawn_blocking`].
-fn safe_subpath(canon_root: &Path, raw_path: &str) -> Option<PathBuf> {
-    let mut rel = PathBuf::new();
-    for segment in raw_path.split('/') {
-        if segment.is_empty() {
-            continue;
-        }
-        let decoded = percent_encoding::percent_decode_str(segment)
-            .decode_utf8()
-            .ok()?;
-        let s = decoded.as_ref();
-        if s == "." {
-            continue;
-        }
-        // Blocks `..` and every dotfile, but lets the exact `.well-known`
-        // segment through (RFC 8615) — see `is_blocked_dot_segment`.
-        if is_blocked_dot_segment(s) || s.contains('\0') {
-            return None;
-        }
-        if s.contains('/') || s.contains('\\') {
-            return None;
-        }
-        rel.push(s);
-    }
-    // Reject anything the percent-decoded segment smuggled in (e.g. a
-    // decoded absolute path or `..` lodged inside a segment). Only
-    // `Component::Normal` is acceptable for a relative user-controlled
-    // path; the same `.well-known` exemption applies here.
-    if !rel.components().all(|c| {
-        matches!(c, Component::Normal(part) if !is_blocked_dot_segment(&part.to_string_lossy()))
-    }) {
-        return None;
-    }
-    let candidate = canon_root.join(&rel);
+fn safe_subpath(canon_root: &Path, asset: &crate::path::AssetPath) -> Option<PathBuf> {
+    let candidate = canon_root.join(asset.relative().as_path());
     let canon_target = candidate.canonicalize().ok()?;
     if !canon_target.is_file() {
-        // Rejects a bare-root request (`""` / `"/"`, where every split
-        // segment is empty and `rel` stays empty so `candidate` resolves to
-        // `canon_root` itself) as well as any other directory target, so the
-        // caller never hands a directory fd to `NamedFile::open` — which
-        // would succeed on Unix (`std::fs::File::open` opens directories)
-        // and be treated as an openable file instead of falling through to
-        // the 404 shell. Matches `ntex_files::Files`, which explicitly
-        // guards `path.is_dir()` before opening.
         return None;
     }
     canon_target.starts_with(canon_root).then_some(canon_target)
@@ -388,10 +336,10 @@ pub(crate) fn warn_blocking_join_failed(context: &str, err: &impl std::fmt::Disp
 
 fn open_static_file(
     root: &crate::fs_boundary::SiteRoot,
-    raw_path: &str,
+    asset: &crate::path::AssetPath,
     accepted_encodings: AcceptedEncodings,
 ) -> Option<Result<OpenedStaticFile, ()>> {
-    let safe = safe_subpath(root.canonical(), raw_path)?;
+    let safe = safe_subpath(root.canonical(), asset)?;
     let mime = safe
         .extension()
         .and_then(|ext| ext.to_str())
@@ -689,8 +637,9 @@ where
 
             let encodings = accepted_encodings(&req);
             let opened = ntex::rt::spawn_blocking(move || {
+                let asset = crate::path::AssetPath::parse(&uri_path, 0).ok()?;
                 let root = cached_site_root(&canon_root, &site_root)?;
-                open_static_file(&root, &uri_path, encodings)
+                open_static_file(&root, &asset, encodings)
             })
             .await
             .unwrap_or_else(|join_err| {
@@ -871,94 +820,6 @@ mod tests {
                 to is_not_duplicated_across_lines {
                     equal(vec!["Origin".to_string(), "Accept-Encoding".to_string()])
                 }
-            }
-        }
-    }
-
-    // ----- safe_subpath dotfile guard: exhaustive spec -----------------
-    // The file-fallback path resolver. After narrowing the dotfile guard for
-    // RFC 8615, the exact `.well-known` segment resolves while every other
-    // dotfile, `..` traversal, and dotfile nested *inside* `.well-known`
-    // stays rejected. Exercises the guard through the real `canonicalize()`
-    // (a throwaway site root is built per leaf, holding the two probe files).
-    fn resolves_under_root(path: &str) -> bool {
-        let root = crate::tests::temp_site_root("safe_subpath");
-        std::fs::create_dir_all(root.join(".well-known")).unwrap();
-        std::fs::write(root.join(".well-known/security.txt"), "ok").unwrap();
-        std::fs::write(root.join(".env"), "secret").unwrap();
-        // Materialize the rejection-leaf targets on disk too, so a rejected
-        // path is rejected by the GUARD, not merely because the file is absent
-        // (which `canonicalize()` would turn into `None` regardless): a nested
-        // dotfile under `.well-known`, and a non-dotfile reachable only via a
-        // `..` traversal out of `.well-known`.
-        std::fs::write(root.join(".well-known/.secret"), "nested-secret").unwrap();
-        std::fs::write(root.join("public.txt"), "public").unwrap();
-        // A literal backslash is a legal filename byte on Unix filesystems
-        // (unlike `/`), so this materializes the backslash-guard rejection
-        // leaf's target on disk too: without the guard, the decoded segment
-        // `foo\bar` would actually resolve to this file instead of being
-        // rejected by "file absent". Unix-only: on Windows, `\` in a `Path`
-        // component is a directory separator, so `root.join("foo\\bar")`
-        // would try to create a `foo` subdirectory instead of a same-level
-        // file named `foo\bar`, and the backslash leaf's own rejection would
-        // pass vacuously there regardless (the guard itself is not
-        // platform-specific — only this stronger fixture is).
-        #[cfg(unix)]
-        std::fs::write(root.join("foo\\bar"), "backslash-target").unwrap();
-        let canon_root = root.canonicalize().unwrap();
-        safe_subpath(&canon_root, path).is_some()
-    }
-
-    lets_expect! {
-        expect(resolves_under_root(path)) as safe_subpath_resolution {
-            let path = "/.well-known/security.txt";
-
-            to serves_a_well_known_asset { be_true }
-
-            when the_path_is_an_ordinary_dotfile {
-                let path = "/.env";
-                to is_rejected { be_false }
-            }
-
-            when a_dotfile_is_nested_inside_well_known {
-                let path = "/.well-known/.secret";
-                to is_rejected { be_false }
-            }
-
-            when a_traversal_hides_behind_well_known {
-                // Target a NON-dotfile (`public.txt`) reachable only by escaping
-                // `.well-known` via `..`, so the rejection is driven by the
-                // traversal guard rather than by the target also being a
-                // dotfile — `public.txt` exists on disk, so a dropped `..`
-                // guard would actually resolve it.
-                let path = "/.well-known/../public.txt";
-                to is_rejected { be_false }
-            }
-
-            // Regression: every split segment of a bare root is empty and
-            // skipped, so `rel` stayed empty and `candidate` resolved to
-            // `canon_root` itself — a directory, which `canonicalize()`
-            // and `starts_with` both accept trivially. Without the
-            // `is_file()` guard this returned `Some(canon_root)`, and
-            // `open_static_file` would hand that directory to
-            // `NamedFile::open`, which succeeds on Unix.
-            when the_path_is_the_bare_root_with_a_leading_slash {
-                let path = "/";
-                to is_rejected { be_false }
-            }
-
-            when the_path_is_a_bare_root_with_no_leading_slash {
-                let path = "";
-                to is_rejected { be_false }
-            }
-
-            // The documented backslash-rejection guard (`s.contains('\\')`)
-            // has a dedicated branch but was never exercised by any leaf: a
-            // percent-encoded backslash smuggled inside a segment must be
-            // rejected just like a literal `..` traversal would be.
-            when a_percent_encoded_backslash_is_smuggled_in_a_segment {
-                let path = "/foo%5Cbar";
-                to is_rejected { be_false }
             }
         }
     }
@@ -1156,3 +1017,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "files_specs.rs"]
+mod specs;

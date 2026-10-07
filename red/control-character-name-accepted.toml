@@ -1,0 +1,9 @@
+about = "the rule for names refuses only NUL among the control characters, so a static route publishes and the file handlers open names with other control characters"
+spec = "src/path_specs.rs"
+target = "lib"
+fails = ["path::specs::expect_the_one_character_name::to_refuses_controls_separators_and_the_dot", "path::specs::expect_the_one_character_name::when_the_component_is_a_directory::to_refuses_controls_separators_and_the_dot", "path::specs::expect_the_one_character_name::when_the_component_is_below_the_first_position::to_refuses_controls_separators_and_the_dot", "path::specs::expect_the_one_character_name::when_the_component_is_below_the_first_position::when_the_component_is_a_directory::to_refuses_controls_separators_and_the_dot", "path::specs::expect_the_storable_component::when_the_name_holds_a_control_character_among_other_characters::to_is_refused_for_the_character", "path::specs::expect_the_asset_path::when_a_segment_encodes_a_control_character::to_is_refused_for_the_character", "path::specs::expect_the_static_page_file::when_a_segment_encodes_a_c0_control_character::to_is_refused_for_the_character", "path::specs::expect_the_static_page_file::when_a_segment_encodes_a_c1_control_character::to_is_refused_for_the_character"]
+
+[[edit]]
+file = "src/path.rs"
+find = ".any(|character| character.is_control() || character == '/' || character == '\\\\')\n"
+replace = ".any(|character| character == '\\0' || character == '/' || character == '\\\\')\n"

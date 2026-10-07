@@ -1,0 +1,9 @@
+about = "the resolver of served files accepts a path that names a directory under the served directory as the file to serve"
+spec = "src/files_specs.rs"
+target = "lib"
+fails = ["files::specs::expect_the_resolved_served_file::when_the_target_is_a_directory::to_resolves_nothing"]
+
+[[edit]]
+file = "src/files.rs"
+find = "if !canon_target.is_file() {"
+replace = "if false {"

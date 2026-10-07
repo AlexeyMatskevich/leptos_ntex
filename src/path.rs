@@ -1,0 +1,147 @@
+//! Files under a site root, named by the segments of a request path.
+//!
+//! A [`Relative`] path is built only here, and only from names that
+//! [`storable`] accepts at their position below the site root.
+
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+
+/// Why a request path names no file under the site root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathRefusal {
+    /// The path has no name of a file, or a name is empty.
+    Empty,
+    /// A segment is not UTF-8 after percent-decoding.
+    NotUtf8,
+    /// A segment is `..`, or a `.` that the path does not skip.
+    DotSegment,
+    /// A name begins with `.` and is not the `.well-known` directory in the
+    /// first position.
+    Hidden,
+    /// A name holds a control character, `/` or `\`, or is not a single
+    /// plain component of a path.
+    ForbiddenCharacter,
+}
+
+/// The directory of well-known URIs (RFC 8615), which is defined only in the
+/// first segment of a path.
+const WELL_KNOWN: &str = ".well-known";
+
+/// Whether `name` may name a component of a file under the site root.
+///
+/// `position` is the number of components between the site root and this
+/// one, so the first component of a path under the site root is at position
+/// 0; `directory` tells whether the component is a directory of the file
+/// rather than the file itself. The name is accepted when it is not empty,
+/// holds no control character (`char::is_control`), no `/` and no `\`, does
+/// not begin with `.` unless it is the directory `.well-known` at position
+/// 0, and is a single plain component of a path on the target platform.
+///
+/// The rule is applied to the names of the file that is opened or written,
+/// not to the segments of the request, so a page whose file name would
+/// begin with `.` is refused as well.
+pub(crate) fn storable(name: &str, position: usize, directory: bool) -> Result<(), PathRefusal> {
+    if name.is_empty() {
+        return Err(PathRefusal::Empty);
+    }
+    if name
+        .chars()
+        .any(|character| character.is_control() || character == '/' || character == '\\')
+    {
+        return Err(PathRefusal::ForbiddenCharacter);
+    }
+    if name.starts_with('.') && !(directory && position == 0 && name == WELL_KNOWN) {
+        return Err(PathRefusal::Hidden);
+    }
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(component)), None) if component == OsStr::new(name) => Ok(()),
+        _ => Err(PathRefusal::ForbiddenCharacter),
+    }
+}
+
+/// A path relative to the directory that it was built for, which is the
+/// site root or a directory below it. [`storable`] accepted each of its names
+/// at the position of that name below the site root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Relative(PathBuf);
+
+impl Relative {
+    /// The path of `names`, the last of which is the file, under a directory
+    /// that is `depth` components below the site root.
+    fn of_names(depth: usize, names: &[String]) -> Result<Self, PathRefusal> {
+        let last = names.len().checked_sub(1).ok_or(PathRefusal::Empty)?;
+        let mut path = PathBuf::new();
+        for (index, name) in names.iter().enumerate() {
+            storable(name, depth + index, index != last)?;
+            path.push(name);
+        }
+        Ok(Self(path))
+    }
+
+    pub(crate) fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// The percent-decoded name of a path segment.
+fn decoded(segment: &str) -> Result<String, PathRefusal> {
+    percent_encoding::percent_decode_str(segment)
+        .decode_utf8()
+        .map(Cow::into_owned)
+        .map_err(|_| PathRefusal::NotUtf8)
+}
+
+/// The file that a request for a served file names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AssetPath(Relative);
+
+impl AssetPath {
+    /// Parses `raw_tail`, the percent-encoded part of the request path below
+    /// a directory served `depth` components below the site root. Empty
+    /// segments and `.` are skipped, `..` is refused.
+    pub(crate) fn parse(raw_tail: &str, depth: usize) -> Result<Self, PathRefusal> {
+        let mut names = Vec::new();
+        for segment in raw_tail.split('/').filter(|segment| !segment.is_empty()) {
+            let name = decoded(segment)?;
+            match name.as_str() {
+                "." => {}
+                ".." => return Err(PathRefusal::DotSegment),
+                _ => names.push(name),
+            }
+        }
+        Relative::of_names(depth, &names).map(Self)
+    }
+
+    /// The file under the served directory.
+    pub(crate) fn relative(&self) -> &Relative {
+        &self.0
+    }
+}
+
+/// The HTML file under the site root that a static route stores the page of
+/// the request path `path` in. Empty segments are skipped; a path that ends
+/// with `/`, or has no segment, names its `index.html`; any other path
+/// names its last segment with `.html` appended. `.` and `..` are refused.
+pub(crate) fn static_page_file(path: &str) -> Result<Relative, PathRefusal> {
+    let mut names = Vec::new();
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        let name = decoded(segment)?;
+        if name == "." || name == ".." {
+            return Err(PathRefusal::DotSegment);
+        }
+        names.push(name);
+    }
+    if names.is_empty() || path.ends_with('/') {
+        names.push("index".to_owned());
+    }
+    if let Some(last) = names.last_mut() {
+        last.push_str(".html");
+    }
+    Relative::of_names(0, &names)
+}
+
+#[cfg(test)]
+#[path = "path_specs.rs"]
+mod specs;

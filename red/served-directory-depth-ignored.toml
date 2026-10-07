@@ -1,0 +1,9 @@
+about = "the package service takes the first segment below its directory as the first segment of the path, so it serves a .well-known directory inside its directory"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = ["tests::file_fallback::expect_the_named_file_request::when_the_request_reaches_the_package_service::when_the_well_known_directory_is_the_first_segment_of_the_package_directory::to_hides_the_file"]
+
+[[edit]]
+file = "src/files.rs"
+find = "AssetPath::parse(&raw_path, depth)"
+replace = "AssetPath::parse(&raw_path, 0)"

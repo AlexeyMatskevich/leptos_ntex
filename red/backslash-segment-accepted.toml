@@ -1,0 +1,9 @@
+about = "the rule for names accepts a backslash, so a static route path segment that contains a backslash is accepted"
+spec = "src/static_routes.rs"
+target = "lib"
+fails = ["static_routes::tests::expect_the_resolved_static_path::when_a_segment_contains_a_backslash::to_is_rejected"]
+
+[[edit]]
+file = "src/path.rs"
+find = ".any(|character| character.is_control() || character == '/' || character == '\\\\')\n"
+replace = ".any(|character| character.is_control() || character == '/')\n"

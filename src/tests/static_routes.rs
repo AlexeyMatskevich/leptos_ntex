@@ -1178,3 +1178,141 @@ lets_expect::lets_expect! {
         }
     }
 }
+
+#[derive(Debug)]
+struct StaticNameObservation {
+    status: StatusCode,
+    rendered: usize,
+    published: bool,
+}
+
+/// Requests `uri` from the wildcard static route of [`StaticSplatApp`] and
+/// reports whether the page was published as `file` under the site root.
+async fn static_name_request(uri: &'static str, file: &'static str) -> StaticNameObservation {
+    let root = temp_site_root("static_name");
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app_fn = {
+        let count = count.clone();
+        move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            StaticSplatApp()
+        }
+    };
+    let (routes, _generator) = gen_route_list_with_ssg(app_fn.clone());
+    let app = test::init_service(
+        NtexApp::new()
+            .state(static_options(&root))
+            .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+    )
+    .await;
+    let before = count.load(std::sync::atomic::Ordering::Relaxed);
+    let response = test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+    StaticNameObservation {
+        status: response.status(),
+        rendered: count.load(std::sync::atomic::Ordering::Relaxed) - before,
+        published: root.join(file).exists(),
+    }
+}
+
+lets_expect::lets_expect! {
+    expect(run_ntex(static_name_request(uri, file))) as the_static_page_name {
+        let uri = "/files/plain";
+        let file = "files/plain.html";
+        to publishes_the_page { have(status) equal(StatusCode::OK), have(published) be_true }
+        when the_well_known_directory_is_below_the_first_segment {
+            let uri = "/files/.well-known/x";
+            let file = "files/.well-known/x.html";
+            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+        }
+        when the_name_holds_a_c0_control_character {
+            let uri = "/files/a%1Bb";
+            let file = "files/a\u{1b}b.html";
+            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+        }
+        when the_name_holds_the_delete_character {
+            let uri = "/files/a%7Fb";
+            let file = "files/a\u{7f}b.html";
+            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+        }
+        when the_name_holds_a_c1_control_character {
+            let uri = "/files/a%C2%85b";
+            let file = "files/a\u{85}b.html";
+            to refuses_the_path_without_rendering { have(status) equal(StatusCode::NOT_FOUND), have(rendered) equal(0_usize), have(published) be_false }
+        }
+    }
+}
+
+/// A `SsrMode::Static` route `/docs/:slug` whose only prerendered parameter
+/// is `slug`.
+#[component]
+fn StaticSlugApp(slug: &'static str) -> impl IntoView {
+    provide_meta_context();
+    let slugs = StaticRoute::new().prerender_params(move || async move {
+        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+        params.insert("slug", vec![slug.to_owned()]);
+        params
+    });
+
+    view! {
+        <Router>
+            <main>
+                <Routes fallback=|| view! { <h1>"Not Found"</h1> }>
+                    <Route
+                        path=path!("/docs/:slug")
+                        ssr=SsrMode::Static(slugs)
+                        view=|| view! { <h1>"Static Slug Page"</h1> }
+                    />
+                </Routes>
+            </main>
+        </Router>
+    }
+}
+
+#[derive(Debug)]
+struct SlugGeneration {
+    failed: Vec<String>,
+    published: bool,
+}
+
+/// Runs `try_generate` over [`StaticSlugApp`] with `slug` and reports the
+/// paths it returned as failed and whether the page was published as `file`
+/// under the site root.
+async fn slug_generation(slug: &'static str, file: &'static str) -> SlugGeneration {
+    let root = temp_site_root("static_slug_generation");
+    let (_routes, generator) = gen_route_list_with_ssg(move || view! { <StaticSlugApp slug /> });
+    let failed = match generator.try_generate(&static_options(&root)).await {
+        Ok(_) => Vec::new(),
+        Err(error) => error
+            .failures()
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect(),
+    };
+    SlugGeneration {
+        failed,
+        published: root.join(file).exists(),
+    }
+}
+
+lets_expect::lets_expect! {
+    expect(run_ntex(slug_generation(slug, file))) as the_generated_static_page_name {
+        let slug = "plain";
+        let file = "docs/plain.html";
+        to publishes_the_page { have(failed) equal(Vec::<String>::new()), have(published) be_true }
+        when the_well_known_directory_is_below_the_first_segment {
+            let slug = ".well-known/x";
+            let file = "docs/.well-known/x.html";
+            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/.well-known/x".to_owned()]), have(published) be_false }
+        }
+        when the_name_holds_a_c0_control_character {
+            let slug = "a\u{1b}b";
+            let file = "docs/a\u{1b}b.html";
+            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/a\u{1b}b".to_owned()]), have(published) be_false }
+        }
+        when the_name_holds_a_c1_control_character {
+            let slug = "a\u{85}b";
+            let file = "docs/a\u{85}b.html";
+            to fails_the_path_without_publishing { have(failed) equal(vec!["/docs/a\u{85}b".to_owned()]), have(published) be_false }
+        }
+    }
+}

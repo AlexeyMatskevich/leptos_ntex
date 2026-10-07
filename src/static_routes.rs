@@ -1231,52 +1231,11 @@ fn was_error_status(owner: &Owner) -> bool {
     status.is_some_and(|status| status.is_client_error() || status.is_server_error())
 }
 
+/// The file under `options.site_root` that the page of the request path
+/// `path` is stored in, as [`crate::path::static_page_file`] names it.
 fn static_path(options: &LeptosOptions, path: &str) -> Option<PathBuf> {
-    let mut normalized = path.to_string();
-    if normalized != "/" && normalized.ends_with('/') {
-        normalized.push_str("index");
-    }
-
-    let trimmed = normalized.trim_start_matches('/');
-    let logical = if trimmed.is_empty() { "index" } else { trimmed };
-    let mut parts = Vec::new();
-    for segment in logical.split('/') {
-        if segment.is_empty() {
-            continue;
-        }
-        let decoded = percent_encoding::percent_decode_str(segment)
-            .decode_utf8()
-            .ok()?;
-        let segment = decoded.as_ref();
-        // Blocks `.`, `..` and every dotfile, but lets the exact `.well-known`
-        // segment through (RFC 8615) — see `crate::files::is_blocked_dot_segment`.
-        if crate::files::is_blocked_dot_segment(segment)
-            || segment.contains('\0')
-            || segment.contains('/')
-            || segment.contains('\\')
-        {
-            return None;
-        }
-        parts.push(segment.to_string());
-    }
-
-    let last = parts.last_mut()?;
-    last.push_str(".html");
-
-    let mut rel = PathBuf::new();
-    for part in parts {
-        rel.push(part);
-    }
-    if !rel.components().all(|component| {
-        matches!(
-            component,
-            std::path::Component::Normal(part)
-                if !crate::files::is_blocked_dot_segment(&part.to_string_lossy())
-        )
-    }) {
-        return None;
-    }
-    Some(Path::new(&*options.site_root).join(rel))
+    let file = crate::path::static_page_file(path).ok()?;
+    Some(Path::new(&*options.site_root).join(file.as_path()))
 }
 
 #[cfg(test)]
@@ -2232,10 +2191,10 @@ mod tests {
                 }
             }
 
-            // The segment loop skips every empty split (`if segment.is_empty()
-            // { continue; }`), so a redundant slash is NOT special-cased to the
-            // leading position — an interior doubled "/" collapses exactly like
-            // a leading one, rather than being rejected as malformed input.
+            // Every empty segment is skipped, so a redundant slash is NOT
+            // special-cased to the leading position — an interior doubled "/"
+            // collapses exactly like a leading one, rather than being rejected
+            // as malformed input.
             when the_path_has_a_redundant_interior_slash {
                 let path = "/blog//post-1";
                 to collapses_it_and_resolves_the_same_file_as_a_single_slash {
@@ -2285,10 +2244,10 @@ mod tests {
                 to is_rejected { be_none }
             }
 
-            // RFC 8615: the exact `.well-known` segment is exempted from the
-            // dotfile guard (in both this resolver and the file fallback's
-            // `safe_subpath`), so ACME challenges / security.txt resolve. The
-            // exemption is narrow — see the two rejection leaves below.
+            // RFC 8615: the `.well-known` directory in the first segment is
+            // exempt from the rule for hidden names (`crate::path::storable`),
+            // so ACME challenges / security.txt resolve. The exemption is
+            // narrow — see the two rejection leaves below.
             when the_path_is_a_well_known_uri {
                 let path = "/.well-known/acme-challenge/token";
                 to resolves_under_well_known {

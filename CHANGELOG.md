@@ -187,6 +187,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ends the comment, and the rest of the key is parsed as markup of the page.
   With this feature, key `<For>` items by values that hold no user input,
   such as numeric ids.
+- Refuse a path whose decoded segments hold a control character in static
+  routes, `file_and_error_handler`, `file_and_error_handler_with_context` and
+  `site_pkg_dir_service`. A static route answers such a request with 404
+  without rendering, and `StaticRouteGenerator::try_generate` returns such a
+  resolved path among its failures without publishing it. 0.8.0 refused only
+  NUL among the control characters: a static route rendered a request path
+  such as `/blog/a%1Bb` and published the page under a file name that held
+  the character, and `try_generate` published a resolved path that held
+  U+0085 and panicked on one that held U+001B.
+- Exempt `.well-known` from the refusal of hidden names only as a directory
+  in the first segment of the path, where RFC 8615 defines well-known URIs.
+  0.8.0 exempted a `.well-known` segment at any position: a static route
+  rendered and published a page under `.well-known` below the first segment,
+  `try_generate` published such a resolved path, `file_and_error_handler`
+  served `/a/.well-known/x`, and `site_pkg_dir_service` served files from a
+  `.well-known` directory inside its own directory.
 
 ### Deprecated
 

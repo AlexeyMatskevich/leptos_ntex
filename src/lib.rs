@@ -10,6 +10,7 @@ pub mod files;
 mod fs_boundary;
 pub mod leptos_routes;
 mod owner;
+mod path;
 pub mod render;
 pub mod request;
 pub mod response;

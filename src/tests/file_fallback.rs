@@ -559,3 +559,104 @@ lets_expect! {
         }
     }
 }
+
+/// Serves `uri` from a site root whose files are named by the names that the
+/// rule for path components accepts or refuses: the file fallback serves the
+/// site root, and the package service serves its `assets` directory.
+#[derive(Debug, PartialEq)]
+struct NamedFileResponse {
+    status: StatusCode,
+    body: String,
+}
+
+async fn named_file_response(uri: &'static str) -> NamedFileResponse {
+    let root = temp_site_root("named_file");
+    for (name, content) in [
+        ("plain.txt", "FILE plain"),
+        (".well-known/x", "FILE well-known at the root"),
+        ("a/.well-known/x", "FILE well-known below the root"),
+        ("a\u{1b}b.txt", "FILE escape"),
+        ("a\u{7f}b.txt", "FILE delete"),
+        ("a\u{85}b.txt", "FILE next line"),
+        ("assets/plain.txt", "FILE package plain"),
+        ("assets/.well-known/x", "FILE package well-known"),
+        ("assets/a\u{1b}b.txt", "FILE package escape"),
+    ] {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let options = |pkg: &str| {
+        LeptosOptions::builder()
+            .output_name("named_file")
+            .site_root(root.to_string_lossy().into_owned())
+            .site_pkg_dir(pkg.to_owned())
+            .build()
+    };
+    let app = test::init_service(
+        NtexApp::new()
+            .state(options(""))
+            .service(crate::site_pkg_dir_service::<ntex::web::DefaultError>(
+                &options("assets"),
+            ))
+            .route(
+                "/{tail}*",
+                crate::file_and_error_handler::<_, ntex::web::DefaultError>(|_: LeptosOptions| {
+                    view! { <h1>"Not Found Shell"</h1> }
+                }),
+            ),
+    )
+    .await;
+    let response = test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+    let status = response.status();
+    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+    NamedFileResponse { status, body }
+}
+
+lets_expect! {
+    expect(run_ntex(named_file_response(uri))) as the_named_file_request {
+        let uri = "/plain.txt";
+        let content = "FILE plain";
+        to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+        when the_well_known_directory_is_the_first_segment {
+            let uri = "/.well-known/x";
+            let content = "FILE well-known at the root";
+            to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+        }
+        when the_well_known_directory_is_below_the_first_segment {
+            let uri = "/a/.well-known/x";
+            let content = "FILE well-known below the root";
+            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+        }
+        when the_name_holds_a_c0_control_character {
+            let uri = "/a%1Bb.txt";
+            let content = "FILE escape";
+            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+        }
+        when the_name_holds_the_delete_character {
+            let uri = "/a%7Fb.txt";
+            let content = "FILE delete";
+            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+        }
+        when the_name_holds_a_c1_control_character {
+            let uri = "/a%C2%85b.txt";
+            let content = "FILE next line";
+            to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+        }
+        when the_request_reaches_the_package_service {
+            let uri = "/assets/plain.txt";
+            let content = "FILE package plain";
+            to serves_the_file { equal(NamedFileResponse { status: StatusCode::OK, body: content.to_owned() }) }
+            when the_well_known_directory_is_the_first_segment_of_the_package_directory {
+                let uri = "/assets/.well-known/x";
+                let content = "FILE package well-known";
+                to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+            }
+            when the_name_holds_a_c0_control_character {
+                let uri = "/assets/a%1Bb.txt";
+                let content = "FILE package escape";
+                to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+            }
+        }
+    }
+}
