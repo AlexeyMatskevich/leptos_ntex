@@ -1022,15 +1022,8 @@ impl StaticRouteGenerator {
         additional_context: impl Fn() + Clone + Send + 'static,
     ) -> RenderedRoute {
         let (meta_context, meta_output) = ServerMetaContext::new();
-        // The route can be longer than the URI parser accepts, also when the
-        // path it was parsed from is not; the request builder panics on such
-        // a route, so it fails the render here.
-        route.as_str().parse::<ntex::http::Uri>().map_err(|error| {
-            StaticPolicyError::Render(format!("the route of a static page is not a URI: {error}"))
-        })?;
-        let mock_req = ntex::web::test::TestRequest::with_uri(route.as_str())
-            .header("Accept", "text/html")
-            .to_http_request();
+        let mock_req = crate::synthetic::static_render_request(&route)
+            .map_err(|refusal| StaticPolicyError::Render(refusal.to_string()))?;
         // The synthetic request joins the worker's scope like a served one; a
         // missing scope is the same runtime misconfiguration as for a handler.
         let request = Request::try_new(&mock_req).map_err(|error| {

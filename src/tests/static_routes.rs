@@ -2224,3 +2224,145 @@ lets_expect::lets_expect! {
         }
     }
 }
+
+/// What the page of a static render read from the request it observed.
+#[derive(Debug, PartialEq, Eq)]
+struct ObservedRequest {
+    method: String,
+    path: String,
+    /// Each header line as `(name, value)`, sorted.
+    headers: Vec<(String, String)>,
+    /// The scheme that ntex resolves for the request.
+    scheme: String,
+}
+
+/// A static route `/observed` whose page adds to `seen` what it reads from
+/// its request.
+#[component]
+fn StaticRequestApp(seen: std::sync::Arc<std::sync::Mutex<Vec<ObservedRequest>>>) -> impl IntoView {
+    provide_meta_context();
+
+    view! {
+        <Router>
+            <main>
+                <Routes fallback=|| view! { <h1>"Not Found"</h1> }>
+                    <Route
+                        path=path!("/observed")
+                        ssr=SsrMode::Static(StaticRoute::new())
+                        view=move || {
+                            let observed = expect_context::<crate::Request>()
+                                .with(|request| {
+                                    let mut headers = request
+                                        .headers()
+                                        .iter()
+                                        .map(|(name, value)| {
+                                            (
+                                                name.as_str().to_owned(),
+                                                String::from_utf8_lossy(value.as_bytes())
+                                                    .into_owned(),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>();
+                                    headers.sort();
+                                    ObservedRequest {
+                                        method: request.method().as_str().to_owned(),
+                                        path: request.path().to_owned(),
+                                        headers,
+                                        scheme: request.connection_info().scheme().to_owned(),
+                                    }
+                                })
+                                .expect("the request of the render");
+                            seen.lock().unwrap().push(observed);
+                            view! { <p>"observed"</p> }
+                        }
+                    />
+                </Routes>
+            </main>
+        </Router>
+    }
+}
+
+/// What starts the render of a static page.
+#[derive(Clone, Copy, Debug)]
+enum RenderStart {
+    /// `try_generate` at startup.
+    Startup,
+    /// A request for a page that is not stored yet, with a host, a cookie,
+    /// a forwarded scheme and an `Accept` of its own.
+    Visitor,
+}
+
+/// The requests that the renders of [`StaticRequestApp`] observed when
+/// `start` started them on an empty site root.
+fn observed_requests(start: RenderStart) -> Vec<ObservedRequest> {
+    run_ntex(async move {
+        let root = temp_site_root("static_render_request");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app_fn = {
+            let seen = seen.clone();
+            move || view! { <StaticRequestApp seen=seen.clone() /> }
+        };
+        let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+        match start {
+            RenderStart::Startup => {
+                generator
+                    .try_generate(&static_options(&root))
+                    .await
+                    .expect("static generation");
+            }
+            RenderStart::Visitor => {
+                drop(generator);
+                let app =
+                    test::init_service(NtexApp::new().state(static_options(&root)).configure(
+                        |cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone()),
+                    ))
+                    .await;
+                let response = test::call_service(
+                    &app,
+                    test::TestRequest::with_uri("/observed")
+                        .header(header::HOST, "visitor.example")
+                        .header(header::COOKIE, "session=visitor")
+                        .header("x-forwarded-proto", "https")
+                        .header(header::ACCEPT, "application/xhtml+xml")
+                        .to_request(),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK, "the visitor's request");
+            }
+        }
+        std::mem::take(&mut *seen.lock().unwrap())
+    })
+}
+
+lets_expect::lets_expect! {
+    expect(observed_requests(start)) as the_request_a_static_render_observes {
+        let start = RenderStart::Startup;
+
+        to is_the_request_of_the_adapter {
+            equal(vec![ObservedRequest {
+                method: "GET".to_owned(),
+                path: "/observed".to_owned(),
+                headers: vec![
+                    ("accept".to_owned(), "text/html".to_owned()),
+                    ("host".to_owned(), "localhost:8080".to_owned()),
+                ],
+                scheme: "http".to_owned(),
+            }])
+        }
+
+        when a_visitor_requests_a_page_that_is_not_stored {
+            let start = RenderStart::Visitor;
+            to is_the_request_of_the_adapter_and_not_of_the_visitor {
+                equal(vec![ObservedRequest {
+                    method: "GET".to_owned(),
+                    path: "/observed".to_owned(),
+                    headers: vec![
+                        ("accept".to_owned(), "text/html".to_owned()),
+                        ("host".to_owned(), "localhost:8080".to_owned()),
+                    ],
+                    scheme: "http".to_owned(),
+                }])
+            }
+        }
+    }
+}

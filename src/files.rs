@@ -410,6 +410,10 @@ fn ensure_encoding_vary(res: &mut HttpResponse) {
 /// Applies HTTP preconditions before ranges, containing ntex-files 3.2.0's
 /// empty-range panic and its HEAD/If-Range/precondition-order defects. Keep the
 /// request projection until a dependency update passes the regression matrix.
+#[allow(
+    clippy::disallowed_types,
+    reason = "NamedFile reads conditions and ranges from a request, so the projection is a request"
+)]
 pub(crate) fn file_response(
     mut file: ntex_files::NamedFile,
     req: &HttpRequest,

@@ -247,6 +247,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `try_generate` published such a resolved path, `file_and_error_handler`
   served `/a/.well-known/x`, and `site_pkg_dir_service` served files from a
   `.well-known` directory inside its own directory.
+- Give the request that a static render observes the header
+  `Host: localhost:8080`. Its header lines are now `Host: localhost:8080` and
+  `Accept: text/html`, its method is `GET` and ntex resolves its scheme as
+  `http`, also when a visitor's request with a host, a cookie and a forwarded
+  scheme of its own starts the render. The request in 0.8.0 had only the
+  header line `Accept: text/html`, so a page that read the `Host` header during
+  a static render found none.
 
 ### Deprecated
 

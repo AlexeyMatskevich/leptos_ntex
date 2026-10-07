@@ -1,0 +1,10 @@
+about = "the request of a static render is built without a Host header"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = ["tests::static_routes::expect_the_request_a_static_render_observes::to_is_the_request_of_the_adapter", "tests::static_routes::expect_the_request_a_static_render_observes::when_a_visitor_requests_a_page_that_is_not_stored::to_is_the_request_of_the_adapter_and_not_of_the_visitor"]
+
+[[edit]]
+file = "src/synthetic.rs"
+find = """        .header(header::HOST, STATIC_RENDER_HOST)
+"""
+replace = ""

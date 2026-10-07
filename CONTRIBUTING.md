@@ -11,6 +11,7 @@ Run these before opening a PR:
 cargo test --locked
 cargo test --locked --all-features
 cargo clippy --locked --all-targets --all-features -- -D warnings
+CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --all-features -- -D warnings
 cp Cargo.lock ci/consumer/Cargo.lock
 cargo clippy --manifest-path ci/consumer/Cargo.toml --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps

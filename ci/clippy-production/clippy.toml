@@ -1,0 +1,3 @@
+disallowed-types = [
+    { path = "ntex::web::test::TestRequest", reason = "the library builds the request of a static render in src/synthetic.rs" },
+]
