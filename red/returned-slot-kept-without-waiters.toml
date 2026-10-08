@@ -1,0 +1,12 @@
+about = "a render slot that returns while no caller waits for one stays in use instead of being freed"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_a_caller_asks_after_the_slot_was_released::to_is_served_at_once",
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_slot_is_held::when_a_granted_ticket_is_dropped::to_returns_the_slot",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        self.used = self.used.saturating_sub(left);\n"
+replace = ""

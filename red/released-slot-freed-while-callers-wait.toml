@@ -1,0 +1,13 @@
+about = "a render slot that returns while callers wait for one is freed instead of handed to the caller that has waited longest"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_render_slot_queue::when_a_slot_is_released_while_two_callers_wait::to_goes_to_the_longest_waiting_caller",
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_slot_is_held::when_the_slot_returns::to_hands_it_the_slot",
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_slot_is_held::when_the_slot_returns::to_keeps_the_slot_in_use",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        while left > 0 {\n            let Some(next) = self.queue.pop_front() else {\n                break;\n            };\n            self.granted.push(next.ticket);\n            handed.push(next.wake);\n            left -= 1;\n        }\n"
+replace = ""

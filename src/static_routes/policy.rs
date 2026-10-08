@@ -1,11 +1,13 @@
 //! Opt-in storage and process-local static work admission.
 
 use super::{StaticRuntime, storage};
+use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
+    collections::VecDeque,
     fmt,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 pub use storage::{StaticStorageError, StaticStorageLimits};
@@ -239,24 +241,30 @@ impl StaticRoutePolicy {
     pub(super) fn storage(&self) -> &storage::Storage {
         &self.0.storage
     }
+    /// A render slot now, or the refusal; see [`PermitPool::take_or_queue`]
+    /// for the slots that return while tickets wait.
     pub(super) fn render(&self) -> Result<Permit, StaticPolicyError> {
         self.0.renders.acquire(1)
     }
-    /// Takes a render slot now, or registers `wake` to be woken when a slot
-    /// returns; one lock acquisition decides which.
-    pub(super) fn render_or_wait(
-        &self,
-        wake: &Arc<futures::task::AtomicWaker>,
-    ) -> Result<Permit, StaticPolicyError> {
-        self.0.renders.acquire_or_wait(wake)
+    /// A render slot now, or a place in the queue for one; `wake` is woken
+    /// when the queue hands the place a slot. See
+    /// [`PermitPool::take_or_queue`].
+    pub(super) fn render_or_queue(&self, wake: &Arc<AtomicWaker>) -> Taken {
+        self.0.renders.take_or_queue(wake)
     }
-    /// A render slot, once one is free.
+    /// A render slot, once the queue hands one over.
     #[cfg(all(test, unix))]
     pub(super) async fn wait_for_render(&self) -> Permit {
-        let wake = Arc::new(futures::task::AtomicWaker::new());
+        let wake = Arc::new(AtomicWaker::new());
+        let mut ticket = match self.render_or_queue(&wake) {
+            Taken::Permit(slot) => return slot,
+            Taken::Queued { ticket, .. } => ticket,
+            Taken::Refused(refusal) => panic!("no render slot to wait for: {refusal}"),
+        };
         std::future::poll_fn(|cx| {
             wake.register(cx.waker());
-            self.render_or_wait(&wake)
+            ticket
+                .redeem()
                 .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
         })
         .await
@@ -346,13 +354,46 @@ impl PolicyState {
     }
 }
 
+/// The units of a pool in use and the tickets that wait for one, in the
+/// order of [`PermitPool::take_or_queue`].
 #[derive(Debug, Default)]
 struct PoolState {
+    /// Units taken, including the units handed to tickets.
     used: u64,
-    /// Wakers of the works whose refresh waits for a unit; each returned
-    /// unit wakes them all and they try again.
-    pending: Vec<Weak<futures::task::AtomicWaker>>,
+    /// The number of the next ticket.
+    next: u64,
+    /// The tickets that wait for a unit, in the order they queued.
+    queue: VecDeque<Queued>,
+    /// The tickets handed a unit that they have not redeemed yet.
+    granted: Vec<u64>,
 }
+
+#[derive(Debug)]
+struct Queued {
+    ticket: u64,
+    wake: Arc<AtomicWaker>,
+}
+
+impl PoolState {
+    /// Returns `amount` units in the order of [`PermitPool::take_or_queue`].
+    /// The wakers of the tickets handed a unit come back, to be woken once
+    /// the pool lock is released.
+    fn give_back(&mut self, amount: u64) -> Vec<Arc<AtomicWaker>> {
+        let mut handed = Vec::new();
+        let mut left = amount;
+        while left > 0 {
+            let Some(next) = self.queue.pop_front() else {
+                break;
+            };
+            self.granted.push(next.ticket);
+            handed.push(next.wake);
+            left -= 1;
+        }
+        self.used = self.used.saturating_sub(left);
+        handed
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct PermitPool {
     resource: &'static str,
@@ -393,6 +434,7 @@ impl PermitPool {
             amount,
         })
     }
+    /// Takes `amount` units now, or refuses.
     fn acquire(self: &Arc<Self>, amount: u64) -> Result<Permit, StaticPolicyError> {
         let mut state = self.lock();
         self.take(&mut state, amount)
@@ -402,19 +444,100 @@ impl PermitPool {
     pub(super) fn acquire_one(self: &Arc<Self>) -> Result<Permit, StaticPolicyError> {
         self.acquire(1)
     }
-    fn acquire_or_wait(
-        self: &Arc<Self>,
-        wake: &Arc<futures::task::AtomicWaker>,
-    ) -> Result<Permit, StaticPolicyError> {
+    /// Takes one unit now, or queues a ticket for one when no unit is free;
+    /// one acquisition of the pool lock decides which. A pool whose limit is
+    /// zero refuses instead: it has no unit to wait for.
+    ///
+    /// Units go to waiting tickets in the order the tickets queued: a unit
+    /// that returns while a ticket waits is handed to the ticket that has
+    /// waited longest and stays in use, and a unit that returns while no
+    /// ticket waits is freed. So while a ticket waits no unit is free. A
+    /// ticket keeps its place until it is dropped, and returns its unit if
+    /// it is dropped after the unit was handed to it.
+    fn take_or_queue(self: &Arc<Self>, wake: &Arc<AtomicWaker>) -> Taken {
         let mut state = self.lock();
-        state
-            .pending
-            .retain(|entry| entry.strong_count() != 0 && entry.as_ptr() != Arc::as_ptr(wake));
-        let taken = self.take(&mut state, 1);
-        if taken.is_err() {
-            state.pending.push(Arc::downgrade(wake));
+        match self.take(&mut state, 1) {
+            Ok(permit) => Taken::Permit(permit),
+            Err(refusal) if self.limit == Some(0) => Taken::Refused(refusal),
+            Err(refusal) => {
+                let ticket = state.next;
+                state.next = state.next.wrapping_add(1);
+                state.queue.push_back(Queued {
+                    ticket,
+                    wake: wake.clone(),
+                });
+                Taken::Queued {
+                    ticket: Ticket {
+                        pool: self.clone(),
+                        number: ticket,
+                    },
+                    refusal,
+                }
+            }
         }
-        taken
+    }
+}
+
+/// What [`PermitPool::take_or_queue`] gave.
+#[derive(Debug)]
+pub(super) enum Taken {
+    Permit(Permit),
+    /// No unit was free: `ticket` holds a place in the queue, and `refusal`
+    /// is what a caller that does not wait receives.
+    Queued {
+        ticket: Ticket,
+        refusal: StaticPolicyError,
+    },
+    Refused(StaticPolicyError),
+}
+
+/// A place in the queue of a pool. Dropping it leaves the queue, or returns
+/// the unit the queue handed it.
+#[derive(Debug)]
+pub(super) struct Ticket {
+    pool: Arc<PermitPool>,
+    number: u64,
+}
+
+impl Ticket {
+    /// The unit, once the queue has handed this ticket one; the ticket is
+    /// spent then, and dropping it returns nothing.
+    pub(super) fn redeem(&mut self) -> Option<Permit> {
+        let mut state = self.pool.lock();
+        let granted = state
+            .granted
+            .iter()
+            .position(|&ticket| ticket == self.number)?;
+        state.granted.swap_remove(granted);
+        Some(Permit {
+            pool: self.pool.clone(),
+            amount: 1,
+        })
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let wakes = {
+            let mut state = self.pool.lock();
+            match state
+                .granted
+                .iter()
+                .position(|&ticket| ticket == self.number)
+            {
+                Some(granted) => {
+                    state.granted.swap_remove(granted);
+                    state.give_back(1)
+                }
+                None => {
+                    state.queue.retain(|queued| queued.ticket != self.number);
+                    Vec::new()
+                }
+            }
+        };
+        for wake in wakes {
+            wake.wake();
+        }
     }
 }
 
@@ -442,17 +565,9 @@ impl Permit {
     }
 }
 impl Drop for Permit {
+    /// Returns the units by [`PoolState::give_back`].
     fn drop(&mut self) {
-        let wakes = {
-            let mut state = self.pool.lock();
-            state.used = state.used.saturating_sub(self.amount);
-            state.pending.retain(|entry| entry.strong_count() != 0);
-            state
-                .pending
-                .iter()
-                .filter_map(Weak::upgrade)
-                .collect::<Vec<_>>()
-        };
+        let wakes = self.pool.lock().give_back(self.amount);
         for wake in wakes {
             wake.wake();
         }

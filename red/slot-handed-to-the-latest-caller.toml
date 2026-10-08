@@ -1,0 +1,11 @@
+about = "a render slot that returns while callers wait for one goes to the caller that queued last"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_render_slot_queue::when_a_slot_is_released_while_two_callers_wait::to_goes_to_the_longest_waiting_caller",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            let Some(next) = self.queue.pop_front() else {\n"
+replace = "            let Some(next) = self.queue.pop_back() else {\n"

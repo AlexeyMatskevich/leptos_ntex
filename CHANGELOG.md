@@ -362,6 +362,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up the file of its page in a blocking task, so `with_waiters` does not
   bound these lookups and a caller over the limit is refused after its
   lookup. 0.8.0 took the unit before that lookup.
+- Hand a render slot of a `StaticRoutePolicy`, bounded by
+  `StaticWorkLimits::with_renders`, that returns while regenerations wait for
+  a slot of that policy to the regeneration that has waited longest. The
+  slot stays with that regeneration until its render starts or its static
+  generation ends. While a regeneration waits, no render slot of its policy
+  is free: a static generation under that policy that needs one for a cache
+  miss or a page of `try_generate` is refused it, so the cache miss is
+  answered with `503` and the page of `try_generate` fails with
+  `StaticPolicyError::WorkCapacity`, as when every slot is in use. In 0.8.0 a
+  returned slot was free, and the first generation that asked for a slot
+  after the return took it, whether a waiting regeneration or a generation
+  for a cache miss or a page of `try_generate`; a waiting regeneration that
+  did not take it waited for the next returned slot.
 
 ### Removed
 

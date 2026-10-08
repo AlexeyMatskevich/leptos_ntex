@@ -1,0 +1,12 @@
+about = "a render slot that returns while the refresh of a static work waits for one is freed instead of handed to that refresh"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_a_refresh::when_the_task_begins_a_render::to_is_handed_the_slot_held_elsewhere_once_it_returns",
+    "static_routes::work::specs::expect_a_static_work::when_a_refresh_is_due::when_the_task_begins_a_render_while_another_work_renders::to_is_handed_the_slot_once_it_returns",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        while left > 0 {\n            let Some(next) = self.queue.pop_front() else {\n                break;\n            };\n            self.granted.push(next.ticket);\n            handed.push(next.wake);\n            left -= 1;\n        }\n"
+replace = ""

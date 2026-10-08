@@ -1,0 +1,13 @@
+about = "a static generation that ends with its owner scope while its refresh waits for a render slot leaves its place in the queue behind, so the slot handed to that place is never returned"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_awaiting_a_slot_for_a_refresh::to_leaves_the_slot_reusable",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_awaiting_a_slot_for_a_refresh::to_leaves_the_slot_reusable",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_awaiting_a_slot_for_a_refresh::to_leaves_the_slot_reusable",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            drop((turn, render_slot, streams));\n"
+replace = "            std::mem::forget(turn);\n            drop((render_slot, streams));\n"

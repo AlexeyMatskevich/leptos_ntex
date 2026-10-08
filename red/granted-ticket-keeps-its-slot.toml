@@ -1,0 +1,12 @@
+about = "a ticket dropped after the queue handed it a render slot keeps the slot"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_slot_is_held::when_a_granted_ticket_is_dropped::to_returns_the_slot",
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_slot_is_held::when_a_granted_ticket_is_dropped::when_another_caller_waits::to_hands_the_slot_to_it",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "                    state.granted.swap_remove(granted);\n                    state.give_back(1)\n"
+replace = "                    state.granted.swap_remove(granted);\n                    Vec::<Arc<AtomicWaker>>::new()\n"

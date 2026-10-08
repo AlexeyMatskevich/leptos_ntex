@@ -1,0 +1,11 @@
+about = "the refresh of a static work keeps waiting after the queue handed it a render slot"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits::when_the_task_begins_a_render::to_renders_with_its_callbacks",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                (Turn::AwaitingSlot { ticket, .. }, Some(_)) => match ticket.redeem() {\n"
+replace = "                (Turn::AwaitingSlot { ticket, .. }, Some(_)) => match ticket.redeem().filter(|_| false) {\n"

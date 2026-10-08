@@ -443,11 +443,14 @@ subscriptions survive a later failure.
 A refused capacity on an HTTP cache miss returns `503`; a configuration fault,
 such as a publisher that is not bound to the installed policy, returns `500`.
 Cache hits continue serving existing artifacts. No eviction is performed. An ISR
-trigger waiting for a render slot is coalesced and resumes when a slot becomes
-available; filesystem admission failures are reported and require a later
-trigger or cache miss after the condition has been resolved. An error render,
-such as a `404`, holds its regeneration subscription like a successful one, so
-that a later trigger can publish the page once it exists.
+trigger waiting for a render slot is coalesced and resumes when a returned slot
+is handed to it. The returned slots of a policy go to the triggers waiting for
+one in the order they began to wait, and while a trigger waits no render slot of
+its policy is free for any other static render. Filesystem admission failures
+are reported and require a later trigger or cache miss after the condition has
+been resolved. An error render, such as a `404`, holds its regeneration
+subscription like a successful one, so that a later trigger can publish the page
+once it exists.
 
 Storage accounting includes existing assets, metadata, hidden locks, staging,
 crash remnants and missing parent directories. It reserves the publication peak

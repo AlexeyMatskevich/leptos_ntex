@@ -1,0 +1,12 @@
+about = "a caller of a pool without render slots is queued for a slot instead of refused"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_pool_has_no_slots::to_refuses_the_caller",
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_pool_has_no_slots::to_queues_nobody",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            Err(refusal) if self.limit == Some(0) => Taken::Refused(refusal),\n"
+replace = ""

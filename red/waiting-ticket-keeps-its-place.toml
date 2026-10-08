@@ -1,0 +1,12 @@
+about = "a ticket dropped while it waits for a render slot keeps its place in the queue"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_slot_is_held::when_a_waiting_ticket_is_dropped::to_leaves_the_queue",
+    "static_routes::policy::specs::expect_a_render_slot_pool::when_the_slot_is_held::when_a_waiting_ticket_is_dropped::when_the_slot_returns::to_frees_it",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "                    state.queue.retain(|queued| queued.ticket != self.number);\n"
+replace = ""

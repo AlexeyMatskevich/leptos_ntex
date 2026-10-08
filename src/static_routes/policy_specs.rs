@@ -20,51 +20,208 @@ impl futures::task::ArcWake for WakeCount {
         wake.0.fetch_add(1, Ordering::SeqCst);
     }
 }
-/// The demand of a work that waits for a render slot.
-#[derive(Clone, Copy)]
-enum SlotWait {
-    /// A unit is free when the work asks.
-    Free,
-    /// Every unit is held when the work asks.
-    Held,
-    /// Every unit is held and the work asks twice before one returns.
-    HeldTwice,
-    /// Every unit is held and the work is gone before one returns.
-    HeldAndGone,
+/// A caller of a pool of render slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Caller {
+    A,
+    B,
 }
-/// Whether the first request took a unit, the registrations after it,
-/// whether the return of the held unit woke the work, whether a unit could
-/// be taken after that return, and the registrations left.
-fn slot_wait(case: SlotWait) -> (bool, usize, bool, bool, usize) {
-    let pool = PermitPool::new("renders", Some(1));
-    let held = match case {
-        SlotWait::Free => None,
-        SlotWait::Held | SlotWait::HeldTwice | SlotWait::HeldAndGone => {
-            Some(pool.acquire(1).unwrap())
+
+/// What callers do at a pool of render slots. The pool has a limit of one
+/// slot, held by a permit, unless a variant says otherwise.
+#[derive(Clone, Copy)]
+enum Queueing {
+    /// The held slot returns, then A asks.
+    AskingAfterTheReturn,
+    /// A asks while the slot is held.
+    AskingWhileHeld,
+    /// A asks while the slot is held, and looks for it again before it
+    /// returns.
+    AskingAgainBeforeTheReturn,
+    /// A waits, and the held slot returns.
+    WaitingForTheReturn,
+    /// Under a limit of two, A waits while one permit holds both slots, and
+    /// that permit returns.
+    WaitingForAReturnOfTwoSlots,
+    /// A waits, and a permit of no slots returns.
+    WaitingWhileAPermitOfNoSlotsReturns,
+    /// A waits and leaves the queue.
+    LeavingTheQueue,
+    /// A waits, leaves the queue, and the held slot returns.
+    LeavingBeforeTheReturn,
+    /// A waits, the held slot returns, and A leaves before it looks for the
+    /// slot.
+    LeavingAfterTheReturn,
+    /// A, then B, wait; the held slot returns, and A leaves before it looks
+    /// for the slot.
+    LeavingAfterTheReturnWhileAnotherWaits,
+    /// Under a limit of zero, A asks.
+    AskingWithoutSlots,
+}
+
+/// What the callers of a pool of render slots received once each caller
+/// still in the queue has looked for its slot.
+#[derive(Debug, PartialEq)]
+struct Queue {
+    /// The callers that hold a slot, in the order they got it.
+    served: Vec<Caller>,
+    /// The callers refused without a place in the queue.
+    refused: Vec<Caller>,
+    /// The callers whose waker was woken.
+    woken: Vec<Caller>,
+    /// The slots in use.
+    used: u64,
+    /// The places in the queue.
+    waiting: usize,
+}
+
+/// A pool of render slots and its callers, each with its own waker.
+struct QueueBench {
+    pool: Arc<PermitPool>,
+    held: Option<Permit>,
+    callers: Vec<(Caller, Arc<WakeCount>, Arc<futures::task::AtomicWaker>)>,
+    tickets: Vec<(Caller, Ticket)>,
+    served: Vec<(Caller, Permit)>,
+    refused: Vec<Caller>,
+}
+
+impl QueueBench {
+    /// A pool with `limit` slots, all of them held by one permit.
+    fn held(limit: u64) -> Self {
+        let pool = PermitPool::new("renders", Some(limit));
+        let held = pool.acquire(limit).unwrap();
+        let callers = [Caller::A, Caller::B]
+            .into_iter()
+            .map(|caller| {
+                let count = Arc::new(WakeCount::default());
+                let wake = Arc::new(futures::task::AtomicWaker::new());
+                wake.register(&futures::task::waker(count.clone()));
+                (caller, count, wake)
+            })
+            .collect();
+        Self {
+            pool,
+            held: Some(held),
+            callers,
+            tickets: Vec::new(),
+            served: Vec::new(),
+            refused: Vec::new(),
         }
-    };
-    let wakes = Arc::new(WakeCount::default());
-    let waker = futures::task::waker(wakes.clone());
-    let mut wake = Some(Arc::new(futures::task::AtomicWaker::new()));
-    wake.as_ref().unwrap().register(&waker);
-    let first = pool.acquire_or_wait(wake.as_ref().unwrap());
-    if matches!(case, SlotWait::HeldTwice) {
-        assert!(pool.acquire_or_wait(wake.as_ref().unwrap()).is_err());
     }
-    let taken_at_once = first.is_ok();
-    drop(first);
-    let registered = pool.state.lock().unwrap().pending.len();
-    if matches!(case, SlotWait::HeldAndGone) {
-        wake = None;
+
+    fn ask(&mut self, caller: Caller) {
+        let (_, _, wake) = self
+            .callers
+            .iter()
+            .find(|(asking, ..)| *asking == caller)
+            .unwrap();
+        match self.pool.take_or_queue(wake) {
+            Taken::Permit(slot) => self.served.push((caller, slot)),
+            Taken::Queued { ticket, .. } => self.tickets.push((caller, ticket)),
+            Taken::Refused(_) => self.refused.push(caller),
+        }
     }
-    drop(held);
-    let woken = wakes.0.load(Ordering::SeqCst) > 0;
-    let taken_after = match &wake {
-        Some(wake) => pool.acquire_or_wait(wake).is_ok(),
-        None => pool.acquire(1).is_ok(),
+
+    /// Each caller in the queue looks for its slot once.
+    fn look(&mut self) {
+        for (caller, ticket) in &mut self.tickets {
+            if let Some(slot) = ticket.redeem() {
+                self.served.push((*caller, slot));
+            }
+        }
+    }
+
+    fn leave(&mut self, caller: Caller) {
+        self.tickets.retain(|(queued, _)| *queued != caller);
+    }
+
+    fn release(&mut self) {
+        self.held = None;
+    }
+
+    fn see(mut self) -> Queue {
+        self.look();
+        let state = self.pool.lock();
+        Queue {
+            served: self.served.iter().map(|(caller, _)| *caller).collect(),
+            refused: self.refused.clone(),
+            woken: self
+                .callers
+                .iter()
+                .filter(|(_, count, _)| count.0.load(Ordering::SeqCst) > 0)
+                .map(|(caller, ..)| *caller)
+                .collect(),
+            used: state.used,
+            waiting: state.queue.len(),
+        }
+    }
+}
+
+fn queueing(case: Queueing) -> Queue {
+    let limit = match case {
+        Queueing::WaitingForAReturnOfTwoSlots => 2,
+        Queueing::AskingWithoutSlots => 0,
+        _ => 1,
     };
-    let left = pool.state.lock().unwrap().pending.len();
-    (taken_at_once, registered, woken, taken_after, left)
+    let mut bench = QueueBench::held(limit);
+    match case {
+        Queueing::AskingAfterTheReturn => {
+            bench.release();
+            bench.ask(Caller::A);
+        }
+        Queueing::AskingWhileHeld | Queueing::AskingWithoutSlots => bench.ask(Caller::A),
+        Queueing::AskingAgainBeforeTheReturn => {
+            bench.ask(Caller::A);
+            bench.look();
+        }
+        Queueing::WaitingForTheReturn | Queueing::WaitingForAReturnOfTwoSlots => {
+            bench.ask(Caller::A);
+            bench.release();
+        }
+        Queueing::WaitingWhileAPermitOfNoSlotsReturns => {
+            bench.ask(Caller::A);
+            drop(bench.pool.acquire(0).unwrap());
+        }
+        Queueing::LeavingTheQueue => {
+            bench.ask(Caller::A);
+            bench.leave(Caller::A);
+        }
+        Queueing::LeavingBeforeTheReturn => {
+            bench.ask(Caller::A);
+            bench.leave(Caller::A);
+            bench.release();
+        }
+        Queueing::LeavingAfterTheReturn => {
+            bench.ask(Caller::A);
+            bench.release();
+            bench.leave(Caller::A);
+        }
+        Queueing::LeavingAfterTheReturnWhileAnotherWaits => {
+            bench.ask(Caller::A);
+            bench.ask(Caller::B);
+            bench.release();
+            bench.leave(Caller::A);
+        }
+    }
+    bench.see()
+}
+
+/// One render slot is held while caller A, then caller B, ask for it and
+/// wait. The slot returns, a third caller asks for a slot without waiting,
+/// then A and B look for theirs. Whether the third caller was refused,
+/// whether A was served, and whether B was served.
+fn two_waiting_callers() -> (bool, bool, bool) {
+    let mut bench = QueueBench::held(1);
+    bench.ask(Caller::A);
+    bench.ask(Caller::B);
+    bench.release();
+    let late = bench.pool.acquire(1);
+    let queue = bench.see();
+    (
+        late.is_err(),
+        queue.served.contains(&Caller::A),
+        queue.served.contains(&Caller::B),
+    )
 }
 
 /// Whether a unit is taken from a pool whose lock a panicking thread
@@ -197,20 +354,67 @@ lets_expect! {
             to refuses_without_changing_the_held_count { equal((true, false, u64::MAX, 0)) }
         }
     }
-    expect(slot_wait(case)) as a_work_waiting_for_a_render_slot {
-        let case = SlotWait::Free;
-        to takes_a_free_unit_without_registering { equal((true, 0, false, true, 0)) }
-        when every_unit_is_held {
-            let case = SlotWait::Held;
-            to is_woken_by_the_returned_unit_and_takes_it { equal((false, 1, true, true, 0)) }
-            when the_work_asks_again_before_a_unit_returns {
-                let case = SlotWait::HeldTwice;
-                to is_registered_once { equal((false, 1, true, true, 0)) }
+    expect(queueing(case)) as a_render_slot_pool {
+        let case = Queueing::AskingWhileHeld;
+
+        when a_caller_asks_after_the_slot_was_released {
+            let case = Queueing::AskingAfterTheReturn;
+            to is_served_at_once { have(served) equal(vec![Caller::A]) }
+            to queues_nobody { have(waiting) equal(0) }
+        }
+        when the_slot_is_held {
+            to serves_nobody { have(served) equal(vec![]) }
+            to queues_the_caller { have(waiting) equal(1) }
+            to keeps_the_slot_in_use { have(used) equal(1) }
+            when the_caller_looks_again_before_the_slot_returns {
+                let case = Queueing::AskingAgainBeforeTheReturn;
+                to keeps_one_place_for_it { have(waiting) equal(1) }
             }
-            when the_work_is_gone_before_a_unit_returns {
-                let case = SlotWait::HeldAndGone;
-                to leaves_no_registration { equal((false, 1, false, true, 0)) }
+            when the_slot_returns {
+                let case = Queueing::WaitingForTheReturn;
+                to wakes_the_waiting_caller { have(woken) equal(vec![Caller::A]) }
+                to hands_it_the_slot { have(served) equal(vec![Caller::A]) }
+                to keeps_the_slot_in_use { have(used) equal(1) }
+                to empties_the_queue { have(waiting) equal(0) }
+                when in_a_permit_of_two_slots {
+                    let case = Queueing::WaitingForAReturnOfTwoSlots;
+                    to hands_one_to_the_waiting_caller { have(served) equal(vec![Caller::A]) }
+                    to frees_the_other { have(used) equal(1) }
+                }
             }
+            when a_permit_of_no_slots_returns {
+                let case = Queueing::WaitingWhileAPermitOfNoSlotsReturns;
+                to wakes_nobody { have(woken) equal(vec![]) }
+                to keeps_the_caller_queued { have(waiting) equal(1) }
+            }
+            when a_waiting_ticket_is_dropped {
+                let case = Queueing::LeavingTheQueue;
+                to leaves_the_queue { have(waiting) equal(0) }
+                when the_slot_returns {
+                    let case = Queueing::LeavingBeforeTheReturn;
+                    to frees_it { have(used) equal(0) }
+                    to wakes_nobody { have(woken) equal(vec![]) }
+                }
+            }
+            when a_granted_ticket_is_dropped {
+                let case = Queueing::LeavingAfterTheReturn;
+                to returns_the_slot { have(used) equal(0) }
+                when another_caller_waits {
+                    let case = Queueing::LeavingAfterTheReturnWhileAnotherWaits;
+                    to hands_the_slot_to_it { have(served) equal(vec![Caller::B]) }
+                    to keeps_the_slot_in_use { have(used) equal(1) }
+                }
+            }
+        }
+        when the_pool_has_no_slots {
+            let case = Queueing::AskingWithoutSlots;
+            to refuses_the_caller { have(refused) equal(vec![Caller::A]) }
+            to queues_nobody { have(waiting) equal(0) }
+        }
+    }
+    expect(two_waiting_callers()) as render_slot_queue {
+        when a_slot_is_released_while_two_callers_wait {
+            to goes_to_the_longest_waiting_caller { equal((true, true, false)) }
         }
     }
     expect(poisoned_pool()) as a_permit_pool_whose_lock_was_poisoned {

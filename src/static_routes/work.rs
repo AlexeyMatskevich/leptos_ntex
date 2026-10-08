@@ -8,9 +8,10 @@
 //! held. The application callbacks a work holds leave it by value or are
 //! destroyed after these locks are released.
 //!
-//! The waiting unit of each caller lives in the caller's record and the
-//! stream units of a work in [`Streams`], so a transition that removes the
-//! record or ends the work returns them.
+//! The waiting unit of each caller lives in the caller's record, the stream
+//! units of a work in [`Streams`], and the render slot of a work and its
+//! place in the queue for one in its open state, so a transition that
+//! removes the record or ends the work returns them.
 //!
 //! A work belongs to the request scope that
 //! [`crate::request::executor_scope`] finds on the thread it was registered
@@ -38,6 +39,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use super::policy::{Taken, Ticket};
 use super::{
     Permit, RenderTemplate, StaticPolicyError, StaticResult, StaticRoutePolicy, StaticRuntime,
     StaticWorkKey,
@@ -201,9 +203,14 @@ mod held {
 enum Turn {
     /// No render runs. One is wanted while a caller waits or a refresh is due.
     Idle,
-    /// The refresh a subscription asked for waits for a render slot; request
-    /// callers are refused with `refusal` meanwhile.
-    AwaitingSlot { refusal: StaticPolicyError },
+    /// The refresh a subscription asked for holds `ticket`, a place in the
+    /// queue for a render slot of the policy of the work; request callers are
+    /// refused with `refusal` meanwhile. The ticket leaves the queue, or
+    /// returns the slot handed to it, when the work ends.
+    AwaitingSlot {
+        refusal: StaticPolicyError,
+        ticket: Ticket,
+    },
     /// A render or its publication runs; callers admitted now share its
     /// result.
     Rendering,
@@ -484,7 +491,7 @@ fn join(
     policy: Option<&StaticRoutePolicy>,
 ) -> Joining {
     let offers = match &open.turn {
-        Turn::AwaitingSlot { refusal } => {
+        Turn::AwaitingSlot { refusal, .. } => {
             return Joining::Refused {
                 refusal: refusal.clone(),
                 unused: callbacks,
@@ -792,7 +799,8 @@ pub(super) enum Begin {
     Render {
         callbacks: Option<Box<RenderTemplate>>,
     },
-    /// Nothing is wanted, or the callers were refused a render slot.
+    /// Nothing is wanted, or the policy refused a render slot: the callers
+    /// received the refusal, and a due refresh was dropped.
     Nothing,
 }
 
@@ -847,50 +855,56 @@ impl TaskSeat {
 
     /// Ready with what to do once a render is wanted. Under a policy the
     /// work takes a render slot first: while only request callers wait they
-    /// are refused when no slot is free; a due refresh waits for one, and
-    /// request callers are refused meanwhile.
+    /// are refused when no slot is free; a due refresh queues for one
+    /// ([`super::policy::PermitPool::take_or_queue`]), and request callers
+    /// are refused meanwhile.
     pub(super) fn poll_begin(&self, cx: &mut Context<'_>) -> Poll<Result<Begin, Closed>> {
         self.work.task.register(cx.waker());
         let policy = self.work.policy.as_ref();
         let task = &self.work.task;
-        let begun = self.work.step(|open, out| match (&open.turn, policy) {
-            (Turn::Idle, _) if !open.wanted() => {
-                drop(open.render_slot.take());
-                Step::Stay(Poll::Ready(Begin::Nothing))
-            }
-            (Turn::Idle, Some(policy)) if open.render_slot.is_none() => {
-                let slot = if open.refresh_due {
-                    policy.render_or_wait(task)
-                } else {
-                    policy.render()
-                };
-                match slot {
-                    Ok(slot) => {
-                        open.render_slot = Some(slot);
-                        Step::Stay(Poll::Ready(begin(open)))
-                    }
-                    Err(refusal) => {
-                        open.callers.deliver(&Err(refusal.clone()), out);
-                        open.offered.withdraw(&mut out.discarded);
-                        if open.refresh_due {
-                            open.turn = Turn::AwaitingSlot { refusal };
+        let begun = self.work.step(|open, out| {
+            let wanted = open.wanted();
+            match (&mut open.turn, policy) {
+                (Turn::Idle, _) if !wanted => {
+                    drop(open.render_slot.take());
+                    Step::Stay(Poll::Ready(Begin::Nothing))
+                }
+                (Turn::Idle, Some(policy)) if open.render_slot.is_none() => {
+                    let taken = if open.refresh_due {
+                        policy.render_or_queue(task)
+                    } else {
+                        policy.render().map_or_else(Taken::Refused, Taken::Permit)
+                    };
+                    match taken {
+                        Taken::Permit(slot) => {
+                            open.render_slot = Some(slot);
+                            Step::Stay(Poll::Ready(begin(open)))
+                        }
+                        Taken::Queued { ticket, refusal } => {
+                            open.callers.deliver(&Err(refusal.clone()), out);
+                            open.offered.withdraw(&mut out.discarded);
+                            open.turn = Turn::AwaitingSlot { refusal, ticket };
                             Step::Stay(Poll::Pending)
-                        } else {
+                        }
+                        Taken::Refused(refusal) => {
+                            open.callers.deliver(&Err(refusal), out);
+                            open.offered.withdraw(&mut out.discarded);
+                            open.refresh_due = false;
                             Step::Stay(Poll::Ready(Begin::Nothing))
                         }
                     }
                 }
-            }
-            (Turn::Idle, _) => Step::Stay(Poll::Ready(begin(open))),
-            (Turn::AwaitingSlot { .. }, Some(policy)) => match policy.render_or_wait(task) {
-                Ok(slot) => {
-                    open.render_slot = Some(slot);
-                    Step::Stay(Poll::Ready(begin(open)))
+                (Turn::Idle, _) => Step::Stay(Poll::Ready(begin(open))),
+                (Turn::AwaitingSlot { ticket, .. }, Some(_)) => match ticket.redeem() {
+                    Some(slot) => {
+                        open.render_slot = Some(slot);
+                        Step::Stay(Poll::Ready(begin(open)))
+                    }
+                    None => Step::Stay(Poll::Pending),
+                },
+                (Turn::AwaitingSlot { .. }, None) | (Turn::Rendering | Turn::Abandoning, _) => {
+                    Step::Close(Ended::Fault)
                 }
-                Err(_) => Step::Stay(Poll::Pending),
-            },
-            (Turn::AwaitingSlot { .. }, None) | (Turn::Rendering | Turn::Abandoning, _) => {
-                Step::Close(Ended::Fault)
             }
         });
         transpose(begun)

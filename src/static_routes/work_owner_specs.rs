@@ -56,13 +56,18 @@ enum Standing {
     /// The render of the page runs for the cache miss that started it, and a
     /// cache miss on another worker joined it.
     RenderingForACaller,
+    /// A cache miss published the page and installed its regeneration
+    /// stream, the stream fired while something else held the render slot,
+    /// and the refresh waits for that slot; nobody waits for the page.
+    AwaitingSlotForRefresh,
 }
 
 /// Whether anything but the generation of the page holds the static runtime
 /// of the route listing when the owner scope closes. A cache miss that waits
 /// for the generation holds that runtime through the render it awaits, so the
 /// generation is left alone with it only when nobody waits: as
-/// [`Standing::IdleSubscribed`] or [`Standing::SubscribedAtStartup`] stands.
+/// [`Standing::IdleSubscribed`], [`Standing::SubscribedAtStartup`] or
+/// [`Standing::AwaitingSlotForRefresh`] stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Holders {
     /// The workers, the route listing and the generator keep holding it.
@@ -82,7 +87,8 @@ struct Aftermath {
     open_works: Option<usize>,
     /// Stream units of the policy in use.
     stream_units: u64,
-    /// The policy hands out its one render slot.
+    /// The policy hands out its one render slot, once the slot the
+    /// specification held for [`Standing::AwaitingSlotForRefresh`] returned.
     slot_free: bool,
     /// The render of the page ran on after it was released.
     render_resumed: bool,
@@ -131,25 +137,40 @@ impl Drop for GoneOnDrop {
     }
 }
 
-/// Regeneration streams of the page: they never fire, and say when the last
-/// of them is dropped.
+/// Regeneration streams of the page: they fire only when told to, never
+/// end, and say when the last of them is dropped.
 #[derive(Default)]
 struct Streams {
     created: AtomicUsize,
     live: AtomicUsize,
     dropped: Mutex<Option<oneshot::Sender<()>>>,
+    /// Tells each stream created so far to fire once.
+    fire: Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>,
 }
-struct Stream(Arc<Streams>);
+impl Streams {
+    fn fire(&self) {
+        for fire in self.fire.lock().unwrap().iter() {
+            let _ = fire.unbounded_send(());
+        }
+    }
+}
+struct Stream {
+    streams: Arc<Streams>,
+    fired: futures::channel::mpsc::UnboundedReceiver<()>,
+}
 impl futures::Stream for Stream {
     type Item = ();
-    fn poll_next(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<()>> {
-        Poll::Pending
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<()>> {
+        match futures::StreamExt::poll_next_unpin(&mut self.fired, cx) {
+            Poll::Ready(Some(())) => Poll::Ready(Some(())),
+            Poll::Ready(None) | Poll::Pending => Poll::Pending,
+        }
     }
 }
 impl Drop for Stream {
     fn drop(&mut self) {
-        if self.0.live.fetch_sub(1, Ordering::SeqCst) == 1
-            && let Some(dropped) = self.0.dropped.lock().unwrap().take()
+        if self.streams.live.fetch_sub(1, Ordering::SeqCst) == 1
+            && let Some(dropped) = self.streams.dropped.lock().unwrap().take()
         {
             let _ = dropped.send(());
         }
@@ -160,7 +181,12 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>) -> impl IntoView {
     let route = StaticRoute::new().regenerate(move |_| {
         streams.created.fetch_add(1, Ordering::SeqCst);
         streams.live.fetch_add(1, Ordering::SeqCst);
-        Stream(streams.clone())
+        let (fire, fired) = futures::channel::mpsc::unbounded();
+        streams.fire.lock().unwrap().push(fire);
+        Stream {
+            streams: streams.clone(),
+            fired,
+        }
     });
     view! {
         <Router><Routes fallback=|| "missing">
@@ -199,6 +225,8 @@ struct Site {
     runtime: Weak<StaticRuntime>,
     streams: Arc<Streams>,
     app_fn: Arc<dyn Fn() -> AnyView + Send + Sync>,
+    /// A render slot of the policy held outside the generation of the page.
+    held_slot: Arc<Mutex<Option<policy::Permit>>>,
 }
 
 impl Site {
@@ -234,6 +262,7 @@ impl Site {
             runtime,
             streams,
             app_fn,
+            held_slot: Arc::default(),
         }
     }
 
@@ -262,6 +291,13 @@ impl Site {
         })
     }
 
+    /// The refresh of the page waits for a render slot.
+    fn awaiting_slot(&self) -> bool {
+        self.runtime
+            .upgrade()
+            .is_some_and(|runtime| runtime.snapshot().iter().any(|row| row.awaiting_slot))
+    }
+
     /// The route listing of the page.
     fn routes(&self) -> Vec<crate::NtexRouteListing> {
         self.routes
@@ -278,6 +314,7 @@ impl Site {
     }
 
     fn aftermath(&self) -> Aftermath {
+        drop(self.held_slot.lock().unwrap().take());
         Aftermath {
             open_works: self.open_works(),
             stream_units: self.policy.units_in_use().1,
@@ -419,6 +456,14 @@ async fn owner(
             let generator = site.generator.lock().unwrap().take().unwrap();
             let report = generator.try_generate(&options(&site)).await.unwrap();
             assert_eq!(report.completed, 1, "the page is published");
+            None
+        }
+        Standing::AwaitingSlotForRefresh => {
+            let first = first.take().unwrap().await.unwrap();
+            assert_eq!(first, StatusCode::OK, "the page is published");
+            *site.held_slot.lock().unwrap() = Some(site.policy.render().unwrap());
+            site.streams.fire();
+            until(|| site.awaiting_slot()).await;
             None
         }
         Standing::RenderingForACaller => {
@@ -690,6 +735,11 @@ lets_expect! {
                 to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
                 to returns_its_render_slot { have(slot_free) equal(true) }
             }
+            when awaiting_a_slot_for_a_refresh {
+                let standing = Standing::AwaitingSlotForRefresh;
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_the_slot_reusable { have(slot_free) equal(true) }
+            }
         }
         when its_owner_panics {
             let fate = Fate::Panics;
@@ -710,6 +760,11 @@ lets_expect! {
                 let standing = Standing::RenderingForACaller;
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
                 to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
+            }
+            when awaiting_a_slot_for_a_refresh {
+                let standing = Standing::AwaitingSlotForRefresh;
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to leaves_the_slot_reusable { have(slot_free) equal(true) }
             }
         }
         when its_owner_closes_its_scope_while_running {
@@ -747,6 +802,12 @@ lets_expect! {
                 to returns_its_render_slot { have(slot_free) equal(true) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
                 to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
+            }
+            when awaiting_a_slot_for_a_refresh {
+                let standing = Standing::AwaitingSlotForRefresh;
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to drops_its_regeneration_stream { have(live_streams) equal(0) }
+                to leaves_the_slot_reusable { have(slot_free) equal(true) }
             }
         }
         when its_owner_closes_a_nested_scope {

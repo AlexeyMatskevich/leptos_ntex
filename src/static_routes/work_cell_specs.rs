@@ -118,9 +118,14 @@ table! {
         Resting,
         /// Resting, and a caller arrived and offered its callbacks.
         Offered,
+        /// Resting, and a subscription fired.
+        RefreshDue,
         /// Resting, a subscription fired and another work holds the only
         /// render slot.
         AwaitingSlotForRefresh,
+        /// Awaiting a slot for a refresh, and the slot the other work held
+        /// returned; the task has not looked for it yet.
+        AwaitingSlotGranted,
         /// The render of a route with regeneration runs for its creator.
         Rendering,
         /// The render of a route without regeneration runs for its creator.
@@ -155,6 +160,9 @@ table! {
         TheTaskWaitsForDemand,
         ASubscriptionFires,
         TheTaskBeginsARender,
+        /// The task begins a render while another work holds the only render
+        /// slot.
+        TheTaskBeginsARenderWhileAnotherWorkRenders,
         TheTaskChecksForAbandonment,
         TheGivenUpRenderIsDropped,
         ThePublicationTakesTheSlot,
@@ -172,8 +180,8 @@ table! {
 fn out_of_turn(standing: Standing, event: Event) -> bool {
     use Standing::*;
     let turn = match standing {
-        Fresh | Deserted | Resting | Offered => Position::Idle,
-        AwaitingSlotForRefresh => Position::AwaitingSlot,
+        Fresh | Deserted | Resting | Offered | RefreshDue => Position::Idle,
+        AwaitingSlotForRefresh | AwaitingSlotGranted => Position::AwaitingSlot,
         Rendering | RenderingAbandonable => Position::Rendering,
         Abandoning => Position::Abandoning,
         Closed => return false,
@@ -189,7 +197,9 @@ fn out_of_turn(standing: Standing, event: Event) -> bool {
         | Event::TheTaskIsLost
         | Event::TheStreamsEnd => return false,
         Event::TheTaskWaitsForDemand | Event::ASubscriptionFires => &[Position::Idle],
-        Event::TheTaskBeginsARender => &[Position::Idle, Position::AwaitingSlot],
+        Event::TheTaskBeginsARender | Event::TheTaskBeginsARenderWhileAnotherWorkRenders => {
+            &[Position::Idle, Position::AwaitingSlot]
+        }
         Event::TheTaskChecksForAbandonment
         | Event::ThePublicationTakesTheSlot
         | Event::TheTaskInstallsAStream
@@ -247,7 +257,9 @@ struct Seen {
     subscribed: bool,
     /// The work is in the registry.
     registered: bool,
-    /// The work holds the render slot.
+    /// No render slot is free once the slots the cell held outside the work
+    /// returned: the work holds the slot, or the queue handed it to the
+    /// work.
     slot_held: bool,
     /// The waiting units in use, once the values the event handed out are
     /// gone.
@@ -401,7 +413,11 @@ impl Bench {
                 bench.start(true);
                 bench.callers.clear();
             }
-            Standing::Resting | Standing::Offered | Standing::AwaitingSlotForRefresh => {
+            Standing::Resting
+            | Standing::Offered
+            | Standing::RefreshDue
+            | Standing::AwaitingSlotForRefresh
+            | Standing::AwaitingSlotGranted => {
                 bench.start(true);
                 bench.begin();
                 bench.streams = bench.seat().streams_installed().ok().unwrap();
@@ -419,10 +435,16 @@ impl Bench {
                         assert!(unused.is_none(), "the request offers its callbacks");
                         bench.callers.push(caller);
                     }
-                    Standing::AwaitingSlotForRefresh => {
+                    Standing::RefreshDue => {
+                        bench.seat().subscription_fired().ok().unwrap();
+                    }
+                    Standing::AwaitingSlotForRefresh | Standing::AwaitingSlotGranted => {
                         bench.slots.push(bench.policy.render().unwrap());
                         bench.seat().subscription_fired().ok().unwrap();
                         assert!(poll(|cx| bench.seat().poll_begin(cx)).is_pending());
+                        if standing == Standing::AwaitingSlotGranted {
+                            bench.slots.clear();
+                        }
                     }
                     _ => {}
                 }
@@ -537,20 +559,11 @@ impl Bench {
                 self.streams.clear();
                 Outcome::Done
             }
-            Event::TheTaskBeginsARender => match poll(|cx| self.seat().poll_begin(cx)) {
-                Poll::Ready(Ok(Begin::Render { callbacks })) => {
-                    let outcome = if callbacks.is_some() {
-                        Outcome::RenderWithOfferedCallbacks
-                    } else {
-                        Outcome::RenderWithItsCallbacks
-                    };
-                    self.returned.push(Box::new(callbacks));
-                    outcome
-                }
-                Poll::Ready(Ok(Begin::Nothing)) => Outcome::Nothing,
-                Poll::Ready(Err(_)) => Outcome::Closed,
-                Poll::Pending => Outcome::Pending,
-            },
+            Event::TheTaskBeginsARender => self.begin_a_render(),
+            Event::TheTaskBeginsARenderWhileAnotherWorkRenders => {
+                self.slots.extend(self.policy.render().ok());
+                self.begin_a_render()
+            }
             Event::TheTaskChecksForAbandonment => match poll(|cx| self.seat().poll_abandoned(cx)) {
                 Poll::Ready(Ok(())) => Outcome::Ready,
                 Poll::Ready(Err(_)) => Outcome::Closed,
@@ -580,6 +593,23 @@ impl Bench {
             Event::TheTaskDeliversARender => {
                 done(self.seat().deliver(Ok(StaticOutcome::Published)))
             }
+        }
+    }
+
+    fn begin_a_render(&mut self) -> Outcome {
+        match poll(|cx| self.seat().poll_begin(cx)) {
+            Poll::Ready(Ok(Begin::Render { callbacks })) => {
+                let outcome = if callbacks.is_some() {
+                    Outcome::RenderWithOfferedCallbacks
+                } else {
+                    Outcome::RenderWithItsCallbacks
+                };
+                self.returned.push(Box::new(callbacks));
+                outcome
+            }
+            Poll::Ready(Ok(Begin::Nothing)) => Outcome::Nothing,
+            Poll::Ready(Err(_)) => Outcome::Closed,
+            Poll::Pending => Outcome::Pending,
         }
     }
 
@@ -913,6 +943,11 @@ lets_expect! {
                 to renders_with_the_callbacks_of_its_creator { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
                 to holds_the_render_slot { have(slot_held) equal(true) }
             }
+            when the_task_begins_a_render_while_another_work_renders {
+                let event = Event::TheTaskBeginsARenderWhileAnotherWorkRenders;
+                to begins_nothing { have(outcome) equal(Outcome::Nothing) }
+                to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 1)".to_owned())]) }
+            }
             when the_task_is_lost {
                 let event = Event::TheTaskIsLost;
                 to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(LOST.to_owned())]) }
@@ -978,6 +1013,19 @@ lets_expect! {
                 to renders_with_the_offered_callbacks { have(outcome) equal(Outcome::RenderWithOfferedCallbacks) }
             }
         }
+        when a_refresh_is_due {
+            let standing = Standing::RefreshDue;
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_its_callbacks { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+            when the_task_begins_a_render_while_another_work_renders {
+                let event = Event::TheTaskBeginsARenderWhileAnotherWorkRenders;
+                to waits_for_the_slot { have(position) equal(Position::AwaitingSlot) }
+                to is_handed_the_slot_once_it_returns { have(slot_held) equal(true) }
+            }
+        }
         when awaiting_a_slot_for_a_refresh {
             let standing = Standing::AwaitingSlotForRefresh;
             when a_request_arrives {
@@ -990,14 +1038,38 @@ lets_expect! {
             when the_task_begins_a_render {
                 let event = Event::TheTaskBeginsARender;
                 to keeps_waiting { have(outcome) equal(Outcome::Pending) }
+                to is_handed_the_slot_held_elsewhere_once_it_returns { have(slot_held) equal(true) }
             }
             when the_task_is_lost {
                 let event = Event::TheTaskIsLost;
                 to ends { have(position) equal(Position::Closed) }
+                to leaves_the_slot_reusable { have(slot_held) equal(false) }
             }
             when the_owner_scope_closes {
                 let event = Event::TheOwnerScopeCloses;
                 to ends { have(position) equal(Position::Closed) }
+                to leaves_the_slot_reusable { have(slot_held) equal(false) }
+            }
+        }
+        when handed_the_slot_it_awaits {
+            let standing = Standing::AwaitingSlotGranted;
+            when a_request_arrives {
+                to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_its_callbacks { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+            when the_task_is_lost {
+                let event = Event::TheTaskIsLost;
+                to ends { have(position) equal(Position::Closed) }
+                to leaves_the_slot_reusable { have(slot_held) equal(false) }
+            }
+            when the_owner_scope_closes {
+                let event = Event::TheOwnerScopeCloses;
+                to ends { have(position) equal(Position::Closed) }
+                to leaves_the_slot_reusable { have(slot_held) equal(false) }
             }
         }
         when rendering {
