@@ -1,0 +1,426 @@
+//! What static generation reports about its outcomes, and how often: the
+//! diagnostic lines that the static runtime of a route listing emitted while
+//! one fixture ran.
+
+use super::*;
+use crate::LeptosRoutes;
+use futures::channel::{mpsc, oneshot};
+use leptos::prelude::*;
+use leptos_router::{
+    SsrMode,
+    components::{Route as LeptosRoute, Router, Routes},
+    path,
+    static_routes::{StaticParamsMap, StaticRoute},
+};
+use lets_expect::*;
+use ntex::web::{App, test};
+use std::{
+    future::Future,
+    sync::atomic::AtomicBool,
+    task::{Context, Poll},
+};
+
+const PAGE: &str = "/pages/live";
+
+/// The line of a generation of [`PAGE`] whose publication the disk refused.
+const WRITE_REFUSED: &str = "static generation of /pages/live failed: the disk refuses the page";
+/// The line of a generation of [`PAGE`] whose blocking publication task
+/// panicked.
+const PUBLICATION_PANICKED: &str = "static generation of /pages/live failed: static page publication did not complete: its blocking task panicked or its thread pool stopped";
+/// The line of an error render of [`PAGE`] while its published page stays.
+const KEPT_PUBLISHED: &str = "static generation of /pages/live rendered the status 404 Not Found; the page it published earlier was not replaced";
+/// The line that opens an episode of refusals for the render limit 1.
+const RENDERS_EXHAUSTED: &str = "static renders capacity exhausted (limit 1); further refusals are not reported until a unit of it returns";
+/// The line of a stored page of [`PAGE`] that could not be read.
+const UNSERVED: &str =
+    "static page /pages/live could not be served: the stored page cannot be read";
+/// The line of a resolved path that cannot name the file of a static page.
+const NEVER_ADMITTED: &str = "static generation of /docs/index failed: invalid static route path";
+
+fn run<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
+    crate::tests::run_ntex(async move {
+        match futures::future::select(
+            Box::pin(future),
+            Box::pin(ntex::time::sleep(std::time::Duration::from_secs(10))),
+        )
+        .await
+        {
+            futures::future::Either::Left((value, _)) => value,
+            futures::future::Either::Right(_) => {
+                panic!("TECHNICAL DEADLINE: static report fixture did not finish")
+            }
+        }
+    })
+}
+
+fn options(root: &Path) -> LeptosOptions {
+    LeptosOptions::builder()
+        .output_name("static_reports")
+        .site_root(root.to_string_lossy().into_owned())
+        .build()
+}
+
+/// Ready once `ready` holds; checked on every poll of this System.
+async fn until(mut ready: impl FnMut() -> bool) {
+    futures::future::poll_fn(|cx: &mut Context<'_>| {
+        if ready() {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// The regeneration streams of the page: each fires when told to, and all of
+/// them stay open until the System of the fixture stops.
+#[derive(Default)]
+struct Streams {
+    fire: Mutex<Vec<mpsc::UnboundedSender<()>>>,
+}
+
+impl Streams {
+    fn fire(&self) {
+        for stream in self.fire.lock().unwrap().iter() {
+            let _ = stream.unbounded_send(());
+        }
+    }
+}
+
+/// The page [`PAGE`] with one regeneration stream. It renders with the status
+/// `404` while `missing` holds, and tells `on_render` when it renders.
+#[derive(Clone, Default)]
+struct Page {
+    streams: Arc<Streams>,
+    missing: Arc<AtomicBool>,
+    on_render: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+}
+
+impl Page {
+    fn view(&self) -> impl IntoView + use<> {
+        let streams = self.streams.clone();
+        let route = StaticRoute::new().regenerate(move |_| {
+            let (fire, fired) = mpsc::unbounded();
+            streams.fire.lock().unwrap().push(fire);
+            fired
+        });
+        let missing = self.missing.clone();
+        let on_render = self.on_render.clone();
+        view! {
+            <Router><Routes fallback=|| "missing">
+                <LeptosRoute path=path!("/pages/*tail") ssr=SsrMode::Static(route)
+                    view=move || {
+                        if missing.load(Ordering::SeqCst) {
+                            expect_context::<ResponseOptions>().set_status(StatusCode::NOT_FOUND);
+                        }
+                        if let Some(rendered) = on_render.lock().unwrap().take() {
+                            let _ = rendered.send(());
+                        }
+                        "page"
+                    }/>
+            </Routes></Router>
+        }
+    }
+
+    /// Ready once the page has rendered again.
+    fn rendered(&self) -> oneshot::Receiver<()> {
+        let (rendered, receiver) = oneshot::channel();
+        *self.on_render.lock().unwrap() = Some(rendered);
+        receiver
+    }
+}
+
+/// Ready once the next publication of `file` has written its metadata.
+fn published(file: PathBuf) -> (oneshot::Receiver<()>, test_hooks::HookRegistration) {
+    let (published, receiver) = oneshot::channel();
+    let registration = test_hooks::on_publication(
+        file,
+        Box::new(move || {
+            let _ = published.send(());
+            Ok(())
+        }),
+    );
+    (receiver, registration)
+}
+
+/// A site that serves [`Page`], under a policy of `limits` when there are
+/// any; its static runtime, the policy, and the application.
+async fn site(
+    page: &Page,
+    root: &Path,
+    limits: Option<StaticWorkLimits>,
+) -> (
+    Arc<StaticRuntime>,
+    Option<StaticRoutePolicy>,
+    ntex::Pipeline<
+        impl ntex::Service<
+            ntex::http::Request,
+            Response = ntex::web::WebResponse,
+            Error = ntex::web::Error,
+        >,
+    >,
+) {
+    let app_fn = {
+        let page = page.clone();
+        move || page.view()
+    };
+    let routes = crate::tests::gen_route_list(app_fn.clone());
+    let policy = match limits {
+        Some(limits) => {
+            let policy = StaticRoutePolicy::open(root, StaticStorageLimits::new(), limits)
+                .await
+                .unwrap();
+            policy.configure_routes(&routes).unwrap();
+            Some(policy)
+        }
+        None => None,
+    };
+    let runtime = routes[0].runtime.clone();
+    let app = test::init_service(
+        App::new()
+            .state(options(root))
+            .leptos_routes(routes, app_fn),
+    )
+    .await;
+    (runtime, policy, app)
+}
+
+async fn miss<S>(app: &ntex::Pipeline<S>) -> StatusCode
+where
+    S: ntex::Service<
+            ntex::http::Request,
+            Response = ntex::web::WebResponse,
+            Error = ntex::web::Error,
+        >,
+{
+    let response = test::call_service(app, test::TestRequest::with_uri(PAGE).to_request()).await;
+    let status = response.status();
+    let _ = test::read_body(response).await;
+    status
+}
+
+/// Who waits for the generation of the page that fails.
+#[derive(Clone, Copy, Debug)]
+enum Waiting {
+    /// The page is published and subscribed; an event of its regeneration
+    /// stream starts the generation.
+    Nobody,
+    /// This many cache misses of the page share its first generation.
+    Callers(usize),
+}
+
+/// How the publication of the generation fails.
+#[derive(Clone, Copy, Debug)]
+enum Failure {
+    /// Writing the page fails with an error.
+    WriteFails,
+    /// The blocking task that writes the page panics.
+    BlockingTaskPanics,
+}
+
+/// One generation of the page that fails as `failure` says while `waiting`
+/// callers wait for it; the lines of the static runtime afterwards.
+async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
+    let root = crate::tests::temp_site_root("static_reports_failed");
+    let page = Page::default();
+    let (runtime, _, app) = site(&page, &root, None).await;
+    let file = root.join("pages/live.html");
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, entering) = oneshot::channel();
+    let fail = move || {
+        let _ = entered.send(());
+        // Until the fixture releases it, or drops the release on its way out.
+        let _ = released.recv();
+        match failure {
+            Failure::WriteFails => Err(io::Error::other("the disk refuses the page")),
+            // Unwinds without the panic hook, so that the output of a run
+            // shows only the panics a specification does not expect.
+            Failure::BlockingTaskPanics => {
+                std::panic::resume_unwind(Box::new("the blocking task of the publication panics"))
+            }
+        }
+    };
+    match waiting {
+        Waiting::Nobody => {
+            assert_eq!(miss(&app).await, StatusCode::OK, "the page is published");
+            let _failure = test_hooks::on_digest(file.clone(), Box::new(fail));
+            page.streams.fire();
+            entering.await.unwrap();
+            // The next event regenerates the page once the failed generation
+            // has delivered its result; its publication is the point by which
+            // the failure has been reported.
+            let (published, _registration) = published(file);
+            page.streams.fire();
+            release.send(()).unwrap();
+            published.await.unwrap();
+        }
+        Waiting::Callers(callers) => {
+            let _failure = test_hooks::on_digest(file, Box::new(fail));
+            let misses = futures::future::join_all((0..callers).map(|_| miss(&app)));
+            let release_once_they_wait = async {
+                entering.await.unwrap();
+                until(|| runtime.snapshot().iter().any(|row| row.callers == callers)).await;
+                release.send(()).unwrap();
+            };
+            let (statuses, ()) = futures::join!(misses, release_once_they_wait);
+            assert_eq!(
+                statuses,
+                vec![StatusCode::INTERNAL_SERVER_ERROR; callers],
+                "every caller receives the failure of the one generation"
+            );
+        }
+    }
+    runtime.reports()
+}
+
+/// The page is published; an event of its regeneration stream renders it
+/// with the status `404`, and the next event publishes it again. The lines
+/// of the static runtime afterwards.
+async fn error_render_of_a_published_page() -> Vec<String> {
+    let root = crate::tests::temp_site_root("static_reports_kept");
+    let page = Page::default();
+    let (runtime, _, app) = site(&page, &root, None).await;
+    assert_eq!(miss(&app).await, StatusCode::OK, "the page is published");
+    page.missing.store(true, Ordering::SeqCst);
+    let rendered = page.rendered();
+    page.streams.fire();
+    rendered.await.unwrap();
+    page.missing.store(false, Ordering::SeqCst);
+    let (published, _registration) = published(root.join("pages/live.html"));
+    page.streams.fire();
+    published.await.unwrap();
+    runtime.reports()
+}
+
+/// What happens between the cache misses refused for the render slot.
+#[derive(Clone, Copy, Debug)]
+enum Between {
+    /// The only render slot stays held across three misses.
+    Nothing,
+    /// The held slot returns and is taken again after the first miss.
+    TheCapacityReturns,
+}
+
+/// Three cache misses of the page under a render limit of 1 while the
+/// fixture holds the slot; the lines of the static runtime afterwards.
+async fn refused_misses(between: Between) -> Vec<String> {
+    let root = crate::tests::temp_site_root("static_reports_refused");
+    let page = Page::default();
+    let limits = StaticWorkLimits::new().with_renders(1).with_waiters(4);
+    let (runtime, policy, app) = site(&page, &root, Some(limits)).await;
+    let policy = policy.unwrap();
+    let mut held = policy.render().unwrap();
+    assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+    if let Between::TheCapacityReturns = between {
+        drop(held);
+        held = policy.render().unwrap();
+    }
+    assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
+    drop(held);
+    runtime.reports()
+}
+
+/// A request for a page whose stored file could not be read.
+#[derive(Debug)]
+struct Served {
+    status: StatusCode,
+    /// The lines of the static runtime afterwards.
+    reports: Vec<String>,
+}
+
+/// A page stored before this process started, without metadata, whose
+/// reading fails once.
+async fn unreadable_stored_page() -> Served {
+    let root = crate::tests::temp_site_root("static_reports_unreadable");
+    fs::create_dir(root.join("pages")).unwrap();
+    let file = root.join("pages/live.html");
+    fs::write(&file, "stored").unwrap();
+    let page = Page::default();
+    let (runtime, _, app) = site(&page, &root, None).await;
+    let _registration = test_hooks::LocklessHookRegistration(file.clone());
+    test_hooks::on_lockless_pin(
+        file,
+        Box::new(|| Err(io::Error::other("the stored page cannot be read"))),
+    );
+    Served {
+        status: miss(&app).await,
+        reports: runtime.reports(),
+    }
+}
+
+/// A route `/docs/:slug` whose prerendered values are `plain` and `index`.
+fn docs() -> impl IntoView {
+    let slugs = StaticRoute::new().prerender_params(|| async {
+        let mut params = StaticParamsMap::new();
+        params.insert("slug", vec!["plain".to_owned(), "index".to_owned()]);
+        params
+    });
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/docs/:slug") ssr=SsrMode::Static(slugs) view=|| "doc"/>
+        </Routes></Router>
+    }
+}
+
+/// `try_generate` over [`docs`], whose path `/docs/index` cannot name the
+/// file of a static page; the lines of the static runtime afterwards.
+async fn never_admitted() -> Vec<String> {
+    let root = crate::tests::temp_site_root("static_reports_never_admitted");
+    let (routes, generator) = crate::tests::gen_route_list_with_ssg(docs);
+    let failed = generator
+        .try_generate(&options(&root))
+        .await
+        .err()
+        .map(|error| error.failures().len());
+    assert_eq!(failed, Some(1), "one path fails");
+    routes[0].runtime.reports()
+}
+
+lets_expect! {
+    expect(run(failed_generation(waiting, failure))) as a_failed_generation {
+        let failure = Failure::WriteFails;
+
+        when nobody_waits {
+            let waiting = Waiting::Nobody;
+            to is_reported_once_with_its_page { equal(vec![WRITE_REFUSED.to_owned()]) }
+        }
+        when one_caller_waits {
+            let waiting = Waiting::Callers(1);
+            to is_reported_once_with_its_page { equal(vec![WRITE_REFUSED.to_owned()]) }
+        }
+        when two_callers_wait {
+            let waiting = Waiting::Callers(2);
+            to is_reported_once_with_its_page { equal(vec![WRITE_REFUSED.to_owned()]) }
+        }
+        when its_blocking_task_panics {
+            let failure = Failure::BlockingTaskPanics;
+            let waiting = Waiting::Callers(1);
+            to names_the_failed_step { equal(vec![PUBLICATION_PANICKED.to_owned()]) }
+        }
+    }
+
+    expect(run(error_render_of_a_published_page())) as an_error_render_of_a_page_its_generation_published {
+        to is_reported_once { equal(vec![KEPT_PUBLISHED.to_owned()]) }
+    }
+
+    expect(run(refused_misses(between))) as cache_misses_refused_for_the_render_limit {
+        let between = Between::Nothing;
+        to are_reported_once { equal(vec![RENDERS_EXHAUSTED.to_owned()]) }
+
+        when the_capacity_returns_between_them {
+            let between = Between::TheCapacityReturns;
+            to are_reported_once_per_episode { equal(vec![RENDERS_EXHAUSTED.to_owned(); 2]) }
+        }
+    }
+
+    expect(run(unreadable_stored_page())) as a_stored_page_that_cannot_be_read {
+        to is_rendered_again { have(status) equal(StatusCode::OK) }
+        to is_reported_with_its_page { have(reports) equal(vec![UNSERVED.to_owned()]) }
+    }
+
+    expect(run(never_admitted())) as a_path_that_is_never_admitted {
+        to is_reported_with_its_path { equal(vec![NEVER_ADMITTED.to_owned()]) }
+    }
+}

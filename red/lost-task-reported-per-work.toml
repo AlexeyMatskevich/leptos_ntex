@@ -1,0 +1,9 @@
+about = "the end of a static generation whose runtime destroyed its task is reported with its path instead of by its owner scope"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = ["static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_subscribed_at_startup::to_reports_once_how_many_generations_ended"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        Ended::TaskLost | Ended::OwnerStopped => Told::Owner,\n"
+replace = "        Ended::TaskLost => Told::Now(Report::Interrupted { path: path.clone() }),\n        Ended::OwnerStopped => Told::Owner,\n"

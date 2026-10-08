@@ -8,7 +8,7 @@ use leptos::context::use_context;
 use leptos_router::static_routes::RegenerationFn;
 use or_poisoned::OrPoisoned;
 
-use super::work::{Begin, Closed, StreamEnd, TaskSeat};
+use super::work::{Begin, Closed, Rendered, StreamEnd, TaskSeat};
 use super::{
     Permit, RenderTemplate, RenderedRoute, StaticOutcome, StaticResult, StaticRoutePolicy,
     was_error_status, write_static_route_managed,
@@ -31,6 +31,8 @@ pub(super) struct Generation {
     regenerate: Vec<RegenerationFn>,
     policy: Option<StaticRoutePolicy>,
     first: bool,
+    /// A render of this generation published the page.
+    page_published: bool,
     seat: TaskSeat,
 }
 
@@ -48,6 +50,7 @@ impl Generation {
             regenerate,
             policy,
             first: true,
+            page_published: false,
             seat,
         }
     }
@@ -75,7 +78,12 @@ impl Generation {
                 continue;
             };
             let result = self.publish(rendered).await?;
-            self.seat.deliver(result)?;
+            let page_published = self.page_published;
+            self.page_published |= matches!(result, Ok(StaticOutcome::Published));
+            self.seat.deliver(Rendered {
+                result,
+                page_published,
+            })?;
         }
     }
 

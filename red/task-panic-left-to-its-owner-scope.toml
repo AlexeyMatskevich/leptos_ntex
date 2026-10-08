@@ -1,0 +1,18 @@
+about = "a static generation whose task panics ends as if its runtime had destroyed the task, so its path is not reported and the request scope that owned it reports the generation when it closes"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_generation_task_panics::when_idle_subscribed::to_reports_the_path_once",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_generation_task_panics::when_idle_subscribed::to_reports_it_before_its_scope_closes",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_generation_task_panics::when_subscribed_at_startup::to_reports_the_path_once",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_generation_task_panics::when_subscribed_at_startup::to_reports_it_before_its_scope_closes",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_generation_task_panics::when_rendering_for_a_caller::to_reports_the_path_once",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_generation_task_panics::when_rendering_for_a_caller::to_reports_it_before_its_scope_closes",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_generation_task_panics::when_awaiting_a_slot_for_a_refresh::to_reports_the_path_once",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_generation_task_panics::when_awaiting_a_slot_for_a_refresh::to_reports_it_before_its_scope_closes",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        let ended = if self.polled.load(Ordering::Relaxed) && std::thread::panicking() {\n"
+replace = "        let ended = if self.polled.load(Ordering::Relaxed) && false {\n"

@@ -1,6 +1,6 @@
 //! Opt-in storage and process-local static work admission.
 
-use super::{StaticRuntime, storage};
+use super::{StaticRuntime, storage, work::Report};
 use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
@@ -243,7 +243,7 @@ impl StaticRoutePolicy {
     }
     /// A render slot now, or the refusal; see [`PermitPool::take_or_queue`]
     /// for the slots that return while tickets wait.
-    pub(super) fn render(&self) -> Result<Permit, StaticPolicyError> {
+    pub(super) fn render(&self) -> Result<Permit, Refusal> {
         self.0.renders.acquire(1)
     }
     /// A render slot now, or a place in the queue for one; `wake` is woken
@@ -269,12 +269,12 @@ impl StaticRoutePolicy {
         })
         .await
     }
-    pub(super) fn subscribe(&self, amount: usize) -> Result<Permit, StaticPolicyError> {
+    pub(super) fn subscribe(&self, amount: usize) -> Result<Permit, Refusal> {
         self.0
             .subscriptions
             .acquire(u64::try_from(amount).unwrap_or(u64::MAX))
     }
-    pub(super) fn waiter(&self) -> Result<Permit, StaticPolicyError> {
+    pub(super) fn waiter(&self) -> Result<Permit, Refusal> {
         self.0.waiters.acquire(1)
     }
     /// The waiting and stream units in use.
@@ -372,6 +372,9 @@ struct PoolState {
     queue: VecDeque<Queued>,
     /// The tickets handed a unit that they have not redeemed yet.
     granted: Vec<u64>,
+    /// An episode of refusals is open: the pool refused a unit since a unit
+    /// last returned to it.
+    refusing: bool,
 }
 
 #[derive(Debug)]
@@ -395,6 +398,9 @@ impl PoolState {
             handed.push(next.wake);
             left -= 1;
         }
+        if left > 0 {
+            self.refusing = false;
+        }
         self.used = self.used.saturating_sub(left);
         handed
     }
@@ -414,10 +420,12 @@ impl PermitPool {
             state: Mutex::new(PoolState::default()),
         })
     }
-    fn error(&self) -> StaticPolicyError {
-        StaticPolicyError::WorkCapacity {
+    /// Refuses a unit; the refusal opens an episode when none is open.
+    fn refuse(&self, state: &mut PoolState) -> Refusal {
+        Refusal {
             resource: self.resource,
             limit: self.limit.unwrap_or(u64::MAX),
+            opens_episode: !std::mem::replace(&mut state.refusing, true),
         }
     }
     /// A poisoned lock is used as it is: a pool keeps admitting and counting
@@ -425,34 +433,33 @@ impl PermitPool {
     fn lock(&self) -> MutexGuard<'_, PoolState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    fn take(
-        self: &Arc<Self>,
-        state: &mut PoolState,
-        amount: u64,
-    ) -> Result<Permit, StaticPolicyError> {
-        let next = state.used.checked_add(amount).ok_or_else(|| self.error())?;
+    /// Takes `amount` units, or nothing when that many are not free.
+    fn take(self: &Arc<Self>, state: &mut PoolState, amount: u64) -> Option<Permit> {
+        let next = state.used.checked_add(amount)?;
         if self.limit.is_some_and(|limit| next > limit) {
-            return Err(self.error());
+            return None;
         }
         state.used = next;
-        Ok(Permit {
+        Some(Permit {
             pool: self.clone(),
             amount,
         })
     }
     /// Takes `amount` units now, or refuses.
-    fn acquire(self: &Arc<Self>, amount: u64) -> Result<Permit, StaticPolicyError> {
+    fn acquire(self: &Arc<Self>, amount: u64) -> Result<Permit, Refusal> {
         let mut state = self.lock();
         self.take(&mut state, amount)
+            .ok_or_else(|| self.refuse(&mut state))
     }
     /// One unit of this pool, if one is left.
     #[cfg(test)]
-    pub(super) fn acquire_one(self: &Arc<Self>) -> Result<Permit, StaticPolicyError> {
+    pub(super) fn acquire_one(self: &Arc<Self>) -> Result<Permit, Refusal> {
         self.acquire(1)
     }
     /// Takes one unit now, or queues a ticket for one when no unit is free;
     /// one acquisition of the pool lock decides which. A pool whose limit is
-    /// zero refuses instead: it has no unit to wait for.
+    /// zero refuses instead: it has no unit to wait for. Queueing refuses
+    /// nobody; [`Ticket::refusal`] refuses a caller that does not wait.
     ///
     /// Units go to waiting tickets in the order the tickets queued: a unit
     /// that returns while a ticket waits is handed to the ticket that has
@@ -463,9 +470,9 @@ impl PermitPool {
     fn take_or_queue(self: &Arc<Self>, wake: &Arc<AtomicWaker>) -> Taken {
         let mut state = self.lock();
         match self.take(&mut state, 1) {
-            Ok(permit) => Taken::Permit(permit),
-            Err(refusal) if self.limit == Some(0) => Taken::Refused(refusal),
-            Err(refusal) => {
+            Some(permit) => Taken::Permit(permit),
+            None if self.limit == Some(0) => Taken::Refused(self.refuse(&mut state)),
+            None => {
                 let ticket = state.next;
                 state.next = state.next.wrapping_add(1);
                 state.queue.push_back(Queued {
@@ -477,7 +484,6 @@ impl PermitPool {
                         pool: self.clone(),
                         number: ticket,
                     },
-                    refusal,
                 }
             }
         }
@@ -488,13 +494,46 @@ impl PermitPool {
 #[derive(Debug)]
 pub(super) enum Taken {
     Permit(Permit),
-    /// No unit was free: `ticket` holds a place in the queue, and `refusal`
-    /// is what a caller that does not wait receives.
+    /// No unit was free: `ticket` holds a place in the queue.
     Queued {
         ticket: Ticket,
-        refusal: StaticPolicyError,
     },
-    Refused(StaticPolicyError),
+    Refused(Refusal),
+}
+
+/// A unit a pool refused a caller: what the caller receives, and whether the
+/// refusal opens an episode of refusals. An episode opens with the first
+/// refusal while none is open and closes when a unit returns to the pool and
+/// is not handed to a waiting ticket, so each episode is reported once. A
+/// ticket that queues refuses nobody and opens no episode.
+#[derive(Debug)]
+pub(super) struct Refusal {
+    resource: &'static str,
+    limit: u64,
+    opens_episode: bool,
+}
+
+impl Refusal {
+    /// What the refused caller receives.
+    pub(super) fn error(&self) -> StaticPolicyError {
+        StaticPolicyError::WorkCapacity {
+            resource: self.resource,
+            limit: self.limit,
+        }
+    }
+    /// The report of the episode this refusal opens, if it opens one.
+    pub(super) fn report(&self) -> Option<Report> {
+        self.opens_episode.then_some(Report::CapacityExhausted {
+            resource: self.resource,
+            limit: self.limit,
+        })
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error().fmt(f)
+    }
 }
 
 /// A place in the queue of a pool. Dropping it leaves the queue, or returns
@@ -506,6 +545,12 @@ pub(super) struct Ticket {
 }
 
 impl Ticket {
+    /// Refuses a caller that does not wait while this ticket does: no unit
+    /// of the pool is free then.
+    pub(super) fn refusal(&self) -> Refusal {
+        let mut state = self.pool.lock();
+        self.pool.refuse(&mut state)
+    }
     /// The unit, once the queue has handed this ticket one; the ticket is
     /// spent then, and dropping it returns nothing.
     pub(super) fn redeem(&mut self) -> Option<Permit> {

@@ -1,0 +1,9 @@
+about = "a diagnostic that goes to one sink is written to stderr as well when the tracing feature is enabled"
+spec = "tests/diagnostic_sink_failure.rs"
+target = "diagnostic_sink_failure"
+fails = ["with_a_tracing_subscriber::expect_the_report_of_a_static_path_never_admitted::to_is_not_written_to_stderr"]
+
+[[edit]]
+file = "src/diag.rs"
+find = "    emit(level, message, !cfg!(feature = \"tracing\"));\n"
+replace = "    emit(level, message, true);\n"

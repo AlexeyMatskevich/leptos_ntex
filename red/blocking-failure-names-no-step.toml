@@ -1,0 +1,9 @@
+about = "a blocking task of static generation that panics fails with the message of the blocking pool, which names no step"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = ["static_routes::report_specs::expect_a_failed_generation::when_its_blocking_task_panics::to_names_the_failed_step"]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    ntex::rt::spawn_blocking(work).await.map_err(|_| {\n        StaticPolicyError::Render(format!(\n            \"{step} did not complete: its blocking task panicked or its thread pool stopped\"\n        ))\n    })\n"
+replace = "    let _ = step;\n    ntex::rt::spawn_blocking(work)\n        .await\n        .map_err(|error| StaticPolicyError::Render(error.to_string()))\n"

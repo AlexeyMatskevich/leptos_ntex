@@ -1,0 +1,9 @@
+about = "the tracing events of static generation keep the target of the module that emits them instead of the target of the diagnostics"
+spec = "tests/diagnostic_sink_failure.rs"
+target = "diagnostic_sink_failure"
+fails = ["with_a_tracing_subscriber::expect_the_report_of_a_static_path_never_admitted::to_is_recorded_once_as_a_warning_event"]
+
+[[edit]]
+file = "src/diag.rs"
+find = "            Level::Warn => tracing::warn!(\"{message}\"),\n"
+replace = "            Level::Warn => tracing::warn!(target: \"leptos_ntex_unofficial::static_routes\", \"{message}\"),\n"

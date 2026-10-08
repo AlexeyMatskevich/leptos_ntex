@@ -1,0 +1,12 @@
+about = "every refusal of a permit pool opens an episode of refusals"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_refusals_of_a_pool_whose_unit_is_held::to_open_one_episode",
+    "static_routes::policy::specs::expect_refusals_of_a_pool_whose_unit_is_held::when_the_returned_unit_goes_to_a_waiting_ticket::to_open_one_episode",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            opens_episode: !std::mem::replace(&mut state.refusing, true),\n"
+replace = "            opens_episode: true,\n"

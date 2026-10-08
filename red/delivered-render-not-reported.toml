@@ -1,0 +1,13 @@
+about = "a static generation hands the result of a render to its callers without reporting a failure or an error render that left its published page in place"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_failed_generation::when_nobody_waits::to_is_reported_once_with_its_page",
+    "static_routes::report_specs::expect_a_failed_generation::when_one_caller_waits::to_is_reported_once_with_its_page",
+    "static_routes::report_specs::expect_an_error_render_of_a_page_its_generation_published::to_is_reported_once",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                out.reports.extend(reports_for(path, &rendered));\n"
+replace = "                let _ = path;\n"

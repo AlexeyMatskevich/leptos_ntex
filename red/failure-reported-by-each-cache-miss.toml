@@ -1,0 +1,12 @@
+about = "the handler of a static route reports the failure that each cache miss receives, as well as the generation that produced it"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_failed_generation::when_one_caller_waits::to_is_reported_once_with_its_page",
+    "static_routes::report_specs::expect_a_failed_generation::when_two_callers_wait::to_is_reported_once_with_its_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                    Err(err) => {\n                        return if err.is_admission() {\n"
+replace = "                    Err(err) => {\n                        runtime.emit(&Report::Failed {\n                            path: page.clone(),\n                            error: err.clone(),\n                        });\n                        return if err.is_admission() {\n"

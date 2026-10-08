@@ -1,0 +1,12 @@
+about = "a worker whose runner returned a panic closes its request scope as if it had returned, so the generations that ended with it are not reported"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_idle_subscribed::to_reports_once_how_many_generations_ended",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_awaiting_a_slot_for_a_refresh::to_reports_once_how_many_generations_ended",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        scope.registry.unwound.set(outcome.is_err());\n"
+replace = ""

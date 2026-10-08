@@ -41,10 +41,10 @@ fn executor_scope_among(scopes: Scopes) -> Result<&'static str, RequestAccessErr
     })
 }
 
-/// A bound value that records the scopes it was told about, and panics
-/// after recording when `panics` says so.
+/// A bound value that records the scopes it was told about and how each
+/// closed, and panics after recording when `panics` says so.
 struct Recorder {
-    told: Mutex<Vec<ScopeId>>,
+    told: Mutex<Vec<(ScopeId, ScopeEnd)>>,
     panics: bool,
 }
 
@@ -58,8 +58,8 @@ impl Recorder {
 }
 
 impl ScopeBound for Recorder {
-    fn scope_closed(&self, scope: ScopeId) {
-        self.told.lock().unwrap().push(scope);
+    fn scope_closed(&self, scope: ScopeId, end: ScopeEnd) {
+        self.told.lock().unwrap().push((scope, end));
         if self.panics {
             // Unwinds without the panic hook, so that the output of a run
             // shows only the panics a specification does not expect.
@@ -117,9 +117,71 @@ fn told_when_the_scope_closes(binding: Binding) -> Told {
     drop(inner);
     Told {
         times: told.len(),
-        named_its_scope: told.iter().all(|told| *told == scope),
+        named_its_scope: told.iter().all(|(told, _)| *told == scope),
         panicked,
     }
+}
+
+/// How the scope a value is bound to closes.
+#[derive(Clone, Copy, Debug)]
+enum Closing {
+    /// A scope opened by hand is dropped while its thread runs on.
+    Dropped,
+    /// A scope opened by hand is dropped while its thread unwinds.
+    DroppedWhileUnwinding,
+    /// The scope of `RequestRuntime`, whose System returns.
+    RuntimeReturns,
+    /// The scope of `RequestRuntime`, whose System's root future panics.
+    RuntimePanics,
+}
+
+/// Unwinds without the panic hook, so that the output of a run shows only
+/// the panics a specification does not expect.
+fn unwinds() -> ! {
+    std::panic::resume_unwind(Box::new("the thread unwinds"))
+}
+
+/// How a value bound to the scope that `closing` closes is told it closed.
+fn end_told(closing: Closing) -> Vec<ScopeEnd> {
+    let recorder = Recorder::new(false);
+    let bind = {
+        let recorder = recorder.clone();
+        move || bind_to_scope(executor_scope().unwrap(), weak(&recorder)).unwrap()
+    };
+    match closing {
+        Closing::Dropped => {
+            let scope = RequestScope::new();
+            bind();
+            drop(scope);
+        }
+        Closing::DroppedWhileUnwinding => {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _scope = RequestScope::new();
+                bind();
+                unwinds();
+            }));
+        }
+        Closing::RuntimeReturns | Closing::RuntimePanics => {
+            let panics = matches!(closing, Closing::RuntimePanics);
+            let _ = std::thread::spawn(move || {
+                ntex::rt::System::new("scoped", RequestRuntime::new(ntex::rt::DefaultRuntime))
+                    .block_on(async move {
+                        bind();
+                        if panics {
+                            unwinds();
+                        }
+                    });
+            })
+            .join();
+        }
+    }
+    recorder
+        .told
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, end)| *end)
+        .collect()
 }
 
 /// Binds a value to a scope that has closed.
@@ -162,6 +224,23 @@ lets_expect! {
         when it_is_bound_after_a_value_that_panics {
             let binding = Binding::AfterAPanickingValue;
             to is_still_told_and_the_panic_leaves_the_close { equal(Told { times: 1, named_its_scope: true, panicked: true }) }
+        }
+    }
+
+    expect(end_told(closing)) as a_value_bound_to_a_closing_scope {
+        let closing = Closing::Dropped;
+        to is_told_its_thread_returned { equal(vec![ScopeEnd::Returned]) }
+        when the_scope_is_dropped_while_its_thread_unwinds {
+            let closing = Closing::DroppedWhileUnwinding;
+            to is_told_its_thread_unwound { equal(vec![ScopeEnd::Unwound]) }
+        }
+        when it_is_the_scope_of_a_request_runtime_whose_system_returns {
+            let closing = Closing::RuntimeReturns;
+            to is_told_its_thread_returned { equal(vec![ScopeEnd::Returned]) }
+        }
+        when it_is_the_scope_of_a_request_runtime_whose_root_future_panics {
+            let closing = Closing::RuntimePanics;
+            to is_told_its_thread_unwound { equal(vec![ScopeEnd::Unwound]) }
         }
     }
 

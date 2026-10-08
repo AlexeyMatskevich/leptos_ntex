@@ -8,8 +8,8 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        (Turn::AwaitingSlot { refusal, .. }, Demand::Request) => {\n"
-replace = "        (Turn::AwaitingSlot { refusal, .. }, _) => {\n"
+find = "        (Turn::AwaitingSlot { ticket }, Demand::Request) => {\n"
+replace = "        (Turn::AwaitingSlot { ticket }, _) => {\n"
 
 [[edit]]
 file = "src/static_routes/work.rs"

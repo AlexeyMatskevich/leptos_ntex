@@ -502,3 +502,106 @@ lets_expect! {
         to installs_inline { equal(Ok(())) }
     }
 }
+
+/// What becomes of the held unit of a pool of one unit between two refusals.
+#[derive(Clone, Copy, Debug)]
+enum Episode {
+    /// The held unit returns, and is taken again, before the second refusal.
+    Returned,
+    /// The held unit stays held.
+    Held,
+    /// A ticket queued while the unit was held, a caller that does not wait
+    /// was refused, and the returned unit is handed to the ticket.
+    HandedToATicket,
+}
+
+/// For each pool that a policy bounds to one unit, while the unit is held:
+/// whether a first and a second refusal open an episode, as `between` says
+/// what happens between them.
+fn episodes(between: Episode) -> Vec<(&'static str, bool, bool)> {
+    let pools = [
+        PermitPool::new("renders", Some(1)),
+        PermitPool::new("subscriptions", Some(1)),
+        PermitPool::new("waiters", Some(1)),
+    ];
+    pools
+        .iter()
+        .map(|pool| {
+            let mut held = pool.acquire(1).unwrap();
+            let wake = Arc::new(AtomicWaker::new());
+            let first = match between {
+                Episode::HandedToATicket => match pool.take_or_queue(&wake) {
+                    Taken::Queued { mut ticket } => {
+                        // The queue refused nobody: the caller that does not
+                        // wait meanwhile is the first refused.
+                        let refusal = ticket.refusal();
+                        drop(held);
+                        held = ticket
+                            .redeem()
+                            .expect("the returned unit goes to the ticket");
+                        refusal
+                    }
+                    other => panic!("a pool whose unit is held queues: {other:?}"),
+                },
+                Episode::Returned | Episode::Held => pool.acquire(1).unwrap_err(),
+            };
+            if let Episode::Returned = between {
+                drop(held);
+                held = pool.acquire(1).unwrap();
+            }
+            let second = pool.acquire(1).unwrap_err();
+            drop(held);
+            (pool.resource, first.opens_episode, second.opens_episode)
+        })
+        .collect()
+}
+
+/// A pool of two stream units, one of which is held, refuses a stream that
+/// needs two while the other unit is free; a stream that needs one then takes
+/// that unit, a stream that needs two is refused again, the unit taken in
+/// between returns, and a stream that needs two is refused once more. Whether
+/// each of the three refusals opens an episode, and whether the unit was
+/// taken in between.
+fn refusals_of_more_units_than_are_free() -> (bool, bool, bool, bool) {
+    let pool = PermitPool::new("subscriptions", Some(2));
+    let _held = pool.acquire(1).unwrap();
+    let first = pool.acquire(2).unwrap_err();
+    let between = pool.acquire(1);
+    let second = pool.acquire(2).unwrap_err();
+    let taken = between.is_ok();
+    drop(between);
+    let third = pool.acquire(2).unwrap_err();
+    (
+        first.opens_episode,
+        taken,
+        second.opens_episode,
+        third.opens_episode,
+    )
+}
+
+lets_expect! {
+    expect(refusals_of_more_units_than_are_free()) as refusals_of_more_stream_units_than_are_free {
+        to open_an_episode_while_a_unit_is_free_and_again_only_after_a_unit_returns {
+            equal((true, true, false, true))
+        }
+    }
+
+    expect(episodes(between)) as refusals_of_a_pool_whose_unit_is_held {
+        let between = Episode::Held;
+        to open_one_episode {
+            equal(vec![("renders", true, false), ("subscriptions", true, false), ("waiters", true, false)])
+        }
+        when the_unit_returns_between_them {
+            let between = Episode::Returned;
+            to open_an_episode_each {
+                equal(vec![("renders", true, true), ("subscriptions", true, true), ("waiters", true, true)])
+            }
+        }
+        when the_returned_unit_goes_to_a_waiting_ticket {
+            let between = Episode::HandedToATicket;
+            to open_one_episode {
+                equal(vec![("renders", true, false), ("subscriptions", true, false), ("waiters", true, false)])
+            }
+        }
+    }
+}

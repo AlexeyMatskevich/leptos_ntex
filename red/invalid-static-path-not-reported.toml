@@ -1,0 +1,9 @@
+about = "a resolved static path that cannot name the file of a page is refused without a report"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = ["static_routes::report_specs::expect_a_path_that_is_never_admitted::to_is_reported_with_its_path"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        NotAdmitted::InvalidPath => Some(Report::Failed {\n            path: path.clone(),\n            error: invalid_path(),\n        }),\n"
+replace = "        NotAdmitted::InvalidPath => None,\n"

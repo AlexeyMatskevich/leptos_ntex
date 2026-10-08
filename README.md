@@ -164,7 +164,7 @@ signatures, and runnable snippets.
 
 | Feature | Effect |
 |---|---|
-| `tracing` | Emit `tracing` spans around route rendering and server-fn dispatch |
+| `tracing` | Emit `tracing` spans around route rendering and server-fn dispatch, and write the warnings of static generation as `tracing` events instead of stderr lines |
 | `islands-router` | Forwards to `leptos/islands-router` and enables `tachys/islands`; see the note on `<For>` keys below |
 | `cookie` | Enable ntex's cookie support (`ntex/cookie`) for cookie-reading extractors; required to build `examples/auth_extractor.rs` |
 
@@ -454,6 +454,19 @@ for any other static render. Filesystem admission failures are reported and
 require a later trigger or cache miss after the condition has been resolved. An
 error render, such as a `404`, holds its regeneration subscription like a
 successful one, so that a later trigger can publish the page once it exists.
+
+Static generation writes the warnings described here as `tracing` events with
+the target `leptos_ntex_unofficial::diag` when the `tracing` feature is enabled,
+and otherwise as stderr lines that start with `warning: `. A generation whose
+render or publication fails is reported once, with its path, however many cache
+misses wait for it and when none does, as for a regeneration after an ISR
+trigger. An error render of a page that the same generation published earlier is
+reported, since it does not replace that page. A work limit that refuses is
+reported at its first refusal, and again only after a unit of it has become
+free, not for each refused request. A generation whose task panics is reported
+with its path. When a panic closes the request scope of a worker, or that scope
+closes while requests wait for a generation it ran, one line reports how many
+of its generations ended with it.
 
 Storage accounting includes existing assets, metadata, hidden locks, staging,
 crash remnants and missing parent directories. It reserves the publication peak

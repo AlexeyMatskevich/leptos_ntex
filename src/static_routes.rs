@@ -12,7 +12,7 @@ mod storage;
 mod work;
 
 use generation::Generation;
-use work::{Admission, Demand, Entry, WhileOpen};
+use work::{Admission, Demand, Entry, NotAdmitted, Report, WhileOpen};
 
 use policy::{Permit, PolicyState};
 pub use policy::{
@@ -53,6 +53,10 @@ pub(crate) struct StaticRuntime {
     /// The works this runtime has registered.
     #[cfg(test)]
     started: std::sync::atomic::AtomicUsize,
+    /// The diagnostic lines this runtime has emitted, in order, as
+    /// [`StaticRuntime::emit`] writes them.
+    #[cfg(test)]
+    reports: Mutex<Vec<String>>,
 }
 
 impl StaticRuntime {
@@ -64,6 +68,12 @@ impl StaticRuntime {
         static SHARED: std::sync::LazyLock<Arc<StaticRuntime>> =
             std::sync::LazyLock::new(Arc::default);
         SHARED.clone()
+    }
+
+    /// The diagnostic lines this runtime has emitted, in order.
+    #[cfg(test)]
+    pub(super) fn reports(&self) -> Vec<String> {
+        self.reports.lock().or_poisoned().clone()
     }
 }
 
@@ -407,15 +417,17 @@ impl StaticRuntime {
         additional_context: impl Fn() + Clone + Send + 'static,
         regenerate: Vec<RegenerationFn>,
     ) -> StaticResult {
+        let path: Arc<str> = artifact.route().as_str().into();
         let policy = self
             .policy
             .lock()
             .or_poisoned()
             .start(Path::new(&*options.site_root));
         let key = Path::new(&*options.site_root).join(artifact.file().as_path());
-        let key = ntex::rt::spawn_blocking(move || static_work_key(&key))
-            .await
-            .map_err(|err| err.to_string())?;
+        let key = match blocking("static work key lookup", move || static_work_key(&key)).await {
+            Ok(key) => key,
+            Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error))),
+        };
         let route = artifact.route().clone();
         let callbacks = RenderTemplate {
             options,
@@ -430,6 +442,7 @@ impl StaticRuntime {
         };
         let entry = Entry {
             key,
+            path: path.clone(),
             demand,
             policy: policy.clone(),
             streams: regenerate.len(),
@@ -458,12 +471,11 @@ impl StaticRuntime {
             }
             Admission::Refused { refusal, unused } => {
                 drop(unused);
-                Err(refusal)
+                Err(self.not_admitted(&path, refusal))
             }
             Admission::Unowned { error, unused } => {
                 drop(unused);
-                crate::request::report_missing_scope(&error);
-                Err(StaticPolicyError::Render(error.to_string()))
+                Err(self.not_admitted(&path, NotAdmitted::NoScope(error)))
             }
         }
     }
@@ -657,11 +669,12 @@ impl StaticRouteGenerator {
                                                 regenerate.clone(),
                                             ))
                                         }
-                                        Err(_) => {
-                                            futures::future::Either::Right(futures::future::ready(
-                                                Err("invalid static route path".into()),
-                                            ))
-                                        }
+                                        Err(_) => futures::future::Either::Right(
+                                            futures::future::ready(Err(runtime.not_admitted(
+                                                &path.as_str().into(),
+                                                NotAdmitted::InvalidPath,
+                                            ))),
+                                        ),
                                     };
                                     if managed {
                                         match render.await {
@@ -1210,7 +1223,7 @@ async fn write_static_route_managed(
         .unwrap_or_default();
     let file_path = Path::new(&*options.site_root).join(artifact.file().as_path());
     let root_path = PathBuf::from(&*options.site_root);
-    ntex::rt::spawn_blocking(move || {
+    blocking("static page publication", move || {
         // The blocking operation owns its render permit even if its async
         // caller is canceled. Root coordination covers all staging and cleanup.
         let _render_permit = render_permit;
@@ -1251,9 +1264,21 @@ async fn write_static_route_managed(
         coordination.commit();
         Ok::<_, StaticStorageError>(())
     })
-    .await
-    .map_err(|error| StaticPolicyError::Render(error.to_string()))??;
+    .await??;
     Ok(())
+}
+
+/// Runs `work` through [`ntex::rt::spawn_blocking`]; when that reports that
+/// `work` did not complete, the error names `step`.
+pub(crate) async fn blocking<T: Send + 'static>(
+    step: &'static str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, StaticPolicyError> {
+    ntex::rt::spawn_blocking(work).await.map_err(|_| {
+        StaticPolicyError::Render(format!(
+            "{step} did not complete: its blocking task panicked or its thread pool stopped"
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -1433,13 +1458,14 @@ where
             };
             let root = PathBuf::from(&*options.site_root);
             let file_path = root.join(artifact.file().as_path());
+            let page: Arc<str> = artifact.route().as_str().into();
             let (mut opened, mut parts) =
-                open_static_response(root.clone(), file_path.clone()).await;
+                open_static_response(&runtime, &page, root.clone(), file_path.clone()).await;
             let mut inline = None;
             if opened.is_none() {
                 #[cfg(test)]
                 test_hooks::after_miss(&root).await;
-                let outcome = match runtime
+                let rendered = runtime
                     .render(
                         Demand::Request,
                         options,
@@ -1448,11 +1474,12 @@ where
                         additional_context,
                         regenerate,
                     )
-                    .await
-                {
+                    .await;
+                // The generation reports its outcome; the response only
+                // carries it.
+                let outcome = match rendered {
                     Ok(outcome) => outcome,
                     Err(err) => {
-                        report_static_error(&err.to_string());
                         return if err.is_admission() {
                             HttpResponse::ServiceUnavailable().finish()
                         } else {
@@ -1471,7 +1498,8 @@ where
                     StaticOutcome::Published => {
                         #[cfg(test)]
                         test_hooks::before_reopen(&root).expect("reopen hook failed");
-                        (opened, parts) = open_static_response(root, file_path).await;
+                        (opened, parts) =
+                            open_static_response(&runtime, &page, root, file_path).await;
                     }
                 }
             }
@@ -1510,7 +1538,10 @@ where
                         )
                     }
                     None => {
-                        report_static_error("static representation unavailable after publication");
+                        runtime.emit(&Report::Unserved {
+                            path: page,
+                            error: "static representation unavailable after publication".to_owned(),
+                        });
                         HttpResponse::InternalServerError().finish()
                     }
                 },
@@ -1551,7 +1582,11 @@ where
     }
 }
 
+/// The stored page of `page` in `path` under `root`; a failure to read it
+/// other than its absence is reported.
 async fn open_static_response(
+    runtime: &StaticRuntime,
+    page: &Arc<str>,
     root: PathBuf,
     path: PathBuf,
 ) -> (Option<ntex_files::NamedFile>, Option<ResponseParts>) {
@@ -1559,7 +1594,10 @@ async fn open_static_response(
         Ok(Ok((file, parts))) => (Some(file), parts),
         Ok(Err(err)) => {
             if err.kind() != io::ErrorKind::NotFound {
-                report_static_error(&err);
+                runtime.emit(&Report::Unserved {
+                    path: page.clone(),
+                    error: err.to_string(),
+                });
             }
             (None, None)
         }
@@ -1568,13 +1606,6 @@ async fn open_static_response(
             (None, None)
         }
     }
-}
-
-fn report_static_error(error: &(impl std::fmt::Display + ?Sized)) {
-    #[cfg(feature = "tracing")]
-    tracing::warn!("static rendering or storage failed: {error}");
-    #[cfg(not(feature = "tracing"))]
-    eprintln!("static rendering or storage failed: {error}");
 }
 
 #[cfg(test)]
@@ -4054,6 +4085,10 @@ mod work_specs;
 #[cfg(all(test, unix))]
 #[path = "static_routes/work_owner_specs.rs"]
 mod work_owner_specs;
+
+#[cfg(all(test, unix))]
+#[path = "static_routes/report_specs.rs"]
+mod report_specs;
 
 #[cfg(all(test, unix))]
 mod entry_identity_specs;

@@ -1,0 +1,12 @@
+about = "a request scope that closes while its thread returns and nobody waits reports the static generations that ended with it"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_reports_nothing",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_reports_nothing",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "    (ended.generations > 0 && (panicked || ended.waited)).then_some(Report::ScopeEnded {\n"
+replace = "    (ended.generations > 0).then_some(Report::ScopeEnded {\n"

@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/request.rs"
-find = "                    Box::new(move || {\n                        if let Some(bound) = bound.upgrade() {\n                            bound.scope_closed(scope);\n                        }\n                    }) as Box<dyn FnOnce()>\n"
-replace = "                    if let Some(bound) = bound.upgrade() {\n                        bound.scope_closed(scope);\n                    }\n                    Box::new(|| {}) as Box<dyn FnOnce()>\n"
+find = "                    Box::new(move || {\n                        if let Some(bound) = bound.upgrade() {\n                            bound.scope_closed(scope, end);\n                        }\n                    }) as Box<dyn FnOnce()>\n"
+replace = "                    if let Some(bound) = bound.upgrade() {\n                        bound.scope_closed(scope, end);\n                    }\n                    Box::new(|| {}) as Box<dyn FnOnce()>\n"

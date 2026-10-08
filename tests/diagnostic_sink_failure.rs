@@ -1,11 +1,13 @@
-//! Reports about the process configuration reach their sinks once, and the
-//! start that made a report finishes with the same outcome when a write to
-//! stderr fails or the `tracing` subscriber panics.
+//! The reports that each `Start` reaches go to their sinks, and the start
+//! that made a report finishes with the same outcome when a write to stderr
+//! fails or the `tracing` subscriber panics.
 //!
-//! Both reports are made at most once per process, so every observation runs
-//! in a fresh child process: the subject re-executes this binary for the
-//! selected leaf, the child performs one start under one sink and prints its
-//! outcome on stdout, and the parent reads the child's stderr.
+//! Every observation runs in a fresh child process, since the reports about
+//! the process configuration are made at most once per process, and a stderr
+//! whose writes fail and a global `tracing` subscriber hold for a whole
+//! process: the subject re-executes this binary for the selected leaf, the
+//! child performs one start under one sink and prints its outcome on stdout,
+//! and the parent reads the child's stderr.
 
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{NtexRouteListing, generate_route_list, register_leptos_routes};
@@ -30,6 +32,8 @@ const EVENT: &str = "event: ";
 const MISSING_SCOPE: &str = "leptos_ntex cannot serve requests";
 /// Opening words of the report about an executor installed by someone else.
 const FOREIGN_EXECUTOR: &str = "an async executor was installed outside";
+/// Opening words of the report about a static path that names no page.
+const NEVER_ADMITTED: &str = "static generation of /docs/index failed";
 
 /// What the child process does that reaches a report.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +44,9 @@ enum Start {
     StaticGenerator,
     /// Installs an executor first, then lists the routes twice.
     RouteListingAfterForeignExecutor,
+    /// Generates the static paths `/docs/plain` and `/docs/index` under a
+    /// request scope; the second cannot name the file of a page.
+    StaticPathNeverAdmitted,
 }
 
 /// Where the child's diagnostics go.
@@ -74,7 +81,7 @@ struct Observation {
 fn report_openings(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|line| {
-            [MISSING_SCOPE, FOREIGN_EXECUTOR]
+            [MISSING_SCOPE, FOREIGN_EXECUTOR, NEVER_ADMITTED]
                 .iter()
                 .find_map(|opening| {
                     line.find(opening)
@@ -170,6 +177,7 @@ fn child() -> ! {
         "PageHandler" => page_handler(),
         "StaticGenerator" => static_generator(),
         "RouteListingAfterForeignExecutor" => route_listing_after_foreign_executor(),
+        "StaticPathNeverAdmitted" => static_path_never_admitted(),
         other => panic!("this spec has no start named {other}"),
     };
     let mut stdout = std::io::stdout().lock();
@@ -257,6 +265,42 @@ fn route_listing_after_foreign_executor() -> String {
     let first = generate_route_list(two_static_paths).len();
     let second = generate_route_list(two_static_paths).len();
     format!("{first} and {second} routes listed")
+}
+
+fn docs() -> impl IntoView {
+    let slugs = StaticRoute::new().prerender_params(|| async {
+        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+        params.insert("slug", vec!["plain".to_owned(), "index".to_owned()]);
+        params
+    });
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=path!("/docs/:slug") ssr=SsrMode::Static(slugs) view=|| "doc"/>
+            </Routes>
+        </Router>
+    }
+}
+
+fn static_path_never_admitted() -> String {
+    ntex::rt::System::new(
+        "scoped",
+        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
+    )
+    .block_on(async {
+        let root = site_root("never_admitted");
+        let options = LeptosOptions::builder()
+            .output_name("diag")
+            .site_root(root.clone())
+            .build();
+        let (_routes, generator) = leptos_ntex_unofficial::generate_route_list_with_ssg(docs);
+        let outcome = match generator.try_generate(&options).await {
+            Ok(_) => "generated".to_owned(),
+            Err(error) => format!("{} paths failed", error.failures().len()),
+        };
+        let _ = std::fs::remove_dir_all(root);
+        outcome
+    })
 }
 
 #[cfg(feature = "tracing")]
@@ -370,6 +414,27 @@ lets_expect! {
     }
 }
 
+#[cfg(not(feature = "tracing"))]
+mod without_tracing {
+    use super::*;
+
+    lets_expect! {
+        expect(observe(Start::StaticPathNeverAdmitted, sink)) as the_report_of_a_static_path_never_admitted {
+            let sink = Sink::Unobserved;
+
+            to is_written_to_stderr_once_as_a_warning {
+                have(stderr) equal(vec![format!("warning: {NEVER_ADMITTED}")])
+            }
+            to fails_the_path { have(outcome) equal(Some("1 paths failed".to_owned())) }
+
+            when a_write_to_stderr_fails {
+                let sink = Sink::FailedWriteToStderr;
+                to still_fails_the_path { have(outcome) equal(Some("1 paths failed".to_owned())) }
+            }
+        }
+    }
+}
+
 #[cfg(feature = "tracing")]
 mod with_a_tracing_subscriber {
     use super::*;
@@ -407,6 +472,20 @@ mod with_a_tracing_subscriber {
                         have(outcome) equal(Some("2 paths failed".to_owned()))
                     }
                 }
+            }
+        }
+
+        expect(observe(Start::StaticPathNeverAdmitted, sink)) as the_report_of_a_static_path_never_admitted {
+            let sink = Sink::RecordingSubscriber;
+
+            to is_recorded_once_as_a_warning_event {
+                have(events) equal(vec![format!("WARN leptos_ntex_unofficial::diag [message] {NEVER_ADMITTED}")])
+            }
+            to is_not_written_to_stderr { have(stderr) equal(Vec::<String>::new()) }
+
+            when the_subscriber_panics {
+                let sink = Sink::PanickingSubscriber;
+                to still_fails_the_path { have(outcome) equal(Some("1 paths failed".to_owned())) }
             }
         }
 

@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "                            open.callers.deliver(&Err(refusal), out);\n"
-replace = "                            open.callers.refuse_requests(&refusal, out);\n"
+find = "                            open.callers.deliver(&Err(refusal.error()), out);\n"
+replace = "                            open.callers.refuse_requests(&refusal.error(), out);\n"

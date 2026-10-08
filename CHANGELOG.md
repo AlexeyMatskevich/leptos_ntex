@@ -386,6 +386,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   held by the regeneration of a page that the same `try_generate` call had
   just published. The adapter sets no time limit on the wait. Under a limit
   of zero, the page still fails with that error.
+- Report a failed static generation from the generation, once, instead of
+  from each cache miss that received the failure. A generation whose render or
+  publication fails is reported in one line that names its page,
+  `static generation of <path> failed: <error>`, however many cache misses
+  wait for it, and also when none does, as for a regeneration that an event of
+  its regeneration stream started. A path refused before a generation starts
+  for it is reported the same way when it is a path of `try_generate` that
+  cannot name the file of a page, or when the blocking lookup of its
+  generation did not complete. A refusal by a limit of `StaticWorkLimits` is
+  reported as a later entry describes. 0.8.0 wrote
+  `static rendering or storage failed: <error>` once for each cache miss that
+  received a failure, and nothing for a regeneration that no cache miss waited
+  for, nor, under `try_generate`, for a failed path.
+- Report an error render, such as a `404`, of a page that the same static
+  generation published earlier: `static generation of <path> rendered the
+  status <status>; the page it published earlier was not replaced`. 0.8.0
+  reported nothing.
+- Report the refusals of a limit of `StaticWorkLimits` once for each episode
+  of refusals. A refusal while no episode is open opens one and writes
+  `static <resource> capacity exhausted (limit <n>); further refusals are not
+  reported until a unit of it returns`; the episode closes when a unit returns
+  to the limit and no generation waiting for a unit takes it. 0.8.0 wrote
+  `static rendering or storage failed: static <resource> capacity exhausted
+  (limit <n>)` for each refused cache miss.
+- Report how many static generations ended with the request scope that ran
+  them when a panic closes that scope, `static generations ended with the
+  request scope that ran them, which a panic closed: <n>`, or when that scope
+  closes while callers wait for one of them, `static generations ended with
+  the request scope that ran them while callers waited: <n>`. A panic closes
+  the scope when the scope closes while its thread unwinds, or after the
+  runner of `RequestRuntime` returned the panic of its thread. A scope that no
+  panic closes reports nothing while no caller waits. The count includes the
+  generations whose task the runtime destroyed before the scope closed. A
+  static generation whose task panics while it is polled, or takes a step out
+  of turn, reports `static generation of <path> ended before it completed`,
+  whether or not callers wait for it, and the scope does not count it.
+- Fail a step of static generation whose blocking task did not complete with
+  `<step> did not complete: its blocking task panicked or its thread pool
+  stopped`, where the step is the lookup of the generation of a path,
+  `static work key lookup`, or the publication of a page,
+  `static page publication`. 0.8.0 failed both with `All threads are busy`,
+  the message of `BlockingError` of `ntex-rt`, which ntex-rt 3.17.2 also
+  returns for a blocking task that panicked.
+- Report a stored static page that cannot be read as `static page <path>
+  could not be served: <error>`; 0.8.0 wrote
+  `static rendering or storage failed: <error>`.
+- Write the reports that start with `static generation`, `static
+  generations`, `static <resource> capacity exhausted` and `static page`
+  through the diagnostics of the adapter. With the `tracing` feature they are
+  `tracing` warning events with the target `leptos_ntex_unofficial::diag`;
+  0.8.0 recorded them with the target `leptos_ntex_unofficial::static_routes`.
+  Without it they are stderr lines that start with `warning: `, and a failed
+  write to stderr is ignored; 0.8.0 wrote them without a prefix through
+  `eprintln!`, which panics when the write fails.
 
 ### Removed
 

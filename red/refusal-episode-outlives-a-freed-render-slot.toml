@@ -1,0 +1,9 @@
+about = "an episode of refusals of a render limit stays open after its slot becomes free, so a later saturation is not reported"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = ["static_routes::report_specs::expect_cache_misses_refused_for_the_render_limit::when_the_capacity_returns_between_them::to_are_reported_once_per_episode"]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        if left > 0 {\n            self.refusing = false;\n        }\n"
+replace = ""

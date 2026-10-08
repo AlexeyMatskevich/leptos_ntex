@@ -13,6 +13,9 @@
 //! place in the queue for one in its open state, so a transition that
 //! removes the record or ends the work returns them.
 //!
+//! The outcomes of a work are reported by the transitions that produce them,
+//! as [`Report`] says, never by the callers that receive them.
+//!
 //! A work belongs to the request scope that
 //! [`crate::request::executor_scope`] finds on the thread it was registered
 //! on, and that scope closing ends it. Only that thread ends a work: callers
@@ -35,16 +38,20 @@ use std::{
     future::Future,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 
-use super::policy::{Taken, Ticket};
+use super::policy::{Refusal, Taken, Ticket};
 use super::{
-    Permit, RenderTemplate, StaticPolicyError, StaticResult, StaticRoutePolicy, StaticRuntime,
-    StaticWorkKey,
+    Permit, RenderTemplate, StaticOutcome, StaticPolicyError, StaticResult, StaticRoutePolicy,
+    StaticRuntime, StaticWorkKey,
 };
-use crate::request::{RequestAccessError, ScopeBound, ScopeId};
+use crate::request::{RequestAccessError, ScopeBound, ScopeEnd, ScopeId};
+use ntex::http::StatusCode;
 
 /// The open works of one runtime.
 #[derive(Debug, Default)]
@@ -53,6 +60,9 @@ pub(super) struct Registry {
     by_key: HashMap<PathBuf, Weak<StaticWork>>,
     /// The open works of each request scope that owns one.
     by_owner: HashMap<ScopeId, Vec<Weak<StaticWork>>>,
+    /// The works that ended with nothing reported for them, by the request
+    /// scope that owned them; that scope reports them when it closes.
+    ended: HashMap<ScopeId, Unreported>,
 }
 
 /// The parts of a work that hold application values. Only this module can
@@ -147,6 +157,12 @@ mod held {
                     .map(|caller| (caller.result, Err(refusal.clone()))),
             );
         }
+        /// Whether a [`Demand::Request`] caller waits.
+        pub(super) fn requests_wait(&self) -> bool {
+            self.waiting
+                .iter()
+                .any(|caller| caller.demand == Demand::Request)
+        }
         /// Whether a [`Demand::Startup`] caller waits.
         pub(super) fn startup_waits(&self) -> bool {
             self.waiting
@@ -205,9 +221,10 @@ mod held {
             !self.callers.is_empty() || self.refresh_due
         }
 
-        /// Ends the work. Every field is named: a new field does not compile
-        /// until it is returned here or handed to the outbox.
-        pub(super) fn close(self, ended: Ended, out: &mut Outbox) {
+        /// Ends the work; whether a caller waited for it. Every field is
+        /// named: a new field does not compile until it is returned here or
+        /// handed to the outbox.
+        pub(super) fn close(self, ended: Ended, out: &mut Outbox) -> bool {
             let Open {
                 turn,
                 refresh_due: _,
@@ -216,9 +233,11 @@ mod held {
                 mut callers,
                 mut offered,
             } = self;
+            let waited = !callers.is_empty();
             callers.deliver(&Err(ended.error()), out);
             offered.withdraw(&mut out.discarded);
             drop((turn, render_slot, streams));
+            waited
         }
     }
 }
@@ -242,13 +261,10 @@ enum Turn {
     /// The render that a due refresh or a waiting [`Demand::Startup`] caller
     /// wants holds `ticket`, a place in the queue for a render slot of the
     /// policy of the work; [`Demand::Request`] callers are refused with
-    /// `refusal` meanwhile. The ticket leaves the queue, or returns the slot
-    /// handed to it, when the work ends or when neither a refresh is due nor
-    /// a [`Demand::Startup`] caller waits.
-    AwaitingSlot {
-        refusal: StaticPolicyError,
-        ticket: Ticket,
-    },
+    /// [`Ticket::refusal`] meanwhile. The ticket leaves the queue, or returns
+    /// the slot handed to it, when the work ends or when neither a refresh is
+    /// due nor a [`Demand::Startup`] caller waits.
+    AwaitingSlot { ticket: Ticket },
     /// A render or its publication runs; callers admitted now share its
     /// result.
     Rendering,
@@ -312,7 +328,11 @@ impl Streams {
 enum Ended {
     /// Nothing is wanted and nothing remains subscribed.
     Finished,
-    /// The task was dropped or unwound before it ended the work.
+    /// A panic began inside a poll of the task, as [`WhileOpen`] observes.
+    TaskPanicked,
+    /// The task was destroyed before it ended the work, without a panic of
+    /// its own poll: by the runtime that ran it, as when that runtime stops
+    /// or its thread unwinds.
     TaskLost,
     /// The task took a step that does not belong to the turn of the work.
     Fault,
@@ -326,12 +346,245 @@ impl Ended {
         StaticPolicyError::Render(
             match self {
                 Self::Finished => "static generation ended",
-                Self::TaskLost => "static render task ended before completion",
+                Self::TaskPanicked | Self::TaskLost => "static render task ended before completion",
                 Self::Fault => "static generation was interrupted",
                 Self::OwnerStopped => "static generation ended with the request scope that ran it",
             }
             .to_owned(),
         )
+    }
+}
+
+/// An outcome of static generation, reported once by the part of the
+/// adapter that produced it, however many callers receive it:
+///
+/// - a refusal before a caller is admitted to a work, by
+///   [`StaticRuntime::not_admitted`];
+/// - the first refusal of a pool of a policy while no episode of refusals is
+///   open, by the transition or the admission that met it, as
+///   [`Refusal`] says;
+/// - a render or its publication, by [`TaskSeat::deliver`], through
+///   [`reports_for`];
+/// - the end of a work, by the transition that ends it, through
+///   [`reports_for_end`], or by its owner scope when that scope closes,
+///   through [`scope_report`]; a work whose task panics ends inside the poll
+///   of [`WhileOpen`];
+/// - a stored page that cannot be served, by the request that reads it.
+///
+/// [`StaticRuntime::emit`] writes each report.
+pub(super) enum Report {
+    /// The generation of `path` failed, or `path` was refused for a fault
+    /// before it was admitted.
+    Failed {
+        path: Arc<str>,
+        error: StaticPolicyError,
+    },
+    /// An error render of `path` left the page that its generation
+    /// published earlier in place.
+    KeptPublished {
+        path: Arc<str>,
+        status: Option<StatusCode>,
+    },
+    /// The task of the generation of `path` panicked while it was polled,
+    /// or took a step out of turn.
+    Interrupted { path: Arc<str> },
+    /// A pool of a policy opened an episode of refusals.
+    CapacityExhausted { resource: &'static str, limit: u64 },
+    /// The request scope that ran `generations` closed while callers waited
+    /// for one of them, or closed as [`ScopeEnd::Unwound`] says, which
+    /// `panicked` records.
+    ScopeEnded { generations: usize, panicked: bool },
+    /// The stored page of `path` could not be served.
+    Unserved { path: Arc<str>, error: String },
+}
+
+impl std::fmt::Display for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Failed { path, error } => {
+                write!(f, "static generation of {path} failed: {error}")
+            }
+            Self::KeptPublished { path, status } => {
+                write!(f, "static generation of {path} rendered ")?;
+                match status {
+                    Some(status) => write!(f, "the status {status}")?,
+                    None => f.write_str("an error status")?,
+                }
+                f.write_str("; the page it published earlier was not replaced")
+            }
+            Self::Interrupted { path } => {
+                write!(f, "static generation of {path} ended before it completed")
+            }
+            Self::CapacityExhausted { resource, limit } => write!(
+                f,
+                "static {resource} capacity exhausted (limit {limit}); further refusals are not reported until a unit of it returns"
+            ),
+            Self::ScopeEnded {
+                generations,
+                panicked,
+            } => {
+                f.write_str("static generations ended with the request scope that ran them")?;
+                if *panicked {
+                    f.write_str(", which a panic closed")?;
+                } else {
+                    f.write_str(" while callers waited")?;
+                }
+                write!(f, ": {generations}")
+            }
+            Self::Unserved { path, error } => {
+                write!(f, "static page {path} could not be served: {error}")
+            }
+        }
+    }
+}
+
+/// What one render of a work produced; [`TaskSeat::deliver`] reports from
+/// it through [`reports_for`].
+pub(super) struct Rendered {
+    pub(super) result: StaticResult,
+    /// The generation published its page in an earlier render.
+    pub(super) page_published: bool,
+}
+
+/// What a render reports: a failure, other than a refusal of a pool of the
+/// policy, which its pool reports; and an error render that left the page
+/// its generation published in place. A successful publication, and an
+/// error render of a page that its generation has not published, report
+/// nothing.
+fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Option<Report> {
+    match &rendered.result {
+        Ok(StaticOutcome::Published) => None,
+        Ok(StaticOutcome::Inline { parts, .. }) => {
+            rendered.page_published.then(|| Report::KeptPublished {
+                path: path.clone(),
+                status: parts.as_ref().and_then(|parts| parts.status),
+            })
+        }
+        Err(StaticPolicyError::WorkCapacity { .. }) => None,
+        Err(
+            error @ (StaticPolicyError::Storage(_)
+            | StaticPolicyError::AlreadyStarted
+            | StaticPolicyError::ConflictingPolicy
+            | StaticPolicyError::Render(_)),
+        ) => Some(Report::Failed {
+            path: path.clone(),
+            error: error.clone(),
+        }),
+    }
+}
+
+/// Who reports the end of a work.
+enum Told {
+    Nobody,
+    Now(Report),
+    /// The request scope that owns the work, when it closes.
+    Owner,
+}
+
+/// Who reports the end of the work of `path`, which ended as `ended`. A
+/// work that ends when nothing is wanted reports nothing. A panic of a poll
+/// of its task and a step out of turn are reported now, with the path,
+/// whether or not a caller waited. A task that its runtime destroyed and a
+/// work that ends with its owner scope are left to that scope, whether or not
+/// a caller waited: a runtime that stops, or whose thread unwinds, may
+/// destroy the task before or after the scope closes, and the scope reports
+/// the same line either way.
+fn reports_for_end(path: &Arc<str>, ended: Ended) -> Told {
+    match ended {
+        Ended::Finished => Told::Nobody,
+        Ended::TaskPanicked | Ended::Fault => Told::Now(Report::Interrupted { path: path.clone() }),
+        Ended::TaskLost | Ended::OwnerStopped => Told::Owner,
+    }
+}
+
+/// The works a request scope owned that ended with nothing reported.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Unreported {
+    pub(super) generations: usize,
+    /// A caller waited for one of them.
+    pub(super) waited: bool,
+}
+
+impl Unreported {
+    fn add(&mut self, other: Self) {
+        self.generations = self.generations.saturating_add(other.generations);
+        self.waited |= other.waited;
+    }
+}
+
+/// What a request scope that closed as `end` reports about the works it
+/// owned that ended with nothing reported: how many ended, when it closed as
+/// [`ScopeEnd::Unwound`] or a caller waited for one of them. A scope that
+/// closes as [`ScopeEnd::Returned`] while nobody waits reports nothing.
+fn scope_report(end: ScopeEnd, ended: Unreported) -> Option<Report> {
+    let panicked = end == ScopeEnd::Unwound;
+    (ended.generations > 0 && (panicked || ended.waited)).then_some(Report::ScopeEnded {
+        generations: ended.generations,
+        panicked,
+    })
+}
+
+/// Why a caller was not admitted to any work.
+pub(super) enum NotAdmitted {
+    /// The resolved path cannot name the file of a static page.
+    InvalidPath,
+    /// Blocking work needed before admission did not complete.
+    Fault(StaticPolicyError),
+    /// No request scope is open on this thread to own a new work.
+    NoScope(RequestAccessError),
+    /// A pool of the policy refused the caller.
+    Capacity(Refusal),
+}
+
+/// What a refusal before admission reports. A missing request scope is
+/// reported once per process by [`crate::request::report_missing_scope`]
+/// instead, and a refusal of a pool when it opens an episode.
+fn admission_report(path: &Arc<str>, refusal: &NotAdmitted) -> Option<Report> {
+    match refusal {
+        NotAdmitted::InvalidPath => Some(Report::Failed {
+            path: path.clone(),
+            error: invalid_path(),
+        }),
+        NotAdmitted::Fault(error) => Some(Report::Failed {
+            path: path.clone(),
+            error: error.clone(),
+        }),
+        NotAdmitted::NoScope(_) => None,
+        NotAdmitted::Capacity(refusal) => refusal.report(),
+    }
+}
+
+fn invalid_path() -> StaticPolicyError {
+    StaticPolicyError::Render("invalid static route path".to_owned())
+}
+
+impl StaticRuntime {
+    /// Turns a refusal before admission into the error of the caller and
+    /// reports it as [`admission_report`] says; the only way a caller
+    /// leaves [`StaticRuntime::render`] without being admitted.
+    pub(super) fn not_admitted(&self, path: &Arc<str>, refusal: NotAdmitted) -> StaticPolicyError {
+        if let Some(report) = admission_report(path, &refusal) {
+            self.emit(&report);
+        }
+        match refusal {
+            NotAdmitted::InvalidPath => invalid_path(),
+            NotAdmitted::Fault(error) => error,
+            NotAdmitted::NoScope(error) => {
+                crate::request::report_missing_scope(&error);
+                StaticPolicyError::Render(error.to_string())
+            }
+            NotAdmitted::Capacity(refusal) => refusal.error(),
+        }
+    }
+
+    /// Writes `report` as a warning through [`crate::diag::report`].
+    pub(super) fn emit(&self, report: &Report) {
+        #[cfg(test)]
+        self.reports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(report.to_string());
+        crate::diag::report(crate::diag::Level::Warn, || report.to_string());
     }
 }
 
@@ -345,7 +598,10 @@ enum Step<R> {
 #[derive(Default)]
 struct Outbox {
     deliveries: Vec<(oneshot::Sender<StaticResult>, StaticResult)>,
+    reports: Vec<Report>,
     unregister: bool,
+    /// The work ended with nothing reported; its owner scope reports it.
+    unreported: Option<Unreported>,
     wake_task: bool,
     /// Application callbacks, destroyed last.
     discarded: Vec<RenderTemplate>,
@@ -369,6 +625,8 @@ struct StateGuard<'a> {
 /// The state of one static work, shared by its callers and its task.
 pub(super) struct StaticWork {
     key: StaticWorkKey,
+    /// The path its reports name.
+    path: Arc<str>,
     /// The request scope the work ends with.
     owner: ScopeId,
     /// The runtime that registered the work and is bound to `owner`, held
@@ -381,6 +639,9 @@ pub(super) struct StaticWork {
     /// Locked by [`StaticWork::lock_state`] only.
     state: Mutex<State>,
     task: Arc<AtomicWaker>,
+    /// [`WhileOpen`] polls the task now, and the thread did not unwind when
+    /// that poll began.
+    polled: AtomicBool,
 }
 
 impl std::fmt::Debug for StaticWork {
@@ -415,7 +676,17 @@ impl StaticWork {
             Step::Stay(value) => Ok(value),
             Step::Close(ended) => {
                 if let State::Open(open) = std::mem::replace(&mut *guard.state, State::Closed) {
-                    open.close(ended, &mut outbox);
+                    let waited = open.close(ended, &mut outbox);
+                    match reports_for_end(&self.path, ended) {
+                        Told::Nobody => {}
+                        Told::Now(report) => outbox.reports.push(report),
+                        Told::Owner => {
+                            outbox.unreported = Some(Unreported {
+                                generations: 1,
+                                waited,
+                            });
+                        }
+                    }
                 }
                 outbox.unregister = true;
                 Err(Closed(()))
@@ -453,17 +724,27 @@ impl StaticWork {
     }
 
     /// Runs what a transition left, in this order: registry entries,
-    /// deliveries, the wake-up of the task, and application destructors
-    /// last, under the destructor policy of [`crate::owner::finish_all`].
+    /// deliveries, reports, the wake-up of the task, and application
+    /// destructors last, under the destructor policy of
+    /// [`crate::owner::finish_all`].
     fn flush(&self, outbox: Outbox) {
         let Outbox {
             deliveries,
+            reports,
             unregister,
+            unreported,
             wake_task,
             discarded,
         } = outbox;
         if unregister {
             let mut registry = self.runtime.registry();
+            if let Some(unreported) = unreported {
+                registry
+                    .ended
+                    .entry(self.owner)
+                    .or_default()
+                    .add(unreported);
+            }
             for key in self.key.keys() {
                 if registry
                     .by_key
@@ -483,6 +764,9 @@ impl StaticWork {
         for (sender, result) in deliveries {
             let _ = sender.send(result);
         }
+        for report in &reports {
+            self.runtime.emit(report);
+        }
         if wake_task {
             self.task.wake();
         }
@@ -491,6 +775,19 @@ impl StaticWork {
 
     fn is_closed(&self) -> bool {
         matches!(*self.lock_state().state, State::Closed)
+    }
+
+    /// Ends the work once its task is gone: as [`Ended::TaskPanicked`] when
+    /// the thread unwinds inside a poll of the task that began while it did
+    /// not, so that the panic began inside that poll; otherwise as
+    /// [`Ended::TaskLost`].
+    fn task_gone(&self) {
+        let ended = if self.polled.load(Ordering::Relaxed) && std::thread::panicking() {
+            Ended::TaskPanicked
+        } else {
+            Ended::TaskLost
+        };
+        let _ = self.step(|_, _| Step::<()>::Close(ended));
     }
 
     /// Ends the work as stopped with its owner and wakes its task, so that
@@ -511,7 +808,7 @@ enum Joining {
         unused: Option<RenderTemplate>,
     },
     Refused {
-        refusal: StaticPolicyError,
+        refusal: NotAdmitted,
         unused: RenderTemplate,
     },
 }
@@ -531,9 +828,9 @@ fn join(
     policy: Option<&StaticRoutePolicy>,
 ) -> Joining {
     let offers = match (&open.turn, demand) {
-        (Turn::AwaitingSlot { refusal, .. }, Demand::Request) => {
+        (Turn::AwaitingSlot { ticket }, Demand::Request) => {
             return Joining::Refused {
-                refusal: refusal.clone(),
+                refusal: NotAdmitted::Capacity(ticket.refusal()),
                 unused: callbacks,
             };
         }
@@ -546,7 +843,7 @@ fn join(
         Ok(waiting) => waiting,
         Err(refusal) => {
             return Joining::Refused {
-                refusal,
+                refusal: NotAdmitted::Capacity(refusal),
                 unused: callbacks,
             };
         }
@@ -565,6 +862,8 @@ fn join(
 /// A caller that arrives at the static work of a path.
 pub(super) struct Entry {
     pub(super) key: StaticWorkKey,
+    /// The path the reports of a work this caller creates name.
+    pub(super) path: Arc<str>,
     pub(super) demand: Demand,
     /// The policy that governs a work this caller creates.
     pub(super) policy: Option<StaticRoutePolicy>,
@@ -593,7 +892,7 @@ pub(super) enum Admission {
     /// The caller was refused for capacity; [`StaticRuntime::admit`] names
     /// the refusals.
     Refused {
-        refusal: StaticPolicyError,
+        refusal: NotAdmitted,
         unused: RenderTemplate,
     },
     /// No work of the key was open, and the caller's thread has no open
@@ -629,6 +928,7 @@ impl StaticRuntime {
     pub(super) fn admit(self: &Arc<Self>, entry: Entry) -> Admission {
         let Entry {
             key,
+            path,
             demand,
             policy,
             streams,
@@ -691,7 +991,7 @@ impl StaticRuntime {
             Err(refusal) => {
                 drop(entries);
                 return Admission::Refused {
-                    refusal,
+                    refusal: NotAdmitted::Capacity(refusal),
                     unused: callbacks,
                 };
             }
@@ -700,12 +1000,14 @@ impl StaticRuntime {
             held::Open::fresh(demand, waiting, Streams::reserved(streams, stream_units));
         let work = Arc::new(StaticWork {
             key,
+            path,
             owner,
             runtime: self.clone(),
             policy,
             regenerates: streams > 0,
             state: Mutex::new(State::Open(Box::new(open))),
             task: Arc::default(),
+            polled: AtomicBool::new(false),
         });
         for key in work.key.keys() {
             entries.by_key.insert(key.clone(), Arc::downgrade(&work));
@@ -716,8 +1018,7 @@ impl StaticRuntime {
             .or_default()
             .push(Arc::downgrade(&work));
         #[cfg(test)]
-        self.started
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.started.fetch_add(1, Ordering::Relaxed);
         drop(entries);
         Admission::Started {
             caller: StaticCaller {
@@ -732,10 +1033,11 @@ impl StaticRuntime {
 }
 
 impl ScopeBound for StaticRuntime {
-    /// Ends the open works `scope` owns. Each ends under the destructor
-    /// policy of [`crate::owner::finish_all`], so a panic of one does not
-    /// keep the others open.
-    fn scope_closed(&self, scope: ScopeId) {
+    /// Ends the open works `scope` owns, then reports the works it owned
+    /// that ended with nothing reported, as [`scope_report`] says. Each work
+    /// ends under the destructor policy of [`crate::owner::finish_all`], so a
+    /// panic of one does not keep the others open.
+    fn scope_closed(&self, scope: ScopeId, end: ScopeEnd) {
         let owned = self.registry().by_owner.remove(&scope).unwrap_or_default();
         crate::owner::finish_all(owned.into_iter().map(|work| {
             move || {
@@ -744,13 +1046,22 @@ impl ScopeBound for StaticRuntime {
                 }
             }
         }));
+        let ended = self.registry().ended.remove(&scope).unwrap_or_default();
+        if let Some(report) = scope_report(end, ended) {
+            self.emit(&report);
+        }
     }
 }
 
 /// Polls the generation task of a work while the work is open. Once the work
 /// has ended, the next poll destroys the task before it runs again. The task
 /// is destroyed under the destructor policy of [`crate::owner::finish_all`],
-/// there and when the runtime destroys this future.
+/// there and when the runtime destroys this future. It is the only poll of
+/// the task, and it marks the work as polled while it polls the task, so
+/// that a panic that begins inside that poll ends the work as
+/// [`Ended::TaskPanicked`] before it leaves this poll, whether the task drops
+/// its seat while it unwinds or the panic reaches this poll first; the panic
+/// is not caught.
 pub(super) struct WhileOpen<F> {
     work: Arc<StaticWork>,
     task: Option<Pin<Box<F>>>,
@@ -786,7 +1097,11 @@ impl<F: Future<Output = Closed>> Future for WhileOpen<F> {
         let Some(task) = this.task.as_mut() else {
             return Poll::Ready(());
         };
-        match task.as_mut().poll(cx) {
+        let polled = {
+            let _panic = PanicOfThePoll::watch(&this.work);
+            task.as_mut().poll(cx)
+        };
+        match polled {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Closed(())) => {
                 this.destroy_task();
@@ -799,6 +1114,31 @@ impl<F: Future<Output = Closed>> Future for WhileOpen<F> {
 impl<F> Drop for WhileOpen<F> {
     fn drop(&mut self) {
         self.destroy_task();
+    }
+}
+
+/// Marks `work` as polled for one poll of its task that begins while the
+/// thread does not unwind; a panic that leaves that poll ends the work as
+/// [`StaticWork::task_gone`] says, if the seat has not ended it already.
+struct PanicOfThePoll<'a> {
+    work: &'a StaticWork,
+    watching: bool,
+}
+
+impl<'a> PanicOfThePoll<'a> {
+    fn watch(work: &'a StaticWork) -> Self {
+        let watching = !std::thread::panicking();
+        work.polled.store(watching, Ordering::Relaxed);
+        Self { work, watching }
+    }
+}
+
+impl Drop for PanicOfThePoll<'_> {
+    fn drop(&mut self) {
+        if self.watching && std::thread::panicking() {
+            self.work.task_gone();
+        }
+        self.work.polled.store(false, Ordering::Relaxed);
     }
 }
 
@@ -857,14 +1197,15 @@ pub(super) enum Begin {
 
 /// The generation task's handle on its work: the steps of the task, each
 /// allowed in some turns only; a step out of its turn ends the work as
-/// interrupted. Dropping the seat ends the work as lost.
+/// interrupted. Dropping the seat while the work is open ends it as
+/// [`StaticWork::task_gone`] says.
 pub(super) struct TaskSeat {
     work: Arc<StaticWork>,
 }
 
 impl Drop for TaskSeat {
     fn drop(&mut self) {
-        let _ = self.work.step(|_, _| Step::<()>::Close(Ended::TaskLost));
+        self.work.task_gone();
     }
 }
 
@@ -933,16 +1274,21 @@ impl TaskSeat {
                             open.render_slot = Some(slot);
                             Step::Stay(Poll::Ready(begin(open)))
                         }
-                        Taken::Queued { ticket, refusal } => {
-                            open.callers.refuse_requests(&refusal, out);
+                        Taken::Queued { ticket } => {
+                            if open.callers.requests_wait() {
+                                let refusal = ticket.refusal();
+                                out.reports.extend(refusal.report());
+                                open.callers.refuse_requests(&refusal.error(), out);
+                            }
                             if open.callers.is_empty() {
                                 open.offered.withdraw(&mut out.discarded);
                             }
-                            open.turn = Turn::AwaitingSlot { refusal, ticket };
+                            open.turn = Turn::AwaitingSlot { ticket };
                             Step::Stay(Poll::Pending)
                         }
                         Taken::Refused(refusal) => {
-                            open.callers.deliver(&Err(refusal), out);
+                            out.reports.extend(refusal.report());
+                            open.callers.deliver(&Err(refusal.error()), out);
                             open.offered.withdraw(&mut out.discarded);
                             open.refresh_due = false;
                             Step::Stay(Poll::Ready(Begin::Nothing))
@@ -1032,12 +1378,14 @@ impl TaskSeat {
         })
     }
 
-    /// Hands the result of the render to every caller; the render slot
-    /// returns.
-    pub(super) fn deliver(&self, result: StaticResult) -> Result<(), Closed> {
+    /// Hands the result of the render to every caller and reports it, as
+    /// [`reports_for`] says; the render slot returns.
+    pub(super) fn deliver(&self, rendered: Rendered) -> Result<(), Closed> {
+        let path = &self.work.path;
         self.work.step(|open, out| match open.turn {
             Turn::Rendering => {
-                open.callers.deliver(&result, out);
+                out.reports.extend(reports_for(path, &rendered));
+                open.callers.deliver(&rendered.result, out);
                 drop(open.render_slot.take());
                 open.turn = Turn::Idle;
                 Step::Stay(())
@@ -1101,7 +1449,7 @@ pub(super) struct WorkSnapshot {
 impl StaticRuntime {
     /// How many works this runtime has registered.
     pub(super) fn works_started(&self) -> usize {
-        self.started.load(std::sync::atomic::Ordering::Relaxed)
+        self.started.load(Ordering::Relaxed)
     }
 
     /// Reads the state of static work for a specification: one row per

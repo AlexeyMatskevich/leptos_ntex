@@ -22,3 +22,8 @@ replace = "            runtime: Arc::downgrade(self),\n"
 file = "src/static_routes/work.rs"
 find = "        if unregister {\n            let mut registry = self.runtime.registry();\n"
 replace = "        if unregister && let Some(runtime) = self.runtime.upgrade() {\n            let mut registry = runtime.registry();\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            self.runtime.emit(report);\n"
+replace = "            if let Some(runtime) = self.runtime.upgrade() {\n                runtime.emit(report);\n            }\n"

@@ -1,0 +1,9 @@
+about = "the scope of RequestRuntime is told that its thread returned when the runner returned the panic of its thread"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = ["request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_of_a_request_runtime_whose_root_future_panics::to_is_told_its_thread_unwound"]
+
+[[edit]]
+file = "src/request.rs"
+find = "        scope.registry.unwound.set(outcome.is_err());\n"
+replace = ""

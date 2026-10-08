@@ -6,6 +6,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "                Err(StaticPolicyError::Render(error.to_string()))\n            }\n        }\n    }\n}\n"
-replace = "                Err(StaticPolicyError::WorkCapacity { resource: \"scope\", limit: 0 })\n            }\n        }\n    }\n}\n"
+file = "src/static_routes/work.rs"
+find = "                crate::request::report_missing_scope(&error);\n                StaticPolicyError::Render(error.to_string())\n"
+replace = "                crate::request::report_missing_scope(&error);\n                StaticPolicyError::WorkCapacity {\n                    resource: \"scope\",\n                    limit: 0,\n                }\n"

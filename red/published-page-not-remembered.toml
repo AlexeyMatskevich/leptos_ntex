@@ -1,0 +1,9 @@
+about = "a static generation does not remember that it published its page, so an error render that leaves the page in place is not reported"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = ["static_routes::report_specs::expect_an_error_render_of_a_page_its_generation_published::to_is_reported_once"]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "            self.page_published |= matches!(result, Ok(StaticOutcome::Published));\n"
+replace = ""

@@ -188,6 +188,8 @@ struct Registry {
     wake: Arc<RetirementWake>,
     /// What [`bind_to_scope`] bound to this scope.
     bound: RefCell<Vec<SyncWeak<dyn ScopeBound>>>,
+    /// The runner of this scope returned the panic of its thread.
+    unwound: Cell<bool>,
 }
 impl Registry {
     fn collect(&self) -> usize {
@@ -238,11 +240,22 @@ fn registry(id: usize) -> Option<Rc<Registry>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ScopeId(usize);
 
+/// How a [`RequestScope`] closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScopeEnd {
+    /// No panic closed it: it closed while its thread did not unwind, and
+    /// not after a runner of [`RequestRuntime`] returned a panic.
+    Returned,
+    /// A panic closed it: it closed while its thread unwound, or after the
+    /// runner of [`RequestRuntime`] returned the panic of its thread.
+    Unwound,
+}
+
 /// State that ends together with the scope it was bound to.
 pub(crate) trait ScopeBound: Send + Sync {
     /// Runs once on the scope's thread while the scope closes, before the
-    /// scope releases its native requests.
-    fn scope_closed(&self, scope: ScopeId);
+    /// scope releases its native requests; `end` says how it closed.
+    fn scope_closed(&self, scope: ScopeId, end: ScopeEnd);
 }
 
 /// The scope that owns the static work started on this thread: the earliest
@@ -391,6 +404,7 @@ impl RequestScope {
                 dirty: AtomicBool::new(false),
             }),
             bound: RefCell::new(Vec::new()),
+            unwound: Cell::new(false),
         });
         SCOPES.with(|scopes| {
             let mut scopes = scopes.borrow_mut();
@@ -432,6 +446,11 @@ impl Drop for RequestScope {
         // in one batch under the panic policy of `crate::owner::finish_all`.
         // Both lists leave their cells before the batch runs.
         let scope = ScopeId(self.registry.id);
+        let end = if self.registry.unwound.get() || std::thread::panicking() {
+            ScopeEnd::Unwound
+        } else {
+            ScopeEnd::Returned
+        };
         let bound = std::mem::take(&mut *self.registry.bound.borrow_mut());
         let entries = std::mem::take(&mut *self.registry.entries.borrow_mut());
         crate::owner::finish_all(
@@ -440,7 +459,7 @@ impl Drop for RequestScope {
                 .map(|bound| {
                     Box::new(move || {
                         if let Some(bound) = bound.upgrade() {
-                            bound.scope_closed(scope);
+                            bound.scope_closed(scope, end);
                         }
                     }) as Box<dyn FnOnce()>
                 })
@@ -477,10 +496,12 @@ impl<R> RequestRuntime<R> {
 impl<R: ntex::rt::Runner> ntex::rt::Runner for RequestRuntime<R> {
     fn block_on(&self, future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
         let scope = RequestScope::new();
-        self.inner.block_on(Box::pin(CollectingFuture {
+        let outcome = self.inner.block_on(Box::pin(CollectingFuture {
             future,
             registry: Rc::downgrade(&scope.registry),
-        }))
+        }));
+        scope.registry.unwound.set(outcome.is_err());
+        outcome
     }
 }
 

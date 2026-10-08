@@ -1,0 +1,9 @@
+about = "a static generation whose task its runtime destroys while the thread unwinds from a panic outside the task is reported as if its task had panicked, with its path, instead of by the request scope that owned it"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = ["static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_subscribed_at_startup::to_reports_once_how_many_generations_ended"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        let ended = if self.polled.load(Ordering::Relaxed) && std::thread::panicking() {\n"
+replace = "        let ended = if std::thread::panicking() {\n"

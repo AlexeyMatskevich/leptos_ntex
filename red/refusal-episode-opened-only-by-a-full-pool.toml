@@ -1,0 +1,9 @@
+about = "a refusal opens an episode of refusals only when every unit of its pool is in use, so a refusal of more units than are free is not reported"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = ["static_routes::policy::specs::expect_refusals_of_more_stream_units_than_are_free::to_open_an_episode_while_a_unit_is_free_and_again_only_after_a_unit_returns"]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            opens_episode: !std::mem::replace(&mut state.refusing, true),\n"
+replace = "            opens_episode: self.limit.is_some_and(|limit| state.used >= limit)\n                && !std::mem::replace(&mut state.refusing, true),\n"

@@ -1,0 +1,9 @@
+about = "an episode of refusals of a permit pool stays open after a unit of the pool becomes free"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = ["static_routes::policy::specs::expect_refusals_of_a_pool_whose_unit_is_held::when_the_unit_returns_between_them::to_open_an_episode_each"]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        if left > 0 {\n            self.refusing = false;\n        }\n"
+replace = ""

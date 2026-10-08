@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/policy.rs"
-find = "            Err(refusal) if self.limit == Some(0) => Taken::Refused(refusal),\n"
+find = "            None if self.limit == Some(0) => Taken::Refused(self.refuse(&mut state)),\n"
 replace = ""

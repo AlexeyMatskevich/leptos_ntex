@@ -69,6 +69,14 @@ impl Drop for Capture {
     }
 }
 
+/// A render that published its page, the first of its generation to.
+fn published() -> Rendered {
+    Rendered {
+        result: Ok(StaticOutcome::Published),
+        page_published: false,
+    }
+}
+
 fn callbacks(capture: Capture) -> RenderTemplate {
     RenderTemplate {
         options: LeptosOptions::builder().output_name("work_cell").build(),
@@ -429,6 +437,7 @@ impl Bench {
                 entry: self.root.join("cell.html"),
                 published: None,
             },
+            path: "/cell".into(),
             demand,
             policy: Some(self.policy.clone()),
             streams: usize::from(regenerates),
@@ -518,11 +527,7 @@ impl Bench {
                 bench.start(true);
                 bench.begin();
                 bench.streams = bench.seat().streams_installed().ok().unwrap();
-                bench
-                    .seat()
-                    .deliver(Ok(StaticOutcome::Published))
-                    .ok()
-                    .unwrap();
+                bench.seat().deliver(published()).ok().unwrap();
                 bench.collect();
                 match standing {
                     Standing::Offered => {
@@ -640,7 +645,11 @@ impl Bench {
             }
             Admission::Refused { refusal, unused } => {
                 self.returned.push(Box::new(unused));
-                Outcome::Refused(refusal.to_string())
+                Outcome::Refused(
+                    self.runtime
+                        .not_admitted(&"/cell".into(), refusal)
+                        .to_string(),
+                )
             }
             Admission::Unowned { error, unused } => {
                 self.returned.push(Box::new(unused));
@@ -732,9 +741,7 @@ impl Bench {
                 Err(_) => Outcome::Closed,
             },
             Event::TheTaskInstallsNoStream => done(self.seat().no_streams_installed()),
-            Event::TheTaskDeliversARender => {
-                done(self.seat().deliver(Ok(StaticOutcome::Published)))
-            }
+            Event::TheTaskDeliversARender => done(self.seat().deliver(published())),
         }
     }
 
@@ -1010,6 +1017,7 @@ fn scope_closing_over_a_panicking_destructor() -> (bool, usize) {
             entry: bench.root.join("other.html"),
             published: None,
         },
+        path: "/other".into(),
         demand: Demand::Request,
         policy: Some(bench.policy.clone()),
         streams: 0,
@@ -1068,6 +1076,123 @@ fn task_destroyed_while_unwinding() -> Option<i32> {
         .status()
         .unwrap()
         .code()
+}
+
+/// What a render of a page produced.
+#[derive(Clone, Copy, Debug)]
+enum RenderResult {
+    Published,
+    /// An error render, returned inline, with the status `404`.
+    ErrorRender,
+    /// An error render whose response options were not provided.
+    ErrorRenderWithoutParts,
+    /// A pool of the policy refused the render.
+    RefusedForWorkCapacity,
+    /// The storage limits refused the publication.
+    RefusedForStorageCapacity,
+    /// The render or its publication failed.
+    Failed,
+}
+
+/// What a render of `/cell` that produced `result` reports, when its
+/// generation published the page in an earlier render or not.
+fn render_report(result: RenderResult, page_published: bool) -> Option<String> {
+    let result = match result {
+        RenderResult::Published => Ok(StaticOutcome::Published),
+        RenderResult::ErrorRender => Ok(StaticOutcome::Inline {
+            html: String::new(),
+            parts: Some(crate::response::ResponseParts {
+                status: Some(StatusCode::NOT_FOUND),
+                ..Default::default()
+            }),
+        }),
+        RenderResult::ErrorRenderWithoutParts => Ok(StaticOutcome::Inline {
+            html: String::new(),
+            parts: None,
+        }),
+        RenderResult::RefusedForWorkCapacity => Err(StaticPolicyError::WorkCapacity {
+            resource: "renders",
+            limit: 1,
+        }),
+        RenderResult::RefusedForStorageCapacity => Err(StaticPolicyError::Storage(
+            crate::static_routes::StaticStorageError::LimitExceeded {
+                resource: "bytes",
+                limit: 8,
+                required: 9,
+            },
+        )),
+        RenderResult::Failed => Err(StaticPolicyError::Render("the render failed".to_owned())),
+    };
+    reports_for(
+        &"/cell".into(),
+        &Rendered {
+            result,
+            page_published,
+        },
+    )
+    .map(|report| report.to_string())
+}
+
+/// Who reports the end of the work of `/cell` that ended as `ended`.
+fn end_report(ended: Ended) -> String {
+    match reports_for_end(&"/cell".into(), ended) {
+        Told::Nobody => "nobody".to_owned(),
+        Told::Now(report) => report.to_string(),
+        Told::Owner => "its owner scope".to_owned(),
+    }
+}
+
+/// What a scope that closed as `end` reports about `generations` works it
+/// owned that ended unreported, one of which a caller waited for when
+/// `waited` says so.
+fn closing_report(end: ScopeEnd, generations: usize, waited: bool) -> Option<String> {
+    scope_report(
+        end,
+        Unreported {
+            generations,
+            waited,
+        },
+    )
+    .map(|report| report.to_string())
+}
+
+/// Why a caller of `/cell` was not admitted.
+#[derive(Clone, Copy, Debug)]
+enum Refused {
+    InvalidPath,
+    Fault,
+    NoScope,
+    /// A pool refused it: the first refusal since a unit returned, or a
+    /// later one, as `opens_episode` says.
+    Capacity {
+        opens_episode: bool,
+    },
+}
+
+/// What a refusal of a caller of `/cell` before admission reports.
+fn refusal_report(refused: Refused) -> Option<String> {
+    let refusal = match refused {
+        Refused::InvalidPath => NotAdmitted::InvalidPath,
+        Refused::Fault => NotAdmitted::Fault(StaticPolicyError::Render(
+            "static work key lookup did not complete".to_owned(),
+        )),
+        Refused::NoScope => NotAdmitted::NoScope(RequestAccessError::MissingScope),
+        Refused::Capacity { opens_episode } => {
+            let policy = futures::executor::block_on(StaticRoutePolicy::open(
+                &*crate::tests::temp_site_root("work_cell_refusal"),
+                StaticStorageLimits::new(),
+                StaticWorkLimits::new().with_waiters(0),
+            ))
+            .unwrap();
+            let first = policy.waiter().unwrap_err();
+            if opens_episode {
+                NotAdmitted::Capacity(first)
+            } else {
+                NotAdmitted::Capacity(policy.waiter().unwrap_err())
+            }
+        }
+    };
+    admission_report(&"/cell".into(), &refusal).map(|report| report.to_string())
 }
 
 const LOST: &str = "static render task ended before completion";
@@ -1454,5 +1579,120 @@ lets_expect! {
     }
     expect(task_destroyed_while_unwinding()) as a_task_with_a_panicking_destructor_destroyed_during_an_unwind {
         to keeps_the_process_running { equal(Some(0)) }
+    }
+}
+
+lets_expect! {
+    expect(render_report(result, page_published)) as a_render_of_a_page {
+        let page_published = false;
+
+        when it_is_published {
+            let result = RenderResult::Published;
+            to reports_nothing { equal(None) }
+            when the_generation_published_the_page_before {
+                let page_published = true;
+                to reports_nothing { equal(None) }
+            }
+        }
+        when it_is_an_error_render {
+            let result = RenderResult::ErrorRender;
+            to reports_nothing { equal(None) }
+            when the_generation_published_the_page_before {
+                let page_published = true;
+                to reports_that_the_published_page_stays { equal(Some("static generation of /cell rendered the status 404 Not Found; the page it published earlier was not replaced".to_owned())) }
+                when the_render_has_no_response_options {
+                    let result = RenderResult::ErrorRenderWithoutParts;
+                    to reports_that_the_published_page_stays { equal(Some("static generation of /cell rendered an error status; the page it published earlier was not replaced".to_owned())) }
+                }
+            }
+        }
+        when a_pool_of_the_policy_refused_it {
+            let result = RenderResult::RefusedForWorkCapacity;
+            to leaves_the_report_to_the_pool { equal(None) }
+        }
+        when the_storage_limits_refused_its_publication {
+            let result = RenderResult::RefusedForStorageCapacity;
+            to reports_the_failure { equal(Some("static generation of /cell failed: static storage bytes limit 8 would require 9".to_owned())) }
+        }
+        when it_failed {
+            let result = RenderResult::Failed;
+            to reports_the_failure { equal(Some("static generation of /cell failed: the render failed".to_owned())) }
+            when the_generation_published_the_page_before {
+                let page_published = true;
+                to reports_the_failure { equal(Some("static generation of /cell failed: the render failed".to_owned())) }
+            }
+        }
+    }
+
+    expect(end_report(ended)) as the_end_of_a_work {
+        when nothing_is_wanted {
+            let ended = Ended::Finished;
+            to is_reported_by_nobody { equal("nobody".to_owned()) }
+        }
+        when a_poll_of_its_task_panics {
+            let ended = Ended::TaskPanicked;
+            to is_reported_now { equal("static generation of /cell ended before it completed".to_owned()) }
+        }
+        when its_runtime_destroys_its_task {
+            let ended = Ended::TaskLost;
+            to is_left_to_its_owner_scope { equal("its owner scope".to_owned()) }
+        }
+        when its_task_takes_a_step_out_of_turn {
+            let ended = Ended::Fault;
+            to is_reported_now { equal("static generation of /cell ended before it completed".to_owned()) }
+        }
+        when its_owner_scope_closes {
+            let ended = Ended::OwnerStopped;
+            to is_left_to_its_owner_scope { equal("its owner scope".to_owned()) }
+        }
+    }
+
+    expect(closing_report(end, generations, waited)) as a_closing_scope {
+        let generations = 2;
+        let waited = false;
+
+        when no_panic_closed_it {
+            let end = ScopeEnd::Returned;
+            to reports_nothing { equal(None) }
+            when a_caller_waited {
+                let waited = true;
+                to reports_how_many_generations_ended { equal(Some("static generations ended with the request scope that ran them while callers waited: 2".to_owned())) }
+            }
+        }
+        when a_panic_closed_it {
+            let end = ScopeEnd::Unwound;
+            to reports_how_many_generations_ended { equal(Some("static generations ended with the request scope that ran them, which a panic closed: 2".to_owned())) }
+            when a_caller_waited {
+                let waited = true;
+                to reports_how_many_generations_ended { equal(Some("static generations ended with the request scope that ran them, which a panic closed: 2".to_owned())) }
+            }
+            when no_generation_ended {
+                let generations = 0;
+                to reports_nothing { equal(None) }
+            }
+        }
+    }
+
+    expect(refusal_report(refused)) as a_refusal_before_admission {
+        when the_path_names_no_page {
+            let refused = Refused::InvalidPath;
+            to reports_the_path { equal(Some("static generation of /cell failed: invalid static route path".to_owned())) }
+        }
+        when blocking_work_before_admission_failed {
+            let refused = Refused::Fault;
+            to reports_the_path { equal(Some("static generation of /cell failed: static work key lookup did not complete".to_owned())) }
+        }
+        when no_request_scope_is_open {
+            let refused = Refused::NoScope;
+            to adds_no_line_for_the_path { equal(None) }
+        }
+        when a_pool_refuses_it_first {
+            let refused = Refused::Capacity { opens_episode: true };
+            to reports_the_episode { equal(Some("static waiters capacity exhausted (limit 0); further refusals are not reported until a unit of it returns".to_owned())) }
+        }
+        when a_pool_refuses_it_again {
+            let refused = Refused::Capacity { opens_episode: false };
+            to reports_nothing { equal(None) }
+        }
     }
 }
