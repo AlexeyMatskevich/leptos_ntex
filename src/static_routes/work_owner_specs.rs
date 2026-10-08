@@ -1,0 +1,775 @@
+//! The static generation of a page and the request scope of the worker that
+//! runs it: each worker is a thread with its own ntex System, and the workers
+//! share the runtime of one route listing, as the workers of a server do.
+
+use super::*;
+use crate::LeptosRoutes;
+use futures::channel::oneshot;
+use leptos::prelude::*;
+use leptos_router::{
+    SsrMode,
+    components::{Route as LeptosRoute, Router, Routes},
+    path,
+    static_routes::StaticRoute,
+};
+use lets_expect::*;
+use ntex::web::{App, test};
+use std::{
+    future::Future,
+    rc::Rc,
+    sync::{Weak, atomic::AtomicUsize},
+    task::{Context, Poll},
+    time::Duration,
+};
+
+/// A technical limit on waiting for an answer, not a synchronization point:
+/// an answer that does not come within it is observed as absent.
+const DEADLINE: Duration = Duration::from_secs(10);
+
+const PAGE: &str = "/pages/held";
+
+/// What happens to the worker that started the generation of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// Its System returns, and with it the request scope of `RequestRuntime`.
+    ReturnsNormally,
+    /// The root future of its System panics, outside the generation.
+    Panics,
+    /// It runs without `RequestRuntime` under a `RequestScope` opened by hand,
+    /// and closes that scope while its System keeps running.
+    ClosesItsScopeWhileRunning,
+    /// It opened a second `RequestScope` inside the one of `RequestRuntime`
+    /// before the cache miss, and closes the second one.
+    ClosesANestedScope,
+}
+
+/// Where the generation of the page stands when the fate of its worker
+/// plays out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// A cache miss published the page and installed its regeneration
+    /// stream; nobody waits.
+    IdleSubscribed,
+    /// `try_generate` published the page and installed its regeneration
+    /// stream.
+    SubscribedAtStartup,
+    /// The render of the page runs for the cache miss that started it, and a
+    /// cache miss on another worker joined it.
+    RenderingForACaller,
+}
+
+/// Whether anything but the generation of the page holds the static runtime
+/// of the route listing when the owner scope closes. A cache miss that waits
+/// for the generation holds that runtime through the render it awaits, so the
+/// generation is left alone with it only when nobody waits: as
+/// [`Standing::IdleSubscribed`] or [`Standing::SubscribedAtStartup`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holders {
+    /// The workers, the route listing and the generator keep holding it.
+    Kept,
+    /// The worker drops its application, and the route listing and the
+    /// generator are dropped, before the scope closes.
+    Released,
+}
+
+/// The state of the shared runtime once the fate of the worker has played
+/// out: after the thread of a worker that returned or panicked was joined,
+/// otherwise once the generation settled after the scope closed.
+#[derive(Debug, Default, PartialEq)]
+struct Aftermath {
+    /// Generations open in the static runtime of the listing; `None` once
+    /// nothing holds that runtime.
+    open_works: Option<usize>,
+    /// Stream units of the policy in use.
+    stream_units: u64,
+    /// The policy hands out its one render slot.
+    slot_free: bool,
+    /// The render of the page ran on after it was released.
+    render_resumed: bool,
+    /// The page is published under the site root.
+    published: bool,
+    /// Calls of the regeneration stream factory of the page.
+    subscriptions: usize,
+    /// Regeneration streams of the page not dropped yet.
+    live_streams: usize,
+    /// The status of the cache miss on another worker that joined the
+    /// render; `None` when it did not come within [`DEADLINE`].
+    joiner: Option<StatusCode>,
+    /// The status of the next cache miss of the page on that worker, made
+    /// once the joiner was answered.
+    next_miss: Option<StatusCode>,
+    /// The status of a request for the published page on another worker,
+    /// made once the fate of the worker played out while the workers kept
+    /// the static runtime; `None` when the page was not published then, or
+    /// the answer did not come within [`DEADLINE`].
+    next_request: Option<StatusCode>,
+    /// Calls of the regeneration stream factory of the page once that request
+    /// was answered.
+    subscriptions_after_the_next_request: usize,
+}
+
+/// The first render of the page waits until it is released, and says when it
+/// started and when it is gone, completed or destroyed.
+#[derive(Default)]
+struct Gate {
+    started: Mutex<Option<oneshot::Sender<()>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+    gone: Mutex<Option<oneshot::Sender<()>>>,
+    /// Releases the render; kept here so that a worker that stops does not
+    /// release it by dropping it.
+    releaser: Mutex<Option<oneshot::Sender<()>>>,
+    /// The render ran on after it was released.
+    resumed: std::sync::atomic::AtomicBool,
+}
+
+struct GoneOnDrop(Option<oneshot::Sender<()>>);
+impl Drop for GoneOnDrop {
+    fn drop(&mut self) {
+        if let Some(gone) = self.0.take() {
+            let _ = gone.send(());
+        }
+    }
+}
+
+/// Regeneration streams of the page: they never fire, and say when the last
+/// of them is dropped.
+#[derive(Default)]
+struct Streams {
+    created: AtomicUsize,
+    live: AtomicUsize,
+    dropped: Mutex<Option<oneshot::Sender<()>>>,
+}
+struct Stream(Arc<Streams>);
+impl futures::Stream for Stream {
+    type Item = ();
+    fn poll_next(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<()>> {
+        Poll::Pending
+    }
+}
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if self.0.live.fetch_sub(1, Ordering::SeqCst) == 1
+            && let Some(dropped) = self.0.dropped.lock().unwrap().take()
+        {
+            let _ = dropped.send(());
+        }
+    }
+}
+
+fn page(gate: Arc<Gate>, streams: Arc<Streams>) -> impl IntoView {
+    let route = StaticRoute::new().regenerate(move |_| {
+        streams.created.fetch_add(1, Ordering::SeqCst);
+        streams.live.fetch_add(1, Ordering::SeqCst);
+        Stream(streams.clone())
+    });
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/pages/held") ssr=SsrMode::Static(route)
+                view=move || {
+                    let started = gate.started.lock().unwrap().take();
+                    let release = gate.release.lock().unwrap().take();
+                    let gone = GoneOnDrop(gate.gone.lock().unwrap().take());
+                    let resumed = gate.clone();
+                    Suspend::new(async move {
+                        let _gone = gone;
+                        if let (Some(started), Some(release)) = (started, release) {
+                            let _ = started.send(());
+                            let _ = release.await;
+                            resumed.resumed.store(true, Ordering::SeqCst);
+                        }
+                        "page"
+                    })
+                }/>
+        </Routes></Router>
+    }
+}
+
+/// One page with a regeneration stream, published by workers that share
+/// one route listing, under a policy with one render slot.
+#[derive(Clone)]
+struct Site {
+    root: crate::tests::TempSiteRoot,
+    gate: Arc<Gate>,
+    policy: StaticRoutePolicy,
+    /// Holds the static runtime of the page; `None` once released.
+    routes: Arc<Mutex<Option<Vec<crate::NtexRouteListing>>>>,
+    /// Shares the runtime of `routes`; taken by the worker that runs it.
+    generator: Arc<Mutex<Option<StaticRouteGenerator>>>,
+    /// The static runtime of `routes`, observed without being held.
+    runtime: Weak<StaticRuntime>,
+    streams: Arc<Streams>,
+    app_fn: Arc<dyn Fn() -> AnyView + Send + Sync>,
+}
+
+impl Site {
+    fn new(gate: Arc<Gate>) -> Self {
+        let root = crate::tests::temp_site_root("static_work_owner");
+        let policy = futures::executor::block_on(StaticRoutePolicy::open(
+            &*root,
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new()
+                .with_renders(1)
+                .with_waiters(4)
+                .with_subscriptions(1),
+        ))
+        .unwrap();
+        let streams = Arc::new(Streams::default());
+        let app_fn: Arc<dyn Fn() -> AnyView + Send + Sync> = {
+            let streams = streams.clone();
+            let gate = gate.clone();
+            Arc::new(move || page(gate.clone(), streams.clone()).into_any())
+        };
+        let (routes, generator) = crate::tests::gen_route_list_with_ssg({
+            let app_fn = app_fn.clone();
+            move || app_fn()
+        });
+        policy.configure_routes(&routes).unwrap();
+        let runtime = Arc::downgrade(&routes[0].runtime);
+        Self {
+            root,
+            gate,
+            policy,
+            routes: Arc::new(Mutex::new(Some(routes))),
+            generator: Arc::new(Mutex::new(Some(generator))),
+            runtime,
+            streams,
+            app_fn,
+        }
+    }
+
+    fn open_works(&self) -> Option<usize> {
+        let mut works = self
+            .runtime
+            .upgrade()?
+            .snapshot()
+            .iter()
+            .map(|row| row.work)
+            .collect::<Vec<_>>();
+        works.sort_unstable();
+        works.dedup();
+        Some(works.len())
+    }
+
+    /// The callers the generation of the page holds.
+    fn callers(&self) -> usize {
+        self.runtime.upgrade().map_or(0, |runtime| {
+            runtime
+                .snapshot()
+                .iter()
+                .map(|row| row.callers)
+                .max()
+                .unwrap_or(0)
+        })
+    }
+
+    /// The route listing of the page.
+    fn routes(&self) -> Vec<crate::NtexRouteListing> {
+        self.routes
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the listing is held until it is released")
+    }
+
+    /// Drops the route listing and the generator of every clone of this site.
+    fn release_the_listing(&self) {
+        drop(self.routes.lock().unwrap().take());
+        drop(self.generator.lock().unwrap().take());
+    }
+
+    fn aftermath(&self) -> Aftermath {
+        Aftermath {
+            open_works: self.open_works(),
+            stream_units: self.policy.units_in_use().1,
+            slot_free: self.policy.render().is_ok(),
+            render_resumed: self.gate.resumed.load(Ordering::SeqCst),
+            published: self.root.join("pages/held.html").is_file(),
+            subscriptions: self.streams.created.load(Ordering::SeqCst),
+            live_streams: self.streams.live.load(Ordering::SeqCst),
+            joiner: None,
+            next_miss: None,
+            next_request: None,
+            subscriptions_after_the_next_request: 0,
+        }
+    }
+}
+
+fn options(site: &Site) -> LeptosOptions {
+    LeptosOptions::builder()
+        .output_name("static_work_owner")
+        .site_root(site.root.to_string_lossy().into_owned())
+        .build()
+}
+
+/// The application of a worker, which serves `site`.
+async fn app(
+    site: Site,
+) -> Rc<
+    ntex::Pipeline<
+        impl ntex::Service<
+            ntex::http::Request,
+            Response = ntex::web::WebResponse,
+            Error = ntex::web::Error,
+        >,
+    >,
+> {
+    let app_fn = site.app_fn.clone();
+    Rc::new(
+        test::init_service(
+            App::new()
+                .state(options(&site))
+                .leptos_routes(site.routes(), move || app_fn()),
+        )
+        .await,
+    )
+}
+
+/// A request for the page, a cache miss while it is not published, served by
+/// `app` in a task of this worker.
+fn miss<S>(app: &Rc<ntex::Pipeline<S>>) -> ntex::rt::JoinHandle<StatusCode>
+where
+    S: ntex::Service<
+            ntex::http::Request,
+            Response = ntex::web::WebResponse,
+            Error = ntex::web::Error,
+        > + 'static,
+{
+    let app = app.clone();
+    ntex::rt::spawn(async move {
+        let response =
+            test::call_service(&*app, test::TestRequest::with_uri(PAGE).to_request()).await;
+        let status = response.status();
+        let _ = test::read_body(response).await;
+        status
+    })
+}
+
+/// `future`, or `None` once [`DEADLINE`] has passed.
+async fn within_deadline<T>(future: impl Future<Output = T>) -> Option<T> {
+    match futures::future::select(
+        std::pin::pin!(future),
+        std::pin::pin!(ntex::time::sleep(DEADLINE)),
+    )
+    .await
+    {
+        futures::future::Either::Left((value, _)) => Some(value),
+        futures::future::Either::Right(_) => None,
+    }
+}
+
+/// Ready once `ready` holds; checked on every poll of this worker.
+async fn until(mut ready: impl FnMut() -> bool) {
+    futures::future::poll_fn(|cx| {
+        if ready() {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+fn worker_system(fate: Fate) -> ntex::rt::SystemRunner {
+    if fate == Fate::ClosesItsScopeWhileRunning {
+        ntex::rt::System::new("owner", ntex::rt::DefaultRuntime)
+    } else {
+        ntex::rt::System::new(
+            "owner",
+            crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
+        )
+    }
+}
+
+/// The worker that starts the generation of the page, meets `fate` once the
+/// generation stands as `standing` says, and returns what it observed when
+/// its fate leaves it running. When its fate closes a scope, `holders` says
+/// whether anything but the generation holds the static runtime then.
+async fn owner(
+    site: Site,
+    fate: Fate,
+    standing: Standing,
+    holders: Holders,
+    gate: Arc<Gate>,
+    joiner: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+) -> Option<Aftermath> {
+    let mut scope = (fate == Fate::ClosesItsScopeWhileRunning).then(crate::RequestScope::new);
+    let mut nested = (fate == Fate::ClosesANestedScope).then(crate::RequestScope::new);
+    let app = app(site.clone()).await;
+    let (started, gone) = {
+        let (started, started_rx) = oneshot::channel();
+        let (gone, gone_rx) = oneshot::channel();
+        *gate.started.lock().unwrap() = Some(started);
+        *gate.gone.lock().unwrap() = Some(gone);
+        (started_rx, gone_rx)
+    };
+    if standing == Standing::RenderingForACaller {
+        let (release, release_rx) = oneshot::channel::<()>();
+        *gate.release.lock().unwrap() = Some(release_rx);
+        *gate.releaser.lock().unwrap() = Some(release);
+    }
+    let mut first = (standing != Standing::SubscribedAtStartup).then(|| miss(&app));
+    let gone = match standing {
+        Standing::IdleSubscribed => {
+            let first = first.take().unwrap().await.unwrap();
+            assert_eq!(first, StatusCode::OK, "the page is published");
+            None
+        }
+        Standing::SubscribedAtStartup => {
+            let generator = site.generator.lock().unwrap().take().unwrap();
+            let report = generator.try_generate(&options(&site)).await.unwrap();
+            assert_eq!(report.completed, 1, "the page is published");
+            None
+        }
+        Standing::RenderingForACaller => {
+            started.await.unwrap();
+            let (go, admitted) = joiner.expect("a rendering page has a joiner");
+            let _ = go.send(());
+            admitted.await.unwrap();
+            Some(gone)
+        }
+    };
+    match fate {
+        Fate::ReturnsNormally => None,
+        Fate::Panics => {
+            // Unwinds without the panic hook, so that the output of a run
+            // shows only the panics a specification does not expect.
+            std::panic::resume_unwind(Box::new("the worker panics"))
+        }
+        Fate::ClosesItsScopeWhileRunning | Fate::ClosesANestedScope => {
+            if holders == Holders::Released {
+                drop(app);
+                site.release_the_listing();
+            }
+            drop(scope.take());
+            drop(nested.take());
+            if let Some(release) = gate.releaser.lock().unwrap().take() {
+                let _ = release.send(());
+            }
+            let streams_dropped = {
+                let (dropped, dropped_rx) = oneshot::channel();
+                *site.streams.dropped.lock().unwrap() = Some(dropped);
+                dropped_rx
+            };
+            // The generation settles: the render is gone and its caller is
+            // answered, or the regeneration stream of the page is dropped.
+            match gone {
+                Some(gone) => {
+                    let _ = within_deadline(async {
+                        let _ = gone.await;
+                        if let Some(first) = first.take() {
+                            let _ = first.await;
+                        }
+                    })
+                    .await;
+                }
+                None => {
+                    if fate == Fate::ClosesItsScopeWhileRunning {
+                        let _ = within_deadline(streams_dropped).await;
+                    }
+                }
+            }
+            Some(site.aftermath())
+        }
+    }
+}
+
+/// The worker whose cache miss joins the render of the owner: once the owner
+/// says the render runs, it misses and says when it was admitted. It reports
+/// the answer of its miss and, once the aftermath of the owner is observed,
+/// the answer of its next miss.
+async fn joiner(
+    site: Site,
+    go: oneshot::Receiver<()>,
+    admitted: oneshot::Sender<()>,
+    observed: oneshot::Receiver<()>,
+) -> (Option<StatusCode>, Option<StatusCode>) {
+    let app = app(site.clone()).await;
+    go.await.unwrap();
+    let joined = miss(&app);
+    until(|| site.callers() == 2).await;
+    let _ = admitted.send(());
+    let answer = within_deadline(joined).await.map(Result::unwrap);
+    observed.await.unwrap();
+    let next = match answer {
+        Some(_) => within_deadline(miss(&app)).await.map(Result::unwrap),
+        None => None,
+    };
+    (answer, next)
+}
+
+fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
+    let gate = Arc::new(Gate::default());
+    let site = Site::new(gate.clone());
+    let joining = (standing == Standing::RenderingForACaller).then(|| {
+        let (go, go_rx) = oneshot::channel();
+        let (admitted, admitted_rx) = oneshot::channel();
+        let (observed, observed_rx) = oneshot::channel();
+        let site = site.clone();
+        let thread = std::thread::spawn(move || {
+            ntex::rt::System::new(
+                "joiner",
+                crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
+            )
+            .block_on(joiner(site, go_rx, admitted, observed_rx))
+        });
+        (thread, observed, (go, admitted_rx))
+    });
+    let (joiner_thread, channels) = match joining {
+        Some((thread, observed, channels)) => (Some((thread, observed)), Some(channels)),
+        None => (None, None),
+    };
+    let owner_thread = {
+        let site = site.clone();
+        std::thread::spawn(move || {
+            worker_system(fate).block_on(owner(site, fate, standing, holders, gate, channels))
+        })
+    };
+    let observed = owner_thread.join().ok().flatten();
+    let mut aftermath = observed.unwrap_or_else(|| site.aftermath());
+    if let Some((thread, observed)) = joiner_thread {
+        let _ = observed.send(());
+        let (answer, next) = thread.join().unwrap();
+        aftermath.joiner = answer;
+        aftermath.next_miss = next;
+    }
+    if standing != Standing::RenderingForACaller && holders == Holders::Kept {
+        let visitor = site.clone();
+        aftermath.next_request = std::thread::spawn(move || {
+            ntex::rt::System::new(
+                "visitor",
+                crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
+            )
+            .block_on(async move {
+                let app = app(visitor).await;
+                within_deadline(miss(&app)).await.map(Result::unwrap)
+            })
+        })
+        .join()
+        .unwrap();
+        aftermath.subscriptions_after_the_next_request =
+            site.streams.created.load(Ordering::SeqCst);
+    }
+    aftermath
+}
+
+/// The capacity of the policy of the page that other work holds while the
+/// page is missed: nothing, or every unit of the pool of
+/// [`StaticRoutePolicy::work_pools`] that has this resource.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UsedUp {
+    Nothing,
+    Pool(&'static str),
+}
+
+impl UsedUp {
+    /// Takes every unit of the pool `self` names from `policy` and holds them
+    /// until the result is dropped.
+    fn hold(self, policy: &StaticRoutePolicy) -> Vec<policy::Permit> {
+        let Self::Pool(resource) = self else {
+            return Vec::new();
+        };
+        let (_, pool) = policy
+            .work_pools()
+            .into_iter()
+            .find(|(name, _)| *name == resource)
+            .expect("the policy has the pool");
+        let held = (0..16)
+            .map_while(|_| pool.acquire_one().ok())
+            .collect::<Vec<_>>();
+        assert!(
+            pool.acquire_one().is_err(),
+            "these specifications use up the work pools that `Site::new` bounds; \
+             bound the pool of {resource} there"
+        );
+        held
+    }
+}
+
+/// Three cache misses of a page on a System without a request scope, at the
+/// point that cache misses and the pages of `try_generate` share.
+#[derive(Debug)]
+struct Unowned {
+    /// What each miss received.
+    answers: Vec<Result<(), StaticPolicyError>>,
+    /// The generations the runtime started for them.
+    started: usize,
+}
+
+/// [`Unowned`] for each pool of [`StaticRoutePolicy::work_pools`], observed
+/// while every unit of that pool is held, with the resource of the pool.
+#[derive(Debug, Default)]
+struct UnownedPerPool {
+    /// What each miss received.
+    answers: Vec<(&'static str, Result<(), StaticPolicyError>)>,
+    /// The generations the runtime started for the misses.
+    started: Vec<(&'static str, usize)>,
+}
+
+fn misses_without_a_scope_per_used_up_pool() -> UnownedPerPool {
+    let resources = Site::new(Arc::new(Gate::default()))
+        .policy
+        .work_pools()
+        .into_iter()
+        .map(|(resource, _)| resource)
+        .collect::<Vec<_>>();
+    let mut per_pool = UnownedPerPool::default();
+    for resource in resources {
+        let unowned = misses_without_a_scope(UsedUp::Pool(resource));
+        per_pool
+            .answers
+            .extend(unowned.answers.into_iter().map(|answer| (resource, answer)));
+        per_pool.started.push((resource, unowned.started));
+    }
+    per_pool
+}
+
+fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
+    ensure_executor_initialized();
+    let site = Site::new(Arc::new(Gate::default()));
+    let routes = site.routes();
+    let runtime = routes[0].runtime.clone();
+    let regenerate = routes[0].regenerate.clone();
+    assert_eq!(
+        regenerate.len(),
+        1,
+        "the page declares one regeneration stream"
+    );
+    let held = used_up.hold(&site.policy);
+    let answers = ntex::rt::System::new("plain", ntex::rt::DefaultRuntime).block_on({
+        let runtime = runtime.clone();
+        let site = site.clone();
+        async move {
+            let mut answers = Vec::new();
+            for _ in 0..3 {
+                let app_fn = site.app_fn.clone();
+                let answer = runtime
+                    .render(
+                        options(&site),
+                        ArtifactPath::from(PAGE),
+                        move || app_fn(),
+                        || {},
+                        regenerate.clone(),
+                    )
+                    .await;
+                answers.push(answer.map(drop));
+            }
+            answers
+        }
+    });
+    drop(held);
+    Unowned {
+        answers,
+        started: runtime.works_started(),
+    }
+}
+
+lets_expect! {
+    expect(aftermath(fate, standing, holders)) as a_static_generation {
+        let fate = Fate::ReturnsNormally;
+        let standing = Standing::IdleSubscribed;
+        let holders = Holders::Kept;
+
+        when its_owner_returns_normally {
+            when idle_subscribed {
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to returns_its_stream_capacity { have(stream_units) equal(0) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
+            }
+            when subscribed_at_startup {
+                let standing = Standing::SubscribedAtStartup;
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to returns_its_stream_capacity { have(stream_units) equal(0) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
+            }
+            when rendering_for_a_caller {
+                let standing = Standing::RenderingForACaller;
+                to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
+                to returns_its_render_slot { have(slot_free) equal(true) }
+            }
+        }
+        when its_owner_panics {
+            let fate = Fate::Panics;
+            when idle_subscribed {
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to returns_its_stream_capacity { have(stream_units) equal(0) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
+            }
+            when subscribed_at_startup {
+                let standing = Standing::SubscribedAtStartup;
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to returns_its_stream_capacity { have(stream_units) equal(0) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
+            }
+            when rendering_for_a_caller {
+                let standing = Standing::RenderingForACaller;
+                to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
+            }
+        }
+        when its_owner_closes_its_scope_while_running {
+            let fate = Fate::ClosesItsScopeWhileRunning;
+            when idle_subscribed {
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to returns_its_stream_capacity { have(stream_units) equal(0) }
+                to drops_its_regeneration_stream { have(live_streams) equal(0) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
+                when nothing_else_holds_its_static_runtime {
+                    let holders = Holders::Released;
+                    to returns_its_stream_capacity { have(stream_units) equal(0) }
+                    to drops_its_regeneration_stream { have(live_streams) equal(0) }
+                }
+            }
+            when subscribed_at_startup {
+                let standing = Standing::SubscribedAtStartup;
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to drops_its_regeneration_stream { have(live_streams) equal(0) }
+                to serves_the_page_to_the_next_request { have(next_request) equal(Some(StatusCode::OK)) }
+                to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
+                when nothing_else_holds_its_static_runtime {
+                    let holders = Holders::Released;
+                    to returns_its_stream_capacity { have(stream_units) equal(0) }
+                    to drops_its_regeneration_stream { have(live_streams) equal(0) }
+                }
+            }
+            when rendering_for_a_caller {
+                let standing = Standing::RenderingForACaller;
+                to runs_no_more_of_the_render { have(render_resumed) equal(false) }
+                to publishes_nothing { have(published) equal(false) }
+                to installs_no_regeneration_stream { have(subscriptions) equal(0) }
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+                to returns_its_render_slot { have(slot_free) equal(true) }
+                to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
+                to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
+            }
+        }
+        when its_owner_closes_a_nested_scope {
+            let fate = Fate::ClosesANestedScope;
+            when idle_subscribed {
+                to keeps_the_work_open { have(open_works) equal(Some(1)) }
+            }
+        }
+    }
+
+    expect(misses_without_a_scope(used_up)) as cache_misses_without_a_request_scope {
+        let used_up = UsedUp::Nothing;
+
+        to are_each_refused_for_the_missing_scope {
+            have(mut answers.iter()) all(match_pattern!(Err(StaticPolicyError::Render(_))))
+        }
+        to start_no_generation { have(started) equal(0) }
+    }
+
+    expect(misses_without_a_scope_per_used_up_pool()) as cache_misses_without_a_request_scope_while_a_work_pool_is_used_up {
+        to are_each_refused_for_the_missing_scope {
+            have(mut answers.iter()) all(match_pattern!((_, Err(StaticPolicyError::Render(_)))))
+        }
+        to start_no_generation { have(mut started.iter()) all(match_pattern!((_, 0))) }
+    }
+}

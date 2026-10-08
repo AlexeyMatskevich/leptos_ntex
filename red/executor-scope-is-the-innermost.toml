@@ -1,0 +1,11 @@
+about = "the executor scope of a thread is its most recently opened scope rather than its earliest open one"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_the_executor_scope::when_a_scope_is_open_inside_another::to_is_the_outer_scope",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                .iter()\n                .filter_map(Weak::upgrade)\n                .find(|scope| !scope.closed.get())\n                .map(|scope| ScopeId(scope.id))\n"
+replace = "                .iter()\n                .rev()\n                .filter_map(Weak::upgrade)\n                .find(|scope| !scope.closed.get())\n                .map(|scope| ScopeId(scope.id))\n"

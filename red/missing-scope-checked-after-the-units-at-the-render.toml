@@ -1,0 +1,16 @@
+about = "a cache miss or a page of `try_generate` on a thread without a request scope takes its units before the missing scope is checked, so it is refused for exhausted capacity instead"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_cache_misses_without_a_request_scope_while_a_work_pool_is_used_up::to_are_each_refused_for_the_missing_scope",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        let owner = match owner {\n            Ok(owner) => owner,\n            Err(error) => {\n                drop(entries);\n                return Admission::Unowned {\n                    error,\n                    unused: callbacks,\n                };\n            }\n        };\n        if !entries.by_owner.contains_key(&owner) {\n            let bound: Weak<dyn ScopeBound> = Arc::downgrade(self) as Weak<StaticRuntime>;\n            if let Err(error) = crate::request::bind_to_scope(owner, bound) {\n                drop(entries);\n                return Admission::Unowned {\n                    error,\n                    unused: callbacks,\n                };\n            }\n        }\n        let units = policy"
+replace = "        let units = policy"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        let (open, id, result) =\n"
+replace = "        let owner = match owner {\n            Ok(owner) => owner,\n            Err(error) => {\n                drop(entries);\n                return Admission::Unowned {\n                    error,\n                    unused: callbacks,\n                };\n            }\n        };\n        if !entries.by_owner.contains_key(&owner) {\n            let bound: Weak<dyn ScopeBound> = Arc::downgrade(self) as Weak<StaticRuntime>;\n            if let Err(error) = crate::request::bind_to_scope(owner, bound) {\n                drop(entries);\n                return Admission::Unowned {\n                    error,\n                    unused: callbacks,\n                };\n            }\n        }\n        let (open, id, result) =\n"

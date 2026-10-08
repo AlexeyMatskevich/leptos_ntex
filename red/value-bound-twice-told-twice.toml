@@ -1,0 +1,11 @@
+about = "binding a value to a scope it is already bound to binds it again, so closing the scope tells it twice"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_value_bound_to_a_scope::when_it_is_bound_twice::to_is_told_once_with_its_scope",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    if !values.iter().any(|value| value.ptr_eq(&bound)) {\n        values.push(bound);\n    }\n"
+replace = "    values.push(bound);\n"

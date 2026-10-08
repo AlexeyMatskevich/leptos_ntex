@@ -5,8 +5,8 @@ fails = ["static_routes::work::specs::expect_a_panicking_destructor_of_offered_c
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        if unregister && let Some(runtime) = self.registry.upgrade() {\n"
-replace = "        crate::owner::finish_all(discarded.into_iter().map(|template| move || drop(template)));\n        if unregister && let Some(runtime) = self.registry.upgrade() {\n"
+find = "        if unregister {\n"
+replace = "        crate::owner::finish_all(discarded.into_iter().map(|template| move || drop(template)));\n        if unregister {\n"
 
 [[edit]]
 file = "src/static_routes/work.rs"

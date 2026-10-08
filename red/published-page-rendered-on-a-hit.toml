@@ -1,0 +1,16 @@
+about = "a request for a published static page renders the page instead of serving its file, so it installs a regeneration stream of the page again"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_installs_no_regeneration_stream_for_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_subscribed_at_startup::to_installs_no_regeneration_stream_for_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_idle_subscribed::to_installs_no_regeneration_stream_for_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_subscribed_at_startup::to_installs_no_regeneration_stream_for_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_installs_no_regeneration_stream_for_the_next_request",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_subscribed_at_startup::to_installs_no_regeneration_stream_for_the_next_request",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            if opened.is_none() {\n"
+replace = "            if true {\n"

@@ -11,6 +11,13 @@
 //! The waiting unit of each caller lives in the caller's record and the
 //! stream units of a work in [`Streams`], so a transition that removes the
 //! record or ends the work returns them.
+//!
+//! A work belongs to the request scope that
+//! [`crate::request::executor_scope`] finds on the thread it was registered
+//! on, and that scope closing ends it. Only that thread ends a work: callers
+//! on other threads enter it through [`StaticWork::visit`], which cannot end
+//! it, so [`WhileOpen`] sees the end of a work before the next poll of its
+//! task.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -35,10 +42,16 @@ use super::{
     Permit, RenderTemplate, StaticPolicyError, StaticResult, StaticRoutePolicy, StaticRuntime,
     StaticWorkKey,
 };
+use crate::request::{RequestAccessError, ScopeBound, ScopeId};
 
-/// The open works of one runtime, under every spelling a work publishes
-/// under.
-pub(super) type Registry = HashMap<PathBuf, Weak<StaticWork>>;
+/// The open works of one runtime.
+#[derive(Debug, Default)]
+pub(super) struct Registry {
+    /// Each open work under every spelling it publishes under.
+    by_key: HashMap<PathBuf, Weak<StaticWork>>,
+    /// The open works of each request scope that owns one.
+    by_owner: HashMap<ScopeId, Vec<Weak<StaticWork>>>,
+}
 
 /// The parts of a work that hold application values. Only this module can
 /// destroy them, and it never does so in place: they leave by value or
@@ -258,6 +271,8 @@ enum Ended {
     TaskLost,
     /// The task took a step that does not belong to the turn of the work.
     Fault,
+    /// The request scope that owns the work closed.
+    OwnerStopped,
 }
 
 impl Ended {
@@ -268,6 +283,7 @@ impl Ended {
                 Self::Finished => "static generation ended",
                 Self::TaskLost => "static render task ended before completion",
                 Self::Fault => "static generation was interrupted",
+                Self::OwnerStopped => "static generation ended with the request scope that ran it",
             }
             .to_owned(),
         )
@@ -308,7 +324,11 @@ struct StateGuard<'a> {
 /// The state of one static work, shared by its callers and its task.
 pub(super) struct StaticWork {
     key: StaticWorkKey,
-    registry: Weak<StaticRuntime>,
+    /// The request scope the work ends with.
+    owner: ScopeId,
+    /// The runtime that registered the work and is bound to `owner`, held
+    /// so that it can end the work when `owner` closes.
+    runtime: Arc<StaticRuntime>,
     /// The policy of the caller that created the work; it governs the work.
     policy: Option<StaticRoutePolicy>,
     /// The route declares regeneration: its renders are never given up.
@@ -397,14 +417,21 @@ impl StaticWork {
             wake_task,
             discarded,
         } = outbox;
-        if unregister && let Some(runtime) = self.registry.upgrade() {
-            let mut entries = runtime.registry();
+        if unregister {
+            let mut registry = self.runtime.registry();
             for key in self.key.keys() {
-                if entries
+                if registry
+                    .by_key
                     .get(key)
                     .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self))
                 {
-                    entries.remove(key);
+                    registry.by_key.remove(key);
+                }
+            }
+            if let Some(owned) = registry.by_owner.get_mut(&self.owner) {
+                owned.retain(|work| !std::ptr::eq(work.as_ptr(), self));
+                if owned.is_empty() {
+                    registry.by_owner.remove(&self.owner);
                 }
             }
         }
@@ -415,6 +442,19 @@ impl StaticWork {
             self.task.wake();
         }
         crate::owner::finish_all(discarded.into_iter().map(|template| move || drop(template)));
+    }
+
+    fn is_closed(&self) -> bool {
+        matches!(*self.lock_state().state, State::Closed)
+    }
+
+    /// Ends the work as stopped with its owner and wakes its task, so that
+    /// [`WhileOpen`] destroys the task before it runs again.
+    fn owner_stopped(&self) {
+        let _ = self.step(|_, out| {
+            out.wake_task = true;
+            Step::<()>::Close(Ended::OwnerStopped)
+        });
     }
 }
 
@@ -480,6 +520,9 @@ pub(super) struct Entry {
     pub(super) policy: Option<StaticRoutePolicy>,
     /// The regeneration streams the route declares.
     pub(super) streams: usize,
+    /// The request scope that would own a work this caller creates, as
+    /// [`crate::request::executor_scope`] finds it.
+    pub(super) owner: Result<ScopeId, RequestAccessError>,
     pub(super) callbacks: RenderTemplate,
 }
 
@@ -503,6 +546,12 @@ pub(super) enum Admission {
         refusal: StaticPolicyError,
         unused: RenderTemplate,
     },
+    /// No work of the key was open, and the caller's thread has no open
+    /// request scope to own a new one: `error` says why.
+    Unowned {
+        error: RequestAccessError,
+        unused: RenderTemplate,
+    },
 }
 
 impl StaticRuntime {
@@ -519,21 +568,27 @@ impl StaticRuntime {
     ///
     /// The policy that governs the work counts its callers: an open work
     /// refuses a caller while its refresh waits for a render slot, then when
-    /// its policy has no waiting unit for the caller. A new work is governed
-    /// by `entry.policy`; it is not registered when that policy has no
-    /// waiting unit for its creator, then when it has fewer stream units
+    /// its policy has no waiting unit for the caller. Whether the caller's
+    /// thread has a request scope does not change what an open work answers
+    /// it. A new work is
+    /// registered only under the request scope `entry.owner` names, and ends
+    /// when that scope closes; without one the caller is
+    /// [`Admission::Unowned`], before any unit is taken. A new work is
+    /// governed by `entry.policy`; it is not registered when that policy has
+    /// no waiting unit for its creator, then when it has fewer stream units
     /// than `entry.streams`.
     pub(super) fn admit(self: &Arc<Self>, entry: Entry) -> Admission {
         let Entry {
             key,
             policy,
             streams,
+            owner,
             mut callbacks,
         } = entry;
         let mut entries = self.registry();
         let found = key
             .keys()
-            .filter_map(|key| entries.get(key).and_then(Weak::upgrade))
+            .filter_map(|key| entries.by_key.get(key).and_then(Weak::upgrade))
             .collect::<Vec<_>>();
         for work in found {
             let (joining, outbox) = work.visit(callbacks, |open, out, callbacks| {
@@ -556,6 +611,26 @@ impl StaticRuntime {
                 Err(returned) => callbacks = returned,
             }
         }
+        let owner = match owner {
+            Ok(owner) => owner,
+            Err(error) => {
+                drop(entries);
+                return Admission::Unowned {
+                    error,
+                    unused: callbacks,
+                };
+            }
+        };
+        if !entries.by_owner.contains_key(&owner) {
+            let bound: Weak<dyn ScopeBound> = Arc::downgrade(self) as Weak<StaticRuntime>;
+            if let Err(error) = crate::request::bind_to_scope(owner, bound) {
+                drop(entries);
+                return Admission::Unowned {
+                    error,
+                    unused: callbacks,
+                };
+            }
+        }
         let units = policy.as_ref().map(|policy| {
             let waiting = policy.waiter()?;
             let streams = policy.subscribe(streams)?;
@@ -575,15 +650,24 @@ impl StaticRuntime {
             held::Open::fresh(waiting, Streams::reserved(streams, stream_units));
         let work = Arc::new(StaticWork {
             key,
-            registry: Arc::downgrade(self),
+            owner,
+            runtime: self.clone(),
             policy,
             regenerates: streams > 0,
             state: Mutex::new(State::Open(Box::new(open))),
             task: Arc::default(),
         });
         for key in work.key.keys() {
-            entries.insert(key.clone(), Arc::downgrade(&work));
+            entries.by_key.insert(key.clone(), Arc::downgrade(&work));
         }
+        entries
+            .by_owner
+            .entry(owner)
+            .or_default()
+            .push(Arc::downgrade(&work));
+        #[cfg(test)]
+        self.started
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         drop(entries);
         Admission::Started {
             caller: StaticCaller {
@@ -594,6 +678,77 @@ impl StaticRuntime {
             seat: TaskSeat { work },
             callbacks,
         }
+    }
+}
+
+impl ScopeBound for StaticRuntime {
+    /// Ends the open works `scope` owns. Each ends under the destructor
+    /// policy of [`crate::owner::finish_all`], so a panic of one does not
+    /// keep the others open.
+    fn scope_closed(&self, scope: ScopeId) {
+        let owned = self.registry().by_owner.remove(&scope).unwrap_or_default();
+        crate::owner::finish_all(owned.into_iter().map(|work| {
+            move || {
+                if let Some(work) = work.upgrade() {
+                    work.owner_stopped();
+                }
+            }
+        }));
+    }
+}
+
+/// Polls the generation task of a work while the work is open. Once the work
+/// has ended, the next poll destroys the task before it runs again. The task
+/// is destroyed under the destructor policy of [`crate::owner::finish_all`],
+/// there and when the runtime destroys this future.
+pub(super) struct WhileOpen<F> {
+    work: Arc<StaticWork>,
+    task: Option<Pin<Box<F>>>,
+}
+
+impl<F: Future<Output = Closed>> WhileOpen<F> {
+    /// The task `run` makes of `seat`, polled while the work of `seat` is
+    /// open.
+    pub(super) fn new(seat: TaskSeat, run: impl FnOnce(TaskSeat) -> F) -> Self {
+        let work = seat.work.clone();
+        Self {
+            work,
+            task: Some(Box::pin(run(seat))),
+        }
+    }
+}
+
+impl<F> WhileOpen<F> {
+    fn destroy_task(&mut self) {
+        let task = self.task.take();
+        crate::owner::finish_all([move || drop(task)]);
+    }
+}
+
+impl<F: Future<Output = Closed>> Future for WhileOpen<F> {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        if this.work.is_closed() {
+            this.destroy_task();
+            return Poll::Ready(());
+        }
+        let Some(task) = this.task.as_mut() else {
+            return Poll::Ready(());
+        };
+        match task.as_mut().poll(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Closed(())) => {
+                this.destroy_task();
+                Poll::Ready(())
+            }
+        }
+    }
+}
+
+impl<F> Drop for WhileOpen<F> {
+    fn drop(&mut self) {
+        self.destroy_task();
     }
 }
 
@@ -875,11 +1030,17 @@ pub(super) struct WorkSnapshot {
 
 #[cfg(test)]
 impl StaticRuntime {
+    /// How many works this runtime has registered.
+    pub(super) fn works_started(&self) -> usize {
+        self.started.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Reads the state of static work for a specification: one row per
     /// registry entry, in no particular order.
     pub(super) fn snapshot(&self) -> Vec<WorkSnapshot> {
         let entries = self
             .registry()
+            .by_key
             .iter()
             .map(|(key, entry)| (key.clone(), entry.clone()))
             .collect::<Vec<_>>();

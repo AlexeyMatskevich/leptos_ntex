@@ -12,7 +12,7 @@ mod storage;
 mod work;
 
 use generation::Generation;
-use work::{Admission, Entry};
+use work::{Admission, Entry, WhileOpen};
 
 use policy::{Permit, PolicyState};
 pub use policy::{
@@ -50,6 +50,9 @@ use crate::routes::ensure_executor_initialized;
 pub(crate) struct StaticRuntime {
     policy: Mutex<PolicyState>,
     work: Mutex<work::Registry>,
+    /// The works this runtime has registered.
+    #[cfg(test)]
+    started: std::sync::atomic::AtomicUsize,
 }
 
 impl StaticRuntime {
@@ -428,6 +431,8 @@ impl StaticRuntime {
             key,
             policy: policy.clone(),
             streams: regenerate.len(),
+            // After the last await: the work and its task stay on this thread.
+            owner: crate::request::executor_scope(),
             callbacks,
         };
         // Callbacks a work does not use are destroyed here, after `admit`
@@ -438,9 +443,11 @@ impl StaticRuntime {
                 seat,
                 callbacks,
             } => {
-                ntex::rt::spawn(ScopedWork::new(
-                    Generation::new(seat, policy, regenerate, callbacks).run(),
-                ));
+                // The task and its reactive scope end inside `WhileOpen`, under
+                // its destructor policy.
+                ntex::rt::spawn(WhileOpen::new(seat, |seat| {
+                    ScopedWork::new(Generation::new(seat, policy, regenerate, callbacks).run())
+                }));
                 caller.await
             }
             Admission::Joined { caller, unused } => {
@@ -450,6 +457,11 @@ impl StaticRuntime {
             Admission::Refused { refusal, unused } => {
                 drop(unused);
                 Err(refusal)
+            }
+            Admission::Unowned { error, unused } => {
+                drop(unused);
+                crate::request::report_missing_scope(&error);
+                Err(StaticPolicyError::Render(error.to_string()))
             }
         }
     }
@@ -461,13 +473,15 @@ impl StaticRuntime {
 /// Produced by [`generate_route_list_with_ssg`](crate::generate_route_list_with_ssg).
 /// For live regeneration, call [`try_generate`](Self::try_generate) in each
 /// serving process at startup, before accepting requests. Keep that ntex runtime
-/// running while serving: subscriptions and their reactive contexts live there.
+/// running, and the request scope that owns its generations open (see
+/// [`RequestScope`](crate::RequestScope)), while serving: subscriptions and their
+/// reactive contexts live there.
 ///
 /// A separate pre-build process can write static artifacts, but its callbacks
 /// do not survive process exit. A pre-build process, like a serving one, needs
 /// an active request scope from [`RequestRuntime`](crate::RequestRuntime) or
-/// [`RequestScope`](crate::RequestScope); without one, generation publishes
-/// nothing (see the errors of [`try_generate`](Self::try_generate)).
+/// [`RequestScope`](crate::RequestScope); the errors of
+/// [`try_generate`](Self::try_generate) say what happens without one.
 ///
 /// A read-only SSG deployment serves complete static artifacts without running
 /// the generator or installing live subscriptions. Skipping generation does not
@@ -539,12 +553,11 @@ impl StaticRouteGenerator {
         let (meta_context, meta_output) = ServerMetaContext::new();
         let mock_req = crate::synthetic::static_render_request(&route)
             .map_err(|refusal| StaticPolicyError::Render(refusal.to_string()))?;
-        // The synthetic request joins the worker's scope like a served one; a
-        // missing scope is the same runtime misconfiguration as for a handler.
-        let request = Request::try_new(&mock_req).map_err(|error| {
-            crate::request::report_missing_scope(&error);
-            StaticPolicyError::Render(error.to_string())
-        })?;
+        // The synthetic request joins the worker's scope like a served one.
+        // A generation runs only under the scope that owns it, so a scope is
+        // open here.
+        let request = Request::try_new(&mock_req)
+            .map_err(|error| StaticPolicyError::Render(error.to_string()))?;
         drop(mock_req);
         let additional_context = {
             let add_context = additional_context.clone();
@@ -707,9 +720,9 @@ impl StaticRouteGenerator {
     /// # Errors
     ///
     /// Lists each path whose generation failed, with its cause. Without an
-    /// active request scope on this thread that is every path and nothing is
-    /// published; the missing scope is also reported on stderr, at most once
-    /// per process. A resolved path that cannot name the file of a static
+    /// active request scope on this thread, a path whose page has no
+    /// generation open is listed and not published, and the missing scope is
+    /// also reported on stderr, at most once per process. A resolved path that cannot name the file of a static
     /// page, such as one whose last segment is `index`, is listed without
     /// being rendered or published; its error does not say what makes the
     /// path invalid.
@@ -3989,6 +4002,10 @@ mod waiter_registration_contract {
 #[cfg(all(test, unix))]
 #[path = "static_routes/work_specs.rs"]
 mod work_specs;
+
+#[cfg(all(test, unix))]
+#[path = "static_routes/work_owner_specs.rs"]
+mod work_owner_specs;
 
 #[cfg(all(test, unix))]
 mod entry_identity_specs;

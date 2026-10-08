@@ -1,0 +1,24 @@
+about = "a static work holds the runtime that registered it weakly, so once nothing else holds that runtime, closing the owner scope of the work tells nobody and the work stays open"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::when_nothing_else_holds_its_static_runtime::to_returns_its_stream_capacity",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::when_nothing_else_holds_its_static_runtime::to_drops_its_regeneration_stream",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_subscribed_at_startup::when_nothing_else_holds_its_static_runtime::to_returns_its_stream_capacity",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_subscribed_at_startup::when_nothing_else_holds_its_static_runtime::to_drops_its_regeneration_stream",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "    runtime: Arc<StaticRuntime>,\n"
+replace = "    runtime: Weak<StaticRuntime>,\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            runtime: self.clone(),\n"
+replace = "            runtime: Arc::downgrade(self),\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        if unregister {\n            let mut registry = self.runtime.registry();\n"
+replace = "        if unregister && let Some(runtime) = self.runtime.upgrade() {\n            let mut registry = runtime.registry();\n"

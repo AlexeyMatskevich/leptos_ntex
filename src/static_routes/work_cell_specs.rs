@@ -141,7 +141,14 @@ table! {
         ARequestArrivesWithoutWaitingCapacity,
         /// A request arrives while other works hold every stream unit.
         ARequestArrivesWithoutStreamCapacity,
+        /// A request arrives on a thread without a request scope.
+        ARequestArrivesWithoutAScope,
+        /// A request arrives on a thread without a request scope while other
+        /// works hold every waiting unit.
+        ARequestArrivesWithoutAScopeOrWaitingCapacity,
         ItsCallersLeave,
+        /// The request scope that owns the work closes.
+        TheOwnerScopeCloses,
         TheTaskIsLost,
         /// Every installed regeneration stream ends.
         TheStreamsEnd,
@@ -175,7 +182,10 @@ fn out_of_turn(standing: Standing, event: Event) -> bool {
         Event::ARequestArrives
         | Event::ARequestArrivesWithoutWaitingCapacity
         | Event::ARequestArrivesWithoutStreamCapacity
+        | Event::ARequestArrivesWithoutAScope
+        | Event::ARequestArrivesWithoutAScopeOrWaitingCapacity
         | Event::ItsCallersLeave
+        | Event::TheOwnerScopeCloses
         | Event::TheTaskIsLost
         | Event::TheStreamsEnd => return false,
         Event::TheTaskWaitsForDemand | Event::ASubscriptionFires => &[Position::Idle],
@@ -200,6 +210,8 @@ enum Outcome {
     /// The caller joined and offered its callbacks to the next render.
     Offered,
     Refused(String),
+    /// The caller found no open work and had no request scope to own one.
+    Unowned(String),
     Left,
     Lost,
     Ready,
@@ -215,9 +227,12 @@ enum Outcome {
     Closed,
 }
 
-/// What a cell shows after its event.
+/// What a cell shows after its event, and whether its work was open when
+/// the event came.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
+    /// The work was open when the event came.
+    was_open: bool,
     outcome: Outcome,
     /// What the callers of the cell received, in the order they arrived.
     delivered: Vec<Result<(), String>>,
@@ -264,6 +279,9 @@ struct Bench {
     streams: Vec<StreamEnd>,
     /// What an event handed out that the cell drops after it is seen.
     returned: Vec<Box<dyn std::any::Any>>,
+    /// The request scope of the thread, which owns the works it starts.
+    /// Dropped last, after every value the work handed out.
+    scope: Option<crate::RequestScope>,
 }
 
 impl Bench {
@@ -292,6 +310,7 @@ impl Bench {
             units: Vec::new(),
             streams: Vec::new(),
             returned: Vec::new(),
+            scope: Some(crate::RequestScope::new()),
         }
     }
 
@@ -304,6 +323,15 @@ impl Bench {
     }
 
     fn admit(&self, regenerates: bool, panics: bool) -> Admission {
+        self.admit_owned_by(regenerates, panics, crate::request::executor_scope())
+    }
+
+    fn admit_owned_by(
+        &self,
+        regenerates: bool,
+        panics: bool,
+        owner: Result<crate::request::ScopeId, crate::RequestAccessError>,
+    ) -> Admission {
         self.runtime.admit(Entry {
             key: StaticWorkKey {
                 entry: self.root.join("cell.html"),
@@ -311,6 +339,7 @@ impl Bench {
             },
             policy: Some(self.policy.clone()),
             streams: usize::from(regenerates),
+            owner,
             callbacks: callbacks(self.capture(panics)),
         })
     }
@@ -427,9 +456,13 @@ impl Bench {
         bench
     }
 
-    /// A request arrives.
-    fn arrive(&mut self) -> Outcome {
-        match self.admit(true, false) {
+    /// A request arrives on a thread whose outermost request scope is
+    /// `owner`.
+    fn arrive(
+        &mut self,
+        owner: Result<crate::request::ScopeId, crate::RequestAccessError>,
+    ) -> Outcome {
+        match self.admit_owned_by(true, false, owner) {
             Admission::Started {
                 caller,
                 seat,
@@ -454,25 +487,41 @@ impl Bench {
                 self.returned.push(Box::new(unused));
                 Outcome::Refused(refusal.to_string())
             }
+            Admission::Unowned { error, unused } => {
+                self.returned.push(Box::new(unused));
+                Outcome::Unowned(error.to_string())
+            }
         }
     }
 
     fn apply(&mut self, event: Event) -> Outcome {
         match event {
-            Event::ARequestArrives => self.arrive(),
+            Event::ARequestArrives => self.arrive(crate::request::executor_scope()),
             Event::ARequestArrivesWithoutWaitingCapacity => {
                 self.units
                     .extend(std::iter::from_fn(|| self.policy.waiter().ok()));
-                self.arrive()
+                self.arrive(crate::request::executor_scope())
             }
             Event::ARequestArrivesWithoutStreamCapacity => {
                 self.units
                     .extend(std::iter::from_fn(|| self.policy.subscribe(1).ok()));
-                self.arrive()
+                self.arrive(crate::request::executor_scope())
+            }
+            Event::ARequestArrivesWithoutAScope => {
+                self.arrive(Err(crate::RequestAccessError::MissingScope))
+            }
+            Event::ARequestArrivesWithoutAScopeOrWaitingCapacity => {
+                self.units
+                    .extend(std::iter::from_fn(|| self.policy.waiter().ok()));
+                self.arrive(Err(crate::RequestAccessError::MissingScope))
             }
             Event::ItsCallersLeave => {
                 self.callers.clear();
                 Outcome::Left
+            }
+            Event::TheOwnerScopeCloses => {
+                self.scope = None;
+                Outcome::Done
             }
             Event::TheTaskIsLost => {
                 self.seat = None;
@@ -534,7 +583,16 @@ impl Bench {
         }
     }
 
-    fn see(&mut self, outcome: Outcome, discarded: usize) -> Seen {
+    fn is_open(&self) -> bool {
+        self.work
+            .as_ref()
+            .unwrap()
+            .visit((), |_, _, ()| ())
+            .0
+            .is_ok()
+    }
+
+    fn see(&mut self, was_open: bool, outcome: Outcome, discarded: usize) -> Seen {
         self.collect();
         let work = self.work.as_ref().unwrap();
         let (position, callers, offered, refresh_due, subscribed) = work
@@ -572,6 +630,7 @@ impl Bench {
         let slot_held = self.policy.render().is_err();
         let (waiting_units, stream_units) = self.policy.units_in_use();
         Seen {
+            was_open,
             outcome,
             delivered: self.delivered.clone(),
             position,
@@ -604,12 +663,13 @@ fn poll<T>(f: impl FnOnce(&mut Context<'_>) -> Poll<T>) -> Poll<T> {
 /// value of the cell is gone.
 fn cell(standing: Standing, event: Event) -> (Seen, Destroyed) {
     let mut bench = Bench::reach(standing);
+    let was_open = bench.is_open();
     let outcome = bench.apply(event);
     let discarded = {
         let log = bench.log.lock().unwrap();
         log.under_a_lock + log.outside_the_locks
     };
-    let seen = bench.see(outcome, discarded);
+    let seen = bench.see(was_open, outcome, discarded);
     let log = bench.log.clone();
     drop(bench);
     let destroyed = std::mem::take(&mut *log.lock().unwrap());
@@ -684,6 +744,27 @@ fn values_destroyed_under_a_lock() -> Vec<String> {
     })
 }
 
+/// The cells where a request on a thread without a request scope is
+/// unowned although its work was open when it arrived, or is answered
+/// otherwise although its work was not open.
+fn misread_missing_scopes() -> Vec<String> {
+    violations(|_, event, seen, _| {
+        let without_a_scope = matches!(
+            event,
+            Event::ARequestArrivesWithoutAScope
+                | Event::ARequestArrivesWithoutAScopeOrWaitingCapacity
+        );
+        let unowned = matches!(seen.outcome, Outcome::Unowned(_));
+        if !without_a_scope || seen.was_open != unowned {
+            None
+        } else if unowned {
+            Some("unowned although its work was open")
+        } else {
+            Some("not unowned although its work was not open")
+        }
+    })
+}
+
 /// The cells whose step is out of turn, and how each ended the work.
 fn interrupted_steps() -> Vec<String> {
     violations(|standing, event, seen, _| {
@@ -722,7 +803,82 @@ fn panicking_destructor() -> (bool, bool, Outcome) {
     (panicked, registered, outcome)
 }
 
+/// The scope of the bench owns two works: a resting one, at which a caller
+/// offered callbacks whose destructor panics, then a fresh one of another
+/// page. The scope closes. Whether closing it panicked, and how many registry
+/// entries are left.
+fn scope_closing_over_a_panicking_destructor() -> (bool, usize) {
+    let mut bench = Bench::reach(Standing::Resting);
+    let Admission::Joined { caller, .. } = bench.admit(true, true) else {
+        panic!("a request joins a resting work");
+    };
+    bench.callers.push(caller);
+    let Admission::Started { caller, seat, .. } = bench.runtime.admit(Entry {
+        key: StaticWorkKey {
+            entry: bench.root.join("other.html"),
+            published: None,
+        },
+        policy: Some(bench.policy.clone()),
+        streams: 0,
+        owner: crate::request::executor_scope(),
+        callbacks: callbacks(bench.capture(false)),
+    }) else {
+        panic!("the first caller of another page starts a work");
+    };
+    let scope = bench.scope.take();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(scope))).is_err();
+    let entries = bench.runtime.snapshot().len();
+    drop((caller, seat));
+    (panicked, entries)
+}
+
+const UNWINDING_CHILD: &str = "LEPTOS_NTEX_WHILE_OPEN_UNWINDING_CHILD";
+
+/// A destructor that panics.
+struct PanicsOnDrop;
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        // Unwinds without the panic hook, so that the output of a run shows
+        // only the panics a specification does not expect.
+        std::panic::resume_unwind(Box::new("a destructor of the task panics"));
+    }
+}
+
+/// The task of a work, whose destructor panics, is destroyed while its
+/// thread unwinds from another panic. A panic that leaves a destructor during
+/// an unwind aborts the process, so the task is destroyed in a child process
+/// that re-executes this binary for the selected leaf; returns the exit code
+/// of the child, `None` when a signal ended it.
+fn task_destroyed_while_unwinding() -> Option<i32> {
+    if std::env::var_os(UNWINDING_CHILD).is_some() {
+        let mut bench = Bench::reach(Standing::Fresh);
+        let seat = bench.seat.take().unwrap();
+        let destructor = PanicsOnDrop;
+        let task = WhileOpen::new(seat, move |seat| async move {
+            let _seat = seat;
+            let _destructor = destructor;
+            std::future::pending::<Closed>().await
+        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _task = task;
+            std::panic::resume_unwind(Box::new("the thread unwinds"));
+        }));
+        std::process::exit(0);
+    }
+    let leaf = std::thread::current().name().unwrap().to_owned();
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &leaf, "--test-threads=1"])
+        .env(UNWINDING_CHILD, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .code()
+}
+
 const LOST: &str = "static render task ended before completion";
+const OWNER_STOPPED: &str = "static generation ended with the request scope that ran it";
 
 lets_expect! {
     expect(after(standing, event)) as a_static_work {
@@ -762,6 +918,18 @@ lets_expect! {
                 to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(LOST.to_owned())]) }
                 to leaves_the_registry { have(registered) equal(false) }
             }
+            when the_owner_scope_closes {
+                let event = Event::TheOwnerScopeCloses;
+                to ends { have(position) equal(Position::Closed) }
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(OWNER_STOPPED.to_owned())]) }
+                to leaves_the_registry { have(registered) equal(false) }
+                to returns_the_waiting_unit_of_the_creator { have(waiting_units) equal(0) }
+                to returns_the_stream_unit_it_reserved { have(stream_units) equal(0) }
+            }
+            when a_request_arrives_without_a_scope {
+                let event = Event::ARequestArrivesWithoutAScope;
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+            }
         }
         when deserted {
             let standing = Standing::Deserted;
@@ -792,6 +960,11 @@ lets_expect! {
                 to is_no_longer_subscribed { have(subscribed) equal(false) }
                 to returns_their_stream_units { have(stream_units) equal(0) }
             }
+            when the_owner_scope_closes {
+                let event = Event::TheOwnerScopeCloses;
+                to ends { have(position) equal(Position::Closed) }
+                to returns_the_stream_units_of_streams_still_installed { have(stream_units) equal(0) }
+            }
         }
         when offered {
             let standing = Standing::Offered;
@@ -820,6 +993,10 @@ lets_expect! {
             }
             when the_task_is_lost {
                 let event = Event::TheTaskIsLost;
+                to ends { have(position) equal(Position::Closed) }
+            }
+            when the_owner_scope_closes {
+                let event = Event::TheOwnerScopeCloses;
                 to ends { have(position) equal(Position::Closed) }
             }
         }
@@ -854,6 +1031,11 @@ lets_expect! {
                 let event = Event::ThePublicationTakesTheSlot;
                 to hands_the_slot_over { have(outcome) equal(Outcome::SlotHandedOver) }
             }
+            when the_owner_scope_closes {
+                let event = Event::TheOwnerScopeCloses;
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(OWNER_STOPPED.to_owned())]) }
+                to returns_the_render_slot { have(slot_held) equal(false) }
+            }
         }
         when rendering_a_route_without_regeneration {
             let standing = Standing::RenderingAbandonable;
@@ -884,6 +1066,14 @@ lets_expect! {
                 let event = Event::ARequestArrivesWithoutStreamCapacity;
                 to is_refused_for_stream_capacity { have(outcome) equal(Outcome::Refused("static subscriptions capacity exhausted (limit 2)".to_owned())) }
             }
+            when a_request_arrives_without_a_scope {
+                let event = Event::ARequestArrivesWithoutAScope;
+                to is_refused_without_starting_a_work { have(outcome) equal(Outcome::Unowned("no active RequestScope on this thread".to_owned())) }
+            }
+            when a_request_arrives_without_a_scope_or_waiting_capacity {
+                let event = Event::ARequestArrivesWithoutAScopeOrWaitingCapacity;
+                to is_refused_for_the_missing_scope { have(outcome) equal(Outcome::Unowned("no active RequestScope on this thread".to_owned())) }
+            }
         }
     }
 
@@ -893,10 +1083,19 @@ lets_expect! {
     expect(values_destroyed_under_a_lock()) as every_transition_and_its_aftermath {
         to destroys_application_values_outside_the_locks { equal(Vec::<String>::new()) }
     }
+    expect(misread_missing_scopes()) as a_request_without_a_request_scope {
+        to is_answered_by_an_open_work_and_unowned_without_one { equal(Vec::<String>::new()) }
+    }
     expect(interrupted_steps()) as a_step_out_of_turn {
         to ends_the_work_as_interrupted { equal(Vec::<String>::new()) }
     }
     expect(panicking_destructor()) as a_panicking_destructor_of_offered_callbacks {
         to leaves_the_work_usable { equal((true, false, Outcome::Started)) }
+    }
+    expect(scope_closing_over_a_panicking_destructor()) as the_owner_scope_closing_over_a_panicking_destructor {
+        to ends_every_work_it_owns { equal((true, 0)) }
+    }
+    expect(task_destroyed_while_unwinding()) as a_task_with_a_panicking_destructor_destroyed_during_an_unwind {
+        to keeps_the_process_running { equal(Some(0)) }
     }
 }

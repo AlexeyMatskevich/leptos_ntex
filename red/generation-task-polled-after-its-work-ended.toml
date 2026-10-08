@@ -1,0 +1,11 @@
+about = "the generation task is polled after its work ended, so application code of the render runs on after the owner scope closed"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_runs_no_more_of_the_render",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        if this.work.is_closed() {\n"
+replace = "        if false && this.work.is_closed() {\n"

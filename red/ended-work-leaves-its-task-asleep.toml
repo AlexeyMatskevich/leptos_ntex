@@ -1,0 +1,11 @@
+about = "a work ended by its owner scope does not wake its task, so a task that waits for demand keeps its regeneration streams"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_drops_its_regeneration_stream",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        let _ = self.step(|_, out| {\n            out.wake_task = true;\n            Step::<()>::Close(Ended::OwnerStopped)\n"
+replace = "        let _ = self.step(|_, _| {\n            Step::<()>::Close(Ended::OwnerStopped)\n"

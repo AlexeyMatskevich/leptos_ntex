@@ -1,0 +1,15 @@
+about = "a static generation that ends while it renders keeps its render slot, so the next cache miss of the page finds no free slot"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_returns_its_render_slot",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_returns_its_render_slot",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_lets_the_next_cache_miss_publish_the_page",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            drop((turn, render_slot, streams));\n"
+replace = "            drop((turn, streams));\n            std::mem::forget(render_slot);\n"

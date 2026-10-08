@@ -1,0 +1,17 @@
+about = "a cache miss on a thread without a request scope is refused for the missing scope before an open work of its page can answer it"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_a_request_arrives_without_a_scope::to_shares_the_render_of_its_creator",
+    "static_routes::work::specs::expect_a_request_without_a_request_scope::to_is_answered_by_an_open_work_and_unowned_without_one",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        let owner = match owner {\n            Ok(owner) => owner,\n            Err(error) => {\n                drop(entries);\n                return Admission::Unowned {\n                    error,\n                    unused: callbacks,\n                };\n            }\n        };\n        if !entries.by_owner"
+replace = "        if !entries.by_owner"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        for work in found {\n"
+replace = "        let owner = match owner {\n            Ok(owner) => owner,\n            Err(error) => {\n                drop(entries);\n                return Admission::Unowned {\n                    error,\n                    unused: callbacks,\n                };\n            }\n        };\n        for work in found {\n"

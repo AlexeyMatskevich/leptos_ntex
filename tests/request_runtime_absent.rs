@@ -1,6 +1,6 @@
 //! Handlers built on a System without `RequestRuntime` answer 500, not panic,
-//! and static generation on such a System publishes nothing unless a
-//! `RequestScope` is open on its thread.
+//! and static generation on such a System, with no generation of its pages
+//! open, publishes nothing unless a `RequestScope` is open on its thread.
 
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{NtexRouteListing, file_and_error_handler, register_leptos_routes};
@@ -24,6 +24,8 @@ use std::{
 #[derive(Clone, Copy)]
 enum Handler {
     Rendered,
+    /// A static route whose page is not published yet.
+    StaticRoute,
     FileFallback,
     ServerFunction,
 }
@@ -40,12 +42,15 @@ fn without_scope(handler: Handler) -> (StatusCode, StatusCode) {
             .output_name("no_scope")
             .site_root(root.to_string_lossy().into_owned())
             .build();
-        let routes = vec![NtexRouteListing::new(
-            "/".to_owned(),
-            SsrMode::Async,
-            [Method::Get],
-            vec![],
-        )];
+        let routes = vec![
+            NtexRouteListing::new("/".to_owned(), SsrMode::Async, [Method::Get], vec![]),
+            NtexRouteListing::new(
+                "/static".to_owned(),
+                SsrMode::Static(StaticRoute::new()),
+                [Method::Get],
+                vec![],
+            ),
+        ];
         let app = test::init_service(
             App::new()
                 .state(options)
@@ -62,6 +67,7 @@ fn without_scope(handler: Handler) -> (StatusCode, StatusCode) {
         .await;
         let uri = match handler {
             Handler::Rendered => "/",
+            Handler::StaticRoute => "/static",
             Handler::FileFallback => "/missing.txt",
             Handler::ServerFunction => "/api/unknown",
         };
@@ -81,6 +87,10 @@ lets_expect! {
     expect(without_scope(handler)) as a_handler_without_a_request_scope {
         let handler = Handler::Rendered;
         to answers_every_request_with_500 { equal((StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR)) }
+        when a_static_route_misses_its_page {
+            let handler = Handler::StaticRoute;
+            to answers_every_request_with_500 { equal((StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR)) }
+        }
         when the_file_fallback_renders_the_shell {
             let handler = Handler::FileFallback;
             to answers_every_request_with_500 { equal((StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR)) }

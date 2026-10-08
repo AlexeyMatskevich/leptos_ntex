@@ -331,9 +331,21 @@ Static generation renders each path in the request scope of the thread that
 runs it, in a serving process and in a pre-build process alike. Run static
 generation on an ntex System built with `RequestRuntime`, as in the quick
 start, or open a `RequestScope` on that thread before calling `try_generate`.
-Without a scope, `try_generate` returns an error that lists every path,
-nothing is published, and the missing scope is reported on stderr, at most once
-per process.
+Without a scope, a path whose page has no generation open is listed in the
+error of `try_generate` and not published, and the missing scope is reported on
+stderr, at most once per process.
+
+A generation belongs to the outermost open request scope of the thread that
+started it: the scope that `RequestRuntime` opens around a worker, or the
+outermost `RequestScope` opened by hand. It ends when that scope closes, as
+when the worker stops or panics, even while it renders. A cache miss that waits
+for it on another worker is then answered with `500`, the capacity it holds
+returns to the policy, and its regeneration subscriptions end with it and are
+not moved to another worker. A request for a page that the generation had
+published is then served from the page's file and does not install a
+regeneration subscription, as after a restart (see above); the next cache miss
+of a page that it had not published starts a new generation. Closing a nested
+`RequestScope` does not end a generation.
 
 When a cache miss starts a new generation, its app function and
 `additional_context` become the rendering callbacks for later regeneration

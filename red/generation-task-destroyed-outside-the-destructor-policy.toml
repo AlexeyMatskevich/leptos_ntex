@@ -1,0 +1,11 @@
+about = "the generation task is destroyed outside the destructor policy of finish_all, so a destructor of the task that panics while the thread unwinds aborts the process"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_task_with_a_panicking_destructor_destroyed_during_an_unwind::to_keeps_the_process_running",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        crate::owner::finish_all([move || drop(task)]);\n"
+replace = "        drop(task);\n"

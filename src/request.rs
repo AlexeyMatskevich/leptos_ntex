@@ -186,6 +186,8 @@ struct Registry {
     closed: Cell<bool>,
     entries: RefCell<HashMap<usize, Entry>>,
     wake: Arc<RetirementWake>,
+    /// What [`bind_to_scope`] bound to this scope.
+    bound: RefCell<Vec<SyncWeak<dyn ScopeBound>>>,
 }
 impl Registry {
     fn collect(&self) -> usize {
@@ -232,6 +234,56 @@ fn registry(id: usize) -> Option<Rc<Registry>> {
         .flatten()
 }
 
+/// The identity of one [`RequestScope`], unique in the process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ScopeId(usize);
+
+/// State that ends together with the scope it was bound to.
+pub(crate) trait ScopeBound: Send + Sync {
+    /// Runs once on the scope's thread while the scope closes, before the
+    /// scope releases its native requests.
+    fn scope_closed(&self, scope: ScopeId);
+}
+
+/// The scope that owns the static work started on this thread: the earliest
+/// opened scope of this thread that is still open.
+pub(crate) fn executor_scope() -> Result<ScopeId, RequestAccessError> {
+    SCOPES
+        .try_with(|scopes| {
+            scopes
+                .borrow()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|scope| !scope.closed.get())
+                .map(|scope| ScopeId(scope.id))
+        })
+        .ok()
+        .flatten()
+        .ok_or(RequestAccessError::MissingScope)
+}
+
+/// Has `bound` told when `scope` closes. Binding one value to a scope again
+/// has no further effect.
+///
+/// The scope holds `bound` weakly: a value that is gone when the scope
+/// closes is not told. Bind a value that lives as long as anything it has
+/// to end when the scope closes.
+///
+/// # Errors
+///
+/// [`RequestAccessError::Closed`] when `scope` is not open on this thread.
+pub(crate) fn bind_to_scope(
+    scope: ScopeId,
+    bound: SyncWeak<dyn ScopeBound>,
+) -> Result<(), RequestAccessError> {
+    let registry = registry(scope.0).ok_or(RequestAccessError::Closed)?;
+    let mut values = registry.bound.borrow_mut();
+    if !values.iter().any(|value| value.ptr_eq(&bound)) {
+        values.push(bound);
+    }
+    Ok(())
+}
+
 // Native destructors run after all our borrows have ended, under the panic
 // policy that `crate::owner::finish_all` documents.
 fn drop_entries(entries: impl IntoIterator<Item = Entry>) {
@@ -260,7 +312,7 @@ pub(crate) fn report_missing_scope(error: &RequestAccessError) {
             "leptos_ntex cannot serve requests: {error}. Build the ntex System with \
              `RequestRuntime::new(DefaultRuntime)` (see the README quick start) or open a \
              `RequestScope` around manual embedding; requests that need one are answered \
-             with 500, and static paths rendered without one are not published"
+             with 500, and static paths are not generated without one"
         )
     });
 }
@@ -286,6 +338,13 @@ pub(crate) fn check_registration_scope() {
 /// Closing releases this scope's native handles even if transferable Request
 /// handles remain elsewhere. An executing callback or application-owned native
 /// clone can keep its own handle alive longer.
+///
+/// A static generation started on this thread belongs not to the most
+/// recently created live scope but to the earliest opened scope of the thread
+/// that is still open, and ends when that scope closes, even while it renders;
+/// closing a scope opened after it does not end it. Keep that scope open while
+/// the generations started under it should run, and close it when the
+/// executor that runs them stops.
 ///
 /// Origin-thread final token drops retire immediately. In a manual scope,
 /// foreign-thread retirements are reclaimed by [`Self::collect`] or scope Drop.
@@ -331,6 +390,7 @@ impl RequestScope {
                 waker: AtomicWaker::new(),
                 dirty: AtomicBool::new(false),
             }),
+            bound: RefCell::new(Vec::new()),
         });
         SCOPES.with(|scopes| {
             let mut scopes = scopes.borrow_mut();
@@ -368,8 +428,28 @@ impl Drop for RequestScope {
                 .retain(|scope| scope.as_ptr() != Rc::as_ptr(&self.registry))
         });
         self.registry.wake.waker.take();
+        // What was bound to the scope ends first, then the native requests,
+        // in one batch under the panic policy of `crate::owner::finish_all`.
+        // Both lists leave their cells before the batch runs.
+        let scope = ScopeId(self.registry.id);
+        let bound = std::mem::take(&mut *self.registry.bound.borrow_mut());
         let entries = std::mem::take(&mut *self.registry.entries.borrow_mut());
-        drop_entries(entries.into_values());
+        crate::owner::finish_all(
+            bound
+                .into_iter()
+                .map(|bound| {
+                    Box::new(move || {
+                        if let Some(bound) = bound.upgrade() {
+                            bound.scope_closed(scope);
+                        }
+                    }) as Box<dyn FnOnce()>
+                })
+                .chain(
+                    entries
+                        .into_values()
+                        .map(|entry| Box::new(move || drop(entry)) as Box<dyn FnOnce()>),
+                ),
+        );
     }
 }
 
@@ -422,3 +502,7 @@ impl Future for CollectingFuture {
         self.future.as_mut().poll(cx)
     }
 }
+
+#[cfg(test)]
+#[path = "request/scope_specs.rs"]
+mod scope_specs;

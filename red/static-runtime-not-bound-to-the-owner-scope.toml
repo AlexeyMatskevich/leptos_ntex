@@ -1,0 +1,15 @@
+about = "a static runtime is not bound to the request scope of the works it registers, so closing that scope ends none of them"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_leaves_no_open_work",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_returns_its_stream_capacity",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_answers_the_caller_on_another_worker_with_500",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_idle_subscribed::to_leaves_no_open_work",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_publishes_nothing",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            if let Err(error) = crate::request::bind_to_scope(owner, bound) {\n"
+replace = "            if let Err(error) = Ok::<(), RequestAccessError>(()).map(|()| drop(bound)) {\n"

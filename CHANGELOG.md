@@ -187,6 +187,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy, such as one started under a `site_root` that could not be
   canonicalized, is no longer counted; 0.8.0 counted it against the policy
   of its own `site_root`.
+- End a static generation when the request scope that owns it closes: the
+  outermost open `RequestScope` of the thread that started the generation,
+  which on a worker is the scope that `RequestRuntime` opens. Closing a
+  nested scope does not end it. When the owning scope closes, a cache miss
+  that waits for the generation on another worker is answered with `500`,
+  the render slot and the waiting and regeneration-stream units of the
+  generation return to its policy, no more of its render runs, and the next
+  cache miss of the page starts a new generation. With ntex's default Neon
+  backend, 0.8.0 kept a generation open after the worker that ran it stopped
+  or panicked, and a later cache miss of the page joined that generation and
+  waited without an answer. A cache miss or a page of `try_generate` on a
+  thread without a request scope no longer starts a generation: when it
+  finds no open generation of its page, it is refused for the missing scope
+  before it takes any capacity that the `StaticWorkLimits` of its policy
+  bound, whatever of that capacity is left, so a cache miss is answered
+  with `500` and a page of `try_generate` fails with
+  `StaticPolicyError::Render`. 0.8.0 refused such a caller with
+  `StaticPolicyError::WorkCapacity`, and a cache miss with `503`, when its
+  policy had no waiting unit left for it, when its route declared
+  regeneration and fewer stream units were left than its regeneration
+  streams, or when no render slot was free for the first render of its
+  generation.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
@@ -315,7 +337,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `leptos_ntex_unofficial::routes`. The event of the warning no longer has a
   separate `error` field; the error remains part of its message.
   The report now ends with "requests that need one are answered with 500,
-  and static paths rendered without one are not published". 0.8.0 ended it
+  and static paths are not generated without one". 0.8.0 ended it
   with "affected requests are answered with 500", which was not what
   happened when static generation made the report.
 - Give the request that a static render observes the header

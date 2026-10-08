@@ -274,6 +274,24 @@ impl StaticRoutePolicy {
     pub(super) fn units_in_use(&self) -> (u64, u64) {
         (self.0.waiters.lock().used, self.0.subscriptions.lock().used)
     }
+    /// The pools of the units that [`StaticWorkLimits`] bound, each with the
+    /// resource that its refusals name.
+    #[cfg(test)]
+    pub(super) fn work_pools(&self) -> Vec<(&'static str, Arc<PermitPool>)> {
+        // Every field is named, so a field added to the policy does not
+        // compile until it is listed here; the storage limits are not a work
+        // pool.
+        let PolicyInner {
+            storage: _,
+            renders,
+            subscriptions,
+            waiters,
+        } = &*self.0;
+        [renders, subscriptions, waiters]
+            .into_iter()
+            .map(|pool| (pool.resource, pool.clone()))
+            .collect()
+    }
 }
 
 /// Policy bindings of one runtime, keyed by the canonical site root they
@@ -378,6 +396,11 @@ impl PermitPool {
     fn acquire(self: &Arc<Self>, amount: u64) -> Result<Permit, StaticPolicyError> {
         let mut state = self.lock();
         self.take(&mut state, amount)
+    }
+    /// One unit of this pool, if one is left.
+    #[cfg(test)]
+    pub(super) fn acquire_one(self: &Arc<Self>) -> Result<Permit, StaticPolicyError> {
+        self.acquire(1)
     }
     fn acquire_or_wait(
         self: &Arc<Self>,

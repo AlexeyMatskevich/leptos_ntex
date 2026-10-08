@@ -1,0 +1,18 @@
+about = "a cache miss on a thread without a request scope registers a static work under a scope that never closes"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_cache_misses_without_a_request_scope::to_start_no_generation",
+    "static_routes::work_owner_specs::expect_cache_misses_without_a_request_scope_while_a_work_pool_is_used_up::to_are_each_refused_for_the_missing_scope",
+    "static_routes::work_owner_specs::expect_cache_misses_without_a_request_scope_while_a_work_pool_is_used_up::to_start_no_generation",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        .ok()\n        .flatten()\n        .ok_or(RequestAccessError::MissingScope)\n}\n"
+replace = "        .ok()\n        .flatten()\n        .or(Some(ScopeId(0)))\n        .ok_or(RequestAccessError::MissingScope)\n}\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            if let Err(error) = crate::request::bind_to_scope(owner, bound) {\n"
+replace = "            if let Err(error) = crate::request::bind_to_scope(owner, bound).or(Ok::<(), RequestAccessError>(())) {\n"

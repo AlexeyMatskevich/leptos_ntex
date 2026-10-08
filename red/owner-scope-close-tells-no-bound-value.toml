@@ -1,0 +1,13 @@
+about = "closing a request scope tells none of the values bound to it"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_value_bound_to_a_scope::to_is_told_once_with_its_scope",
+    "request::scope_specs::expect_a_value_bound_to_a_scope::when_it_is_bound_twice::to_is_told_once_with_its_scope",
+    "request::scope_specs::expect_a_value_bound_to_a_scope::when_it_is_bound_after_a_value_that_panics::to_is_still_told_and_the_panic_leaves_the_close",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                            bound.scope_closed(scope);\n"
+replace = "                            let _ = (&bound, scope);\n"

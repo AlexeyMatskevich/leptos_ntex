@@ -1,0 +1,11 @@
+about = "a static generation belongs to the most recently opened request scope of its thread, so closing a nested scope ends it"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_a_nested_scope::when_idle_subscribed::to_keeps_the_work_open",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                .iter()\n                .filter_map(Weak::upgrade)\n                .find(|scope| !scope.closed.get())\n                .map(|scope| ScopeId(scope.id))\n"
+replace = "                .iter()\n                .rev()\n                .filter_map(Weak::upgrade)\n                .find(|scope| !scope.closed.get())\n                .map(|scope| ScopeId(scope.id))\n"
