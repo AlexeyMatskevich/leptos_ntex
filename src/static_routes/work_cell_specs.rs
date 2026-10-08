@@ -69,11 +69,12 @@ impl Drop for Capture {
     }
 }
 
-/// A render that published its page, the first of its generation to.
+/// A render that published its page.
 fn published() -> Rendered {
     Rendered {
         result: Ok(StaticOutcome::Published),
-        page_published: false,
+        page_published: true,
+        regeneration_unavailable: false,
     }
 }
 
@@ -485,7 +486,7 @@ impl Bench {
             Poll::Ready(Ok(()))
         ));
         match poll(|cx| self.seat().poll_begin(cx)) {
-            Poll::Ready(Ok(Begin::Render { callbacks })) => {
+            Poll::Ready(Ok(Begin::Render { callbacks, .. })) => {
                 if let Some(callbacks) = callbacks {
                     self.task_callbacks = Some(*callbacks);
                 }
@@ -747,7 +748,7 @@ impl Bench {
 
     fn begin_a_render(&mut self) -> Outcome {
         match poll(|cx| self.seat().poll_begin(cx)) {
-            Poll::Ready(Ok(Begin::Render { callbacks })) => {
+            Poll::Ready(Ok(Begin::Render { callbacks, .. })) => {
                 let outcome = if callbacks.is_some() {
                     Outcome::RenderWithOfferedCallbacks
                 } else {
@@ -1094,9 +1095,14 @@ enum RenderResult {
     Failed,
 }
 
-/// What a render of `/cell` that produced `result` reports, when its
-/// generation published the page in an earlier render or not.
-fn render_report(result: RenderResult, page_published: bool) -> Option<String> {
+/// What a render of `/cell` that produced `result` reports, when the page is
+/// on disk after it or not, and when the regeneration it was to install was
+/// unavailable or not.
+fn render_report(
+    result: RenderResult,
+    page_published: bool,
+    regeneration_unavailable: bool,
+) -> Vec<String> {
     let result = match result {
         RenderResult::Published => Ok(StaticOutcome::Published),
         RenderResult::ErrorRender => Ok(StaticOutcome::Inline {
@@ -1128,9 +1134,12 @@ fn render_report(result: RenderResult, page_published: bool) -> Option<String> {
         &Rendered {
             result,
             page_published,
+            regeneration_unavailable,
         },
     )
-    .map(|report| report.to_string())
+    .iter()
+    .map(ToString::to_string)
+    .collect()
 }
 
 /// Who reports the end of the work of `/cell` that ended as `ended`.
@@ -1583,43 +1592,59 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(render_report(result, page_published)) as a_render_of_a_page {
+    expect(render_report(result, page_published, regeneration_unavailable)) as a_render_of_a_page {
         let page_published = false;
+        let regeneration_unavailable = false;
 
         when it_is_published {
             let result = RenderResult::Published;
-            to reports_nothing { equal(None) }
-            when the_generation_published_the_page_before {
-                let page_published = true;
-                to reports_nothing { equal(None) }
+            let page_published = true;
+            to reports_nothing { equal(Vec::<String>::new()) }
+            when its_regeneration_is_unavailable {
+                let regeneration_unavailable = true;
+                to reports_that_regeneration_is_inactive { equal(vec!["static generation of /cell installed no regeneration: its render provided no route parameters to subscribe with".to_owned()]) }
             }
         }
         when it_is_an_error_render {
             let result = RenderResult::ErrorRender;
-            to reports_nothing { equal(None) }
-            when the_generation_published_the_page_before {
+            to reports_nothing { equal(Vec::<String>::new()) }
+            when the_page_is_on_disk {
                 let page_published = true;
-                to reports_that_the_published_page_stays { equal(Some("static generation of /cell rendered the status 404 Not Found; the page it published earlier was not replaced".to_owned())) }
+                to reports_that_the_published_page_stays { equal(vec!["static generation of /cell rendered the status 404 Not Found; the published page was not replaced".to_owned()]) }
                 when the_render_has_no_response_options {
                     let result = RenderResult::ErrorRenderWithoutParts;
-                    to reports_that_the_published_page_stays { equal(Some("static generation of /cell rendered an error status; the page it published earlier was not replaced".to_owned())) }
+                    to reports_that_the_published_page_stays { equal(vec!["static generation of /cell rendered an error status; the published page was not replaced".to_owned()]) }
+                }
+                when its_regeneration_is_unavailable {
+                    let regeneration_unavailable = true;
+                    to reports_both_in_this_order { equal(vec![
+                        "static generation of /cell rendered the status 404 Not Found; the published page was not replaced".to_owned(),
+                        "static generation of /cell installed no regeneration: its render provided no route parameters to subscribe with".to_owned(),
+                    ]) }
                 }
             }
         }
         when a_pool_of_the_policy_refused_it {
             let result = RenderResult::RefusedForWorkCapacity;
-            to leaves_the_report_to_the_pool { equal(None) }
+            to leaves_the_report_to_the_pool { equal(Vec::<String>::new()) }
         }
         when the_storage_limits_refused_its_publication {
             let result = RenderResult::RefusedForStorageCapacity;
-            to reports_the_failure { equal(Some("static generation of /cell failed: static storage bytes limit 8 would require 9".to_owned())) }
+            to reports_the_failure { equal(vec!["static generation of /cell failed: static storage bytes limit 8 would require 9".to_owned()]) }
         }
         when it_failed {
             let result = RenderResult::Failed;
-            to reports_the_failure { equal(Some("static generation of /cell failed: the render failed".to_owned())) }
-            when the_generation_published_the_page_before {
+            to reports_the_failure { equal(vec!["static generation of /cell failed: the render failed".to_owned()]) }
+            when the_page_is_on_disk {
                 let page_published = true;
-                to reports_the_failure { equal(Some("static generation of /cell failed: the render failed".to_owned())) }
+                to reports_the_failure { equal(vec!["static generation of /cell failed: the render failed".to_owned()]) }
+            }
+            when its_regeneration_is_unavailable {
+                let regeneration_unavailable = true;
+                to reports_both_in_this_order { equal(vec![
+                    "static generation of /cell failed: the render failed".to_owned(),
+                    "static generation of /cell installed no regeneration: its render provided no route parameters to subscribe with".to_owned(),
+                ]) }
             }
         }
     }

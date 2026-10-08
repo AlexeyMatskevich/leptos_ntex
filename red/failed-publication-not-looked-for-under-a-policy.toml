@@ -1,0 +1,9 @@
+about = "under a policy, a static generation whose publication fails before its regeneration is installed takes the page as not on disk without looking"
+spec = "src/static_routes/generation_specs.rs"
+target = "lib"
+fails = ["static_routes::generation::specs::expect_the_page_after_a_render::when_its_publication_fails::when_the_regeneration_is_still_to_be_installed_under_a_policy::to_is_looked_for"]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "        Err(_) if installing => OnDisk::Look,\n"
+replace = ""

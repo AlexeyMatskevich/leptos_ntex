@@ -28,7 +28,10 @@ const WRITE_REFUSED: &str = "static generation of /pages/live failed: the disk r
 /// panicked.
 const PUBLICATION_PANICKED: &str = "static generation of /pages/live failed: static page publication did not complete: its blocking task panicked or its thread pool stopped";
 /// The line of an error render of [`PAGE`] while its published page stays.
-const KEPT_PUBLISHED: &str = "static generation of /pages/live rendered the status 404 Not Found; the page it published earlier was not replaced";
+const KEPT_PUBLISHED: &str = "static generation of /pages/live rendered the status 404 Not Found; the published page was not replaced";
+/// The line of a generation of [`PAGE`] whose route declares regeneration
+/// while its render provided no route parameters.
+const REGENERATION_UNAVAILABLE: &str = "static generation of /pages/live installed no regeneration: its render provided no route parameters to subscribe with";
 /// The line that opens an episode of refusals for the render limit 1.
 const RENDERS_EXHAUSTED: &str = "static renders capacity exhausted (limit 1); further refusals are not reported until a unit of it returns";
 /// The line of a stored page of [`PAGE`] that could not be read.
@@ -378,6 +381,54 @@ async fn never_admitted() -> Vec<String> {
     routes[0].runtime.reports()
 }
 
+/// A cache miss of [`PAGE`], served by an app function that renders it
+/// without a `Router`, so that its render provides no route parameters, from
+/// a listing that declares the regeneration of [`Page`].
+async fn regeneration_without_route_parameters() -> Served {
+    let root = crate::tests::temp_site_root("static_reports_unavailable");
+    let page = Page::default();
+    let routes = crate::tests::gen_route_list(move || page.view());
+    let runtime = routes[0].runtime.clone();
+    let app = test::init_service(
+        App::new()
+            .state(options(&root))
+            .leptos_routes(routes, || "page"),
+    )
+    .await;
+    Served {
+        status: miss(&app).await,
+        reports: runtime.reports(),
+    }
+}
+
+/// The page [`PAGE`] of `try_generate`, which renders with the status `404`.
+fn missing_page() -> impl IntoView {
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/pages/live") ssr=SsrMode::Static(StaticRoute::new())
+                view=|| {
+                    expect_context::<ResponseOptions>().set_status(StatusCode::NOT_FOUND);
+                    "missing"
+                }/>
+        </Routes></Router>
+    }
+}
+
+/// `try_generate` over [`missing_page`]; when `stored`, an earlier process
+/// left the page on disk. The lines of the static runtime afterwards.
+async fn error_render_at_startup(stored: bool) -> Vec<String> {
+    let root = crate::tests::temp_site_root("static_reports_startup_error");
+    if stored {
+        write_static_route(&options(&root), None, PAGE, "stored".to_owned())
+            .await
+            .unwrap();
+    }
+    let (routes, generator) = crate::tests::gen_route_list_with_ssg(missing_page);
+    let generated = generator.try_generate(&options(&root)).await;
+    assert!(generated.is_ok(), "an error render does not fail the path");
+    routes[0].runtime.reports()
+}
+
 lets_expect! {
     expect(run(failed_generation(waiting, failure))) as a_failed_generation {
         let failure = Failure::WriteFails;
@@ -422,5 +473,23 @@ lets_expect! {
 
     expect(run(never_admitted())) as a_path_that_is_never_admitted {
         to is_reported_with_its_path { equal(vec![NEVER_ADMITTED.to_owned()]) }
+    }
+
+    expect(run(error_render_at_startup(stored))) as an_error_render_of_a_path_of_try_generate {
+        when an_earlier_process_published_the_page {
+            let stored = true;
+            to is_reported_once { equal(vec![KEPT_PUBLISHED.to_owned()]) }
+        }
+        when the_page_is_not_published {
+            let stored = false;
+            to reports_nothing { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(run(regeneration_without_route_parameters())) as a_route_that_declares_regeneration {
+        when its_parameters_are_unavailable {
+            to serves_the_page { have(status) equal(StatusCode::OK) }
+            to reports_that_regeneration_is_inactive { have(reports) equal(vec![REGENERATION_UNAVAILABLE.to_owned()]) }
+        }
     }
 }

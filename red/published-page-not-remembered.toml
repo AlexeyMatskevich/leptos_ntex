@@ -5,5 +5,5 @@ fails = ["static_routes::report_specs::expect_an_error_render_of_a_page_its_gene
 
 [[edit]]
 file = "src/static_routes/generation.rs"
-find = "            self.page_published |= matches!(result, Ok(StaticOutcome::Published));\n"
-replace = ""
+find = "        Ok(StaticOutcome::Published) => OnDisk::Known(true),\n"
+replace = "        Ok(StaticOutcome::Published) => OnDisk::Known(published_before),\n"

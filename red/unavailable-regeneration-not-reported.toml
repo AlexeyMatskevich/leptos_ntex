@@ -1,0 +1,9 @@
+about = "a static generation whose render provides no route parameters for the regeneration its route declares installs none without a report"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = ["static_routes::report_specs::expect_a_route_that_declares_regeneration::when_its_parameters_are_unavailable::to_reports_that_regeneration_is_inactive"]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "            self.seat.no_streams_installed()?;\n            return Ok(true);\n"
+replace = "            self.seat.no_streams_installed()?;\n            return Ok(false);\n"

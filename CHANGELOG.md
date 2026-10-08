@@ -209,6 +209,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   regeneration and fewer stream units were left than its regeneration
   streams, or when no render slot was free for the first render of its
   generation.
+- Keep the regeneration subscription of a page of `try_generate` under a
+  `StaticRoutePolicy` when the first publication of its static generation
+  fails while an earlier process left the page on disk, so that the next
+  event of its regeneration stream publishes the page again. Under a policy,
+  a failed first publication of a page that is not on disk still installs no
+  subscription. 0.8.0 installed none in both cases, so the regeneration
+  events of a page already on disk did not refresh the page that cache hits
+  kept serving.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
@@ -399,10 +407,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `static rendering or storage failed: <error>` once for each cache miss that
   received a failure, and nothing for a regeneration that no cache miss waited
   for, nor, under `try_generate`, for a failed path.
-- Report an error render, such as a `404`, of a page that the same static
-  generation published earlier: `static generation of <path> rendered the
-  status <status>; the page it published earlier was not replaced`. 0.8.0
-  reported nothing.
+- Report an error render, such as a `404`, that leaves a published page in
+  place: a page that the same static generation published earlier, or a page
+  that an earlier process left on disk when a path of `try_generate` renders
+  it: `static generation of <path> rendered the status <status>; the
+  published page was not replaced`. 0.8.0 reported nothing.
+- Report a static generation whose route declares regeneration while the
+  render that was to install it provides no route parameters, as when the
+  app function renders the route without a `Router`: `static generation of
+  <path> installed no regeneration: its render provided no route parameters
+  to subscribe with`. The page is still served. 0.8.0 installed no
+  regeneration and reported nothing.
 - Report the refusals of a limit of `StaticWorkLimits` once for each episode
   of refusals. A refusal while no episode is open opens one and writes
   `static <resource> capacity exhausted (limit <n>); further refusals are not

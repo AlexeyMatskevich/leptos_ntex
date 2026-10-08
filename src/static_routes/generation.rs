@@ -11,7 +11,7 @@ use or_poisoned::OrPoisoned;
 use super::work::{Begin, Closed, Rendered, StreamEnd, TaskSeat};
 use super::{
     Permit, RenderTemplate, RenderedRoute, StaticOutcome, StaticResult, StaticRoutePolicy,
-    was_error_status, write_static_route_managed,
+    read_paired_static_file, was_error_status, write_static_route_managed,
 };
 use crate::owner::{OwnerCleanup, ScopedWork};
 use crate::response::ResponseOptions;
@@ -20,20 +20,42 @@ type Subscriptions = futures::stream::SelectAll<ScopedWork<dyn futures::Stream<I
 
 /// The generation task behind one static work: it renders while the work
 /// wants a render, publishes the render or returns it inline, and installs
-/// the regeneration subscriptions after its first render. The work decides
-/// when a render begins and when the work ends.
+/// the regeneration subscriptions of its route as
+/// [`Generation::install_regeneration`] decides. The work decides when a
+/// render begins and when the work ends.
 pub(super) struct Generation {
     // Fields drop in declaration order: subscription streams may read their
     // Owner in Drop, and the seat ends the work after everything else.
     streams: Subscriptions,
     subscription_owner: Option<OwnerCleanup>,
     template: RenderTemplate,
-    regenerate: Vec<RegenerationFn>,
+    regeneration: Regeneration,
     policy: Option<StaticRoutePolicy>,
-    first: bool,
-    /// A render of this generation published the page.
+    /// The page is on disk, as [`page_on_disk`] learned it.
     page_published: bool,
     seat: TaskSeat,
+}
+
+/// What became of the regeneration that the route of a generation declares.
+enum Regeneration {
+    /// The route declares none.
+    NotDeclared,
+    /// Not installed yet: these factories are installed by the first render
+    /// that [`Generation::install_regeneration`] accepts.
+    Pending(Vec<RegenerationFn>),
+    /// The streams were installed.
+    Active,
+    /// The render that was to install the streams provided no route
+    /// parameters to call the factories with.
+    Unavailable,
+}
+
+/// How the generation learns whether the page is on disk after a render.
+#[derive(Debug, PartialEq)]
+enum OnDisk {
+    Known(bool),
+    /// Look at the disk, as [`stored`] does.
+    Look,
 }
 
 impl Generation {
@@ -43,13 +65,17 @@ impl Generation {
         regenerate: Vec<RegenerationFn>,
         template: RenderTemplate,
     ) -> Self {
+        let regeneration = if regenerate.is_empty() {
+            Regeneration::NotDeclared
+        } else {
+            Regeneration::Pending(regenerate)
+        };
         Self {
             streams: Subscriptions::new(),
             subscription_owner: None,
             template,
-            regenerate,
+            regeneration,
             policy,
-            first: true,
             page_published: false,
             seat,
         }
@@ -66,8 +92,10 @@ impl Generation {
     async fn drive(&mut self) -> Result<std::convert::Infallible, Closed> {
         loop {
             self.wanted().await?;
-            let Begin::Render { callbacks } =
-                std::future::poll_fn(|cx| self.seat.poll_begin(cx)).await?
+            let Begin::Render {
+                callbacks,
+                for_startup,
+            } = std::future::poll_fn(|cx| self.seat.poll_begin(cx)).await?
             else {
                 continue;
             };
@@ -77,13 +105,8 @@ impl Generation {
             let Some(rendered) = self.render().await? else {
                 continue;
             };
-            let result = self.publish(rendered).await?;
-            let page_published = self.page_published;
-            self.page_published |= matches!(result, Ok(StaticOutcome::Published));
-            self.seat.deliver(Rendered {
-                result,
-                page_published,
-            })?;
+            let rendered = self.publish(rendered, for_startup).await?;
+            self.seat.deliver(rendered)?;
         }
     }
 
@@ -115,31 +138,98 @@ impl Generation {
     }
 
     /// Publishes a successful render, or returns an error render inline,
-    /// and installs the regeneration streams after the first render.
-    async fn publish(&mut self, rendered: RenderedRoute) -> Result<StaticResult, Closed> {
-        let first = std::mem::replace(&mut self.first, false);
-        let (owner, html) = match rendered {
-            Ok(rendered) => rendered,
-            Err(error) => return Ok(Err(error)),
+    /// and installs the regeneration streams as
+    /// [`Self::install_regeneration`] decides. `for_startup` holds when a
+    /// caller of `try_generate` waits for the render.
+    async fn publish(
+        &mut self,
+        rendered: RenderedRoute,
+        for_startup: bool,
+    ) -> Result<Rendered, Closed> {
+        let (owner, result) = match rendered {
+            Ok((owner, html)) => {
+                let owner = OwnerCleanup::new(owner);
+                let render_slot = self.seat.take_render_slot()?;
+                let result = Self::write(
+                    &self.template,
+                    &owner,
+                    html,
+                    self.policy.clone(),
+                    render_slot,
+                )
+                .await;
+                (Some(owner), result)
+            }
+            Err(error) => (None, Err(error)),
         };
-        let owner = OwnerCleanup::new(owner);
-        let render_slot = self.seat.take_render_slot()?;
-        let result = Self::write(
-            &self.template,
-            &owner,
-            html,
-            self.policy.clone(),
-            render_slot,
-        )
-        .await;
-        if first && (self.policy.is_none() || result.is_ok()) && !self.regenerate.is_empty() {
-            // Transfer cleanup authority before invoking factories:
-            // if one panics, previously created streams must still
-            // drop before their reactive scope is cleaned up.
-            let owner = self.subscription_owner.insert(owner);
-            Self::subscribe(owner, &self.regenerate, &self.seat, &mut self.streams)?;
+        let installing = owner.is_some()
+            && self.policy.is_some()
+            && matches!(self.regeneration, Regeneration::Pending(_));
+        let page_published =
+            match page_on_disk(self.page_published, &result, for_startup, installing) {
+                OnDisk::Known(on_disk) => on_disk,
+                OnDisk::Look => stored(&self.template).await,
+            };
+        self.page_published = page_published;
+        let regeneration_unavailable = match owner {
+            Some(owner) => self.install_regeneration(owner, &result, page_published)?,
+            None => false,
+        };
+        Ok(Rendered {
+            result,
+            page_published,
+            regeneration_unavailable,
+        })
+    }
+
+    /// Installs the regeneration streams of the route once, at the first
+    /// render with a reactive scope `owner` whose publication, ended as
+    /// `result`, [`installs`] accepts; `page_published` says whether the page
+    /// is on disk after it. True when the streams could not be installed:
+    /// the render provided no route parameters, and the stream units of the
+    /// work return.
+    fn install_regeneration(
+        &mut self,
+        owner: OwnerCleanup,
+        result: &StaticResult,
+        page_published: bool,
+    ) -> Result<bool, Closed> {
+        if !installs(self.policy.is_some(), result, page_published) {
+            return Ok(false);
         }
-        Ok(result)
+        let regenerate = match std::mem::replace(&mut self.regeneration, Regeneration::Active) {
+            Regeneration::Pending(regenerate) => regenerate,
+            settled @ (Regeneration::NotDeclared
+            | Regeneration::Active
+            | Regeneration::Unavailable) => {
+                self.regeneration = settled;
+                return Ok(false);
+            }
+        };
+        use leptos::prelude::GetUntracked;
+        // Leptos 0.8.13 RawParamsMap is an alias of this public ArcMemo type.
+        // Keep this integration lookup aligned with ResolvedStaticPath::build
+        // when updating Leptos.
+        let Some(params) = owner
+            .owner()
+            .use_context_bidirectional::<leptos::prelude::ArcMemo<leptos_router::params::ParamsMap>>()
+        else {
+            self.regeneration = Regeneration::Unavailable;
+            self.seat.no_streams_installed()?;
+            return Ok(true);
+        };
+        // Transfer cleanup authority before invoking factories: if one
+        // panics, previously created streams must still drop before their
+        // reactive scope is cleaned up.
+        let owner = self.subscription_owner.insert(owner);
+        Self::subscribe(
+            owner,
+            &params.get_untracked(),
+            &regenerate,
+            &self.seat,
+            &mut self.streams,
+        )?;
+        Ok(false)
     }
 
     /// Writes a successful render, or returns an error render inline.
@@ -173,28 +263,18 @@ impl Generation {
     /// each with the marker that ends its share of the work.
     fn subscribe(
         owner: &OwnerCleanup,
+        params: &leptos_router::params::ParamsMap,
         regenerate: &[RegenerationFn],
         seat: &TaskSeat,
         streams: &mut Subscriptions,
     ) -> Result<(), Closed> {
-        use leptos::prelude::GetUntracked;
-        // Leptos 0.8.13 RawParamsMap is an alias of this public ArcMemo type.
-        // Keep this integration lookup aligned with ResolvedStaticPath::build
-        // when updating Leptos.
-        let Some(params) = owner
-            .owner()
-            .use_context_bidirectional::<leptos::prelude::ArcMemo<leptos_router::params::ParamsMap>>()
-        else {
-            return seat.no_streams_installed();
-        };
-        let params = params.get_untracked();
         let ends = seat.streams_installed()?;
         streams.extend(regenerate.iter().zip(ends).map(|(regenerate, end)| {
             // The factory itself runs in the generation's scope: it may read
             // context provided during the render.
             owner.owner().with(|| {
                 let stream = Ending {
-                    stream: regenerate(&params),
+                    stream: regenerate(params),
                     _end: end,
                 };
                 ScopedWork::from_pin(
@@ -204,6 +284,54 @@ impl Generation {
         }));
         Ok(())
     }
+}
+
+/// Whether a render with a reactive scope, whose publication ended as
+/// `result`, installs the regeneration of its route, when `bounded` by a
+/// policy and with the page on disk after it (`page_published`) or not.
+/// Without a policy it does. Under a policy it does when the page is
+/// published or rendered inline, or when a failed publication leaves a page
+/// on disk, which a cache hit serves, so that a later event can publish it;
+/// a failed publication of a page that is not on disk installs nothing, and
+/// the next cache miss of the page starts a generation.
+fn installs(bounded: bool, result: &StaticResult, page_published: bool) -> bool {
+    !bounded || result.is_ok() || page_published
+}
+
+/// How the generation learns whether the page is on disk after a render
+/// that ended as `result`, when `published_before` says what it knew
+/// before. A published page is on disk, and an inline or failed render
+/// leaves a page that was on disk in place. Otherwise the generation looks
+/// when an earlier process may have published the page, that is when a
+/// caller of `try_generate` waits for the render (`for_startup`), and when a
+/// failed publication decides whether the regeneration is installed under a
+/// policy (`installing`), since [`installs`] needs the answer. In the other
+/// cases the page is taken as not on disk: the generation began for a cache
+/// miss of a page that was not on disk, or learned the answer at its first
+/// render.
+fn page_on_disk(
+    published_before: bool,
+    result: &StaticResult,
+    for_startup: bool,
+    installing: bool,
+) -> OnDisk {
+    match result {
+        Ok(StaticOutcome::Published) => OnDisk::Known(true),
+        _ if published_before => OnDisk::Known(true),
+        Ok(StaticOutcome::Inline { .. }) | Err(_) if for_startup => OnDisk::Look,
+        Err(_) if installing => OnDisk::Look,
+        Ok(StaticOutcome::Inline { .. }) | Err(_) => OnDisk::Known(false),
+    }
+}
+
+/// Whether the page of `template` is on disk: a cache hit would read it. A
+/// look that does not complete counts as no page.
+async fn stored(template: &RenderTemplate) -> bool {
+    let root = std::path::PathBuf::from(&*template.options.site_root);
+    let file = root.join(template.artifact.file().as_path());
+    ntex::rt::spawn_blocking(move || read_paired_static_file(&root, &file).is_ok())
+        .await
+        .unwrap_or(false)
 }
 
 /// A regeneration stream with its share of the work. Fields drop in
@@ -222,3 +350,7 @@ impl<S: futures::Stream<Item = ()> + Unpin> futures::Stream for Ending<S> {
         std::pin::Pin::new(&mut self.stream).poll_next(cx)
     }
 }
+
+#[cfg(test)]
+#[path = "generation_specs.rs"]
+mod specs;

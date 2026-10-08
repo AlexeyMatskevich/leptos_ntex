@@ -1,0 +1,9 @@
+about = "under a policy, a static generation whose first publication fails installs its regeneration subscription also for a page that is not on disk"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = ["static_routes::work_specs::expect_a_first_publication_that_fails::when_the_page_is_not_published::when_under_a_policy::to_keeps_no_subscription"]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "    !bounded || result.is_ok() || page_published\n"
+replace = "    let _ = (bounded, result, page_published);\n    true\n"

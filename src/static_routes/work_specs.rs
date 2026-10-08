@@ -851,6 +851,114 @@ lets_expect! {
     }
 }
 
+/// The page `/live` with one regeneration stream from `signals`.
+fn regenerated_page(signals: Arc<Signals>) -> impl IntoView {
+    let route = StaticRoute::new().regenerate(move |_| signals.subscribe());
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/live") ssr=SsrMode::Static(route) view=|| "live"/>
+        </Routes></Router>
+    }
+}
+
+/// What became of the regeneration of `/live`.
+#[derive(Debug, PartialEq)]
+struct RegenerationKept {
+    /// How many times the regeneration factory of the page was called.
+    subscriptions: usize,
+    /// An event of the regeneration stream published the page again.
+    republished: bool,
+}
+
+/// `try_generate` publishes `/live`, under a policy when `bounded`, and the
+/// publication fails once; when `stored`, an earlier process left the page on
+/// disk. Afterwards an event of the regeneration stream of the page, if one
+/// was installed, publishes it again.
+async fn first_publication_fails(bounded: bool, stored: bool) -> RegenerationKept {
+    let root = crate::tests::temp_site_root("static_first_publication_fails");
+    let file = root.join("live.html");
+    if stored {
+        write_static_route(&options(&root), None, "/live", "stored".to_owned())
+            .await
+            .unwrap();
+    }
+    let signals = Arc::new(Signals::default());
+    let close = CloseSubscriptions(signals.clone());
+    let app_fn = {
+        let signals = signals.clone();
+        move || regenerated_page(signals.clone())
+    };
+    let (_, mut generator) = crate::tests::gen_route_list_with_ssg(app_fn);
+    if bounded {
+        let policy = StaticRoutePolicy::open(
+            &*root,
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new()
+                .with_renders(1)
+                .with_subscriptions(1),
+        )
+        .await
+        .unwrap();
+        generator = generator.with_static_policy(policy).unwrap();
+    }
+    let _failure = test_hooks::on_digest(
+        file.clone(),
+        Box::new(|| Err(io::Error::other("the first publication fails"))),
+    );
+    let generated = generator.try_generate(&options(&root)).await;
+    assert!(generated.is_err(), "the first publication fails");
+    let subscriptions = signals.created.load(Ordering::SeqCst);
+    let republished = if subscriptions > 0 {
+        let (published, publishing) = oneshot::channel();
+        let _published = test_hooks::on_publication(
+            file,
+            Box::new(move || {
+                let _ = published.send(());
+                Ok(())
+            }),
+        );
+        for stream in signals.senders.lock().unwrap().iter() {
+            stream.unbounded_send(()).unwrap();
+        }
+        publishing.await.is_ok()
+    } else {
+        false
+    };
+    if signals.active.load(Ordering::SeqCst) != 0 {
+        let (sender, receiver) = oneshot::channel();
+        *signals.dropped.lock().unwrap() = Some(sender);
+        drop(close);
+        receiver.await.unwrap();
+    }
+    RegenerationKept {
+        subscriptions,
+        republished,
+    }
+}
+
+lets_expect! {
+    expect(run(first_publication_fails(bounded, stored))) as a_first_publication_that_fails {
+        let bounded = false;
+
+        when the_page_is_already_published {
+            let stored = true;
+            to keeps_the_regeneration_subscription { equal(RegenerationKept { subscriptions: 1, republished: true }) }
+            when under_a_policy {
+                let bounded = true;
+                to keeps_the_regeneration_subscription { equal(RegenerationKept { subscriptions: 1, republished: true }) }
+            }
+        }
+        when the_page_is_not_published {
+            let stored = false;
+            to keeps_the_regeneration_subscription { equal(RegenerationKept { subscriptions: 1, republished: true }) }
+            when under_a_policy {
+                let bounded = true;
+                to keeps_no_subscription { equal(RegenerationKept { subscriptions: 0, republished: false }) }
+            }
+        }
+    }
+}
+
 async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
     let live = live().await;
     let held = live.policy.render().unwrap();

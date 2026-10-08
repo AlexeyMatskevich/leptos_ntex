@@ -379,12 +379,15 @@ pub(super) enum Report {
         path: Arc<str>,
         error: StaticPolicyError,
     },
-    /// An error render of `path` left the page that its generation
-    /// published earlier in place.
+    /// An error render of `path` left its published page in place, as
+    /// [`Rendered::page_published`] says.
     KeptPublished {
         path: Arc<str>,
         status: Option<StatusCode>,
     },
+    /// The route of `path` declares regeneration, but the render that was to
+    /// install it provided no route parameters to call its factories with.
+    RegenerationUnavailable { path: Arc<str> },
     /// The task of the generation of `path` panicked while it was polled,
     /// or took a step out of turn.
     Interrupted { path: Arc<str> },
@@ -410,8 +413,12 @@ impl std::fmt::Display for Report {
                     Some(status) => write!(f, "the status {status}")?,
                     None => f.write_str("an error status")?,
                 }
-                f.write_str("; the page it published earlier was not replaced")
+                f.write_str("; the published page was not replaced")
             }
+            Self::RegenerationUnavailable { path } => write!(
+                f,
+                "static generation of {path} installed no regeneration: its render provided no route parameters to subscribe with"
+            ),
             Self::Interrupted { path } => {
                 write!(f, "static generation of {path} ended before it completed")
             }
@@ -442,17 +449,21 @@ impl std::fmt::Display for Report {
 /// it through [`reports_for`].
 pub(super) struct Rendered {
     pub(super) result: StaticResult,
-    /// The generation published its page in an earlier render.
+    /// The page is on disk after this render, as the generation learned it
+    /// (`generation::page_on_disk`); an error render leaves it in place.
     pub(super) page_published: bool,
+    /// This render was to install the regeneration that the route declares,
+    /// and provided no route parameters to install it with.
+    pub(super) regeneration_unavailable: bool,
 }
 
 /// What a render reports: a failure, other than a refusal of a pool of the
-/// policy, which its pool reports; and an error render that left the page
-/// its generation published in place. A successful publication, and an
-/// error render of a page that its generation has not published, report
-/// nothing.
-fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Option<Report> {
-    match &rendered.result {
+/// policy, which its pool reports; an error render that left a published
+/// page in place; and a declared regeneration that the render could not
+/// install. A successful publication, and an error render of a page that
+/// was not on disk, report nothing.
+fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Vec<Report> {
+    let outcome = match &rendered.result {
         Ok(StaticOutcome::Published) => None,
         Ok(StaticOutcome::Inline { parts, .. }) => {
             rendered.page_published.then(|| Report::KeptPublished {
@@ -470,7 +481,11 @@ fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Option<Report> {
             path: path.clone(),
             error: error.clone(),
         }),
-    }
+    };
+    let regeneration = rendered
+        .regeneration_unavailable
+        .then(|| Report::RegenerationUnavailable { path: path.clone() });
+    outcome.into_iter().chain(regeneration).collect()
 }
 
 /// Who reports the end of a work.
@@ -1186,9 +1201,10 @@ impl Drop for StaticCaller {
 /// What the task does after [`TaskSeat::poll_begin`].
 pub(super) enum Begin {
     /// Render now. `callbacks` replace the ones in use when a caller offered
-    /// them.
+    /// them; `for_startup` holds when a [`Demand::Startup`] caller waits.
     Render {
         callbacks: Option<Box<RenderTemplate>>,
+        for_startup: bool,
     },
     /// Nothing is wanted, or the policy refused a render slot: the callers
     /// received the refusal, and a due refresh was dropped.
@@ -1418,6 +1434,7 @@ fn begin(open: &mut held::Open) -> Begin {
     open.refresh_due = false;
     Begin::Render {
         callbacks: open.offered.take().map(Box::new),
+        for_startup: open.callers.startup_waits(),
     }
 }
 

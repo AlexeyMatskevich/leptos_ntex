@@ -1,0 +1,9 @@
+about = "a static generation does not look on disk for the page that a path of try_generate renders, so an error render that leaves a page of an earlier process in place is not reported"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = ["static_routes::report_specs::expect_an_error_render_of_a_path_of_try_generate::when_an_earlier_process_published_the_page::to_is_reported_once"]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "        Ok(StaticOutcome::Inline { .. }) | Err(_) if for_startup => OnDisk::Look,\n"
+replace = ""
