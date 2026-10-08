@@ -1,0 +1,11 @@
+about = "a static work that queues for a render slot destroys the callbacks a page of startup generation offered while that page still waits"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_offered_by_a_startup_page::when_the_task_begins_a_render::when_another_work_holds_the_render_slot::to_keeps_the_offered_callbacks",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                            if open.callers.is_empty() {\n                                open.offered.withdraw(&mut out.discarded);\n                            }\n                            open.turn = Turn::AwaitingSlot { refusal, ticket };\n"
+replace = "                            open.offered.withdraw(&mut out.discarded);\n                            open.turn = Turn::AwaitingSlot { refusal, ticket };\n"

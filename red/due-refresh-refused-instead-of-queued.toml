@@ -2,10 +2,10 @@ about = "a due refresh of a static work is refused when no render slot is free i
 spec = "src/static_routes/work_cell_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::work::specs::expect_a_static_work::when_a_refresh_is_due::when_the_task_begins_a_render_while_another_work_renders::to_waits_for_the_slot",
+    "static_routes::work::specs::expect_a_static_work::when_a_refresh_is_due::when_the_task_begins_a_render::when_another_work_holds_the_render_slot::to_waits_for_the_slot",
 ]
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "                    let taken = if open.refresh_due {\n"
-replace = "                    let taken = if false {\n"
+find = "                    let taken = if open.refresh_due || open.callers.startup_waits() {\n"
+replace = "                    let taken = if open.callers.startup_waits() {\n"

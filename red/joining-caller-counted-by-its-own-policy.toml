@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "join(open, out, callbacks, work.policy.as_ref())"
-replace = "join(open, out, callbacks, policy.as_ref())"
+find = "join(open, out, demand, callbacks, work.policy.as_ref())"
+replace = "join(open, out, demand, callbacks, policy.as_ref())"

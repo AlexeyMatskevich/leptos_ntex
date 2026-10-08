@@ -1,0 +1,11 @@
+about = "a cache miss is rendered for as a page of startup generation, so its static work waits for a render slot instead of refusing the miss"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_managed_cache_miss_while_the_render_slot_is_held::to_is_refused_without_waiting_for_the_slot",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                    .render(\n                        Demand::Request,\n                        options,\n"
+replace = "                    .render(\n                        Demand::Startup,\n                        options,\n"

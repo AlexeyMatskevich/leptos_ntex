@@ -1,0 +1,15 @@
+about = "a static work keeps its place in the queue for a render slot, or the slot handed to it, after the last page of startup generation that waited for it left"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_startup::when_its_callers_leave::to_stops_waiting_for_the_slot",
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_startup::when_its_callers_leave::to_leaves_the_slot_reusable",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits_for_startup::when_its_callers_leave::to_stops_waiting_for_the_slot",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits_for_startup::when_its_callers_leave::to_returns_the_slot_handed_to_it",
+    "static_routes::work::specs::expect_every_transition::to_keeps_the_invariants",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                    open.turn = Turn::Idle;\n                }\n                out.wake_task = true;\n"
+replace = "                }\n                out.wake_task = true;\n"

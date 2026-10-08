@@ -3,7 +3,7 @@ spec = "src/static_routes/work_cell_specs.rs"
 target = "lib"
 fails = [
     "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_a_refresh::when_the_task_begins_a_render::to_is_handed_the_slot_held_elsewhere_once_it_returns",
-    "static_routes::work::specs::expect_a_static_work::when_a_refresh_is_due::when_the_task_begins_a_render_while_another_work_renders::to_is_handed_the_slot_once_it_returns",
+    "static_routes::work::specs::expect_a_static_work::when_a_refresh_is_due::when_the_task_begins_a_render::when_another_work_holds_the_render_slot::to_is_handed_the_slot_once_it_returns",
 ]
 
 [[edit]]

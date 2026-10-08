@@ -3,7 +3,7 @@ spec = "src/static_routes/work_cell_specs.rs"
 target = "lib"
 fails = [
     "static_routes::work::specs::expect_a_static_work::when_fresh::when_a_request_arrives_without_a_scope::to_shares_the_render_of_its_creator",
-    "static_routes::work::specs::expect_a_request_without_a_request_scope::to_is_answered_by_an_open_work_and_unowned_without_one",
+    "static_routes::work::specs::expect_a_caller_without_a_request_scope::to_is_answered_by_an_open_work_and_unowned_without_one",
 ]
 
 [[edit]]

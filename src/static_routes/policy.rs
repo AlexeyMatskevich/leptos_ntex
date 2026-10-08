@@ -282,6 +282,12 @@ impl StaticRoutePolicy {
     pub(super) fn units_in_use(&self) -> (u64, u64) {
         (self.0.waiters.lock().used, self.0.subscriptions.lock().used)
     }
+    /// The render slots in use, including the slots handed to waiting
+    /// tickets.
+    #[cfg(test)]
+    pub(super) fn renders_in_use(&self) -> u64 {
+        self.0.renders.lock().used
+    }
     /// The pools of the units that [`StaticWorkLimits`] bound, each with the
     /// resource that its refusals name.
     #[cfg(test)]

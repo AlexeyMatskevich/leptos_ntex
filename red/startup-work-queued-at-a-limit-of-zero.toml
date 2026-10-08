@@ -1,0 +1,13 @@
+about = "a static work that a page of startup generation waits on queues for a render slot of a policy without render slots instead of being refused"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup::when_the_task_begins_a_render::when_the_policy_has_no_render_slot::to_begins_nothing",
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup::when_the_task_begins_a_render::when_the_policy_has_no_render_slot::to_does_not_wait_for_a_slot",
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup_with_a_request::when_the_task_begins_a_render::when_the_policy_has_no_render_slot::to_does_not_wait_for_a_slot",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            Err(refusal) if self.limit == Some(0) => Taken::Refused(refusal),\n"
+replace = ""

@@ -442,15 +442,18 @@ failed path with the `StaticPolicyError` that failed it; earlier artifacts and
 subscriptions survive a later failure.
 A refused capacity on an HTTP cache miss returns `503`; a configuration fault,
 such as a publisher that is not bound to the installed policy, returns `500`.
-Cache hits continue serving existing artifacts. No eviction is performed. An ISR
-trigger waiting for a render slot is coalesced and resumes when a returned slot
-is handed to it. The returned slots of a policy go to the triggers waiting for
-one in the order they began to wait, and while a trigger waits no render slot of
-its policy is free for any other static render. Filesystem admission failures
-are reported and require a later trigger or cache miss after the condition has
-been resolved. An error render, such as a `404`, holds its regeneration
-subscription like a successful one, so that a later trigger can publish the page
-once it exists.
+Cache hits continue serving existing artifacts. No eviction is performed. A
+static generation that needs a render slot to regenerate its page after an ISR
+trigger, or to render a path of `try_generate`, waits for one while every render
+slot of its policy is in use, unless the render limit is zero. A path of
+`try_generate` that meets the waiting generation of its page waits with it, and
+a cache miss of that page is refused while the generation waits. Returned render
+slots go to the waiting generations of their policy in the order the generations
+began to wait, and while a generation waits no render slot of its policy is free
+for any other static render. Filesystem admission failures are reported and
+require a later trigger or cache miss after the condition has been resolved. An
+error render, such as a `404`, holds its regeneration subscription like a
+successful one, so that a later trigger can publish the page once it exists.
 
 Storage accounting includes existing assets, metadata, hidden locks, staging,
 crash remnants and missing parent directories. It reserves the publication peak

@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        Turn::AwaitingSlot { refusal, .. } => {\n            return Joining::Refused {\n                refusal: refusal.clone(),\n                unused: callbacks,\n            };\n        }\n"
-replace = "        Turn::AwaitingSlot { .. } => false,\n"
+find = "        (Turn::AwaitingSlot { refusal, .. }, Demand::Request) => {\n            return Joining::Refused {\n                refusal: refusal.clone(),\n                unused: callbacks,\n            };\n        }\n"
+replace = "        (Turn::AwaitingSlot { .. }, Demand::Request) => false,\n"

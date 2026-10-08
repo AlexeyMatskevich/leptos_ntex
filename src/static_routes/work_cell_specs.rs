@@ -110,14 +110,22 @@ macro_rules! table {
 table! {
     /// Where a work stands before the event of a cell.
     enum Standing {
-        /// Its creator waits; the task has not run.
+        /// Its creator, a request, waits; the task has not run.
         Fresh,
+        /// Its creator, a page of startup generation, waits; the task has
+        /// not run.
+        FreshForStartup,
+        /// Fresh for startup, and a request joined it.
+        FreshForStartupWithARequest,
         /// Its creator left before the task ran.
         Deserted,
         /// A render was published and subscribed; nobody waits.
         Resting,
         /// Resting, and a caller arrived and offered its callbacks.
         Offered,
+        /// Resting, and a page of startup generation arrived and offered its
+        /// callbacks.
+        OfferedByAStartupPage,
         /// Resting, and a subscription fired.
         RefreshDue,
         /// Resting, a subscription fired and another work holds the only
@@ -126,6 +134,12 @@ table! {
         /// Awaiting a slot for a refresh, and the slot the other work held
         /// returned; the task has not looked for it yet.
         AwaitingSlotGranted,
+        /// Fresh for startup, and the task began the render while another
+        /// work held the only render slot.
+        AwaitingSlotForStartup,
+        /// Awaiting a slot for startup, and the slot the other work held
+        /// returned; the task has not looked for it yet.
+        AwaitingSlotForStartupGranted,
         /// The render of a route with regeneration runs for its creator.
         Rendering,
         /// The render of a route without regeneration runs for its creator.
@@ -139,15 +153,57 @@ table! {
 }
 
 table! {
+    /// The render slots of the policy when the event of a cell comes.
+    enum Pool {
+        /// The policy has one render slot, and nothing outside the work
+        /// takes it before the event.
+        Free,
+        /// The policy has one render slot, and another work takes it before
+        /// the event, unless it is already in use.
+        HeldByAnotherWork,
+        /// The policy has no render slot: a render limit of zero.
+        WithoutSlots,
+    }
+}
+
+impl Pool {
+    /// Whether a work reaches `standing` under this pool. Without a render
+    /// slot no render begins, so a work stands only where no render has
+    /// begun.
+    fn reaches(self, standing: Standing) -> bool {
+        use Standing::*;
+        match standing {
+            Fresh | FreshForStartup | FreshForStartupWithARequest | Deserted | Closed => true,
+            Resting
+            | Offered
+            | OfferedByAStartupPage
+            | RefreshDue
+            | AwaitingSlotForRefresh
+            | AwaitingSlotGranted
+            | AwaitingSlotForStartup
+            | AwaitingSlotForStartupGranted
+            | Rendering
+            | RenderingAbandonable
+            | Abandoning => self != Pool::WithoutSlots,
+        }
+    }
+}
+
+table! {
     /// The event of a cell: something a caller or the task does.
     enum Event {
         ARequestArrives,
+        /// A page of startup generation arrives.
+        AStartupPageArrives,
         /// A request arrives while other works hold every waiting unit.
         ARequestArrivesWithoutWaitingCapacity,
         /// A request arrives while other works hold every stream unit.
         ARequestArrivesWithoutStreamCapacity,
         /// A request arrives on a thread without a request scope.
         ARequestArrivesWithoutAScope,
+        /// A page of startup generation arrives on a thread without a request
+        /// scope.
+        AStartupPageArrivesWithoutAScope,
         /// A request arrives on a thread without a request scope while other
         /// works hold every waiting unit.
         ARequestArrivesWithoutAScopeOrWaitingCapacity,
@@ -160,9 +216,6 @@ table! {
         TheTaskWaitsForDemand,
         ASubscriptionFires,
         TheTaskBeginsARender,
-        /// The task begins a render while another work holds the only render
-        /// slot.
-        TheTaskBeginsARenderWhileAnotherWorkRenders,
         TheTaskChecksForAbandonment,
         TheGivenUpRenderIsDropped,
         ThePublicationTakesTheSlot,
@@ -180,26 +233,36 @@ table! {
 fn out_of_turn(standing: Standing, event: Event) -> bool {
     use Standing::*;
     let turn = match standing {
-        Fresh | Deserted | Resting | Offered | RefreshDue => Position::Idle,
-        AwaitingSlotForRefresh | AwaitingSlotGranted => Position::AwaitingSlot,
+        Fresh
+        | FreshForStartup
+        | FreshForStartupWithARequest
+        | Deserted
+        | Resting
+        | Offered
+        | OfferedByAStartupPage
+        | RefreshDue => Position::Idle,
+        AwaitingSlotForRefresh
+        | AwaitingSlotGranted
+        | AwaitingSlotForStartup
+        | AwaitingSlotForStartupGranted => Position::AwaitingSlot,
         Rendering | RenderingAbandonable => Position::Rendering,
         Abandoning => Position::Abandoning,
         Closed => return false,
     };
     let allowed: &[Position] = match event {
         Event::ARequestArrives
+        | Event::AStartupPageArrives
         | Event::ARequestArrivesWithoutWaitingCapacity
         | Event::ARequestArrivesWithoutStreamCapacity
         | Event::ARequestArrivesWithoutAScope
+        | Event::AStartupPageArrivesWithoutAScope
         | Event::ARequestArrivesWithoutAScopeOrWaitingCapacity
         | Event::ItsCallersLeave
         | Event::TheOwnerScopeCloses
         | Event::TheTaskIsLost
         | Event::TheStreamsEnd => return false,
         Event::TheTaskWaitsForDemand | Event::ASubscriptionFires => &[Position::Idle],
-        Event::TheTaskBeginsARender | Event::TheTaskBeginsARenderWhileAnotherWorkRenders => {
-            &[Position::Idle, Position::AwaitingSlot]
-        }
+        Event::TheTaskBeginsARender => &[Position::Idle, Position::AwaitingSlot],
         Event::TheTaskChecksForAbandonment
         | Event::ThePublicationTakesTheSlot
         | Event::TheTaskInstallsAStream
@@ -251,13 +314,16 @@ struct Seen {
     callers: usize,
     /// The callers of the cell that still wait for a result of the work.
     waiting: usize,
+    /// The callers of the cell that arrived as pages of startup generation
+    /// and still wait for a result of the work.
+    startup_waiting: usize,
     offered: bool,
     refresh_due: bool,
     /// An installed regeneration stream of the work has not ended.
     subscribed: bool,
     /// The work is in the registry.
     registered: bool,
-    /// No render slot is free once the slots the cell held outside the work
+    /// A render slot is in use once the slots the cell held outside the work
     /// returned: the work holds the slot, or the queue handed it to the
     /// work.
     slot_held: bool,
@@ -280,6 +346,9 @@ struct Bench {
     work: Option<Arc<StaticWork>>,
     seat: Option<TaskSeat>,
     callers: Vec<StaticCaller>,
+    /// The work and the number of each caller that arrived as a page of
+    /// startup generation.
+    startup_callers: Vec<(usize, u64)>,
     delivered: Vec<Result<(), String>>,
     /// The callbacks the task renders with.
     task_callbacks: Option<RenderTemplate>,
@@ -297,13 +366,17 @@ struct Bench {
 }
 
 impl Bench {
-    fn new() -> Self {
+    fn new(pool: Pool) -> Self {
         let root = crate::tests::temp_site_root("work_cell");
+        let renders = match pool {
+            Pool::Free | Pool::HeldByAnotherWork => 1,
+            Pool::WithoutSlots => 0,
+        };
         let policy = futures::executor::block_on(StaticRoutePolicy::open(
             &*root,
             StaticStorageLimits::new(),
             StaticWorkLimits::new()
-                .with_renders(1)
+                .with_renders(renders)
                 .with_waiters(4)
                 .with_subscriptions(2),
         ))
@@ -316,6 +389,7 @@ impl Bench {
             work: None,
             seat: None,
             callers: Vec::new(),
+            startup_callers: Vec::new(),
             delivered: Vec::new(),
             task_callbacks: None,
             slots: Vec::new(),
@@ -335,11 +409,17 @@ impl Bench {
     }
 
     fn admit(&self, regenerates: bool, panics: bool) -> Admission {
-        self.admit_owned_by(regenerates, panics, crate::request::executor_scope())
+        self.admit_owned_by(
+            Demand::Request,
+            regenerates,
+            panics,
+            crate::request::executor_scope(),
+        )
     }
 
     fn admit_owned_by(
         &self,
+        demand: Demand,
         regenerates: bool,
         panics: bool,
         owner: Result<crate::request::ScopeId, crate::RequestAccessError>,
@@ -349,6 +429,7 @@ impl Bench {
                 entry: self.root.join("cell.html"),
                 published: None,
             },
+            demand,
             policy: Some(self.policy.clone()),
             streams: usize::from(regenerates),
             owner,
@@ -361,18 +442,32 @@ impl Bench {
     }
 
     fn start(&mut self, regenerates: bool) {
+        self.start_for(Demand::Request, regenerates);
+    }
+
+    fn start_for(&mut self, demand: Demand, regenerates: bool) {
         let Admission::Started {
             caller,
             seat,
             callbacks,
-        } = self.admit(regenerates, false)
+        } = self.admit_owned_by(demand, regenerates, false, crate::request::executor_scope())
         else {
             panic!("the first caller starts a work");
         };
         self.work = Some(seat.work.clone());
         self.seat = Some(seat);
-        self.callers.push(caller);
+        self.hold(demand, caller);
         self.task_callbacks = Some(callbacks);
+    }
+
+    /// Keeps an admitted caller of the cell, and records whether it arrived
+    /// as a page of startup generation.
+    fn hold(&mut self, demand: Demand, caller: StaticCaller) {
+        if demand == Demand::Startup {
+            self.startup_callers
+                .push((Arc::as_ptr(&caller.work).addr(), caller.id));
+        }
+        self.callers.push(caller);
     }
 
     fn begin(&mut self) {
@@ -405,8 +500,9 @@ impl Bench {
         self.callers = waiting;
     }
 
-    fn reach(standing: Standing) -> Self {
-        let mut bench = Self::new();
+    /// A work at `standing` under `pool`, which [`Pool::reaches`] must allow.
+    fn reach(pool: Pool, standing: Standing) -> Self {
+        let mut bench = Self::new(pool);
         match standing {
             Standing::Fresh => bench.start(true),
             Standing::Deserted => {
@@ -415,6 +511,7 @@ impl Bench {
             }
             Standing::Resting
             | Standing::Offered
+            | Standing::OfferedByAStartupPage
             | Standing::RefreshDue
             | Standing::AwaitingSlotForRefresh
             | Standing::AwaitingSlotGranted => {
@@ -435,6 +532,18 @@ impl Bench {
                         assert!(unused.is_none(), "the request offers its callbacks");
                         bench.callers.push(caller);
                     }
+                    Standing::OfferedByAStartupPage => {
+                        let Admission::Joined { caller, unused } = bench.admit_owned_by(
+                            Demand::Startup,
+                            true,
+                            false,
+                            crate::request::executor_scope(),
+                        ) else {
+                            panic!("a startup page joins a resting work");
+                        };
+                        assert!(unused.is_none(), "the startup page offers its callbacks");
+                        bench.hold(Demand::Startup, caller);
+                    }
                     Standing::RefreshDue => {
                         bench.seat().subscription_fired().ok().unwrap();
                     }
@@ -447,6 +556,26 @@ impl Bench {
                         }
                     }
                     _ => {}
+                }
+            }
+            Standing::FreshForStartup => bench.start_for(Demand::Startup, true),
+            Standing::FreshForStartupWithARequest => {
+                bench.start_for(Demand::Startup, true);
+                let Admission::Joined { caller, .. } = bench.admit(true, false) else {
+                    panic!("a request joins a fresh work");
+                };
+                bench.callers.push(caller);
+            }
+            Standing::AwaitingSlotForStartup | Standing::AwaitingSlotForStartupGranted => {
+                bench.start_for(Demand::Startup, true);
+                bench.slots.push(bench.policy.render().unwrap());
+                assert!(matches!(
+                    poll(|cx| bench.seat().poll_wanted(cx)),
+                    Poll::Ready(Ok(()))
+                ));
+                assert!(poll(|cx| bench.seat().poll_begin(cx)).is_pending());
+                if standing == Standing::AwaitingSlotForStartupGranted {
+                    bench.slots.clear();
                 }
             }
             Standing::Rendering => {
@@ -473,30 +602,34 @@ impl Bench {
                 ));
             }
         }
+        if pool == Pool::HeldByAnotherWork {
+            bench.slots.extend(bench.policy.render().ok());
+        }
         bench.delivered.clear();
         *bench.log.lock().unwrap() = Destroyed::default();
         bench
     }
 
-    /// A request arrives on a thread whose outermost request scope is
-    /// `owner`.
+    /// A caller that asks for `demand` arrives on a thread whose outermost
+    /// request scope is `owner`.
     fn arrive(
         &mut self,
+        demand: Demand,
         owner: Result<crate::request::ScopeId, crate::RequestAccessError>,
     ) -> Outcome {
-        match self.admit_owned_by(true, false, owner) {
+        match self.admit_owned_by(demand, true, false, owner) {
             Admission::Started {
                 caller,
                 seat,
                 callbacks,
             } => {
-                self.callers.push(caller);
+                self.hold(demand, caller);
                 self.returned.push(Box::new(seat));
                 self.returned.push(Box::new(callbacks));
                 Outcome::Started
             }
             Admission::Joined { caller, unused } => {
-                self.callers.push(caller);
+                self.hold(demand, caller);
                 let outcome = if unused.is_some() {
                     Outcome::Shared
                 } else {
@@ -518,24 +651,37 @@ impl Bench {
 
     fn apply(&mut self, event: Event) -> Outcome {
         match event {
-            Event::ARequestArrives => self.arrive(crate::request::executor_scope()),
+            Event::ARequestArrives => {
+                self.arrive(Demand::Request, crate::request::executor_scope())
+            }
+            Event::AStartupPageArrives => {
+                self.arrive(Demand::Startup, crate::request::executor_scope())
+            }
             Event::ARequestArrivesWithoutWaitingCapacity => {
                 self.units
                     .extend(std::iter::from_fn(|| self.policy.waiter().ok()));
-                self.arrive(crate::request::executor_scope())
+                self.arrive(Demand::Request, crate::request::executor_scope())
             }
             Event::ARequestArrivesWithoutStreamCapacity => {
                 self.units
                     .extend(std::iter::from_fn(|| self.policy.subscribe(1).ok()));
-                self.arrive(crate::request::executor_scope())
+                self.arrive(Demand::Request, crate::request::executor_scope())
             }
-            Event::ARequestArrivesWithoutAScope => {
-                self.arrive(Err(crate::RequestAccessError::MissingScope))
-            }
+            Event::ARequestArrivesWithoutAScope => self.arrive(
+                Demand::Request,
+                Err(crate::RequestAccessError::MissingScope),
+            ),
+            Event::AStartupPageArrivesWithoutAScope => self.arrive(
+                Demand::Startup,
+                Err(crate::RequestAccessError::MissingScope),
+            ),
             Event::ARequestArrivesWithoutAScopeOrWaitingCapacity => {
                 self.units
                     .extend(std::iter::from_fn(|| self.policy.waiter().ok()));
-                self.arrive(Err(crate::RequestAccessError::MissingScope))
+                self.arrive(
+                    Demand::Request,
+                    Err(crate::RequestAccessError::MissingScope),
+                )
             }
             Event::ItsCallersLeave => {
                 self.callers.clear();
@@ -560,10 +706,6 @@ impl Bench {
                 Outcome::Done
             }
             Event::TheTaskBeginsARender => self.begin_a_render(),
-            Event::TheTaskBeginsARenderWhileAnotherWorkRenders => {
-                self.slots.extend(self.policy.render().ok());
-                self.begin_a_render()
-            }
             Event::TheTaskChecksForAbandonment => match poll(|cx| self.seat().poll_abandoned(cx)) {
                 Poll::Ready(Ok(())) => Outcome::Ready,
                 Poll::Ready(Err(_)) => Outcome::Closed,
@@ -643,12 +785,20 @@ impl Bench {
             })
             .0
             .unwrap_or((Position::Closed, 0, false, false, false));
+        let address = Arc::as_ptr(work).addr();
         let waiting = self
             .callers
             .iter()
             .filter(|caller| Arc::ptr_eq(&caller.work, work))
             .count();
-        let address = Arc::as_ptr(work).addr();
+        let startup_waiting = self
+            .callers
+            .iter()
+            .filter(|caller| {
+                Arc::ptr_eq(&caller.work, work)
+                    && self.startup_callers.contains(&(address, caller.id))
+            })
+            .count();
         let registered = self
             .runtime
             .snapshot()
@@ -657,7 +807,7 @@ impl Bench {
         self.returned.clear();
         self.units.clear();
         self.slots.clear();
-        let slot_held = self.policy.render().is_err();
+        let slot_held = self.policy.renders_in_use() > 0;
         let (waiting_units, stream_units) = self.policy.units_in_use();
         Seen {
             was_open,
@@ -666,6 +816,7 @@ impl Bench {
             position,
             callers,
             waiting,
+            startup_waiting,
             offered,
             refresh_due,
             subscribed,
@@ -691,8 +842,8 @@ fn poll<T>(f: impl FnOnce(&mut Context<'_>) -> Poll<T>) -> Poll<T> {
 
 /// What a cell shows, and where its callbacks were destroyed once every
 /// value of the cell is gone.
-fn cell(standing: Standing, event: Event) -> (Seen, Destroyed) {
-    let mut bench = Bench::reach(standing);
+fn cell(pool: Pool, standing: Standing, event: Event) -> (Seen, Destroyed) {
+    let mut bench = Bench::reach(pool, standing);
     let was_open = bench.is_open();
     let outcome = bench.apply(event);
     let discarded = {
@@ -706,24 +857,30 @@ fn cell(standing: Standing, event: Event) -> (Seen, Destroyed) {
     (seen, destroyed)
 }
 
-fn after(standing: Standing, event: Event) -> Seen {
-    cell(standing, event).0
+fn after(pool: Pool, standing: Standing, event: Event) -> Seen {
+    cell(pool, standing, event).0
 }
 
-/// The cells of the whole table that `violates` names a fault for.
+/// The cells of the whole table that `violates` names a fault for: each
+/// event at each standing that a pool reaches.
 fn violations(
     violates: impl Fn(Standing, Event, &Seen, &Destroyed) -> Option<&'static str>,
 ) -> Vec<String> {
     let mut found = Vec::new();
-    for &standing in Standing::ALL {
-        for &event in Event::ALL {
-            match std::panic::catch_unwind(|| cell(standing, event)) {
-                Ok((seen, destroyed)) => {
-                    if let Some(fault) = violates(standing, event, &seen, &destroyed) {
-                        found.push(format!("{standing:?} x {event:?}: {fault}"));
+    for &pool in Pool::ALL {
+        for &standing in Standing::ALL {
+            if !pool.reaches(standing) {
+                continue;
+            }
+            for &event in Event::ALL {
+                match std::panic::catch_unwind(|| cell(pool, standing, event)) {
+                    Ok((seen, destroyed)) => {
+                        if let Some(fault) = violates(standing, event, &seen, &destroyed) {
+                            found.push(format!("{pool:?} x {standing:?} x {event:?}: {fault}"));
+                        }
                     }
+                    Err(_) => found.push(format!("{pool:?} x {standing:?} x {event:?}: panicked")),
                 }
-                Err(_) => found.push(format!("{standing:?} x {event:?}: panicked")),
             }
         }
     }
@@ -736,7 +893,8 @@ fn violations(
 /// waits, where the callers that wait on an open work differ in number from
 /// the callers it holds, where a caller lost its result channel without a
 /// result, where callbacks are offered while nobody waits, or where the work
-/// waits for a slot without a due refresh.
+/// waits for a slot while neither a refresh is due nor a page of startup
+/// generation waits.
 fn broken_invariants() -> Vec<String> {
     violations(|_, _, seen, _| {
         if seen.position == Position::Closed && seen.slot_held {
@@ -758,8 +916,11 @@ fn broken_invariants() -> Vec<String> {
             Some("a caller lost its result channel without a result")
         } else if seen.offered && seen.callers == 0 {
             Some("callbacks are offered while nobody waits")
-        } else if seen.position == Position::AwaitingSlot && !seen.refresh_due {
-            Some("the work waits for a slot without a due refresh")
+        } else if seen.position == Position::AwaitingSlot
+            && !seen.refresh_due
+            && seen.startup_waiting == 0
+        {
+            Some("the work waits for a slot without a due refresh or a waiting startup page")
         } else {
             None
         }
@@ -774,14 +935,15 @@ fn values_destroyed_under_a_lock() -> Vec<String> {
     })
 }
 
-/// The cells where a request on a thread without a request scope is
-/// unowned although its work was open when it arrived, or is answered
-/// otherwise although its work was not open.
+/// The cells where a request or a page of startup generation on a thread
+/// without a request scope is unowned although its work was open when it
+/// arrived, or is answered otherwise although its work was not open.
 fn misread_missing_scopes() -> Vec<String> {
     violations(|_, event, seen, _| {
         let without_a_scope = matches!(
             event,
             Event::ARequestArrivesWithoutAScope
+                | Event::AStartupPageArrivesWithoutAScope
                 | Event::ARequestArrivesWithoutAScopeOrWaitingCapacity
         );
         let unowned = matches!(seen.outcome, Outcome::Unowned(_));
@@ -821,7 +983,7 @@ fn interrupted_steps() -> Vec<String> {
 /// ended work stayed registered, and what the arrival of the next caller
 /// returns.
 fn panicking_destructor() -> (bool, bool, Outcome) {
-    let mut bench = Bench::reach(Standing::Resting);
+    let mut bench = Bench::reach(Pool::Free, Standing::Resting);
     let Admission::Joined { caller, .. } = bench.admit(true, true) else {
         panic!("a request joins a resting work");
     };
@@ -838,7 +1000,7 @@ fn panicking_destructor() -> (bool, bool, Outcome) {
 /// page. The scope closes. Whether closing it panicked, and how many registry
 /// entries are left.
 fn scope_closing_over_a_panicking_destructor() -> (bool, usize) {
-    let mut bench = Bench::reach(Standing::Resting);
+    let mut bench = Bench::reach(Pool::Free, Standing::Resting);
     let Admission::Joined { caller, .. } = bench.admit(true, true) else {
         panic!("a request joins a resting work");
     };
@@ -848,6 +1010,7 @@ fn scope_closing_over_a_panicking_destructor() -> (bool, usize) {
             entry: bench.root.join("other.html"),
             published: None,
         },
+        demand: Demand::Request,
         policy: Some(bench.policy.clone()),
         streams: 0,
         owner: crate::request::executor_scope(),
@@ -881,7 +1044,7 @@ impl Drop for PanicsOnDrop {
 /// of the child, `None` when a signal ended it.
 fn task_destroyed_while_unwinding() -> Option<i32> {
     if std::env::var_os(UNWINDING_CHILD).is_some() {
-        let mut bench = Bench::reach(Standing::Fresh);
+        let mut bench = Bench::reach(Pool::Free, Standing::Fresh);
         let seat = bench.seat.take().unwrap();
         let destructor = PanicsOnDrop;
         let task = WhileOpen::new(seat, move |seat| async move {
@@ -911,7 +1074,8 @@ const LOST: &str = "static render task ended before completion";
 const OWNER_STOPPED: &str = "static generation ended with the request scope that ran it";
 
 lets_expect! {
-    expect(after(standing, event)) as a_static_work {
+    expect(after(pool, standing, event)) as a_static_work {
+        let pool = Pool::Free;
         let standing = Standing::Fresh;
         let event = Event::ARequestArrives;
 
@@ -942,11 +1106,18 @@ lets_expect! {
                 let event = Event::TheTaskBeginsARender;
                 to renders_with_the_callbacks_of_its_creator { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
                 to holds_the_render_slot { have(slot_held) equal(true) }
-            }
-            when the_task_begins_a_render_while_another_work_renders {
-                let event = Event::TheTaskBeginsARenderWhileAnotherWorkRenders;
-                to begins_nothing { have(outcome) equal(Outcome::Nothing) }
-                to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 1)".to_owned())]) }
+                when another_work_holds_the_render_slot {
+                    let pool = Pool::HeldByAnotherWork;
+                    to begins_nothing { have(outcome) equal(Outcome::Nothing) }
+                    to does_not_wait_for_a_slot { have(position) equal(Position::Idle) }
+                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 1)".to_owned())]) }
+                }
+                when the_policy_has_no_render_slot {
+                    let pool = Pool::WithoutSlots;
+                    to begins_nothing { have(outcome) equal(Outcome::Nothing) }
+                    to does_not_wait_for_a_slot { have(position) equal(Position::Idle) }
+                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 0)".to_owned())]) }
+                }
             }
             when the_task_is_lost {
                 let event = Event::TheTaskIsLost;
@@ -966,6 +1137,51 @@ lets_expect! {
                 to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
             }
         }
+        when fresh_for_startup {
+            let standing = Standing::FreshForStartup;
+            when a_startup_page_arrives {
+                let event = Event::AStartupPageArrives;
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_the_callbacks_of_its_creator { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+                when another_work_holds_the_render_slot {
+                    let pool = Pool::HeldByAnotherWork;
+                    to waits_for_the_slot { have(position) equal(Position::AwaitingSlot) }
+                    to keeps_its_creator_waiting { have(startup_waiting) equal(1) }
+                    to answers_nobody { have(delivered) equal(Vec::<Result<(), String>>::new()) }
+                    to is_handed_the_slot_once_it_returns { have(slot_held) equal(true) }
+                }
+                when the_policy_has_no_render_slot {
+                    let pool = Pool::WithoutSlots;
+                    to begins_nothing { have(outcome) equal(Outcome::Nothing) }
+                    to does_not_wait_for_a_slot { have(position) equal(Position::Idle) }
+                    to refuses_its_creator_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 0)".to_owned())]) }
+                }
+            }
+        }
+        when fresh_for_startup_with_a_request {
+            let standing = Standing::FreshForStartupWithARequest;
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_the_callbacks_of_its_creator { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
+                to keeps_both_callers_waiting_for_the_render { have(waiting) equal(2) }
+                when another_work_holds_the_render_slot {
+                    let pool = Pool::HeldByAnotherWork;
+                    to waits_for_the_slot { have(position) equal(Position::AwaitingSlot) }
+                    to refuses_the_request_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 1)".to_owned())]) }
+                    to keeps_the_startup_page_waiting { have(startup_waiting) equal(1) }
+                    to returns_the_waiting_unit_of_the_request { have(waiting_units) equal(1) }
+                }
+                when the_policy_has_no_render_slot {
+                    let pool = Pool::WithoutSlots;
+                    to does_not_wait_for_a_slot { have(position) equal(Position::Idle) }
+                    to refuses_both_callers_for_the_render_slot { have(delivered) equal(vec![Err("static renders capacity exhausted (limit 0)".to_owned()); 2]) }
+                }
+            }
+        }
         when deserted {
             let standing = Standing::Deserted;
             when the_task_waits_for_demand {
@@ -980,6 +1196,10 @@ lets_expect! {
         when resting {
             let standing = Standing::Resting;
             when a_request_arrives {
+                to offers_its_callbacks { have(outcome) equal(Outcome::Offered) }
+            }
+            when a_startup_page_arrives {
+                let event = Event::AStartupPageArrives;
                 to offers_its_callbacks { have(outcome) equal(Outcome::Offered) }
             }
             when a_subscription_fires {
@@ -1013,17 +1233,29 @@ lets_expect! {
                 to renders_with_the_offered_callbacks { have(outcome) equal(Outcome::RenderWithOfferedCallbacks) }
             }
         }
+        when offered_by_a_startup_page {
+            let standing = Standing::OfferedByAStartupPage;
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_the_offered_callbacks { have(outcome) equal(Outcome::RenderWithOfferedCallbacks) }
+                when another_work_holds_the_render_slot {
+                    let pool = Pool::HeldByAnotherWork;
+                    to waits_for_the_slot { have(position) equal(Position::AwaitingSlot) }
+                    to keeps_the_offered_callbacks { have(offered) equal(true) }
+                }
+            }
+        }
         when a_refresh_is_due {
             let standing = Standing::RefreshDue;
             when the_task_begins_a_render {
                 let event = Event::TheTaskBeginsARender;
                 to renders_with_its_callbacks { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
                 to holds_the_render_slot { have(slot_held) equal(true) }
-            }
-            when the_task_begins_a_render_while_another_work_renders {
-                let event = Event::TheTaskBeginsARenderWhileAnotherWorkRenders;
-                to waits_for_the_slot { have(position) equal(Position::AwaitingSlot) }
-                to is_handed_the_slot_once_it_returns { have(slot_held) equal(true) }
+                when another_work_holds_the_render_slot {
+                    let pool = Pool::HeldByAnotherWork;
+                    to waits_for_the_slot { have(position) equal(Position::AwaitingSlot) }
+                    to is_handed_the_slot_once_it_returns { have(slot_held) equal(true) }
+                }
             }
         }
         when awaiting_a_slot_for_a_refresh {
@@ -1034,6 +1266,11 @@ lets_expect! {
             when a_request_arrives_without_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingCapacity;
                 to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+            }
+            when a_startup_page_arrives {
+                let event = Event::AStartupPageArrives;
+                to offers_its_callbacks_and_waits { have(outcome) equal(Outcome::Offered) }
+                to keeps_waiting_for_the_slot { have(position) equal(Position::AwaitingSlot) }
             }
             when the_task_begins_a_render {
                 let event = Event::TheTaskBeginsARender;
@@ -1070,6 +1307,50 @@ lets_expect! {
                 let event = Event::TheOwnerScopeCloses;
                 to ends { have(position) equal(Position::Closed) }
                 to leaves_the_slot_reusable { have(slot_held) equal(false) }
+            }
+        }
+        when awaiting_a_slot_for_startup {
+            let standing = Standing::AwaitingSlotForStartup;
+            when a_request_arrives {
+                to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+            }
+            when a_startup_page_arrives {
+                let event = Event::AStartupPageArrives;
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+                to keeps_waiting_for_the_slot { have(position) equal(Position::AwaitingSlot) }
+            }
+            when its_callers_leave {
+                let event = Event::ItsCallersLeave;
+                to stops_waiting_for_the_slot { have(position) equal(Position::Idle) }
+                to leaves_the_slot_reusable { have(slot_held) equal(false) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to keeps_waiting { have(outcome) equal(Outcome::Pending) }
+                to is_handed_the_slot_held_elsewhere_once_it_returns { have(slot_held) equal(true) }
+            }
+            when the_task_is_lost {
+                let event = Event::TheTaskIsLost;
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(LOST.to_owned())]) }
+                to leaves_the_slot_reusable { have(slot_held) equal(false) }
+            }
+            when the_owner_scope_closes {
+                let event = Event::TheOwnerScopeCloses;
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(OWNER_STOPPED.to_owned())]) }
+                to leaves_the_slot_reusable { have(slot_held) equal(false) }
+            }
+        }
+        when handed_the_slot_it_awaits_for_startup {
+            let standing = Standing::AwaitingSlotForStartupGranted;
+            when its_callers_leave {
+                let event = Event::ItsCallersLeave;
+                to stops_waiting_for_the_slot { have(position) equal(Position::Idle) }
+                to returns_the_slot_handed_to_it { have(slot_held) equal(false) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_the_callbacks_of_its_creator { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
             }
         }
         when rendering {
@@ -1130,6 +1411,10 @@ lets_expect! {
         when closed {
             let standing = Standing::Closed;
             to starts_a_new_work { have(outcome) equal(Outcome::Started) }
+            when a_startup_page_arrives {
+                let event = Event::AStartupPageArrives;
+                to starts_a_new_work { have(outcome) equal(Outcome::Started) }
+            }
             when a_request_arrives_without_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingCapacity;
                 to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
@@ -1155,7 +1440,7 @@ lets_expect! {
     expect(values_destroyed_under_a_lock()) as every_transition_and_its_aftermath {
         to destroys_application_values_outside_the_locks { equal(Vec::<String>::new()) }
     }
-    expect(misread_missing_scopes()) as a_request_without_a_request_scope {
+    expect(misread_missing_scopes()) as a_caller_without_a_request_scope {
         to is_answered_by_an_open_work_and_unowned_without_one { equal(Vec::<String>::new()) }
     }
     expect(interrupted_steps()) as a_step_out_of_turn {

@@ -5,5 +5,5 @@ fails = ["static_routes::work::specs::expect_a_static_work::when_abandoning::whe
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        Turn::Idle | Turn::Abandoning => open.callers.is_empty(),\n        Turn::Rendering => false,\n"
-replace = "        Turn::Idle => open.callers.is_empty(),\n        Turn::Rendering | Turn::Abandoning => false,\n"
+find = "        (Turn::Idle | Turn::Abandoning, _) | (Turn::AwaitingSlot { .. }, Demand::Startup) => {\n            open.callers.is_empty()\n        }\n        (Turn::Rendering, _) => false,\n"
+replace = "        (Turn::Idle, _) | (Turn::AwaitingSlot { .. }, Demand::Startup) => {\n            open.callers.is_empty()\n        }\n        (Turn::Rendering | Turn::Abandoning, _) => false,\n"

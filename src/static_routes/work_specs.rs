@@ -195,6 +195,57 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
     (statuses, renders.load(Ordering::SeqCst), preserved, created)
 }
 
+/// A cache miss of `/pages/one` under `StaticWorkLimits::with_renders(1)`
+/// while the only render slot is held elsewhere. Whether the static work of
+/// the miss waited for a render slot before the miss was answered, and the
+/// status of the answer once the slot returns.
+async fn miss_while_the_slot_is_held() -> (bool, StatusCode) {
+    let root = crate::tests::temp_site_root("static_policy_held_slot");
+    let renders = Arc::new(AtomicUsize::new(0));
+    let signals = Arc::new(Signals::default());
+    let policy = StaticRoutePolicy::open(
+        &*root,
+        StaticStorageLimits::new(),
+        StaticWorkLimits::new().with_renders(1),
+    )
+    .await
+    .unwrap();
+    let app_fn = move || shell(renders.clone(), signals.clone(), false, false);
+    let routes = crate::tests::gen_route_list(app_fn.clone());
+    policy.configure_routes(&routes).unwrap();
+    let runtime = routes[0].runtime.clone();
+    let app = test::init_service(
+        App::new()
+            .state(options(&root))
+            .leptos_routes(routes, app_fn),
+    )
+    .await;
+    let held = policy.render().unwrap();
+    let mut call = Box::pin(test::call_service(
+        &app,
+        test::TestRequest::with_uri("/pages/one").to_request(),
+    ));
+    let mut answered = None;
+    let waited = futures::future::poll_fn(|cx| {
+        if let Poll::Ready(response) = call.as_mut().poll(cx) {
+            answered = Some(response);
+            return Poll::Ready(false);
+        }
+        if runtime.snapshot().iter().any(|row| row.awaiting_slot) {
+            return Poll::Ready(true);
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+    drop(held);
+    let response = match answered {
+        Some(response) => response,
+        None => call.await,
+    };
+    (waited, response.status())
+}
+
 fn startup_shell(signals: Arc<Signals>, subscribed: bool, dynamic: bool) -> impl IntoView {
     let route = if subscribed {
         StaticRoute::new().regenerate(move |_| signals.subscribe())
@@ -268,6 +319,78 @@ async fn startup(case: StartupCase) -> (usize, usize, bool) {
         receiver.await.unwrap();
     }
     (completed, failures, retained)
+}
+
+/// Two pages with a regeneration subscription; the stream of the first page
+/// has one event ready when it is installed.
+fn refreshed_shell(signals: Arc<Signals>) -> impl IntoView {
+    let refreshed = {
+        let signals = signals.clone();
+        StaticRoute::new().regenerate(move |_| {
+            let subscription = signals.subscribe();
+            if let Some(sender) = signals.senders.lock().unwrap().last() {
+                sender.unbounded_send(()).unwrap();
+            }
+            subscription
+        })
+    };
+    let quiet = StaticRoute::new().regenerate(move |_| signals.subscribe());
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/one") ssr=SsrMode::Static(refreshed) view=|| "one"/>
+            <LeptosRoute path=path!("/two") ssr=SsrMode::Static(quiet) view=|| "two"/>
+        </Routes></Router>
+    }
+}
+
+/// Startup generation of `/one`, then `/two`, under
+/// `StaticWorkLimits::with_renders(renders)`. The subscription of `/one`
+/// fires as it is installed, so the refresh of `/one` wants a render slot
+/// when `/two` wants its first. The completed pages, each failed page with
+/// its error as it prints, and how many subscriptions were installed.
+async fn startup_with_an_early_refresh(renders: u64) -> (usize, Vec<(String, String)>, usize) {
+    let root = crate::tests::temp_site_root("static_policy_startup_refresh");
+    let signals = Arc::new(Signals::default());
+    let policy = StaticRoutePolicy::open(
+        &*root,
+        StaticStorageLimits::new(),
+        StaticWorkLimits::new().with_renders(renders),
+    )
+    .await
+    .unwrap();
+    let app_fn = {
+        let signals = signals.clone();
+        move || refreshed_shell(signals.clone())
+    };
+    let (_, generator) = crate::tests::gen_route_list_with_ssg(app_fn);
+    let result = generator
+        .with_static_policy(policy)
+        .unwrap()
+        .try_generate(&options(&root))
+        .await;
+    let (completed, failures) = match result {
+        Ok(report) => (report.completed, Vec::new()),
+        Err(error) => (
+            error.completed(),
+            error
+                .failures()
+                .iter()
+                .map(|(path, error)| (path.clone(), error.to_string()))
+                .collect(),
+        ),
+    };
+    let installed = signals.created.load(Ordering::SeqCst);
+    signals.close();
+    futures::future::poll_fn(|cx| {
+        if signals.active.load(Ordering::SeqCst) == 0 {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+    (completed, failures, installed)
 }
 
 /// A listing composed by hand and a generator built separately share the
@@ -357,6 +480,9 @@ lets_expect! {
             to reports_the_configuration_fault { equal((vec![StatusCode::INTERNAL_SERVER_ERROR; 2], 2, true, 0)) }
         }
     }
+    expect(run(miss_while_the_slot_is_held())) as a_managed_cache_miss_while_the_render_slot_is_held {
+        to is_refused_without_waiting_for_the_slot { equal((false, StatusCode::SERVICE_UNAVAILABLE)) }
+    }
     expect(run(startup(case))) as managed_static_startup {
         let case = StartupCase::Admitted;
         to reports_completed_paths { equal((3, 0, true)) }
@@ -367,6 +493,27 @@ lets_expect! {
         when a_listing_is_not_static {
             let case = StartupCase::Nonstatic;
             to skips_it_without_failure { equal((2, 0, true)) }
+        }
+    }
+    expect(run(startup_with_an_early_refresh(renders))) as managed_static_startup_with_an_early_refresh {
+        let renders = 2;
+        to completes_every_page { equal((2, Vec::<(String, String)>::new(), 2)) }
+        when a_refresh_of_an_earlier_page_holds_the_slot {
+            let renders = 1;
+            to completes_every_page { equal((2, Vec::<(String, String)>::new(), 2)) }
+        }
+        when render_capacity_is_zero {
+            let renders = 0;
+            to refuses_every_page {
+                equal((
+                    0,
+                    vec![
+                        ("/one".to_owned(), "static renders capacity exhausted (limit 0)".to_owned()),
+                        ("/two".to_owned(), "static renders capacity exhausted (limit 0)".to_owned()),
+                    ],
+                    0,
+                ))
+            }
         }
     }
 }
@@ -405,6 +552,7 @@ async fn cancelled_render(waiter_only: bool) -> (bool, bool) {
         });
     };
     let mut pending = Box::pin(runtime.render(
+        Demand::Request,
         options(&root),
         "/pending".into(),
         app_fn,
@@ -541,6 +689,7 @@ async fn live() -> Live {
     renders.store(0, Ordering::SeqCst);
     runtime
         .render(
+            Demand::Request,
             options(&root),
             "/pages/live".into(),
             app_fn,
@@ -584,6 +733,7 @@ async fn pending_regeneration() -> (bool, usize, bool) {
     })
     .await;
     let mut new_waiter = Box::pin(live.runtime.render(
+        Demand::Request,
         options(&live.root),
         "/pages/live".into(),
         || "unexpected",
@@ -715,6 +865,7 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
     let refused = matches!(
         live.runtime
             .render(
+                Demand::Request,
                 options(&live.root),
                 "/pages/live".into(),
                 rejected_factory,
@@ -791,6 +942,7 @@ async fn cancelled_miss() -> usize {
         }
     };
     let mut miss = Some(Box::pin(live.runtime.render(
+        Demand::Request,
         options(&live.root),
         "/pages/live".into(),
         cancelled_app,
@@ -865,6 +1017,7 @@ async fn unresolved_root_child(joiner: RootSpelling) {
     let answer = match live
         .runtime
         .render(
+            Demand::Request,
             options(&root),
             "/pages/live".into(),
             || "joiner",
@@ -991,6 +1144,7 @@ impl GatedPage {
         Box::pin(async move {
             runtime
                 .render(
+                    Demand::Request,
                     options(&site_root),
                     "/gated".into(),
                     move || app_fn(),

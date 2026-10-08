@@ -1,0 +1,14 @@
+about = "a static work that queues for a render slot refuses the pages of startup generation that wait on it along with its request callers"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup::when_the_task_begins_a_render::when_another_work_holds_the_render_slot::to_keeps_its_creator_waiting",
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup::when_the_task_begins_a_render::when_another_work_holds_the_render_slot::to_answers_nobody",
+    "static_routes::work::specs::expect_a_static_work::when_fresh_for_startup_with_a_request::when_the_task_begins_a_render::when_another_work_holds_the_render_slot::to_keeps_the_startup_page_waiting",
+    "static_routes::work::specs::expect_every_transition::to_keeps_the_invariants",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                            open.callers.refuse_requests(&refusal, out);\n"
+replace = "                            open.callers.deliver(&Err(refusal.clone()), out);\n"

@@ -690,6 +690,7 @@ fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
                 let app_fn = site.app_fn.clone();
                 let answer = runtime
                     .render(
+                        Demand::Request,
                         options(&site),
                         ArtifactPath::from(PAGE),
                         move || app_fn(),

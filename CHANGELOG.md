@@ -352,29 +352,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receives `StaticPolicyError::WorkCapacity` and no generation is created.
   0.8.0 created the generation and checked the limit when its task started,
   then answered the callers that had joined it by then with the refusal.
-- Refuse a cache miss or a page of `try_generate` that arrives while the
-  regeneration of its page waits for a render slot under
-  `StaticWorkLimits::with_renders` with the `StaticPolicyError::WorkCapacity`
-  of that render slot, also when no `StaticWorkLimits::with_waiters` unit is
-  free. 0.8.0 took the caller's waiting unit first and refused the caller for
-  `with_waiters` when none was free. A cache miss or a page of `try_generate`
-  now takes its waiting unit when a generation admits it, after it has looked
-  up the file of its page in a blocking task, so `with_waiters` does not
-  bound these lookups and a caller over the limit is refused after its
-  lookup. 0.8.0 took the unit before that lookup.
+- Refuse a cache miss that arrives while the static generation of its page
+  waits for a render slot under `StaticWorkLimits::with_renders` with the
+  `StaticPolicyError::WorkCapacity` of that render slot, also when no
+  `StaticWorkLimits::with_waiters` unit is free. 0.8.0 took the caller's
+  waiting unit first and refused the caller for `with_waiters` when none was
+  free. A cache miss or a page of `try_generate` now takes its waiting unit
+  when a generation admits it, after it has looked up the file of its page in
+  a blocking task, so `with_waiters` does not bound these lookups and a caller
+  over the limit is refused after its lookup. 0.8.0 took the unit before that
+  lookup.
 - Hand a render slot of a `StaticRoutePolicy`, bounded by
-  `StaticWorkLimits::with_renders`, that returns while regenerations wait for
-  a slot of that policy to the regeneration that has waited longest. The
-  slot stays with that regeneration until its render starts or its static
-  generation ends. While a regeneration waits, no render slot of its policy
-  is free: a static generation under that policy that needs one for a cache
-  miss or a page of `try_generate` is refused it, so the cache miss is
-  answered with `503` and the page of `try_generate` fails with
-  `StaticPolicyError::WorkCapacity`, as when every slot is in use. In 0.8.0 a
-  returned slot was free, and the first generation that asked for a slot
-  after the return took it, whether a waiting regeneration or a generation
-  for a cache miss or a page of `try_generate`; a waiting regeneration that
-  did not take it waited for the next returned slot.
+  `StaticWorkLimits::with_renders`, that returns while static generations
+  wait for a slot of that policy to the generation that has waited longest.
+  A generation waits for a slot to regenerate its page, or to render a page
+  of `try_generate` as the next entry describes. The slot stays with that
+  generation until its render starts, the generation ends, or neither its
+  regeneration nor a page of `try_generate` waits for it any longer. While a
+  generation waits, no render slot of its policy is free: another static
+  generation under that policy that needs one for a cache miss is refused it,
+  so the cache miss is answered with `503`, as when every slot is in use, and
+  another generation that needs one for a page of `try_generate` queues
+  behind it. In 0.8.0 a returned slot was free, and the first generation that
+  asked for a slot after the return took it, whether a waiting regeneration
+  or a generation for a cache miss or a page of `try_generate`; a waiting
+  regeneration that did not take it waited for the next returned slot.
+- Under `StaticWorkLimits::with_renders` with a limit above zero, let the
+  static generation of a page of `try_generate` wait for a render slot while
+  every slot of its policy is in use, and let a page of `try_generate` that
+  meets the generation of its page waiting for a slot wait with it, instead
+  of failing the page. 0.8.0 failed such a page with the
+  `StaticPolicyError::WorkCapacity` of the render slot, also when the slot was
+  held by the regeneration of a page that the same `try_generate` call had
+  just published. The adapter sets no time limit on the wait. Under a limit
+  of zero, the page still fails with that error.
 
 ### Removed
 

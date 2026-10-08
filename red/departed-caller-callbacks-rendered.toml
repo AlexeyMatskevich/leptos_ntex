@@ -5,5 +5,5 @@ fails = ["static_routes::work_specs::expect_a_cache_miss_cancelled_before_its_re
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "                if open.callers.is_empty() {\n                    open.offered.withdraw(&mut out.discarded);\n                }\n                out.wake_task = true;\n"
-replace = "                out.wake_task = true;\n"
+find = "                if open.callers.is_empty() {\n                    open.offered.withdraw(&mut out.discarded);\n                }\n                if matches!(open.turn, Turn::AwaitingSlot { .. })\n"
+replace = "                if matches!(open.turn, Turn::AwaitingSlot { .. })\n"

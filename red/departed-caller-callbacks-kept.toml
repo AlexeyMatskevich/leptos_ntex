@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "                if open.callers.is_empty() {\n                    open.offered.withdraw(&mut out.discarded);\n                }\n                out.wake_task = true;\n"
-replace = "                out.wake_task = true;\n"
+find = "                if open.callers.is_empty() {\n                    open.offered.withdraw(&mut out.discarded);\n                }\n                if matches!(open.turn, Turn::AwaitingSlot { .. })\n"
+replace = "                if matches!(open.turn, Turn::AwaitingSlot { .. })\n"

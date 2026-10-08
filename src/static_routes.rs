@@ -12,7 +12,7 @@ mod storage;
 mod work;
 
 use generation::Generation;
-use work::{Admission, Entry, WhileOpen};
+use work::{Admission, Demand, Entry, WhileOpen};
 
 use policy::{Permit, PolicyState};
 pub use policy::{
@@ -400,6 +400,7 @@ fn stored_entry_name(
 impl StaticRuntime {
     async fn render<IV: IntoView + 'static>(
         self: &Arc<Self>,
+        demand: Demand,
         options: LeptosOptions,
         artifact: ArtifactPath,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
@@ -429,6 +430,7 @@ impl StaticRuntime {
         };
         let entry = Entry {
             key,
+            demand,
             policy: policy.clone(),
             streams: regenerate.len(),
             // After the last await: the work and its task stay on this thread.
@@ -647,6 +649,7 @@ impl StaticRouteGenerator {
                                     let render = match ArtifactPath::parse(&path) {
                                         Ok(artifact) => {
                                             futures::future::Either::Left(runtime.render(
+                                                Demand::Startup,
                                                 options.clone(),
                                                 artifact,
                                                 app_fn.clone(),
@@ -712,8 +715,14 @@ impl StaticRouteGenerator {
     /// [`RequestScope`](crate::RequestScope) on this thread before calling this
     /// method, in a serving process and in a separate pre-build process alike.
     ///
-    /// With an opt-in policy, initial renders are admitted one at a time;
-    /// successful artifacts and subscriptions survive later failures. This is
+    /// With an opt-in policy, paths are rendered one at a time. The static
+    /// generation of a path waits for a render slot while every slot of the
+    /// policy is in use, and a path that meets the generation of its page
+    /// waiting for a slot waits with it; the adapter sets no time limit on
+    /// that wait. Under
+    /// [`StaticWorkLimits::with_renders(0)`](StaticWorkLimits::with_renders)
+    /// the path fails with [`StaticPolicyError::WorkCapacity`] instead.
+    /// Successful artifacts and subscriptions survive later failures. This is
     /// not an atomic deployment, and application parameter maps can allocate
     /// memory.
     ///
@@ -1431,7 +1440,14 @@ where
                 #[cfg(test)]
                 test_hooks::after_miss(&root).await;
                 let outcome = match runtime
-                    .render(options, artifact, app_fn, additional_context, regenerate)
+                    .render(
+                        Demand::Request,
+                        options,
+                        artifact,
+                        app_fn,
+                        additional_context,
+                        regenerate,
+                    )
                     .await
                 {
                     Ok(outcome) => outcome,
@@ -1608,6 +1624,7 @@ mod tests {
             }
         };
         let mut first = Box::pin(runtime.render(
+            Demand::Request,
             options.clone(),
             "/pending".into(),
             app_fn.clone(),
@@ -1618,8 +1635,14 @@ mod tests {
             futures::future::Either::Right((Ok(()), _)) => {}
             _ => panic!("renderer must suspend before cancellation"),
         }
-        let mut second =
-            Box::pin(runtime.render(options, "/pending".into(), app_fn, context, Vec::new()));
+        let mut second = Box::pin(runtime.render(
+            Demand::Request,
+            options,
+            "/pending".into(),
+            app_fn,
+            context,
+            Vec::new(),
+        ));
         if survivor {
             // Poll until the second receiver is actually registered; the
             // renderer stays suspended on the independent release channel.
@@ -3540,6 +3563,7 @@ mod waiter_registration_contract {
             }
         };
         let mut first = Box::pin(runtime.render(
+            Demand::Request,
             options.clone(),
             "/waiter".into(),
             app.clone(),
@@ -3559,7 +3583,14 @@ mod waiter_registration_contract {
         let second_runtime = runtime.clone();
         let (mut worker, finished) = WorkerGuard::spawn(None, move || async move {
             second_runtime
-                .render(options, "/waiter".into(), app, context, Vec::new())
+                .render(
+                    Demand::Request,
+                    options,
+                    "/waiter".into(),
+                    app,
+                    context,
+                    Vec::new(),
+                )
                 .await
                 .is_ok()
         });
@@ -3663,6 +3694,7 @@ mod waiter_registration_contract {
         let (mut worker, finished) = WorkerGuard::spawn(Some(resume.clone()), move || async move {
             entered.await.expect("subscription must reach EOF poll");
             let mut future = Box::pin(second_runtime.render(
+                Demand::Request,
                 second_options,
                 "/eof".into(),
                 second_app,
@@ -3683,7 +3715,14 @@ mod waiter_registration_contract {
         });
         assert!(
             runtime
-                .render(options, "/eof".into(), app, || {}, regenerate)
+                .render(
+                    Demand::Request,
+                    options,
+                    "/eof".into(),
+                    app,
+                    || {},
+                    regenerate
+                )
                 .await
                 .is_ok(),
             "first render completes"
@@ -3750,8 +3789,14 @@ mod waiter_registration_contract {
                 });
             }
         };
-        let mut first =
-            Box::pin(runtime.render(options.clone(), "/capture".into(), app, context, Vec::new()));
+        let mut first = Box::pin(runtime.render(
+            Demand::Request,
+            options.clone(),
+            "/capture".into(),
+            app,
+            context,
+            Vec::new(),
+        ));
         match futures::future::select(first.as_mut(), started).await {
             futures::future::Either::Right((Ok(()), _)) => {}
             _ => panic!("first generation must remain suspended"),
@@ -3769,6 +3814,7 @@ mod waiter_registration_contract {
                 "unused template"
             };
             std::panic::AssertUnwindSafe(second_runtime.render(
+                Demand::Request,
                 options,
                 "/capture".into(),
                 app,
@@ -3892,6 +3938,7 @@ mod waiter_registration_contract {
             }
         };
         let mut first = Box::pin(runtime.render(
+            Demand::Request,
             options.clone(),
             "/abandoned".into(),
             first_app,
@@ -3917,6 +3964,7 @@ mod waiter_registration_contract {
                 "second caller"
             };
             let mut future = Box::pin(second_runtime.render(
+                Demand::Request,
                 options,
                 "/abandoned".into(),
                 app,
