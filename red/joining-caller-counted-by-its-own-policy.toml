@@ -1,0 +1,12 @@
+about = "a caller that joins static work is counted against the waiting limit of the policy its own site root resolves to instead of the policy that governs the work"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_caller_joining_a_generation_while_the_bound_policy_has_no_waiting_unit::when_the_generation_was_started_under_that_policy::when_its_site_root_resolves_to_no_policy::to_is_refused_for_waiting_capacity_by_the_policy_of_the_generation",
+    "static_routes::work_specs::expect_a_caller_joining_a_generation_while_the_bound_policy_has_no_waiting_unit::when_the_generation_was_started_without_a_policy::to_is_admitted_without_being_counted_by_its_own_policy",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "join(open, out, callbacks, work.policy.as_ref())"
+replace = "join(open, out, callbacks, policy.as_ref())"

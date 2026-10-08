@@ -1,0 +1,12 @@
+about = "a new static work reserves no stream units for the regeneration streams its route declares"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_a_request_arrives::to_holds_a_stream_unit_for_the_stream_its_route_declares",
+    "static_routes::work::specs::expect_a_static_work::when_closed::when_a_request_arrives_without_stream_capacity::to_is_refused_for_stream_capacity",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            let streams = policy.subscribe(streams)?;\n"
+replace = "            let streams = policy.subscribe(0)?;\n"

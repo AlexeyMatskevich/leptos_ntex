@@ -8,7 +8,7 @@ use leptos::context::use_context;
 use leptos_router::static_routes::RegenerationFn;
 use or_poisoned::OrPoisoned;
 
-use super::work::{Begin, Closed, TaskSeat};
+use super::work::{Begin, Closed, StreamEnd, TaskSeat};
 use super::{
     Permit, RenderTemplate, RenderedRoute, StaticOutcome, StaticResult, StaticRoutePolicy,
     was_error_status, write_static_route_managed,
@@ -27,7 +27,6 @@ pub(super) struct Generation {
     // Owner in Drop, and the seat ends the work after everything else.
     streams: Subscriptions,
     subscription_owner: Option<OwnerCleanup>,
-    subscription_permit: Option<Permit>,
     template: RenderTemplate,
     regenerate: Vec<RegenerationFn>,
     policy: Option<StaticRoutePolicy>,
@@ -45,7 +44,6 @@ impl Generation {
         Self {
             streams: Subscriptions::new(),
             subscription_owner: None,
-            subscription_permit: None,
             template,
             regenerate,
             policy,
@@ -63,15 +61,6 @@ impl Generation {
     }
 
     async fn drive(&mut self) -> Result<std::convert::Infallible, Closed> {
-        self.subscription_permit = match self
-            .policy
-            .as_ref()
-            .map(|policy| policy.subscribe(self.regenerate.len()))
-            .transpose()
-        {
-            Ok(permit) => permit,
-            Err(error) => return Err(self.seat.subscriptions_refused(error)),
-        };
         loop {
             self.wanted().await?;
             let Begin::Render { callbacks } =
@@ -90,16 +79,14 @@ impl Generation {
         }
     }
 
-    /// Waits until the work wants a render, passing subscription events
-    /// and the end of the subscriptions to the work.
+    /// Waits until the work wants a render, passing subscription events to
+    /// the work. A stream that ends tells the work through its [`StreamEnd`].
     async fn wanted(&mut self) -> Result<(), Closed> {
-        loop {
-            let wanted = std::future::poll_fn(|cx| self.seat.poll_wanted(cx));
-            match select(std::pin::pin!(wanted), self.streams.next()).await {
-                Either::Left((wanted, _)) => return wanted,
-                Either::Right((Some(()), _)) => return self.seat.subscription_fired(),
-                Either::Right((None, _)) => self.seat.subscriptions_ended()?,
-            }
+        let wanted = std::future::poll_fn(|cx| self.seat.poll_wanted(cx));
+        match select(std::pin::pin!(wanted), self.streams.next()).await {
+            Either::Left((wanted, _)) => wanted,
+            Either::Right((Some(()), _)) => self.seat.subscription_fired(),
+            Either::Right((None, _)) => std::future::poll_fn(|cx| self.seat.poll_wanted(cx)).await,
         }
     }
 
@@ -142,15 +129,7 @@ impl Generation {
             // if one panics, previously created streams must still
             // drop before their reactive scope is cleaned up.
             let owner = self.subscription_owner.insert(owner);
-            Self::subscribe(
-                owner,
-                &self.regenerate,
-                &mut self.subscription_permit,
-                &mut self.streams,
-            );
-            if !self.streams.is_empty() {
-                self.seat.subscriptions_installed()?;
-            }
+            Self::subscribe(owner, &self.regenerate, &self.seat, &mut self.streams)?;
         }
         Ok(result)
     }
@@ -182,13 +161,14 @@ impl Generation {
         .map(|()| StaticOutcome::Published)
     }
 
-    /// Installs the regeneration streams in the generation's reactive scope.
+    /// Installs the regeneration streams in the generation's reactive scope,
+    /// each with the marker that ends its share of the work.
     fn subscribe(
         owner: &OwnerCleanup,
         regenerate: &[RegenerationFn],
-        subscription_permit: &mut Option<Permit>,
+        seat: &TaskSeat,
         streams: &mut Subscriptions,
-    ) {
+    ) -> Result<(), Closed> {
         use leptos::prelude::GetUntracked;
         // Leptos 0.8.13 RawParamsMap is an alias of this public ArcMemo type.
         // Keep this integration lookup aligned with ResolvedStaticPath::build
@@ -197,22 +177,40 @@ impl Generation {
             .owner()
             .use_context_bidirectional::<leptos::prelude::ArcMemo<leptos_router::params::ParamsMap>>()
         else {
-            return;
+            return seat.no_streams_installed();
         };
         let params = params.get_untracked();
-        streams.extend(regenerate.iter().map(|regenerate| {
-            let permit = subscription_permit.as_mut().map(Permit::split_one);
+        let ends = seat.streams_installed()?;
+        streams.extend(regenerate.iter().zip(ends).map(|(regenerate, end)| {
             // The factory itself runs in the generation's scope: it may read
             // context provided during the render.
             owner.owner().with(|| {
-                let stream = regenerate(&params).map(move |event| {
-                    let _permit = &permit;
-                    event
-                });
+                let stream = Ending {
+                    stream: regenerate(&params),
+                    _end: end,
+                };
                 ScopedWork::from_pin(
                     Box::pin(stream) as std::pin::Pin<Box<dyn futures::Stream<Item = ()>>>
                 )
             })
         }));
+        Ok(())
+    }
+}
+
+/// A regeneration stream with its share of the work. Fields drop in
+/// declaration order: the stream's unit returns after the stream is dropped.
+struct Ending<S> {
+    stream: S,
+    _end: StreamEnd,
+}
+
+impl<S: futures::Stream<Item = ()> + Unpin> futures::Stream for Ending<S> {
+    type Item = ();
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_next(cx)
     }
 }

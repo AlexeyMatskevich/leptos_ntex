@@ -12,6 +12,14 @@ pub use storage::{StaticStorageError, StaticStorageLimits};
 
 /// Optional process-local limits. Clones of one [`StaticRoutePolicy`] share
 /// these counters; independently opened policies have independent counters.
+///
+/// A static generation is governed by the policy bound to the canonical
+/// `site_root` of the cache miss or the page of
+/// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
+/// that started it, and by no policy when that `site_root` cannot be
+/// canonicalized or has no policy bound. A caller that joins the generation
+/// counts against the policy that governs it, not against the policy its
+/// own `site_root` resolves to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StaticWorkLimits {
     renders: Option<u64>,
@@ -34,11 +42,18 @@ impl StaticWorkLimits {
         self
     }
     /// Bounds live regeneration streams, rather than just route subscriptions.
+    /// A static generation reserves a unit for each stream its route declares
+    /// when it is created, and is not created when they do not fit. The unit
+    /// of an installed stream returns when the stream ends; every unit
+    /// returns when the generation ends.
     pub const fn with_subscriptions(mut self, maximum: u64) -> Self {
         self.subscriptions = Some(maximum);
         self
     }
     /// Bounds callers awaiting a static render. Cached reads need no permit.
+    /// A caller counts against the policy that governs the generation it
+    /// starts or joins (see [`StaticWorkLimits`]), from then until the
+    /// generation hands it the result or it stops waiting.
     pub const fn with_waiters(mut self, maximum: u64) -> Self {
         self.waiters = Some(maximum);
         self
@@ -254,6 +269,11 @@ impl StaticRoutePolicy {
     pub(super) fn waiter(&self) -> Result<Permit, StaticPolicyError> {
         self.0.waiters.acquire(1)
     }
+    /// The waiting and stream units in use.
+    #[cfg(test)]
+    pub(super) fn units_in_use(&self) -> (u64, u64) {
+        (self.0.waiters.lock().used, self.0.subscriptions.lock().used)
+    }
 }
 
 /// Policy bindings of one runtime, keyed by the canonical site root they
@@ -381,13 +401,21 @@ pub(super) struct Permit {
     amount: u64,
 }
 impl Permit {
-    pub(super) fn split_one(&mut self) -> Self {
-        assert!(self.amount > 0, "reserved subscription count");
-        self.amount -= 1;
-        Self {
+    /// Splits off one unit, if any is left.
+    pub(super) fn take_one(&mut self) -> Option<Self> {
+        self.split(1)
+    }
+    /// Returns every unit beyond `units` to the pool.
+    pub(super) fn keep(&mut self, units: u64) {
+        drop(self.split(self.amount.saturating_sub(units)));
+    }
+    /// Splits off `amount` units, if that many are left.
+    fn split(&mut self, amount: u64) -> Option<Self> {
+        self.amount = self.amount.checked_sub(amount)?;
+        Some(Self {
             pool: self.pool.clone(),
-            amount: 1,
-        }
+            amount,
+        })
     }
 }
 impl Drop for Permit {

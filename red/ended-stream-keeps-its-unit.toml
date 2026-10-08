@@ -1,0 +1,9 @@
+about = "static work counts a regeneration stream that ended but keeps its stream unit"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = ["static_routes::work::specs::expect_a_static_work::when_resting::when_the_streams_end::to_returns_their_stream_units"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        drop(self.units.as_mut().and_then(Permit::take_one));\n"
+replace = ""

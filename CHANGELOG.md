@@ -172,6 +172,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Destroy the app function and `additional_context` that a static generation
   stops using after the generation releases its lock. 0.8.0 destroyed the
   callbacks it replaced for a new render while it held that lock.
+- Return the `StaticWorkLimits::with_waiters` unit of a cache miss or a page
+  of `try_generate` when its static generation hands it the result. In 0.8.0
+  the unit stayed taken while the future of the request, or of
+  `try_generate`, was neither polled after the result arrived nor dropped.
+- Count a cache miss or a page of `try_generate` that joins a static
+  generation against `StaticWorkLimits::with_waiters` of the policy that
+  governs the generation, as the documentation of `StaticWorkLimits` defines
+  it. 0.8.0 counted such a caller against the policy of its own `site_root`,
+  so a caller whose `site_root` could not be canonicalized, such as one
+  spelled through a directory that does not exist, joined a generation under
+  a policy without being counted. In the other direction, a caller whose own
+  `site_root` has a policy and that joins a generation started without a
+  policy, such as one started under a `site_root` that could not be
+  canonicalized, is no longer counted; 0.8.0 counted it against the policy
+  of its own `site_root`.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
@@ -310,6 +325,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheme of its own starts the render. The request in 0.8.0 had only the
   header line `Accept: text/html`, so a page that read the `Host` header during
   a static render found none.
+- Check `StaticWorkLimits::with_subscriptions` when a cache miss or a page
+  of `try_generate` would create a static generation: a refused caller
+  receives `StaticPolicyError::WorkCapacity` and no generation is created.
+  0.8.0 created the generation and checked the limit when its task started,
+  then answered the callers that had joined it by then with the refusal.
+- Refuse a cache miss or a page of `try_generate` that arrives while the
+  regeneration of its page waits for a render slot under
+  `StaticWorkLimits::with_renders` with the `StaticPolicyError::WorkCapacity`
+  of that render slot, also when no `StaticWorkLimits::with_waiters` unit is
+  free. 0.8.0 took the caller's waiting unit first and refused the caller for
+  `with_waiters` when none was free. A cache miss or a page of `try_generate`
+  now takes its waiting unit when a generation admits it, after it has looked
+  up the file of its page in a blocking task, so `with_waiters` does not
+  bound these lookups and a caller over the limit is refused after its
+  lookup. 0.8.0 took the unit before that lookup.
 
 ### Removed
 

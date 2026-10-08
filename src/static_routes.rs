@@ -408,7 +408,6 @@ impl StaticRuntime {
             .lock()
             .or_poisoned()
             .start(Path::new(&*options.site_root));
-        let _waiter_permit = policy.as_ref().map(StaticRoutePolicy::waiter).transpose()?;
         let key = Path::new(&*options.site_root).join(artifact.file().as_path());
         let key = ntex::rt::spawn_blocking(move || static_work_key(&key))
             .await
@@ -428,7 +427,7 @@ impl StaticRuntime {
         let entry = Entry {
             key,
             policy: policy.clone(),
-            regenerates: !regenerate.is_empty(),
+            streams: regenerate.len(),
             callbacks,
         };
         // Callbacks a work does not use are destroyed here, after `admit`

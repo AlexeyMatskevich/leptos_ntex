@@ -1,9 +1,9 @@
-about = "the end of the regeneration subscriptions ends static work although a request caller waits"
+about = "the end of the last regeneration stream answers the callers that wait on static work with an error, although a request caller registered for a render"
 spec = "src/static_routes.rs"
 target = "lib"
 fails = ["static_routes::waiter_registration_contract::expect_static_subscription_completion::when_a_request_arrives_during_eof::to_completes_the_registered_generation"]
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "                open.subscribed = false;\n                Step::Stay(())\n"
-replace = "                open.subscribed = false;\n                Step::Close(Ended::Finished)\n"
+find = "            open.streams.ended();\n            out.wake_task = true;\n"
+replace = "            open.streams.ended();\n            if !open.streams.any_live() {\n                open.callers.deliver(&Err(\"static generation ended\".into()), out);\n            }\n            out.wake_task = true;\n"

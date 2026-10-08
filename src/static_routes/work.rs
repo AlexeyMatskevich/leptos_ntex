@@ -7,6 +7,10 @@
 //! runs it after the lock is released and never while the registry lock is
 //! held. The application callbacks a work holds leave it by value or are
 //! destroyed after these locks are released.
+//!
+//! The waiting unit of each caller lives in the caller's record and the
+//! stream units of a work in [`Streams`], so a transition that removes the
+//! record or ends the work returns them.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -40,7 +44,7 @@ pub(super) type Registry = HashMap<PathBuf, Weak<StaticWork>>;
 /// destroy them, and it never does so in place: they leave by value or
 /// through the outbox.
 mod held {
-    use super::{Ended, Outbox, Turn};
+    use super::{Ended, Outbox, Streams, Turn};
     use crate::static_routes::{Permit, RenderTemplate, StaticResult};
     use futures::channel::oneshot;
 
@@ -65,26 +69,42 @@ mod held {
         }
     }
 
-    /// The admitted callers of a work, each with the sender of its result.
-    /// `deliver` moves each sender out with one result, so a caller receives
-    /// at most one result.
+    /// An admitted caller: the sender of its result and the waiting unit
+    /// the policy of its work counts it with.
+    struct Caller {
+        id: u64,
+        result: oneshot::Sender<StaticResult>,
+        _waiting: Option<Permit>,
+    }
+
+    /// The admitted callers of a work. `deliver` moves each sender out with
+    /// one result, so a caller receives at most one result. A caller's
+    /// waiting unit returns when its record leaves: when the work hands it
+    /// its result, when it leaves, or when the work ends.
     pub(super) struct Callers {
         next: u64,
-        waiting: Vec<(u64, oneshot::Sender<StaticResult>)>,
+        waiting: Vec<Caller>,
     }
 
     impl Callers {
-        pub(super) fn admit(&mut self) -> (u64, oneshot::Receiver<StaticResult>) {
+        pub(super) fn admit(
+            &mut self,
+            waiting: Option<Permit>,
+        ) -> (u64, oneshot::Receiver<StaticResult>) {
             let id = self.next;
             self.next = self.next.wrapping_add(1);
-            let (sender, receiver) = oneshot::channel();
-            self.waiting.push((id, sender));
+            let (result, receiver) = oneshot::channel();
+            self.waiting.push(Caller {
+                id,
+                result,
+                _waiting: waiting,
+            });
             (id, receiver)
         }
         /// Withdraws the caller `id`; false when it no longer waits.
         pub(super) fn remove(&mut self, id: u64) -> bool {
             let waiting = self.waiting.len();
-            self.waiting.retain(|(caller, _)| *caller != id);
+            self.waiting.retain(|caller| caller.id != id);
             self.waiting.len() != waiting
         }
         /// Hands `result` to every waiting caller through `out`.
@@ -92,7 +112,7 @@ mod held {
             out.deliveries.extend(
                 self.waiting
                     .drain(..)
-                    .map(|(_, sender)| (sender, result.clone())),
+                    .map(|caller| (caller.result, result.clone())),
             );
         }
         pub(super) fn is_empty(&self) -> bool {
@@ -109,8 +129,7 @@ mod held {
         pub(super) turn: Turn,
         /// A subscription fired and its refresh has not begun yet.
         pub(super) refresh_due: bool,
-        /// The task holds regeneration streams that have not ended.
-        pub(super) subscribed: bool,
+        pub(super) streams: Streams,
         /// The render slot the work holds, under a policy.
         pub(super) render_slot: Option<Permit>,
         pub(super) callers: Callers,
@@ -120,17 +139,21 @@ mod held {
     }
 
     impl Open {
-        /// A new work with one admitted caller, its creator.
-        pub(super) fn fresh() -> (Self, u64, oneshot::Receiver<StaticResult>) {
+        /// A new work with one admitted caller, its creator, who holds
+        /// `waiting`; the work holds `streams`.
+        pub(super) fn fresh(
+            waiting: Option<Permit>,
+            streams: Streams,
+        ) -> (Self, u64, oneshot::Receiver<StaticResult>) {
             let mut callers = Callers {
                 next: 0,
                 waiting: Vec::new(),
             };
-            let (id, receiver) = callers.admit();
+            let (id, receiver) = callers.admit(waiting);
             let open = Self {
                 turn: Turn::Idle,
                 refresh_due: false,
-                subscribed: false,
+                streams,
                 render_slot: None,
                 callers,
                 offered: Held(None),
@@ -149,14 +172,14 @@ mod held {
             let Open {
                 turn,
                 refresh_due: _,
-                subscribed: _,
+                streams,
                 render_slot,
                 mut callers,
                 mut offered,
             } = self;
             callers.deliver(&Err(ended.error()), out);
             offered.withdraw(&mut out.discarded);
-            drop((turn, render_slot));
+            drop((turn, render_slot, streams));
         }
     }
 }
@@ -174,6 +197,56 @@ enum Turn {
     /// The render was given up after its last caller left and is being
     /// destroyed; its render slot stays with the work.
     Abandoning,
+}
+
+/// The regeneration streams of a work and the stream units it holds for
+/// them. Under a policy, a new work holds a unit for each stream its route
+/// declares; once the task installs its streams, the work holds one unit per
+/// stream that has not ended. The work hands out one [`StreamEnd`] per
+/// declared stream, so under a policy each stream it counts holds a unit.
+pub(super) struct Streams {
+    /// The declared streams the task has not installed yet.
+    declared: u64,
+    /// The installed streams that have not ended.
+    live: u64,
+    units: Option<Permit>,
+}
+
+impl Streams {
+    /// No stream is installed yet; `units` are reserved for the `declared`
+    /// streams.
+    pub(super) fn reserved(declared: usize, units: Option<Permit>) -> Self {
+        Self {
+            declared: u64::try_from(declared).unwrap_or(u64::MAX),
+            live: 0,
+            units,
+        }
+    }
+
+    /// The declared streams were installed; how many.
+    fn install_declared(&mut self) -> u64 {
+        let installed = std::mem::take(&mut self.declared);
+        self.live = self.live.saturating_add(installed);
+        installed
+    }
+
+    /// The declared streams were not installed; their units return.
+    fn install_none(&mut self) {
+        self.declared = 0;
+        if let Some(units) = &mut self.units {
+            units.keep(self.live);
+        }
+    }
+
+    /// One stream ended; its unit returns.
+    fn ended(&mut self) {
+        self.live = self.live.saturating_sub(1);
+        drop(self.units.as_mut().and_then(Permit::take_one));
+    }
+
+    fn any_live(&self) -> bool {
+        self.live > 0
+    }
 }
 
 /// Why a work ended.
@@ -358,11 +431,18 @@ enum Joining {
     },
 }
 
-/// Admits a caller into an open work, or refuses it while the refresh of
-/// the work waits for a render slot. The callbacks of an admitted caller
-/// that arrives while nobody waits and no render runs are offered to the
-/// next render; any other admitted caller shares the render of the work.
-fn join(open: &mut held::Open, out: &mut Outbox, callbacks: RenderTemplate) -> Joining {
+/// Admits a caller into an open work, or refuses it: while the refresh of
+/// the work waits for a render slot, with the refusal of that slot, and
+/// otherwise when `policy`, the policy that governs the work, has no
+/// waiting unit for it. The callbacks of an admitted caller that arrives
+/// while nobody waits and no render runs are offered to the next render;
+/// any other admitted caller shares the render of the work.
+fn join(
+    open: &mut held::Open,
+    out: &mut Outbox,
+    callbacks: RenderTemplate,
+    policy: Option<&StaticRoutePolicy>,
+) -> Joining {
     let offers = match &open.turn {
         Turn::AwaitingSlot { refusal } => {
             return Joining::Refused {
@@ -373,7 +453,16 @@ fn join(open: &mut held::Open, out: &mut Outbox, callbacks: RenderTemplate) -> J
         Turn::Idle | Turn::Abandoning => open.callers.is_empty(),
         Turn::Rendering => false,
     };
-    let (id, result) = open.callers.admit();
+    let waiting = match policy.map(StaticRoutePolicy::waiter).transpose() {
+        Ok(waiting) => waiting,
+        Err(refusal) => {
+            return Joining::Refused {
+                refusal,
+                unused: callbacks,
+            };
+        }
+    };
+    let (id, result) = open.callers.admit(waiting);
     let unused = if offers {
         open.offered.put(callbacks, &mut out.discarded);
         None
@@ -389,8 +478,8 @@ pub(super) struct Entry {
     pub(super) key: StaticWorkKey,
     /// The policy that governs a work this caller creates.
     pub(super) policy: Option<StaticRoutePolicy>,
-    /// The route declares regeneration.
-    pub(super) regenerates: bool,
+    /// The regeneration streams the route declares.
+    pub(super) streams: usize,
     pub(super) callbacks: RenderTemplate,
 }
 
@@ -408,7 +497,8 @@ pub(super) enum Admission {
         caller: StaticCaller,
         unused: Option<RenderTemplate>,
     },
-    /// The work refuses callers while its refresh waits for a render slot.
+    /// The caller was refused for capacity; [`StaticRuntime::admit`] names
+    /// the refusals.
     Refused {
         refusal: StaticPolicyError,
         unused: RenderTemplate,
@@ -426,11 +516,18 @@ impl StaticRuntime {
     /// outcomes. The registry lock is held across the decision, so a caller
     /// reaches the open work before it ends, or a new one is registered
     /// under any spelling of its key.
+    ///
+    /// The policy that governs the work counts its callers: an open work
+    /// refuses a caller while its refresh waits for a render slot, then when
+    /// its policy has no waiting unit for the caller. A new work is governed
+    /// by `entry.policy`; it is not registered when that policy has no
+    /// waiting unit for its creator, then when it has fewer stream units
+    /// than `entry.streams`.
     pub(super) fn admit(self: &Arc<Self>, entry: Entry) -> Admission {
         let Entry {
             key,
             policy,
-            regenerates,
+            streams,
             mut callbacks,
         } = entry;
         let mut entries = self.registry();
@@ -439,7 +536,9 @@ impl StaticRuntime {
             .filter_map(|key| entries.get(key).and_then(Weak::upgrade))
             .collect::<Vec<_>>();
         for work in found {
-            let (joining, outbox) = work.visit(callbacks, join);
+            let (joining, outbox) = work.visit(callbacks, |open, out, callbacks| {
+                join(open, out, callbacks, work.policy.as_ref())
+            });
             match joining {
                 Ok(joining) => {
                     drop(entries);
@@ -457,12 +556,28 @@ impl StaticRuntime {
                 Err(returned) => callbacks = returned,
             }
         }
-        let (open, id, result) = held::Open::fresh();
+        let units = policy.as_ref().map(|policy| {
+            let waiting = policy.waiter()?;
+            let streams = policy.subscribe(streams)?;
+            Ok((waiting, streams))
+        });
+        let (waiting, stream_units) = match units.transpose() {
+            Ok(units) => units.unzip(),
+            Err(refusal) => {
+                drop(entries);
+                return Admission::Refused {
+                    refusal,
+                    unused: callbacks,
+                };
+            }
+        };
+        let (open, id, result) =
+            held::Open::fresh(waiting, Streams::reserved(streams, stream_units));
         let work = Arc::new(StaticWork {
             key,
             registry: Arc::downgrade(self),
             policy,
-            regenerates,
+            regenerates: streams > 0,
             state: Mutex::new(State::Open(Box::new(open))),
             task: Arc::default(),
         });
@@ -548,7 +663,7 @@ impl TaskSeat {
             Turn::Idle => {
                 if open.wanted() {
                     Step::Stay(Poll::Ready(()))
-                } else if open.subscribed {
+                } else if open.streams.any_live() {
                     Step::Stay(Poll::Pending)
                 } else {
                     Step::Close(Ended::Finished)
@@ -573,36 +688,6 @@ impl TaskSeat {
                 Step::Close(Ended::Fault)
             }
         })
-    }
-
-    /// Every regeneration stream of the task has ended.
-    pub(super) fn subscriptions_ended(&self) -> Result<(), Closed> {
-        self.work.step(|open, _| match open.turn {
-            Turn::Idle => {
-                open.subscribed = false;
-                Step::Stay(())
-            }
-            Turn::AwaitingSlot { .. } | Turn::Rendering | Turn::Abandoning => {
-                Step::Close(Ended::Fault)
-            }
-        })
-    }
-
-    /// The task could not reserve its regeneration streams: the callers
-    /// receive `refusal` and the work ends before any render.
-    pub(super) fn subscriptions_refused(&self, refusal: StaticPolicyError) -> Closed {
-        let ended = self.work.step(|open, out| match open.turn {
-            Turn::Idle => {
-                open.callers.deliver(&Err(refusal), out);
-                Step::<()>::Close(Ended::Finished)
-            }
-            Turn::AwaitingSlot { .. } | Turn::Rendering | Turn::Abandoning => {
-                Step::Close(Ended::Fault)
-            }
-        });
-        match ended {
-            Ok(()) | Err(Closed(())) => Closed(()),
-        }
     }
 
     /// Ready with what to do once a render is wanted. Under a policy the
@@ -696,11 +781,27 @@ impl TaskSeat {
         })
     }
 
-    /// The task installed regeneration streams.
-    pub(super) fn subscriptions_installed(&self) -> Result<(), Closed> {
+    /// The task installs the regeneration streams its route declared when
+    /// the work was created. Each stream carries one of the returned
+    /// markers, one per declared stream.
+    pub(super) fn streams_installed(&self) -> Result<Vec<StreamEnd>, Closed> {
+        let installed = self.work.step(|open, _| match open.turn {
+            Turn::Rendering => Step::Stay(open.streams.install_declared()),
+            Turn::Idle | Turn::AwaitingSlot { .. } | Turn::Abandoning => Step::Close(Ended::Fault),
+        })?;
+        Ok((0..installed)
+            .map(|_| StreamEnd {
+                work: self.work.clone(),
+            })
+            .collect())
+    }
+
+    /// The task installs none of the regeneration streams its route
+    /// declared; their stream units return.
+    pub(super) fn no_streams_installed(&self) -> Result<(), Closed> {
         self.work.step(|open, _| match open.turn {
             Turn::Rendering => {
-                open.subscribed = true;
+                open.streams.install_none();
                 Step::Stay(())
             }
             Turn::Idle | Turn::AwaitingSlot { .. } | Turn::Abandoning => Step::Close(Ended::Fault),
@@ -719,6 +820,23 @@ impl TaskSeat {
             }
             Turn::Idle | Turn::AwaitingSlot { .. } | Turn::Abandoning => Step::Close(Ended::Fault),
         })
+    }
+}
+
+/// The share of one regeneration stream in its work. Dropping it, when the
+/// stream ends or is dropped, returns the stream's unit; the work ends once
+/// nothing is wanted and no stream is left.
+pub(super) struct StreamEnd {
+    work: Arc<StaticWork>,
+}
+
+impl Drop for StreamEnd {
+    fn drop(&mut self) {
+        let (_, outbox) = self.work.visit((), |open, out, ()| {
+            open.streams.ended();
+            out.wake_task = true;
+        });
+        self.work.flush(outbox);
     }
 }
 

@@ -830,9 +830,9 @@ lets_expect! {
 const UNRESOLVED_ROOT_CHILD: &str = "LEPTOS_NTEX_UNRESOLVED_ROOT_CHILD";
 const UNRESOLVED_ROOT_EVENT: &str = "UNRESOLVED_ROOT_CALLER ";
 
-/// How the site root of a caller that joins a managed work is spelled.
+/// How the site root of a caller of a managed page is spelled.
 #[derive(Clone, Copy)]
-enum JoinerRoot {
+enum RootSpelling {
     /// The spelling of the root the policy was bound to.
     Bound,
     /// The same directory reached through a component that does not exist,
@@ -843,7 +843,7 @@ enum JoinerRoot {
 /// Runs in a child process: a caller joins a managed work whose refresh
 /// waits for the render slot, then the slot is released and the refresh
 /// publishes. Prints how the caller was answered.
-async fn unresolved_root_child(joiner: JoinerRoot) {
+async fn unresolved_root_child(joiner: RootSpelling) {
     let live = live().await;
     let held = live.policy.render().unwrap();
     live.signals.senders.lock().unwrap()[0]
@@ -859,8 +859,8 @@ async fn unresolved_root_child(joiner: JoinerRoot) {
     })
     .await;
     let root = match joiner {
-        JoinerRoot::Bound => live.root.to_path_buf(),
-        JoinerRoot::ThroughMissingDirectory => live.root.join("missing").join(".."),
+        RootSpelling::Bound => live.root.to_path_buf(),
+        RootSpelling::ThroughMissingDirectory => live.root.join("missing").join(".."),
     };
     let answer = match live
         .runtime
@@ -896,7 +896,7 @@ async fn unresolved_root_child(joiner: JoinerRoot) {
 
 /// The answer the joining caller printed and the exit code of the child
 /// process that ran the scenario.
-fn unresolved_root(joiner: JoinerRoot) -> (Option<String>, Option<i32>) {
+fn unresolved_root(joiner: RootSpelling) -> (Option<String>, Option<i32>) {
     if std::env::var_os(UNRESOLVED_ROOT_CHILD).is_some() {
         run(unresolved_root_child(joiner));
         // The exit code of the child reports that the scenario ran to its end.
@@ -921,11 +921,257 @@ fn unresolved_root(joiner: JoinerRoot) -> (Option<String>, Option<i32>) {
 }
 lets_expect! {
     expect(unresolved_root(joiner)) as a_caller_joining_a_refresh_that_waits_for_a_slot {
-        let joiner = JoinerRoot::Bound;
+        let joiner = RootSpelling::Bound;
         to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
         when its_site_root_cannot_be_resolved {
-            let joiner = JoinerRoot::ThroughMissingDirectory;
+            let joiner = RootSpelling::ThroughMissingDirectory;
             to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
+        }
+    }
+}
+
+/// A page whose render waits until it is released, under a policy that
+/// allows `waiters` waiting callers.
+struct GatedPage {
+    root: crate::tests::TempSiteRoot,
+    policy: StaticRoutePolicy,
+    runtime: Arc<StaticRuntime>,
+    started: Option<oneshot::Receiver<()>>,
+    release: Option<oneshot::Sender<()>>,
+    app_fn: Arc<dyn Fn() -> AnyView + Send + Sync>,
+}
+
+async fn gated_page(waiters: u64) -> GatedPage {
+    ensure_executor_initialized();
+    let root = crate::tests::temp_site_root("static_policy_waiting_units");
+    let policy = StaticRoutePolicy::open(
+        &*root,
+        StaticStorageLimits::new(),
+        StaticWorkLimits::new().with_waiters(waiters),
+    )
+    .await
+    .unwrap();
+    let runtime = Arc::new(StaticRuntime::default());
+    policy.bind(&runtime).unwrap();
+    let (started_tx, started) = oneshot::channel();
+    let started_tx = Arc::new(Mutex::new(Some(started_tx)));
+    let (release, release_rx) = oneshot::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let app_fn = Arc::new(move || {
+        let started = started_tx.lock().unwrap().take();
+        let release = release_rx.lock().unwrap().take();
+        Suspend::new(async move {
+            if let (Some(started), Some(release)) = (started, release) {
+                let _ = started.send(());
+                let _ = release.await;
+            }
+            "released"
+        })
+        .into_any()
+    });
+    GatedPage {
+        root,
+        policy,
+        runtime,
+        started: Some(started),
+        release: Some(release),
+        app_fn,
+    }
+}
+
+impl GatedPage {
+    /// A caller of the page whose `site_root` is spelled as `root` says.
+    fn caller(&self, root: RootSpelling) -> Pin<Box<dyn Future<Output = StaticResult>>> {
+        let site_root = match root {
+            RootSpelling::Bound => self.root.to_path_buf(),
+            RootSpelling::ThroughMissingDirectory => self.root.join("missing").join(".."),
+        };
+        let app_fn = self.app_fn.clone();
+        let runtime = self.runtime.clone();
+        Box::pin(async move {
+            runtime
+                .render(
+                    options(&site_root),
+                    "/gated".into(),
+                    move || app_fn(),
+                    || {},
+                    Vec::new(),
+                )
+                .await
+        })
+    }
+
+    /// Polls `caller` until the generation holds `callers` admitted callers,
+    /// then leaks it in the same poll, as a worker that stops polling a
+    /// request leaves its future.
+    async fn forget_once_admitted(
+        &self,
+        caller: Pin<Box<dyn Future<Output = StaticResult>>>,
+        callers: usize,
+    ) {
+        let mut caller = Some(caller);
+        futures::future::poll_fn(|cx| {
+            let pending = caller.as_mut().unwrap().as_mut().poll(cx).is_pending();
+            assert!(pending, "the caller cannot finish before it is forgotten");
+            let admitted = self
+                .runtime
+                .snapshot()
+                .iter()
+                .map(|row| row.callers)
+                .max()
+                .unwrap_or(0);
+            if admitted == callers {
+                std::mem::forget(caller.take());
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    /// Waits until the render runs.
+    async fn render_started(&mut self) {
+        self.started.take().unwrap().await.unwrap();
+    }
+
+    fn release(&mut self) {
+        let _ = self.release.take().unwrap().send(());
+    }
+
+    /// Waits until the generation of the page has ended.
+    async fn ended(&self) {
+        futures::future::poll_fn(|cx| {
+            if self.runtime.snapshot().is_empty() {
+                Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    /// How many waiting units the policy hands out, up to `limit`.
+    fn free_waiting_units(&self, limit: u64) -> u64 {
+        let units = (0..limit)
+            .map_while(|_| self.policy.waiter().ok())
+            .collect::<Vec<_>>();
+        units.len() as u64
+    }
+}
+
+/// Which caller of a page's generation is never dropped.
+#[derive(Clone, Copy)]
+enum Forgotten {
+    /// The caller that started the generation.
+    TheCreator,
+    /// A caller that joined the render of another caller.
+    AJoinedCaller,
+}
+
+/// A caller is admitted by a generation, then its future is leaked; the
+/// render completes and the generation ends. How many of the two waiting
+/// units the policy hands out afterwards.
+async fn forgotten_caller(forgotten: Forgotten) -> u64 {
+    let mut page = gated_page(2).await;
+    match forgotten {
+        Forgotten::TheCreator => {
+            page.forget_once_admitted(page.caller(RootSpelling::Bound), 1)
+                .await;
+            page.render_started().await;
+            page.release();
+        }
+        Forgotten::AJoinedCaller => {
+            let mut creator = page.caller(RootSpelling::Bound);
+            let started = page.started.take().unwrap();
+            match futures::future::select(creator.as_mut(), started).await {
+                futures::future::Either::Right((Ok(()), _)) => {}
+                _ => panic!("the render must reach its controlled suspension"),
+            }
+            page.forget_once_admitted(page.caller(RootSpelling::Bound), 2)
+                .await;
+            page.release();
+            creator.await.unwrap();
+        }
+    }
+    page.ended().await;
+    page.free_waiting_units(2)
+}
+
+/// A caller arrives while the creator of the page's generation waits for its
+/// render and the one waiting unit of the policy bound to the page's root is
+/// taken: by the creator when the generation counts it, otherwise by the
+/// fixture. How the caller is answered.
+async fn second_caller(creator: RootSpelling, joiner: RootSpelling) -> String {
+    let mut page = gated_page(1).await;
+    let mut creator = page.caller(creator);
+    let started = page.started.take().unwrap();
+    match futures::future::select(creator.as_mut(), started).await {
+        futures::future::Either::Right((Ok(()), _)) => {}
+        _ => panic!("the render must reach its controlled suspension"),
+    }
+    let taken = std::iter::from_fn(|| page.policy.waiter().ok()).collect::<Vec<_>>();
+    let mut second = page.caller(joiner);
+    let answer = futures::future::poll_fn(|cx| {
+        if let Poll::Ready(result) = second.as_mut().poll(cx) {
+            return Poll::Ready(match result {
+                Ok(_) => "rendered".to_owned(),
+                Err(StaticPolicyError::WorkCapacity { resource, .. }) => {
+                    format!("{resource} capacity")
+                }
+                Err(error) => format!("other: {error}"),
+            });
+        }
+        let callers = page
+            .runtime
+            .snapshot()
+            .iter()
+            .map(|row| row.callers)
+            .max()
+            .unwrap_or(0);
+        if callers == 2 {
+            Poll::Ready("admitted".to_owned())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    drop(taken);
+    page.release();
+    // A creator outside the policy publishes under a spelling that cannot
+    // be resolved; only the answer of the second caller is observed.
+    let _ = creator.await;
+    drop(second);
+    answer
+}
+
+lets_expect! {
+    expect(run(forgotten_caller(forgotten))) as a_caller_whose_future_is_never_dropped {
+        let forgotten = Forgotten::TheCreator;
+        to returns_its_waiting_capacity_with_the_delivery { equal(2) }
+        when it_joined_the_render_of_another_caller {
+            let forgotten = Forgotten::AJoinedCaller;
+            to returns_its_waiting_capacity_with_the_delivery { equal(2) }
+        }
+    }
+    expect(run(second_caller(creator, joiner))) as a_caller_joining_a_generation_while_the_bound_policy_has_no_waiting_unit {
+        let joiner = RootSpelling::Bound;
+        when the_generation_was_started_under_that_policy {
+            let creator = RootSpelling::Bound;
+            to is_refused_for_waiting_capacity { equal("waiters capacity".to_owned()) }
+            when its_site_root_resolves_to_no_policy {
+                let joiner = RootSpelling::ThroughMissingDirectory;
+                to is_refused_for_waiting_capacity_by_the_policy_of_the_generation { equal("waiters capacity".to_owned()) }
+            }
+        }
+        when the_generation_was_started_without_a_policy {
+            let creator = RootSpelling::ThroughMissingDirectory;
+            to is_admitted_without_being_counted_by_its_own_policy { equal("admitted".to_owned()) }
+            when its_site_root_resolves_to_no_policy {
+                let joiner = RootSpelling::ThroughMissingDirectory;
+                to is_admitted { equal("admitted".to_owned()) }
+            }
         }
     }
 }

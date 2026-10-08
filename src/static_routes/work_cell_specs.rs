@@ -137,17 +137,24 @@ table! {
     /// The event of a cell: something a caller or the task does.
     enum Event {
         ARequestArrives,
+        /// A request arrives while other works hold every waiting unit.
+        ARequestArrivesWithoutWaitingCapacity,
+        /// A request arrives while other works hold every stream unit.
+        ARequestArrivesWithoutStreamCapacity,
         ItsCallersLeave,
         TheTaskIsLost,
+        /// Every installed regeneration stream ends.
+        TheStreamsEnd,
         TheTaskWaitsForDemand,
         ASubscriptionFires,
-        TheSubscriptionsEnd,
-        TheSubscriptionsAreRefused,
         TheTaskBeginsARender,
         TheTaskChecksForAbandonment,
         TheGivenUpRenderIsDropped,
         ThePublicationTakesTheSlot,
-        TheTaskInstallsSubscriptions,
+        /// The task installs the one stream its route declares.
+        TheTaskInstallsAStream,
+        /// The route provides no parameters to its stream factories.
+        TheTaskInstallsNoStream,
         TheTaskDeliversARender,
     }
 }
@@ -165,15 +172,18 @@ fn out_of_turn(standing: Standing, event: Event) -> bool {
         Closed => return false,
     };
     let allowed: &[Position] = match event {
-        Event::ARequestArrives | Event::ItsCallersLeave | Event::TheTaskIsLost => return false,
-        Event::TheTaskWaitsForDemand
-        | Event::ASubscriptionFires
-        | Event::TheSubscriptionsEnd
-        | Event::TheSubscriptionsAreRefused => &[Position::Idle],
+        Event::ARequestArrives
+        | Event::ARequestArrivesWithoutWaitingCapacity
+        | Event::ARequestArrivesWithoutStreamCapacity
+        | Event::ItsCallersLeave
+        | Event::TheTaskIsLost
+        | Event::TheStreamsEnd => return false,
+        Event::TheTaskWaitsForDemand | Event::ASubscriptionFires => &[Position::Idle],
         Event::TheTaskBeginsARender => &[Position::Idle, Position::AwaitingSlot],
         Event::TheTaskChecksForAbandonment
         | Event::ThePublicationTakesTheSlot
-        | Event::TheTaskInstallsSubscriptions
+        | Event::TheTaskInstallsAStream
+        | Event::TheTaskInstallsNoStream
         | Event::TheTaskDeliversARender => &[Position::Rendering],
         Event::TheGivenUpRenderIsDropped => &[Position::Abandoning],
     };
@@ -218,11 +228,18 @@ struct Seen {
     waiting: usize,
     offered: bool,
     refresh_due: bool,
+    /// An installed regeneration stream of the work has not ended.
     subscribed: bool,
     /// The work is in the registry.
     registered: bool,
     /// The work holds the render slot.
     slot_held: bool,
+    /// The waiting units in use, once the values the event handed out are
+    /// gone.
+    waiting_units: u64,
+    /// The stream units in use, once the values the event handed out are
+    /// gone.
+    stream_units: u64,
     /// Callbacks the event destroyed.
     discarded: usize,
 }
@@ -241,6 +258,10 @@ struct Bench {
     task_callbacks: Option<RenderTemplate>,
     /// Render slots held outside the work: by a publication or another work.
     slots: Vec<Permit>,
+    /// Waiting and stream units held by other works.
+    units: Vec<Permit>,
+    /// The markers of the regeneration streams the task installed.
+    streams: Vec<StreamEnd>,
     /// What an event handed out that the cell drops after it is seen.
     returned: Vec<Box<dyn std::any::Any>>,
 }
@@ -251,7 +272,10 @@ impl Bench {
         let policy = futures::executor::block_on(StaticRoutePolicy::open(
             &*root,
             StaticStorageLimits::new(),
-            StaticWorkLimits::new().with_renders(1),
+            StaticWorkLimits::new()
+                .with_renders(1)
+                .with_waiters(4)
+                .with_subscriptions(2),
         ))
         .unwrap();
         Self {
@@ -265,6 +289,8 @@ impl Bench {
             delivered: Vec::new(),
             task_callbacks: None,
             slots: Vec::new(),
+            units: Vec::new(),
+            streams: Vec::new(),
             returned: Vec::new(),
         }
     }
@@ -284,7 +310,7 @@ impl Bench {
                 published: None,
             },
             policy: Some(self.policy.clone()),
-            regenerates,
+            streams: usize::from(regenerates),
             callbacks: callbacks(self.capture(panics)),
         })
     }
@@ -349,7 +375,7 @@ impl Bench {
             Standing::Resting | Standing::Offered | Standing::AwaitingSlotForRefresh => {
                 bench.start(true);
                 bench.begin();
-                bench.seat().subscriptions_installed().ok().unwrap();
+                bench.streams = bench.seat().streams_installed().ok().unwrap();
                 bench
                     .seat()
                     .deliver(Ok(StaticOutcome::Published))
@@ -401,34 +427,49 @@ impl Bench {
         bench
     }
 
+    /// A request arrives.
+    fn arrive(&mut self) -> Outcome {
+        match self.admit(true, false) {
+            Admission::Started {
+                caller,
+                seat,
+                callbacks,
+            } => {
+                self.callers.push(caller);
+                self.returned.push(Box::new(seat));
+                self.returned.push(Box::new(callbacks));
+                Outcome::Started
+            }
+            Admission::Joined { caller, unused } => {
+                self.callers.push(caller);
+                let outcome = if unused.is_some() {
+                    Outcome::Shared
+                } else {
+                    Outcome::Offered
+                };
+                self.returned.push(Box::new(unused));
+                outcome
+            }
+            Admission::Refused { refusal, unused } => {
+                self.returned.push(Box::new(unused));
+                Outcome::Refused(refusal.to_string())
+            }
+        }
+    }
+
     fn apply(&mut self, event: Event) -> Outcome {
         match event {
-            Event::ARequestArrives => match self.admit(true, false) {
-                Admission::Started {
-                    caller,
-                    seat,
-                    callbacks,
-                } => {
-                    self.callers.push(caller);
-                    self.returned.push(Box::new(seat));
-                    self.returned.push(Box::new(callbacks));
-                    Outcome::Started
-                }
-                Admission::Joined { caller, unused } => {
-                    self.callers.push(caller);
-                    let outcome = if unused.is_some() {
-                        Outcome::Shared
-                    } else {
-                        Outcome::Offered
-                    };
-                    self.returned.push(Box::new(unused));
-                    outcome
-                }
-                Admission::Refused { refusal, unused } => {
-                    self.returned.push(Box::new(unused));
-                    Outcome::Refused(refusal.to_string())
-                }
-            },
+            Event::ARequestArrives => self.arrive(),
+            Event::ARequestArrivesWithoutWaitingCapacity => {
+                self.units
+                    .extend(std::iter::from_fn(|| self.policy.waiter().ok()));
+                self.arrive()
+            }
+            Event::ARequestArrivesWithoutStreamCapacity => {
+                self.units
+                    .extend(std::iter::from_fn(|| self.policy.subscribe(1).ok()));
+                self.arrive()
+            }
             Event::ItsCallersLeave => {
                 self.callers.clear();
                 Outcome::Left
@@ -443,15 +484,9 @@ impl Bench {
                 Poll::Pending => Outcome::Pending,
             },
             Event::ASubscriptionFires => done(self.seat().subscription_fired()),
-            Event::TheSubscriptionsEnd => done(self.seat().subscriptions_ended()),
-            Event::TheSubscriptionsAreRefused => {
-                let _: Closed =
-                    self.seat()
-                        .subscriptions_refused(StaticPolicyError::WorkCapacity {
-                            resource: "subscriptions",
-                            limit: 0,
-                        });
-                Outcome::Closed
+            Event::TheStreamsEnd => {
+                self.streams.clear();
+                Outcome::Done
             }
             Event::TheTaskBeginsARender => match poll(|cx| self.seat().poll_begin(cx)) {
                 Poll::Ready(Ok(Begin::Render { callbacks })) => {
@@ -485,7 +520,14 @@ impl Bench {
                 }
                 Err(_) => Outcome::Closed,
             },
-            Event::TheTaskInstallsSubscriptions => done(self.seat().subscriptions_installed()),
+            Event::TheTaskInstallsAStream => match self.seat().streams_installed() {
+                Ok(streams) => {
+                    self.streams.extend(streams);
+                    Outcome::Done
+                }
+                Err(_) => Outcome::Closed,
+            },
+            Event::TheTaskInstallsNoStream => done(self.seat().no_streams_installed()),
             Event::TheTaskDeliversARender => {
                 done(self.seat().deliver(Ok(StaticOutcome::Published)))
             }
@@ -508,7 +550,7 @@ impl Bench {
                     open.callers.len(),
                     open.offered.is_held(),
                     open.refresh_due,
-                    open.subscribed,
+                    open.streams.any_live(),
                 )
             })
             .0
@@ -524,8 +566,11 @@ impl Bench {
             .snapshot()
             .iter()
             .any(|row| row.work == address);
+        self.returned.clear();
+        self.units.clear();
         self.slots.clear();
         let slot_held = self.policy.render().is_err();
+        let (waiting_units, stream_units) = self.policy.units_in_use();
         Seen {
             outcome,
             delivered: self.delivered.clone(),
@@ -537,6 +582,8 @@ impl Bench {
             subscribed,
             registered,
             slot_held,
+            waiting_units,
+            stream_units,
             discarded,
         }
     }
@@ -593,16 +640,21 @@ fn violations(
     found
 }
 
-/// The cells where an ended work still holds the render slot or a registry
-/// entry, where a caller of an ended work still waits, where the callers
-/// that wait on an open work differ in number from the callers it holds,
-/// where a caller lost its result channel without a result, where callbacks
-/// are offered while nobody waits, or where the work waits for a slot
-/// without a due refresh.
+/// The cells where an ended work still holds the render slot, a stream
+/// unit or a registry entry, where the waiting units in use differ in number
+/// from the callers the work holds, where a caller of an ended work still
+/// waits, where the callers that wait on an open work differ in number from
+/// the callers it holds, where a caller lost its result channel without a
+/// result, where callbacks are offered while nobody waits, or where the work
+/// waits for a slot without a due refresh.
 fn broken_invariants() -> Vec<String> {
     violations(|_, _, seen, _| {
         if seen.position == Position::Closed && seen.slot_held {
             Some("an ended work holds the render slot")
+        } else if seen.position == Position::Closed && seen.stream_units > 0 {
+            Some("an ended work holds stream units")
+        } else if seen.waiting_units != seen.callers as u64 {
+            Some("the waiting units in use differ in number from the callers the work holds")
         } else if seen.position == Position::Closed && seen.registered {
             Some("an ended work stays registered")
         } else if seen.position == Position::Closed && seen.waiting > 0 {
@@ -680,10 +732,21 @@ lets_expect! {
         when fresh {
             when a_request_arrives {
                 to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+                to holds_a_waiting_unit_for_each_caller { have(waiting_units) equal(2) }
+                to holds_a_stream_unit_for_the_stream_its_route_declares { have(stream_units) equal(1) }
+            }
+            when a_request_arrives_without_waiting_capacity {
+                let event = Event::ARequestArrivesWithoutWaitingCapacity;
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+            }
+            when a_request_arrives_without_stream_capacity {
+                let event = Event::ARequestArrivesWithoutStreamCapacity;
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
             }
             when its_callers_leave {
                 let event = Event::ItsCallersLeave;
                 to stays_registered_until_the_task_looks { have(registered) equal(true) }
+                to returns_their_waiting_units { have(waiting_units) equal(0) }
             }
             when the_task_waits_for_demand {
                 let event = Event::TheTaskWaitsForDemand;
@@ -698,11 +761,6 @@ lets_expect! {
                 let event = Event::TheTaskIsLost;
                 to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(LOST.to_owned())]) }
                 to leaves_the_registry { have(registered) equal(false) }
-            }
-            when the_subscriptions_are_refused {
-                let event = Event::TheSubscriptionsAreRefused;
-                to answers_the_creator_with_the_refusal { have(delivered) equal(vec![Err("static subscriptions capacity exhausted (limit 0)".to_owned())]) }
-                to ends { have(position) equal(Position::Closed) }
             }
         }
         when deserted {
@@ -729,9 +787,10 @@ lets_expect! {
                 let event = Event::TheTaskWaitsForDemand;
                 to waits { have(outcome) equal(Outcome::Pending) }
             }
-            when the_subscriptions_end {
-                let event = Event::TheSubscriptionsEnd;
+            when the_streams_end {
+                let event = Event::TheStreamsEnd;
                 to is_no_longer_subscribed { have(subscribed) equal(false) }
+                to returns_their_stream_units { have(stream_units) equal(0) }
             }
         }
         when offered {
@@ -749,6 +808,10 @@ lets_expect! {
         when awaiting_a_slot_for_a_refresh {
             let standing = Standing::AwaitingSlotForRefresh;
             when a_request_arrives {
+                to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+            }
+            when a_request_arrives_without_waiting_capacity {
+                let event = Event::ARequestArrivesWithoutWaitingCapacity;
                 to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
             }
             when the_task_begins_a_render {
@@ -774,7 +837,18 @@ lets_expect! {
                 let event = Event::TheTaskDeliversARender;
                 to answers_the_callers { have(delivered) equal(vec![Ok(())]) }
                 to returns_the_render_slot { have(slot_held) equal(false) }
+                to returns_the_waiting_units_of_the_callers { have(waiting_units) equal(0) }
                 to becomes_idle { have(position) equal(Position::Idle) }
+            }
+            when the_task_installs_a_stream {
+                let event = Event::TheTaskInstallsAStream;
+                to is_subscribed { have(subscribed) equal(true) }
+                to holds_a_stream_unit_for_it { have(stream_units) equal(1) }
+            }
+            when the_task_installs_no_stream {
+                let event = Event::TheTaskInstallsNoStream;
+                to is_not_subscribed { have(subscribed) equal(false) }
+                to returns_the_reserved_stream_units { have(stream_units) equal(0) }
             }
             when the_publication_takes_the_slot {
                 let event = Event::ThePublicationTakesTheSlot;
@@ -802,6 +876,14 @@ lets_expect! {
         when closed {
             let standing = Standing::Closed;
             to starts_a_new_work { have(outcome) equal(Outcome::Started) }
+            when a_request_arrives_without_waiting_capacity {
+                let event = Event::ARequestArrivesWithoutWaitingCapacity;
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+            }
+            when a_request_arrives_without_stream_capacity {
+                let event = Event::ARequestArrivesWithoutStreamCapacity;
+                to is_refused_for_stream_capacity { have(outcome) equal(Outcome::Refused("static subscriptions capacity exhausted (limit 2)".to_owned())) }
+            }
         }
     }
 

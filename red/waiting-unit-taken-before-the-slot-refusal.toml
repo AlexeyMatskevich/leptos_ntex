@@ -1,0 +1,11 @@
+about = "an open static work takes a caller's waiting unit before it refuses the caller with the stored refusal of the render slot its refresh waits for"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_a_refresh::when_a_request_arrives_without_waiting_capacity::to_is_refused_with_the_stored_refusal",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "    let offers = match &open.turn {\n        Turn::AwaitingSlot { refusal } => {\n            return Joining::Refused {\n                refusal: refusal.clone(),\n                unused: callbacks,\n            };\n        }\n        Turn::Idle | Turn::Abandoning => open.callers.is_empty(),\n        Turn::Rendering => false,\n    };\n    let waiting = match policy.map(StaticRoutePolicy::waiter).transpose() {\n        Ok(waiting) => waiting,\n        Err(refusal) => {\n            return Joining::Refused {\n                refusal,\n                unused: callbacks,\n            };\n        }\n    };\n"
+replace = "    let waiting = match policy.map(StaticRoutePolicy::waiter).transpose() {\n        Ok(waiting) => waiting,\n        Err(refusal) => {\n            return Joining::Refused {\n                refusal,\n                unused: callbacks,\n            };\n        }\n    };\n    let offers = match &open.turn {\n        Turn::AwaitingSlot { refusal } => {\n            return Joining::Refused {\n                refusal: refusal.clone(),\n                unused: callbacks,\n            };\n        }\n        Turn::Idle | Turn::Abandoning => open.callers.is_empty(),\n        Turn::Rendering => false,\n    };\n"

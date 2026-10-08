@@ -1,0 +1,12 @@
+about = "static work hands each caller its result without returning the caller's waiting unit"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_rendering::when_the_task_delivers_a_render::to_returns_the_waiting_units_of_the_callers",
+    "static_routes::work::specs::expect_every_transition::to_keeps_the_invariants",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                    .map(|caller| (caller.result, result.clone())),\n"
+replace = "                    .map(|caller| {\n                        std::mem::forget(caller._waiting);\n                        (caller.result, result.clone())\n                    }),\n"

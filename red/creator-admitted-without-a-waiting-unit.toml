@@ -1,0 +1,12 @@
+about = "a new static work admits its creator without taking a waiting unit from the policy that governs the work"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_a_request_arrives::to_holds_a_waiting_unit_for_each_caller",
+    "static_routes::work::specs::expect_a_static_work::when_closed::when_a_request_arrives_without_waiting_capacity::to_is_refused_for_waiting_capacity",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            let waiting = policy.waiter()?;\n"
+replace = "            let waiting = policy.subscribe(0)?;\n"

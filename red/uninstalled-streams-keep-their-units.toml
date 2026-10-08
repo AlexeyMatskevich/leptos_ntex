@@ -1,0 +1,9 @@
+about = "static work keeps the stream units it reserved for regeneration streams the task did not install"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = ["static_routes::work::specs::expect_a_static_work::when_rendering::when_the_task_installs_no_stream::to_returns_the_reserved_stream_units"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            units.keep(self.live);\n"
+replace = ""

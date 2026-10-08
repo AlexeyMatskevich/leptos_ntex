@@ -1,0 +1,12 @@
+about = "a new static work reserves no stream units, so the regeneration streams of its route are installed past the stream limit"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_request::when_subscription_demand_exceeds_capacity::to_refuses_without_constructing_subscriptions",
+    "static_routes::work_specs::expect_managed_static_startup::when_a_later_path_exhausts_subscription_capacity::to_reports_typed_partial_failure_and_retains_completed_artifacts",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            let streams = policy.subscribe(streams)?;\n"
+replace = "            let streams = policy.subscribe(0)?;\n"

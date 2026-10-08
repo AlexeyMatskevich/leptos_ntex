@@ -1,0 +1,11 @@
+about = "a caller that leaves a static work is withdrawn without returning its waiting unit"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_its_callers_leave::to_returns_their_waiting_units",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            self.waiting.retain(|caller| caller.id != id);\n"
+replace = "            self.waiting.retain_mut(|caller| {\n                if caller.id == id {\n                    std::mem::forget(caller._waiting.take());\n                }\n                caller.id != id\n            });\n"
