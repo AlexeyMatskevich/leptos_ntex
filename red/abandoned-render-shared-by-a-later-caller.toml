@@ -1,0 +1,12 @@
+about = "a caller that arrives while static work destroys a given-up render shares that render instead of offering its callbacks, so the next render uses the callbacks of the caller that left"
+spec = "src/static_routes.rs"
+target = "lib"
+fails = [
+    "static_routes::waiter_registration_contract::expect_a_caller_arriving_while_an_abandoned_render_is_destroyed::to_is_rendered_with_its_own_callbacks",
+    "static_routes::waiter_registration_contract::expect_a_caller_arriving_while_an_abandoned_render_is_destroyed::when_the_policy_allows_one_render::to_is_rendered_with_its_own_callbacks",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        Turn::Idle | Turn::Abandoning => open.callers.is_empty(),\n        Turn::Rendering => false,\n"
+replace = "        Turn::Idle => open.callers.is_empty(),\n        Turn::Rendering | Turn::Abandoning => false,\n"

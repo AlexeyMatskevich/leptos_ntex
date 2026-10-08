@@ -151,6 +151,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   process aborted. Now, while the page's panic unwinds, the hook's panic is
   dropped and that unwind continues; when no panic unwinds, the hook's panic
   continues.
+- Do not render a page with the callbacks of a cache miss that was cancelled
+  before a render began for it, when no other caller of the page's generation
+  waits. When such a miss joined the generation of a page with a regeneration
+  subscription, 0.8.0 rendered and published the page with the miss's app
+  function and `additional_context` and kept them for the page's later
+  regeneration events; the generation now keeps the callbacks it had.
+- Under `StaticWorkLimits::with_renders`, render a cache miss of a page
+  without regeneration with its own callbacks when it arrives while the
+  generation destroys a render that every caller left. 0.8.0 refused such a
+  miss with `StaticPolicyError::WorkCapacity` for the render slot that the
+  destroyed render still held.
+- Refuse with `StaticPolicyError::WorkCapacity`, as a cache miss with a
+  canonical `site_root` is refused, a cache miss whose `site_root` cannot be
+  canonicalized, such as one spelled through a directory that does not
+  exist, when it arrives while the regeneration of its page waits for a
+  render slot under `StaticWorkLimits::with_renders`. 0.8.0 panicked while
+  it held the lock of that generation; the next use of the lock panicked as
+  well, and the process aborted.
+- Destroy the app function and `additional_context` that a static generation
+  stops using after the generation releases its lock. 0.8.0 destroyed the
+  callbacks it replaced for a new render while it held that lock.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on

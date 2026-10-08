@@ -1,0 +1,9 @@
+about = "a static permit pool refuses every unit once a panicking thread poisoned its lock"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = ["static_routes::policy::specs::expect_a_permit_pool_whose_lock_was_poisoned::to_keeps_counting_its_units"]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        let mut state = self.lock();\n        self.take(&mut state, amount)\n"
+replace = "        if self.state.is_poisoned() {\n            return Err(self.error());\n        }\n        let mut state = self.lock();\n        self.take(&mut state, amount)\n"

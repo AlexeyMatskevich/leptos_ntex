@@ -1,0 +1,9 @@
+about = "static work destroys the callbacks it withdraws while it holds its state lock"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = ["static_routes::work::specs::expect_every_transition_and_its_aftermath::to_destroys_application_values_outside_the_locks"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        pub(super) fn withdraw(&mut self, out: &mut Vec<T>) {\n            out.extend(self.0.take());\n        }\n"
+replace = "        pub(super) fn withdraw(&mut self, out: &mut Vec<T>) {\n            let _ = out;\n            drop(self.0.take());\n        }\n"

@@ -1,0 +1,13 @@
+about = "a static work refused a render slot for its refresh is not woken when a slot returns"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_a_work_waiting_for_a_render_slot::when_every_unit_is_held::to_is_woken_by_the_returned_unit_and_takes_it",
+    "static_routes::policy::specs::expect_a_work_waiting_for_a_render_slot::when_every_unit_is_held::when_the_work_asks_again_before_a_unit_returns::to_is_registered_once",
+    "static_routes::policy::specs::expect_a_work_waiting_for_a_render_slot::when_every_unit_is_held::when_the_work_is_gone_before_a_unit_returns::to_leaves_no_registration",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        if taken.is_err() {\n            state.pending.push(Arc::downgrade(wake));\n        }\n"
+replace = ""

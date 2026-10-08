@@ -769,3 +769,163 @@ lets_expect! {
         }
     }
 }
+
+/// Callers of a cache miss whose future is dropped after the work admitted
+/// it, before any render started for it.
+async fn cancelled_miss() -> usize {
+    let live = live().await;
+    let (published_tx, published_rx) = oneshot::channel();
+    let _publication = test_hooks::on_publication(
+        live.root.join("pages/live.html"),
+        Box::new(move || {
+            let _ = published_tx.send(());
+            Ok(())
+        }),
+    );
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    let cancelled_app = {
+        let cancelled = cancelled.clone();
+        move || {
+            cancelled.fetch_add(1, Ordering::SeqCst);
+            "cancelled miss"
+        }
+    };
+    let mut miss = Some(Box::pin(live.runtime.render(
+        options(&live.root),
+        "/pages/live".into(),
+        cancelled_app,
+        || {},
+        Vec::new(),
+    )));
+    // The future is dropped in the poll that shows it admitted, before the
+    // generation task can run again.
+    futures::future::poll_fn(|cx| {
+        let pending = miss.as_mut().unwrap().as_mut().poll(cx).is_pending();
+        assert!(pending, "the miss cannot complete before it is dropped");
+        if live.runtime.snapshot().iter().any(|row| row.callers > 0) {
+            miss = None;
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    live.signals.senders.lock().unwrap()[0]
+        .unbounded_send(())
+        .unwrap();
+    published_rx.await.unwrap();
+    let invoked = cancelled.load(Ordering::SeqCst);
+    let (sender, receiver) = oneshot::channel();
+    *live.signals.dropped.lock().unwrap() = Some(sender);
+    live.signals.close();
+    receiver.await.unwrap();
+    invoked
+}
+lets_expect! {
+    expect(run(cancelled_miss())) as a_cache_miss_cancelled_before_its_render {
+        to leaves_the_subscribed_callbacks_in_place { equal(0) }
+    }
+}
+
+const UNRESOLVED_ROOT_CHILD: &str = "LEPTOS_NTEX_UNRESOLVED_ROOT_CHILD";
+const UNRESOLVED_ROOT_EVENT: &str = "UNRESOLVED_ROOT_CALLER ";
+
+/// How the site root of a caller that joins a managed work is spelled.
+#[derive(Clone, Copy)]
+enum JoinerRoot {
+    /// The spelling of the root the policy was bound to.
+    Bound,
+    /// The same directory reached through a component that does not exist,
+    /// so the root cannot be canonicalized and no policy is found for it.
+    ThroughMissingDirectory,
+}
+
+/// Runs in a child process: a caller joins a managed work whose refresh
+/// waits for the render slot, then the slot is released and the refresh
+/// publishes. Prints how the caller was answered.
+async fn unresolved_root_child(joiner: JoinerRoot) {
+    let live = live().await;
+    let held = live.policy.render().unwrap();
+    live.signals.senders.lock().unwrap()[0]
+        .unbounded_send(())
+        .unwrap();
+    futures::future::poll_fn(|cx| {
+        if live.runtime.snapshot().iter().any(|row| row.awaiting_slot) {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+    let root = match joiner {
+        JoinerRoot::Bound => live.root.to_path_buf(),
+        JoinerRoot::ThroughMissingDirectory => live.root.join("missing").join(".."),
+    };
+    let answer = match live
+        .runtime
+        .render(
+            options(&root),
+            "/pages/live".into(),
+            || "joiner",
+            || {},
+            Vec::new(),
+        )
+        .await
+    {
+        Ok(_) => "rendered".to_owned(),
+        Err(StaticPolicyError::WorkCapacity { resource, .. }) => format!("{resource} capacity"),
+        Err(error) => format!("other: {error}"),
+    };
+    println!("{UNRESOLVED_ROOT_EVENT}{answer}");
+    let (published_tx, published_rx) = oneshot::channel();
+    let _publication = test_hooks::on_publication(
+        live.root.join("pages/live.html"),
+        Box::new(move || {
+            let _ = published_tx.send(());
+            Ok(())
+        }),
+    );
+    drop(held);
+    published_rx.await.unwrap();
+    let (sender, receiver) = oneshot::channel();
+    *live.signals.dropped.lock().unwrap() = Some(sender);
+    live.signals.close();
+    receiver.await.unwrap();
+}
+
+/// The answer the joining caller printed and the exit code of the child
+/// process that ran the scenario.
+fn unresolved_root(joiner: JoinerRoot) -> (Option<String>, Option<i32>) {
+    if std::env::var_os(UNRESOLVED_ROOT_CHILD).is_some() {
+        run(unresolved_root_child(joiner));
+        // The exit code of the child reports that the scenario ran to its end.
+        std::process::exit(0);
+    }
+    let name = std::thread::current().name().unwrap().to_owned();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+        .env(UNRESOLVED_ROOT_CHILD, "1")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .unwrap();
+    let answer = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        // The harness may print the name of the test on the same line.
+        .find_map(|line| {
+            line.split_once(UNRESOLVED_ROOT_EVENT)
+                .map(|(_, answer)| answer.to_owned())
+        });
+    (answer, output.status.code())
+}
+lets_expect! {
+    expect(unresolved_root(joiner)) as a_caller_joining_a_refresh_that_waits_for_a_slot {
+        let joiner = JoinerRoot::Bound;
+        to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
+        when its_site_root_cannot_be_resolved {
+            let joiner = JoinerRoot::ThroughMissingDirectory;
+            to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
+        }
+    }
+}

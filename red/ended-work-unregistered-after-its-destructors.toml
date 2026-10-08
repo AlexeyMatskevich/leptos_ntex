@@ -1,0 +1,14 @@
+about = "static work leaves the registry only after the destructors of its callbacks ran, so a panicking destructor leaves the ended work registered"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = ["static_routes::work::specs::expect_a_panicking_destructor_of_offered_callbacks::to_leaves_the_work_usable"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        if unregister && let Some(runtime) = self.registry.upgrade() {\n"
+replace = "        crate::owner::finish_all(discarded.into_iter().map(|template| move || drop(template)));\n        if unregister && let Some(runtime) = self.registry.upgrade() {\n"
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            self.task.wake();\n        }\n        crate::owner::finish_all(discarded.into_iter().map(|template| move || drop(template)));\n"
+replace = "            self.task.wake();\n        }\n"

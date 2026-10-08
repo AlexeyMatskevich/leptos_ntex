@@ -1,0 +1,9 @@
+about = "the end of the regeneration subscriptions ends static work although a request caller waits"
+spec = "src/static_routes.rs"
+target = "lib"
+fails = ["static_routes::waiter_registration_contract::expect_static_subscription_completion::when_a_request_arrives_during_eof::to_completes_the_registered_generation"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                open.subscribed = false;\n                Step::Stay(())\n"
+replace = "                open.subscribed = false;\n                Step::Close(Ended::Finished)\n"

@@ -1,215 +1,164 @@
-//! The generation task behind one static work entry.
+//! The generation task behind one static work.
 
-use futures::StreamExt;
+use futures::{
+    StreamExt,
+    future::{Either, select},
+};
 use leptos::context::use_context;
 use leptos_router::static_routes::RegenerationFn;
 use or_poisoned::OrPoisoned;
 
+use super::work::{Begin, Closed, TaskSeat};
 use super::{
     Permit, RenderTemplate, RenderedRoute, StaticOutcome, StaticResult, StaticRoutePolicy,
-    StaticTaskGuard, StaticWork, was_error_status, write_static_route_managed,
+    was_error_status, write_static_route_managed,
 };
-use crate::owner::ScopedWork;
+use crate::owner::{OwnerCleanup, ScopedWork};
 use crate::response::ResponseOptions;
 
 type Subscriptions = futures::stream::SelectAll<ScopedWork<dyn futures::Stream<Item = ()>>>;
 
-enum Trigger {
-    Request,
-    Subscription,
-}
-
-/// The generation task behind one static work entry: it renders the first
-/// template, publishes it or returns it inline, installs the regeneration
-/// subscriptions, and renders again for refreshed requests or subscription
-/// events until every subscription has ended.
+/// The generation task behind one static work: it renders while the work
+/// wants a render, publishes the render or returns it inline, and installs
+/// the regeneration subscriptions after its first render. The work decides
+/// when a render begins and when the work ends.
 pub(super) struct Generation {
-    pub(super) guard: StaticTaskGuard,
-    pub(super) policy: Option<StaticRoutePolicy>,
-    pub(super) regenerate: Vec<RegenerationFn>,
+    // Fields drop in declaration order: subscription streams may read their
+    // Owner in Drop, and the seat ends the work after everything else.
+    streams: Subscriptions,
+    subscription_owner: Option<OwnerCleanup>,
+    subscription_permit: Option<Permit>,
+    template: RenderTemplate,
+    regenerate: Vec<RegenerationFn>,
+    policy: Option<StaticRoutePolicy>,
+    first: bool,
+    seat: TaskSeat,
 }
 
 impl Generation {
-    pub(super) async fn run(self) {
-        let Generation {
-            guard,
-            policy,
+    pub(super) fn new(
+        seat: TaskSeat,
+        policy: Option<StaticRoutePolicy>,
+        regenerate: Vec<RegenerationFn>,
+        template: RenderTemplate,
+    ) -> Self {
+        Self {
+            streams: Subscriptions::new(),
+            subscription_owner: None,
+            subscription_permit: None,
+            template,
             regenerate,
-        } = self;
-        // Local variables drop in reverse declaration order on unwind:
-        // subscription streams may read their Owner in Drop.
-        let mut subscription_owner = None;
-        let mut subscription_permit = match policy
+            policy,
+            first: true,
+            seat,
+        }
+    }
+
+    /// Runs until the work ends.
+    pub(super) async fn run(mut self) -> Closed {
+        match self.drive().await {
+            Err(closed) => closed,
+            Ok(never) => match never {},
+        }
+    }
+
+    async fn drive(&mut self) -> Result<std::convert::Infallible, Closed> {
+        self.subscription_permit = match self
+            .policy
             .as_ref()
-            .map(|policy| policy.subscribe(regenerate.len()))
+            .map(|policy| policy.subscribe(self.regenerate.len()))
             .transpose()
         {
             Ok(permit) => permit,
-            Err(error) => {
-                finish_static_work(&guard.work, Err(error), true);
-                return;
-            }
-        };
-        let mut streams = Subscriptions::new();
-        let mut first = true;
-        let mut template = {
-            let mut state = guard.work.state.lock().or_poisoned();
-            state.running = true;
-            state
-                .requested
-                .take()
-                .expect("first waiter supplied a render template")
+            Err(error) => return Err(self.seat.subscriptions_refused(error)),
         };
         loop {
-            let trigger = if first {
-                Trigger::Request
-            } else {
-                match Self::next_trigger(&guard, &mut streams).await {
-                    Some(trigger) => trigger,
-                    None => break,
-                }
-            };
-            let render_permit =
-                match Self::render_permit(&guard, policy.as_ref(), first, trigger).await {
-                    Ok(permit) => permit,
-                    Err(RefusedRender::Ended) => break,
-                    Err(RefusedRender::Retry) => continue,
-                };
-            if let Some(next) = guard.work.state.lock().or_poisoned().begin_render() {
-                template = next;
-            }
-            let Some(rendered) =
-                Self::render_or_abandon(&guard, &template, regenerate.is_empty()).await
+            self.wanted().await?;
+            let Begin::Render { callbacks } =
+                std::future::poll_fn(|cx| self.seat.poll_begin(cx)).await?
             else {
-                break;
+                continue;
             };
-            let result = match rendered {
-                Err(error) => Err(error),
-                Ok((owner, html)) => {
-                    let owner = crate::owner::OwnerCleanup::new(owner);
-                    let result =
-                        Self::publish(&template, &owner, html, policy.clone(), render_permit).await;
-                    if first && (policy.is_none() || result.is_ok()) && !regenerate.is_empty() {
-                        // Transfer cleanup authority before invoking factories:
-                        // if one panics, previously created streams must still
-                        // drop before their reactive scope is cleaned up.
-                        let owner = subscription_owner.insert(owner);
-                        Self::subscribe(owner, &regenerate, &mut subscription_permit, &mut streams);
-                    }
-                    result
-                }
+            if let Some(callbacks) = callbacks {
+                self.template = *callbacks;
+            }
+            let Some(rendered) = self.render().await? else {
+                continue;
             };
-            finish_static_work(&guard.work, result, streams.is_empty());
-            first = false;
+            let result = self.publish(rendered).await?;
+            self.seat.deliver(result)?;
         }
-        drop(streams);
-        drop(subscription_owner);
-        drop(guard);
     }
 
-    /// Waits for a refreshed request or a regeneration event; `None` ends
-    /// the generation because no subscription remains or one has closed.
-    async fn next_trigger(guard: &StaticTaskGuard, streams: &mut Subscriptions) -> Option<Trigger> {
-        let requested = futures::future::poll_fn(|cx| {
-            guard.work.wake.register(cx.waker());
-            if guard.work.state.lock().or_poisoned().requested.is_some() {
-                std::task::Poll::Ready(())
-            } else {
-                std::task::Poll::Pending
-            }
-        });
-        if streams.is_empty() {
-            return None;
-        }
-        match futures::future::select(Box::pin(requested), Box::pin(streams.next())).await {
-            futures::future::Either::Left(_) => Some(Trigger::Request),
-            futures::future::Either::Right((Some(()), _)) => Some(Trigger::Subscription),
-            futures::future::Either::Right((None, _)) => {
-                let mut state = guard.work.state.lock().or_poisoned();
-                // A request can register while next() polls the subscription
-                // to EOF. Complete accepted work; otherwise close admission
-                // before dropping it.
-                if state.requested.is_none() {
-                    state.terminal = Some(Err("static regeneration subscription ended".into()));
-                    return None;
-                }
-                Some(Trigger::Request)
+    /// Waits until the work wants a render, passing subscription events
+    /// and the end of the subscriptions to the work.
+    async fn wanted(&mut self) -> Result<(), Closed> {
+        loop {
+            let wanted = std::future::poll_fn(|cx| self.seat.poll_wanted(cx));
+            match select(std::pin::pin!(wanted), self.streams.next()).await {
+                Either::Left((wanted, _)) => return wanted,
+                Either::Right((Some(()), _)) => return self.seat.subscription_fired(),
+                Either::Right((None, _)) => self.seat.subscriptions_ended()?,
             }
         }
     }
 
-    /// Takes a render slot. A refusal before the first render ends the
-    /// generation; later refusals reject the waiting callers, and a consumed
-    /// subscription event retains one refresh with the accepted template
-    /// until a slot becomes available.
-    async fn render_permit(
-        guard: &StaticTaskGuard,
-        policy: Option<&StaticRoutePolicy>,
-        first: bool,
-        trigger: Trigger,
-    ) -> Result<Option<Permit>, RefusedRender> {
-        let Some(policy) = policy else {
-            return Ok(None);
+    /// Renders the template; `None` when the render was given up and
+    /// destroyed while its slot still belonged to the work.
+    async fn render(&mut self) -> Result<Option<RenderedRoute>, Closed> {
+        let render = (self.template.render)();
+        let abandoned = std::future::poll_fn(|cx| self.seat.poll_abandoned(cx));
+        match select(render, std::pin::pin!(abandoned)).await {
+            Either::Left((rendered, _)) => Ok(Some(rendered)),
+            Either::Right((abandoned, render)) => {
+                abandoned?;
+                drop(render);
+                self.seat.render_dropped()?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Publishes a successful render, or returns an error render inline,
+    /// and installs the regeneration streams after the first render.
+    async fn publish(&mut self, rendered: RenderedRoute) -> Result<StaticResult, Closed> {
+        let first = std::mem::replace(&mut self.first, false);
+        let (owner, html) = match rendered {
+            Ok(rendered) => rendered,
+            Err(error) => return Ok(Err(error)),
         };
-        match policy.render() {
-            Ok(permit) => Ok(Some(permit)),
-            Err(error) if first => {
-                finish_static_work(&guard.work, Err(error), true);
-                Err(RefusedRender::Ended)
-            }
-            Err(error) => {
-                let (rejected, waiters) = guard.work.state.lock().or_poisoned().refuse();
-                for waiter in waiters {
-                    let _ = waiter.send(Err(error.clone()));
-                }
-                drop(rejected);
-                match trigger {
-                    Trigger::Request => {
-                        guard.work.state.lock().or_poisoned().reopen();
-                        Err(RefusedRender::Retry)
-                    }
-                    Trigger::Subscription => Ok(Some(policy.wait_for_render().await)),
-                }
+        let owner = OwnerCleanup::new(owner);
+        let render_slot = self.seat.take_render_slot()?;
+        let result = Self::write(
+            &self.template,
+            &owner,
+            html,
+            self.policy.clone(),
+            render_slot,
+        )
+        .await;
+        if first && (self.policy.is_none() || result.is_ok()) && !self.regenerate.is_empty() {
+            // Transfer cleanup authority before invoking factories:
+            // if one panics, previously created streams must still
+            // drop before their reactive scope is cleaned up.
+            let owner = self.subscription_owner.insert(owner);
+            Self::subscribe(
+                owner,
+                &self.regenerate,
+                &mut self.subscription_permit,
+                &mut self.streams,
+            );
+            if !self.streams.is_empty() {
+                self.seat.subscriptions_installed()?;
             }
         }
+        Ok(result)
     }
 
-    /// Renders the template. Without subscriptions the render is abandoned,
-    /// and the generation ends, once every waiting caller has gone.
-    async fn render_or_abandon(
-        guard: &StaticTaskGuard,
+    /// Writes a successful render, or returns an error render inline.
+    async fn write(
         template: &RenderTemplate,
-        abandonable: bool,
-    ) -> Option<RenderedRoute> {
-        let render = (template.render)();
-        if !abandonable {
-            return Some(render.await);
-        }
-        let abandoned = futures::future::poll_fn(|cx| {
-            guard.work.wake.register(cx.waker());
-            let mut state = guard.work.state.lock().or_poisoned();
-            state.waiters.retain(|waiter| !waiter.is_canceled());
-            #[cfg(test)]
-            if let Some(observed) = guard.work.abandonment_observer.lock().unwrap().take() {
-                let _ = observed.send(());
-            }
-            if state.waiters.is_empty() {
-                state.terminal = Some(Err("static render has no remaining waiters".into()));
-                std::task::Poll::Ready(())
-            } else {
-                std::task::Poll::Pending
-            }
-        });
-        match futures::future::select(Box::pin(render), Box::pin(abandoned)).await {
-            futures::future::Either::Left((rendered, _)) => Some(rendered),
-            futures::future::Either::Right(_) => None,
-        }
-    }
-
-    /// Publishes a successful render, or returns an error render inline.
-    async fn publish(
-        template: &RenderTemplate,
-        owner: &crate::owner::OwnerCleanup,
+        owner: &OwnerCleanup,
         html: String,
         policy: Option<StaticRoutePolicy>,
         render_permit: Option<Permit>,
@@ -235,7 +184,7 @@ impl Generation {
 
     /// Installs the regeneration streams in the generation's reactive scope.
     fn subscribe(
-        owner: &crate::owner::OwnerCleanup,
+        owner: &OwnerCleanup,
         regenerate: &[RegenerationFn],
         subscription_permit: &mut Option<Permit>,
         streams: &mut Subscriptions,
@@ -265,24 +214,5 @@ impl Generation {
                 )
             })
         }));
-    }
-}
-
-enum RefusedRender {
-    Ended,
-    Retry,
-}
-
-fn finish_static_work(work: &StaticWork, result: StaticResult, terminal: bool) {
-    let waiters = {
-        let mut state = work.state.lock().or_poisoned();
-        state.running = false;
-        if terminal {
-            state.terminal = Some(result.clone());
-        }
-        std::mem::take(&mut state.waiters)
-    };
-    for waiter in waiters {
-        let _ = waiter.send(result.clone());
     }
 }

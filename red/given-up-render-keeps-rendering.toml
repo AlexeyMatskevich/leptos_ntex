@@ -1,0 +1,13 @@
+about = "static work gives a render up without leaving its rendering turn"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_abandoning::when_a_request_arrives::to_is_rendered_with_its_own_callbacks",
+    "static_routes::work::specs::expect_a_static_work::when_abandoning::when_the_given_up_render_is_dropped::to_becomes_idle",
+    "static_routes::work::specs::expect_a_static_work::when_abandoning::when_the_given_up_render_is_dropped::to_keeps_the_render_slot",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                    open.turn = Turn::Abandoning;\n                    Step::Stay(Poll::Ready(()))\n"
+replace = "                    Step::Stay(Poll::Ready(()))\n"

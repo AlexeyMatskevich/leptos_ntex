@@ -1,0 +1,13 @@
+about = "the callbacks a caller offered stay with static work after every caller left"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_offered::when_its_callers_leave::to_withdraws_the_offered_callbacks",
+    "static_routes::work::specs::expect_a_static_work::when_offered::when_its_callers_leave::to_destroys_them",
+    "static_routes::work::specs::expect_every_transition::to_keeps_the_invariants",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                if open.callers.is_empty() {\n                    open.offered.withdraw(&mut out.discarded);\n                }\n                out.wake_task = true;\n"
+replace = "                out.wake_task = true;\n"

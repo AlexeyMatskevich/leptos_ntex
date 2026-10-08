@@ -1,9 +1,13 @@
 about = "static work admits a request caller while the render it wants waits for a render slot"
 spec = "src/static_routes/work_specs.rs"
 target = "lib"
-fails = ["static_routes::work_specs::expect_static_refresh_waiting_for_capacity::to_refuses_new_waiters_and_resumes_the_retained_refresh"]
+fails = [
+    "static_routes::work_specs::expect_static_refresh_waiting_for_capacity::to_refuses_new_waiters_and_resumes_the_retained_refresh",
+    "static_routes::work_specs::expect_a_caller_joining_a_refresh_that_waits_for_a_slot::to_is_refused_for_capacity_and_the_process_survives",
+    "static_routes::work_specs::expect_a_caller_joining_a_refresh_that_waits_for_a_slot::when_its_site_root_cannot_be_resolved::to_is_refused_for_capacity_and_the_process_survives",
+]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "                if state.blocked_render {\n                    return Err(policy\n"
-replace = "                if false {\n                    return Err(policy\n"
+file = "src/static_routes/work.rs"
+find = "        Turn::AwaitingSlot { refusal } => {\n            return Joining::Refused {\n                refusal: refusal.clone(),\n                unused: callbacks,\n            };\n        }\n"
+replace = "        Turn::AwaitingSlot { .. } => false,\n"

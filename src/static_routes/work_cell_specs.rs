@@ -1,0 +1,820 @@
+//! The state of one static work, driven step by step without a runtime: the
+//! callers are real result channels, the callbacks are stubs that record
+//! where they are destroyed, and the policy has real permit pools.
+
+use super::*;
+use crate::path::ArtifactPath;
+use crate::static_routes::{StaticOutcome, StaticStorageLimits, StaticWorkLimits};
+use leptos::config::LeptosOptions;
+use lets_expect::*;
+use std::cell::Cell;
+
+thread_local! {
+    /// How many work states this thread holds locked.
+    static STEPPING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Marks the thread as holding the state lock of a work while it lives.
+pub(super) struct Stepping(());
+
+impl Stepping {
+    pub(super) fn enter() -> Self {
+        STEPPING.with(|stepping| stepping.set(stepping.get() + 1));
+        Self(())
+    }
+}
+
+impl Drop for Stepping {
+    fn drop(&mut self) {
+        STEPPING.with(|stepping| stepping.set(stepping.get() - 1));
+    }
+}
+
+/// Where the callbacks of one specification were destroyed.
+#[derive(Debug, Default)]
+struct Destroyed {
+    under_a_lock: usize,
+    outside_the_locks: usize,
+}
+
+/// A capture of application callbacks that records where it is destroyed.
+struct Capture {
+    log: Arc<Mutex<Destroyed>>,
+    runtime: Weak<StaticRuntime>,
+    panics: bool,
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let registry_locked = self.runtime.upgrade().is_some_and(|runtime| {
+            matches!(
+                runtime.work.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        });
+        let locked = STEPPING.with(Cell::get) > 0 || registry_locked;
+        {
+            let mut log = self.log.lock().unwrap();
+            if locked {
+                log.under_a_lock += 1;
+            } else {
+                log.outside_the_locks += 1;
+            }
+        }
+        if self.panics {
+            // Unwinds without the panic hook, so that the report of a run
+            // shows only the panics a specification does not expect.
+            std::panic::resume_unwind(Box::new("a destructor of application callbacks panics"));
+        }
+    }
+}
+
+fn callbacks(capture: Capture) -> RenderTemplate {
+    RenderTemplate {
+        options: LeptosOptions::builder().output_name("work_cell").build(),
+        artifact: ArtifactPath::from("/cell"),
+        render: Box::new(move || {
+            let _capture = &capture;
+            Box::pin(async { Err("the cell does not render".into()) })
+        }),
+    }
+}
+
+/// What the work is doing, as a specification names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Position {
+    Idle,
+    AwaitingSlot,
+    Rendering,
+    Abandoning,
+    Closed,
+}
+
+/// Declares an enumeration of the cell table and its `ALL`, which holds
+/// every variant in the order of declaration. Both come from one list of
+/// variants, so a variant outside `ALL` cannot be written.
+macro_rules! table {
+    ($(#[$meta:meta])* enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident,)+ }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum $name {
+            $($(#[$variant_meta])* $variant,)+
+        }
+
+        impl $name {
+            const ALL: &'static [$name] = &[$($name::$variant,)+];
+        }
+    };
+}
+
+table! {
+    /// Where a work stands before the event of a cell.
+    enum Standing {
+        /// Its creator waits; the task has not run.
+        Fresh,
+        /// Its creator left before the task ran.
+        Deserted,
+        /// A render was published and subscribed; nobody waits.
+        Resting,
+        /// Resting, and a caller arrived and offered its callbacks.
+        Offered,
+        /// Resting, a subscription fired and another work holds the only
+        /// render slot.
+        AwaitingSlotForRefresh,
+        /// The render of a route with regeneration runs for its creator.
+        Rendering,
+        /// The render of a route without regeneration runs for its creator.
+        RenderingAbandonable,
+        /// The creator of a route without regeneration left and its render was
+        /// given up.
+        Abandoning,
+        /// The creator left and the task ended the work.
+        Closed,
+    }
+}
+
+table! {
+    /// The event of a cell: something a caller or the task does.
+    enum Event {
+        ARequestArrives,
+        ItsCallersLeave,
+        TheTaskIsLost,
+        TheTaskWaitsForDemand,
+        ASubscriptionFires,
+        TheSubscriptionsEnd,
+        TheSubscriptionsAreRefused,
+        TheTaskBeginsARender,
+        TheTaskChecksForAbandonment,
+        TheGivenUpRenderIsDropped,
+        ThePublicationTakesTheSlot,
+        TheTaskInstallsSubscriptions,
+        TheTaskDeliversARender,
+    }
+}
+
+/// Whether the task step of a cell belongs to another turn of the work:
+/// such a step ends the work as interrupted. External events and the steps
+/// of an ended work are never out of turn.
+fn out_of_turn(standing: Standing, event: Event) -> bool {
+    use Standing::*;
+    let turn = match standing {
+        Fresh | Deserted | Resting | Offered => Position::Idle,
+        AwaitingSlotForRefresh => Position::AwaitingSlot,
+        Rendering | RenderingAbandonable => Position::Rendering,
+        Abandoning => Position::Abandoning,
+        Closed => return false,
+    };
+    let allowed: &[Position] = match event {
+        Event::ARequestArrives | Event::ItsCallersLeave | Event::TheTaskIsLost => return false,
+        Event::TheTaskWaitsForDemand
+        | Event::ASubscriptionFires
+        | Event::TheSubscriptionsEnd
+        | Event::TheSubscriptionsAreRefused => &[Position::Idle],
+        Event::TheTaskBeginsARender => &[Position::Idle, Position::AwaitingSlot],
+        Event::TheTaskChecksForAbandonment
+        | Event::ThePublicationTakesTheSlot
+        | Event::TheTaskInstallsSubscriptions
+        | Event::TheTaskDeliversARender => &[Position::Rendering],
+        Event::TheGivenUpRenderIsDropped => &[Position::Abandoning],
+    };
+    !allowed.contains(&turn)
+}
+
+/// What an event returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// The caller started a new work.
+    Started,
+    /// The caller joined and its callbacks came back unused.
+    Shared,
+    /// The caller joined and offered its callbacks to the next render.
+    Offered,
+    Refused(String),
+    Left,
+    Lost,
+    Ready,
+    Pending,
+    /// The task renders with the callbacks it holds.
+    RenderWithItsCallbacks,
+    /// The task renders with callbacks a caller offered.
+    RenderWithOfferedCallbacks,
+    Nothing,
+    Done,
+    SlotHandedOver,
+    NoSlot,
+    Closed,
+}
+
+/// What a cell shows after its event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    outcome: Outcome,
+    /// What the callers of the cell received, in the order they arrived.
+    delivered: Vec<Result<(), String>>,
+    position: Position,
+    /// The admitted callers the work holds; none once it has ended.
+    callers: usize,
+    /// The callers of the cell that still wait for a result of the work.
+    waiting: usize,
+    offered: bool,
+    refresh_due: bool,
+    subscribed: bool,
+    /// The work is in the registry.
+    registered: bool,
+    /// The work holds the render slot.
+    slot_held: bool,
+    /// Callbacks the event destroyed.
+    discarded: usize,
+}
+
+/// One work driven by hand, with what its callers and its task hold.
+struct Bench {
+    root: crate::tests::TempSiteRoot,
+    runtime: Arc<StaticRuntime>,
+    policy: StaticRoutePolicy,
+    log: Arc<Mutex<Destroyed>>,
+    work: Option<Arc<StaticWork>>,
+    seat: Option<TaskSeat>,
+    callers: Vec<StaticCaller>,
+    delivered: Vec<Result<(), String>>,
+    /// The callbacks the task renders with.
+    task_callbacks: Option<RenderTemplate>,
+    /// Render slots held outside the work: by a publication or another work.
+    slots: Vec<Permit>,
+    /// What an event handed out that the cell drops after it is seen.
+    returned: Vec<Box<dyn std::any::Any>>,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let root = crate::tests::temp_site_root("work_cell");
+        let policy = futures::executor::block_on(StaticRoutePolicy::open(
+            &*root,
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new().with_renders(1),
+        ))
+        .unwrap();
+        Self {
+            root,
+            runtime: Arc::new(StaticRuntime::default()),
+            policy,
+            log: Arc::default(),
+            work: None,
+            seat: None,
+            callers: Vec::new(),
+            delivered: Vec::new(),
+            task_callbacks: None,
+            slots: Vec::new(),
+            returned: Vec::new(),
+        }
+    }
+
+    fn capture(&self, panics: bool) -> Capture {
+        Capture {
+            log: self.log.clone(),
+            runtime: Arc::downgrade(&self.runtime),
+            panics,
+        }
+    }
+
+    fn admit(&self, regenerates: bool, panics: bool) -> Admission {
+        self.runtime.admit(Entry {
+            key: StaticWorkKey {
+                entry: self.root.join("cell.html"),
+                published: None,
+            },
+            policy: Some(self.policy.clone()),
+            regenerates,
+            callbacks: callbacks(self.capture(panics)),
+        })
+    }
+
+    fn seat(&self) -> &TaskSeat {
+        self.seat.as_ref().unwrap()
+    }
+
+    fn start(&mut self, regenerates: bool) {
+        let Admission::Started {
+            caller,
+            seat,
+            callbacks,
+        } = self.admit(regenerates, false)
+        else {
+            panic!("the first caller starts a work");
+        };
+        self.work = Some(seat.work.clone());
+        self.seat = Some(seat);
+        self.callers.push(caller);
+        self.task_callbacks = Some(callbacks);
+    }
+
+    fn begin(&mut self) {
+        assert!(matches!(
+            poll(|cx| self.seat().poll_wanted(cx)),
+            Poll::Ready(Ok(()))
+        ));
+        match poll(|cx| self.seat().poll_begin(cx)) {
+            Poll::Ready(Ok(Begin::Render { callbacks })) => {
+                if let Some(callbacks) = callbacks {
+                    self.task_callbacks = Some(*callbacks);
+                }
+            }
+            _ => panic!("the task begins a render"),
+        }
+    }
+
+    /// Takes what the callers received; a caller that received its result
+    /// leaves the cell.
+    fn collect(&mut self) {
+        let mut waiting = Vec::new();
+        for mut caller in std::mem::take(&mut self.callers) {
+            match poll(|cx| Pin::new(&mut caller).poll(cx)) {
+                Poll::Ready(result) => self
+                    .delivered
+                    .push(result.map(|_| ()).map_err(|error| error.to_string())),
+                Poll::Pending => waiting.push(caller),
+            }
+        }
+        self.callers = waiting;
+    }
+
+    fn reach(standing: Standing) -> Self {
+        let mut bench = Self::new();
+        match standing {
+            Standing::Fresh => bench.start(true),
+            Standing::Deserted => {
+                bench.start(true);
+                bench.callers.clear();
+            }
+            Standing::Resting | Standing::Offered | Standing::AwaitingSlotForRefresh => {
+                bench.start(true);
+                bench.begin();
+                bench.seat().subscriptions_installed().ok().unwrap();
+                bench
+                    .seat()
+                    .deliver(Ok(StaticOutcome::Published))
+                    .ok()
+                    .unwrap();
+                bench.collect();
+                match standing {
+                    Standing::Offered => {
+                        let Admission::Joined { caller, unused } = bench.admit(true, false) else {
+                            panic!("a request joins a resting work");
+                        };
+                        assert!(unused.is_none(), "the request offers its callbacks");
+                        bench.callers.push(caller);
+                    }
+                    Standing::AwaitingSlotForRefresh => {
+                        bench.slots.push(bench.policy.render().unwrap());
+                        bench.seat().subscription_fired().ok().unwrap();
+                        assert!(poll(|cx| bench.seat().poll_begin(cx)).is_pending());
+                    }
+                    _ => {}
+                }
+            }
+            Standing::Rendering => {
+                bench.start(true);
+                bench.begin();
+            }
+            Standing::RenderingAbandonable | Standing::Abandoning => {
+                bench.start(false);
+                bench.begin();
+                if standing == Standing::Abandoning {
+                    bench.callers.clear();
+                    assert!(matches!(
+                        poll(|cx| bench.seat().poll_abandoned(cx)),
+                        Poll::Ready(Ok(()))
+                    ));
+                }
+            }
+            Standing::Closed => {
+                bench.start(true);
+                bench.callers.clear();
+                assert!(matches!(
+                    poll(|cx| bench.seat().poll_wanted(cx)),
+                    Poll::Ready(Err(_))
+                ));
+            }
+        }
+        bench.delivered.clear();
+        *bench.log.lock().unwrap() = Destroyed::default();
+        bench
+    }
+
+    fn apply(&mut self, event: Event) -> Outcome {
+        match event {
+            Event::ARequestArrives => match self.admit(true, false) {
+                Admission::Started {
+                    caller,
+                    seat,
+                    callbacks,
+                } => {
+                    self.callers.push(caller);
+                    self.returned.push(Box::new(seat));
+                    self.returned.push(Box::new(callbacks));
+                    Outcome::Started
+                }
+                Admission::Joined { caller, unused } => {
+                    self.callers.push(caller);
+                    let outcome = if unused.is_some() {
+                        Outcome::Shared
+                    } else {
+                        Outcome::Offered
+                    };
+                    self.returned.push(Box::new(unused));
+                    outcome
+                }
+                Admission::Refused { refusal, unused } => {
+                    self.returned.push(Box::new(unused));
+                    Outcome::Refused(refusal.to_string())
+                }
+            },
+            Event::ItsCallersLeave => {
+                self.callers.clear();
+                Outcome::Left
+            }
+            Event::TheTaskIsLost => {
+                self.seat = None;
+                Outcome::Lost
+            }
+            Event::TheTaskWaitsForDemand => match poll(|cx| self.seat().poll_wanted(cx)) {
+                Poll::Ready(Ok(())) => Outcome::Ready,
+                Poll::Ready(Err(_)) => Outcome::Closed,
+                Poll::Pending => Outcome::Pending,
+            },
+            Event::ASubscriptionFires => done(self.seat().subscription_fired()),
+            Event::TheSubscriptionsEnd => done(self.seat().subscriptions_ended()),
+            Event::TheSubscriptionsAreRefused => {
+                let _: Closed =
+                    self.seat()
+                        .subscriptions_refused(StaticPolicyError::WorkCapacity {
+                            resource: "subscriptions",
+                            limit: 0,
+                        });
+                Outcome::Closed
+            }
+            Event::TheTaskBeginsARender => match poll(|cx| self.seat().poll_begin(cx)) {
+                Poll::Ready(Ok(Begin::Render { callbacks })) => {
+                    let outcome = if callbacks.is_some() {
+                        Outcome::RenderWithOfferedCallbacks
+                    } else {
+                        Outcome::RenderWithItsCallbacks
+                    };
+                    self.returned.push(Box::new(callbacks));
+                    outcome
+                }
+                Poll::Ready(Ok(Begin::Nothing)) => Outcome::Nothing,
+                Poll::Ready(Err(_)) => Outcome::Closed,
+                Poll::Pending => Outcome::Pending,
+            },
+            Event::TheTaskChecksForAbandonment => match poll(|cx| self.seat().poll_abandoned(cx)) {
+                Poll::Ready(Ok(())) => Outcome::Ready,
+                Poll::Ready(Err(_)) => Outcome::Closed,
+                Poll::Pending => Outcome::Pending,
+            },
+            Event::TheGivenUpRenderIsDropped => done(self.seat().render_dropped()),
+            Event::ThePublicationTakesTheSlot => match self.seat().take_render_slot() {
+                Ok(slot) => {
+                    let outcome = if slot.is_some() {
+                        Outcome::SlotHandedOver
+                    } else {
+                        Outcome::NoSlot
+                    };
+                    self.slots.extend(slot);
+                    outcome
+                }
+                Err(_) => Outcome::Closed,
+            },
+            Event::TheTaskInstallsSubscriptions => done(self.seat().subscriptions_installed()),
+            Event::TheTaskDeliversARender => {
+                done(self.seat().deliver(Ok(StaticOutcome::Published)))
+            }
+        }
+    }
+
+    fn see(&mut self, outcome: Outcome, discarded: usize) -> Seen {
+        self.collect();
+        let work = self.work.as_ref().unwrap();
+        let (position, callers, offered, refresh_due, subscribed) = work
+            .visit((), |open, _, ()| {
+                let position = match open.turn {
+                    Turn::Idle => Position::Idle,
+                    Turn::AwaitingSlot { .. } => Position::AwaitingSlot,
+                    Turn::Rendering => Position::Rendering,
+                    Turn::Abandoning => Position::Abandoning,
+                };
+                (
+                    position,
+                    open.callers.len(),
+                    open.offered.is_held(),
+                    open.refresh_due,
+                    open.subscribed,
+                )
+            })
+            .0
+            .unwrap_or((Position::Closed, 0, false, false, false));
+        let waiting = self
+            .callers
+            .iter()
+            .filter(|caller| Arc::ptr_eq(&caller.work, work))
+            .count();
+        let address = Arc::as_ptr(work).addr();
+        let registered = self
+            .runtime
+            .snapshot()
+            .iter()
+            .any(|row| row.work == address);
+        self.slots.clear();
+        let slot_held = self.policy.render().is_err();
+        Seen {
+            outcome,
+            delivered: self.delivered.clone(),
+            position,
+            callers,
+            waiting,
+            offered,
+            refresh_due,
+            subscribed,
+            registered,
+            slot_held,
+            discarded,
+        }
+    }
+}
+
+fn done(step: Result<(), Closed>) -> Outcome {
+    match step {
+        Ok(()) => Outcome::Done,
+        Err(_) => Outcome::Closed,
+    }
+}
+
+fn poll<T>(f: impl FnOnce(&mut Context<'_>) -> Poll<T>) -> Poll<T> {
+    f(&mut Context::from_waker(std::task::Waker::noop()))
+}
+
+/// What a cell shows, and where its callbacks were destroyed once every
+/// value of the cell is gone.
+fn cell(standing: Standing, event: Event) -> (Seen, Destroyed) {
+    let mut bench = Bench::reach(standing);
+    let outcome = bench.apply(event);
+    let discarded = {
+        let log = bench.log.lock().unwrap();
+        log.under_a_lock + log.outside_the_locks
+    };
+    let seen = bench.see(outcome, discarded);
+    let log = bench.log.clone();
+    drop(bench);
+    let destroyed = std::mem::take(&mut *log.lock().unwrap());
+    (seen, destroyed)
+}
+
+fn after(standing: Standing, event: Event) -> Seen {
+    cell(standing, event).0
+}
+
+/// The cells of the whole table that `violates` names a fault for.
+fn violations(
+    violates: impl Fn(Standing, Event, &Seen, &Destroyed) -> Option<&'static str>,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for &standing in Standing::ALL {
+        for &event in Event::ALL {
+            match std::panic::catch_unwind(|| cell(standing, event)) {
+                Ok((seen, destroyed)) => {
+                    if let Some(fault) = violates(standing, event, &seen, &destroyed) {
+                        found.push(format!("{standing:?} x {event:?}: {fault}"));
+                    }
+                }
+                Err(_) => found.push(format!("{standing:?} x {event:?}: panicked")),
+            }
+        }
+    }
+    found
+}
+
+/// The cells where an ended work still holds the render slot or a registry
+/// entry, where a caller of an ended work still waits, where the callers
+/// that wait on an open work differ in number from the callers it holds,
+/// where a caller lost its result channel without a result, where callbacks
+/// are offered while nobody waits, or where the work waits for a slot
+/// without a due refresh.
+fn broken_invariants() -> Vec<String> {
+    violations(|_, _, seen, _| {
+        if seen.position == Position::Closed && seen.slot_held {
+            Some("an ended work holds the render slot")
+        } else if seen.position == Position::Closed && seen.registered {
+            Some("an ended work stays registered")
+        } else if seen.position == Position::Closed && seen.waiting > 0 {
+            Some("a caller of an ended work still waits")
+        } else if seen.position != Position::Closed && seen.waiting != seen.callers {
+            Some("the callers that wait differ in number from the callers the work holds")
+        } else if seen
+            .delivered
+            .contains(&Err("static render was cancelled".to_owned()))
+        {
+            Some("a caller lost its result channel without a result")
+        } else if seen.offered && seen.callers == 0 {
+            Some("callbacks are offered while nobody waits")
+        } else if seen.position == Position::AwaitingSlot && !seen.refresh_due {
+            Some("the work waits for a slot without a due refresh")
+        } else {
+            None
+        }
+    })
+}
+
+/// The cells whose callbacks were destroyed under a lock, until every value
+/// of the cell is gone.
+fn values_destroyed_under_a_lock() -> Vec<String> {
+    violations(|_, _, _, destroyed| {
+        (destroyed.under_a_lock > 0).then_some("callbacks destroyed under a lock")
+    })
+}
+
+/// The cells whose step is out of turn, and how each ended the work.
+fn interrupted_steps() -> Vec<String> {
+    violations(|standing, event, seen, _| {
+        if !out_of_turn(standing, event) {
+            None
+        } else if seen.outcome != Outcome::Closed || seen.position != Position::Closed {
+            Some("the work did not end")
+        } else if seen.slot_held {
+            Some("the render slot was not returned")
+        } else if seen
+            .delivered
+            .iter()
+            .any(|delivered| delivered != &Err("static generation was interrupted".to_owned()))
+        {
+            Some("a caller did not receive the interruption")
+        } else {
+            None
+        }
+    })
+}
+
+/// A caller arrives at a resting work with callbacks whose destructor
+/// panics, and the task is lost. Whether the loss panicked, whether the
+/// ended work stayed registered, and what the arrival of the next caller
+/// returns.
+fn panicking_destructor() -> (bool, bool, Outcome) {
+    let mut bench = Bench::reach(Standing::Resting);
+    let Admission::Joined { caller, .. } = bench.admit(true, true) else {
+        panic!("a request joins a resting work");
+    };
+    bench.callers.push(caller);
+    let seat = bench.seat.take();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(seat))).is_err();
+    let registered = !bench.runtime.snapshot().is_empty();
+    let outcome = bench.apply(Event::ARequestArrives);
+    (panicked, registered, outcome)
+}
+
+const LOST: &str = "static render task ended before completion";
+
+lets_expect! {
+    expect(after(standing, event)) as a_static_work {
+        let standing = Standing::Fresh;
+        let event = Event::ARequestArrives;
+
+        when fresh {
+            when a_request_arrives {
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+            }
+            when its_callers_leave {
+                let event = Event::ItsCallersLeave;
+                to stays_registered_until_the_task_looks { have(registered) equal(true) }
+            }
+            when the_task_waits_for_demand {
+                let event = Event::TheTaskWaitsForDemand;
+                to is_ready_to_render { have(outcome) equal(Outcome::Ready) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_the_callbacks_of_its_creator { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+            when the_task_is_lost {
+                let event = Event::TheTaskIsLost;
+                to answers_the_creator_with_an_error { have(delivered) equal(vec![Err(LOST.to_owned())]) }
+                to leaves_the_registry { have(registered) equal(false) }
+            }
+            when the_subscriptions_are_refused {
+                let event = Event::TheSubscriptionsAreRefused;
+                to answers_the_creator_with_the_refusal { have(delivered) equal(vec![Err("static subscriptions capacity exhausted (limit 0)".to_owned())]) }
+                to ends { have(position) equal(Position::Closed) }
+            }
+        }
+        when deserted {
+            let standing = Standing::Deserted;
+            when the_task_waits_for_demand {
+                let event = Event::TheTaskWaitsForDemand;
+                to ends { have(position) equal(Position::Closed) }
+                to leaves_the_registry { have(registered) equal(false) }
+            }
+            when a_request_arrives {
+                to offers_its_callbacks { have(offered) equal(true) }
+            }
+        }
+        when resting {
+            let standing = Standing::Resting;
+            when a_request_arrives {
+                to offers_its_callbacks { have(outcome) equal(Outcome::Offered) }
+            }
+            when a_subscription_fires {
+                let event = Event::ASubscriptionFires;
+                to makes_a_refresh_due { have(refresh_due) equal(true) }
+            }
+            when the_task_waits_for_demand {
+                let event = Event::TheTaskWaitsForDemand;
+                to waits { have(outcome) equal(Outcome::Pending) }
+            }
+            when the_subscriptions_end {
+                let event = Event::TheSubscriptionsEnd;
+                to is_no_longer_subscribed { have(subscribed) equal(false) }
+            }
+        }
+        when offered {
+            let standing = Standing::Offered;
+            when its_callers_leave {
+                let event = Event::ItsCallersLeave;
+                to withdraws_the_offered_callbacks { have(offered) equal(false) }
+                to destroys_them { have(discarded) equal(1) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_the_offered_callbacks { have(outcome) equal(Outcome::RenderWithOfferedCallbacks) }
+            }
+        }
+        when awaiting_a_slot_for_a_refresh {
+            let standing = Standing::AwaitingSlotForRefresh;
+            when a_request_arrives {
+                to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to keeps_waiting { have(outcome) equal(Outcome::Pending) }
+            }
+            when the_task_is_lost {
+                let event = Event::TheTaskIsLost;
+                to ends { have(position) equal(Position::Closed) }
+            }
+        }
+        when rendering {
+            let standing = Standing::Rendering;
+            when the_task_checks_for_abandonment {
+                let event = Event::TheTaskChecksForAbandonment;
+                to keeps_rendering { have(outcome) equal(Outcome::Pending) }
+            }
+            when its_callers_leave {
+                let event = Event::ItsCallersLeave;
+                to keeps_rendering { have(position) equal(Position::Rendering) }
+            }
+            when the_task_delivers_a_render {
+                let event = Event::TheTaskDeliversARender;
+                to answers_the_callers { have(delivered) equal(vec![Ok(())]) }
+                to returns_the_render_slot { have(slot_held) equal(false) }
+                to becomes_idle { have(position) equal(Position::Idle) }
+            }
+            when the_publication_takes_the_slot {
+                let event = Event::ThePublicationTakesTheSlot;
+                to hands_the_slot_over { have(outcome) equal(Outcome::SlotHandedOver) }
+            }
+        }
+        when rendering_a_route_without_regeneration {
+            let standing = Standing::RenderingAbandonable;
+            when the_task_checks_for_abandonment {
+                let event = Event::TheTaskChecksForAbandonment;
+                to keeps_rendering_while_a_caller_waits { have(outcome) equal(Outcome::Pending) }
+            }
+        }
+        when abandoning {
+            let standing = Standing::Abandoning;
+            when a_request_arrives {
+                to is_rendered_with_its_own_callbacks { have(outcome) equal(Outcome::Offered) }
+            }
+            when the_given_up_render_is_dropped {
+                let event = Event::TheGivenUpRenderIsDropped;
+                to becomes_idle { have(position) equal(Position::Idle) }
+                to keeps_the_render_slot { have(slot_held) equal(true) }
+            }
+        }
+        when closed {
+            let standing = Standing::Closed;
+            to starts_a_new_work { have(outcome) equal(Outcome::Started) }
+        }
+    }
+
+    expect(broken_invariants()) as every_transition {
+        to keeps_the_invariants { equal(Vec::<String>::new()) }
+    }
+    expect(values_destroyed_under_a_lock()) as every_transition_and_its_aftermath {
+        to destroys_application_values_outside_the_locks { equal(Vec::<String>::new()) }
+    }
+    expect(interrupted_steps()) as a_step_out_of_turn {
+        to ends_the_work_as_interrupted { equal(Vec::<String>::new()) }
+    }
+    expect(panicking_destructor()) as a_panicking_destructor_of_offered_callbacks {
+        to leaves_the_work_usable { equal((true, false, Outcome::Started)) }
+    }
+}

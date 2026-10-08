@@ -4,11 +4,8 @@ use super::{StaticRuntime, storage};
 use or_poisoned::OrPoisoned;
 use std::{
     fmt,
-    future::Future,
     path::Path,
-    pin::Pin,
-    sync::{Arc, Mutex, Weak},
-    task::{Context, Poll},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 pub use storage::{StaticStorageError, StaticStorageLimits};
@@ -230,8 +227,24 @@ impl StaticRoutePolicy {
     pub(super) fn render(&self) -> Result<Permit, StaticPolicyError> {
         self.0.renders.acquire(1)
     }
-    pub(super) fn wait_for_render(&self) -> PermitFuture {
-        PermitFuture::new(self.0.renders.clone())
+    /// Takes a render slot now, or registers `wake` to be woken when a slot
+    /// returns; one lock acquisition decides which.
+    pub(super) fn render_or_wait(
+        &self,
+        wake: &Arc<futures::task::AtomicWaker>,
+    ) -> Result<Permit, StaticPolicyError> {
+        self.0.renders.acquire_or_wait(wake)
+    }
+    /// A render slot, once one is free.
+    #[cfg(all(test, unix))]
+    pub(super) async fn wait_for_render(&self) -> Permit {
+        let wake = Arc::new(futures::task::AtomicWaker::new());
+        std::future::poll_fn(|cx| {
+            wake.register(cx.waker());
+            self.render_or_wait(&wake)
+                .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+        })
+        .await
     }
     pub(super) fn subscribe(&self, amount: usize) -> Result<Permit, StaticPolicyError> {
         self.0
@@ -240,9 +253,6 @@ impl StaticRoutePolicy {
     }
     pub(super) fn waiter(&self) -> Result<Permit, StaticPolicyError> {
         self.0.waiters.acquire(1)
-    }
-    pub(super) fn render_capacity_error(&self) -> StaticPolicyError {
-        self.0.renders.error()
     }
 }
 
@@ -301,6 +311,8 @@ impl PolicyState {
 #[derive(Debug, Default)]
 struct PoolState {
     used: u64,
+    /// Wakers of the works whose refresh waits for a unit; each returned
+    /// unit wakes them all and they try again.
     pending: Vec<Weak<futures::task::AtomicWaker>>,
 }
 #[derive(Debug)]
@@ -323,8 +335,16 @@ impl PermitPool {
             limit: self.limit.unwrap_or(u64::MAX),
         }
     }
-    fn acquire(self: &Arc<Self>, amount: u64) -> Result<Permit, StaticPolicyError> {
-        let mut state = self.state.lock().or_poisoned();
+    /// A poisoned lock is used as it is: a pool keeps admitting and counting
+    /// its units after a thread panicked while it held the lock.
+    fn lock(&self) -> MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn take(
+        self: &Arc<Self>,
+        state: &mut PoolState,
+        amount: u64,
+    ) -> Result<Permit, StaticPolicyError> {
         let next = state.used.checked_add(amount).ok_or_else(|| self.error())?;
         if self.limit.is_some_and(|limit| next > limit) {
             return Err(self.error());
@@ -334,6 +354,24 @@ impl PermitPool {
             pool: self.clone(),
             amount,
         })
+    }
+    fn acquire(self: &Arc<Self>, amount: u64) -> Result<Permit, StaticPolicyError> {
+        let mut state = self.lock();
+        self.take(&mut state, amount)
+    }
+    fn acquire_or_wait(
+        self: &Arc<Self>,
+        wake: &Arc<futures::task::AtomicWaker>,
+    ) -> Result<Permit, StaticPolicyError> {
+        let mut state = self.lock();
+        state
+            .pending
+            .retain(|entry| entry.strong_count() != 0 && entry.as_ptr() != Arc::as_ptr(wake));
+        let taken = self.take(&mut state, 1);
+        if taken.is_err() {
+            state.pending.push(Arc::downgrade(wake));
+        }
+        taken
     }
 }
 
@@ -355,8 +393,8 @@ impl Permit {
 impl Drop for Permit {
     fn drop(&mut self) {
         let wakes = {
-            let mut state = self.pool.state.lock().or_poisoned();
-            state.used -= self.amount;
+            let mut state = self.pool.lock();
+            state.used = state.used.saturating_sub(self.amount);
             state.pending.retain(|entry| entry.strong_count() != 0);
             state
                 .pending
@@ -367,49 +405,6 @@ impl Drop for Permit {
         for wake in wakes {
             wake.wake();
         }
-    }
-}
-
-pub(super) struct PermitFuture {
-    pool: Arc<PermitPool>,
-    wake: Arc<futures::task::AtomicWaker>,
-    registered: bool,
-}
-impl PermitFuture {
-    fn new(pool: Arc<PermitPool>) -> Self {
-        Self {
-            pool,
-            wake: Arc::new(futures::task::AtomicWaker::new()),
-            registered: false,
-        }
-    }
-}
-impl Future for PermitFuture {
-    type Output = Permit;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Permit> {
-        self.wake.register(cx.waker());
-        if !self.registered {
-            {
-                let mut state = self.pool.state.lock().or_poisoned();
-                state.pending.retain(|entry| entry.strong_count() != 0);
-                state.pending.push(Arc::downgrade(&self.wake));
-            }
-            self.registered = true;
-        }
-        match self.pool.acquire(1) {
-            Ok(permit) => Poll::Ready(permit),
-            Err(_) => Poll::Pending,
-        }
-    }
-}
-impl Drop for PermitFuture {
-    fn drop(&mut self) {
-        self.pool
-            .state
-            .lock()
-            .or_poisoned()
-            .pending
-            .retain(|entry| entry.as_ptr() != Arc::as_ptr(&self.wake));
     }
 }
 

@@ -1,0 +1,9 @@
+about = "the callbacks a caller offered stay with static work after every caller left, so a cancelled cache miss renders the page with its callbacks"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = ["static_routes::work_specs::expect_a_cache_miss_cancelled_before_its_render::to_leaves_the_subscribed_callbacks_in_place"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                if open.callers.is_empty() {\n                    open.offered.withdraw(&mut out.discarded);\n                }\n                out.wake_task = true;\n"
+replace = "                out.wake_task = true;\n"

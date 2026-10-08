@@ -1,0 +1,11 @@
+about = "an ending work drops the result channels of its waiting callers instead of answering them"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_every_transition::to_keeps_the_invariants",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            callers.deliver(&Err(ended.error()), out);\n"
+replace = "            drop((callers, ended));\n"

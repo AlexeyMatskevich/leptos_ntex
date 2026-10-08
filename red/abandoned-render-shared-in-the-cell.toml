@@ -1,0 +1,9 @@
+about = "a caller that arrives while static work destroys a given-up render shares that render instead of offering its callbacks"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = ["static_routes::work::specs::expect_a_static_work::when_abandoning::when_a_request_arrives::to_is_rendered_with_its_own_callbacks"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        Turn::Idle | Turn::Abandoning => open.callers.is_empty(),\n        Turn::Rendering => false,\n"
+replace = "        Turn::Idle => open.callers.is_empty(),\n        Turn::Rendering | Turn::Abandoning => false,\n"

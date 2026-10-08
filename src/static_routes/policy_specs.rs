@@ -20,28 +20,77 @@ impl futures::task::ArcWake for WakeCount {
         wake.0.fetch_add(1, Ordering::SeqCst);
     }
 }
-fn waiting(cancel: bool) -> (bool, bool, usize) {
+/// The demand of a work that waits for a render slot.
+#[derive(Clone, Copy)]
+enum SlotWait {
+    /// A unit is free when the work asks.
+    Free,
+    /// Every unit is held when the work asks.
+    Held,
+    /// Every unit is held and the work asks twice before one returns.
+    HeldTwice,
+    /// Every unit is held and the work is gone before one returns.
+    HeldAndGone,
+}
+/// Whether the first request took a unit, the registrations after it,
+/// whether the return of the held unit woke the work, whether a unit could
+/// be taken after that return, and the registrations left.
+fn slot_wait(case: SlotWait) -> (bool, usize, bool, bool, usize) {
     let pool = PermitPool::new("renders", Some(1));
-    let held = pool.acquire(1).unwrap();
-    let mut pending = Box::pin(PermitFuture::new(pool.clone()));
+    let held = match case {
+        SlotWait::Free => None,
+        SlotWait::Held | SlotWait::HeldTwice | SlotWait::HeldAndGone => {
+            Some(pool.acquire(1).unwrap())
+        }
+    };
     let wakes = Arc::new(WakeCount::default());
     let waker = futures::task::waker(wakes.clone());
-    let mut context = Context::from_waker(&waker);
-    let blocked = pending.as_mut().poll(&mut context).is_pending();
-    if cancel {
-        drop(pending);
-        let registered = pool.state.lock().unwrap().pending.len();
-        drop(held);
-        let acquired = pool.acquire(1).is_ok();
-        (blocked, acquired, registered)
-    } else {
-        drop(held);
-        let woken = wakes.0.load(Ordering::SeqCst) > 0;
-        let acquired = pending.as_mut().poll(&mut context).is_ready();
-        drop(pending);
-        let registered = pool.state.lock().unwrap().pending.len();
-        (blocked && woken, acquired, registered)
+    let mut wake = Some(Arc::new(futures::task::AtomicWaker::new()));
+    wake.as_ref().unwrap().register(&waker);
+    let first = pool.acquire_or_wait(wake.as_ref().unwrap());
+    if matches!(case, SlotWait::HeldTwice) {
+        assert!(pool.acquire_or_wait(wake.as_ref().unwrap()).is_err());
     }
+    let taken_at_once = first.is_ok();
+    drop(first);
+    let registered = pool.state.lock().unwrap().pending.len();
+    if matches!(case, SlotWait::HeldAndGone) {
+        wake = None;
+    }
+    drop(held);
+    let woken = wakes.0.load(Ordering::SeqCst) > 0;
+    let taken_after = match &wake {
+        Some(wake) => pool.acquire_or_wait(wake).is_ok(),
+        None => pool.acquire(1).is_ok(),
+    };
+    let left = pool.state.lock().unwrap().pending.len();
+    (taken_at_once, registered, woken, taken_after, left)
+}
+
+/// Whether a unit is taken from a pool whose lock a panicking thread
+/// poisoned, and the units in use after it returns; `Err` when the pool
+/// panicked.
+fn poisoned_pool() -> Result<(bool, u64), String> {
+    let pool = PermitPool::new("renders", Some(1));
+    let poisoner = pool.clone();
+    let _ = std::thread::spawn(move || {
+        let _state = poisoner.state.lock().unwrap();
+        // Unwinds without the panic hook, so that the report of a run shows
+        // only the panics a specification does not expect.
+        std::panic::resume_unwind(Box::new("a panic while the pool lock is held"));
+    })
+    .join();
+    assert!(
+        pool.state.is_poisoned(),
+        "the panicking thread poisons the lock"
+    );
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let permit = pool.acquire(1);
+        let taken = permit.is_ok();
+        drop(permit);
+        (taken, pool.lock().used)
+    }))
+    .map_err(|_| "the pool panicked".to_owned())
 }
 
 #[cfg(unix)]
@@ -148,13 +197,24 @@ lets_expect! {
             to refuses_without_changing_the_held_count { equal((true, false, u64::MAX, 0)) }
         }
     }
-    expect(waiting(cancel)) as pending_static_permit {
-        let cancel = false;
-        to wakes_and_acquires_after_release { equal((true, true, 0)) }
-        when the_wait_is_canceled {
-            let cancel = true;
-            to removes_registration_and_allows_reuse { equal((true, true, 0)) }
+    expect(slot_wait(case)) as a_work_waiting_for_a_render_slot {
+        let case = SlotWait::Free;
+        to takes_a_free_unit_without_registering { equal((true, 0, false, true, 0)) }
+        when every_unit_is_held {
+            let case = SlotWait::Held;
+            to is_woken_by_the_returned_unit_and_takes_it { equal((false, 1, true, true, 0)) }
+            when the_work_asks_again_before_a_unit_returns {
+                let case = SlotWait::HeldTwice;
+                to is_registered_once { equal((false, 1, true, true, 0)) }
+            }
+            when the_work_is_gone_before_a_unit_returns {
+                let case = SlotWait::HeldAndGone;
+                to leaves_no_registration { equal((false, 1, false, true, 0)) }
+            }
         }
+    }
+    expect(poisoned_pool()) as a_permit_pool_whose_lock_was_poisoned {
+        to keeps_counting_its_units { equal(Ok((true, 0))) }
     }
 }
 

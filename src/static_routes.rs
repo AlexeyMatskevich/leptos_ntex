@@ -9,8 +9,10 @@
 mod generation;
 mod policy;
 mod storage;
+mod work;
 
 use generation::Generation;
+use work::{Admission, Entry};
 
 use policy::{Permit, PolicyState};
 pub use policy::{
@@ -27,9 +29,7 @@ use ntex::web::error::StateExtractorError;
 use ntex::web::{self, ErrorRenderer, HttpRequest, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
 use std::{
-    fs,
-    future::Future,
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -49,9 +49,7 @@ use crate::routes::ensure_executor_initialized;
 #[derive(Default, Debug)]
 pub(crate) struct StaticRuntime {
     policy: Mutex<PolicyState>,
-    #[cfg(test)]
-    registration_pause: Mutex<Option<RegistrationPause>>,
-    work: Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<StaticWork>>>,
+    work: Mutex<work::Registry>,
 }
 
 impl StaticRuntime {
@@ -64,63 +62,6 @@ impl StaticRuntime {
             std::sync::LazyLock::new(Arc::default);
         SHARED.clone()
     }
-}
-
-/// One registry entry of a [`StaticRuntime`], as [`StaticRuntime::snapshot`]
-/// reads it.
-#[cfg(test)]
-#[derive(Debug)]
-struct WorkSnapshot {
-    /// The spelling the entry is registered under.
-    key: PathBuf,
-    /// The address of the work behind the entry, equal for every entry of
-    /// one work.
-    work: usize,
-    /// Whether a render the work scheduled was refused a slot, with neither
-    /// admission reopened nor a render begun since, and the work has not
-    /// recorded its final result; a caller that arrives meanwhile is refused
-    /// with a capacity error.
-    awaiting_slot: bool,
-    /// The admitted callers the work still holds for a result, leaving out
-    /// those whose futures were dropped.
-    callers: usize,
-}
-
-#[cfg(test)]
-impl StaticRuntime {
-    /// Reads the state of static work for a specification: one row per
-    /// registry entry, in no particular order.
-    fn snapshot(&self) -> Vec<WorkSnapshot> {
-        let entries = self.work.lock().unwrap();
-        entries
-            .iter()
-            .map(|(key, entry)| {
-                let (awaiting_slot, callers) = entry.upgrade().map_or((false, 0), |work| {
-                    let state = work.state.lock().unwrap();
-                    let awaiting_slot = state.terminal.is_none() && state.blocked_render;
-                    let callers = state
-                        .waiters
-                        .iter()
-                        .filter(|waiter| !waiter.is_canceled())
-                        .count();
-                    (awaiting_slot, callers)
-                });
-                WorkSnapshot {
-                    key: key.clone(),
-                    work: entry.as_ptr().addr(),
-                    awaiting_slot,
-                    callers,
-                }
-            })
-            .collect()
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct RegistrationPause {
-    arrived: futures::channel::oneshot::Sender<()>,
-    resume: std::sync::mpsc::Receiver<()>,
 }
 
 /// The result of one completed static render.
@@ -145,83 +86,6 @@ struct RenderTemplate {
     options: LeptosOptions,
     artifact: ArtifactPath,
     render: Box<dyn Fn() -> futures::future::LocalBoxFuture<'static, RenderedRoute> + Send>,
-}
-
-#[derive(Default)]
-struct WorkState {
-    waiters: Vec<futures::channel::oneshot::Sender<StaticResult>>,
-    requested: Option<RenderTemplate>,
-    running: bool,
-    blocked_render: bool,
-    terminal: Option<StaticResult>,
-}
-
-struct StaticWork {
-    #[cfg(test)]
-    abandonment_observer: Mutex<Option<futures::channel::oneshot::Sender<()>>>,
-    state: Mutex<WorkState>,
-    wake: futures::task::AtomicWaker,
-}
-
-impl std::fmt::Debug for StaticWork {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StaticWork").finish_non_exhaustive()
-    }
-}
-
-struct StaticWaiter {
-    receiver: futures::channel::oneshot::Receiver<StaticResult>,
-    work: Arc<StaticWork>,
-}
-
-impl Future for StaticWaiter {
-    type Output = Result<StaticResult, futures::channel::oneshot::Canceled>;
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
-        std::pin::Pin::new(&mut self.receiver).poll(cx)
-    }
-}
-
-impl Drop for StaticWaiter {
-    fn drop(&mut self) {
-        self.receiver.close();
-        self.work.wake.wake();
-    }
-}
-
-struct StaticTaskGuard {
-    work: Arc<StaticWork>,
-    runtime: std::sync::Weak<StaticRuntime>,
-    key: StaticWorkKey,
-}
-
-impl Drop for StaticTaskGuard {
-    fn drop(&mut self) {
-        let (waiters, result) = {
-            let mut state = self.work.state.lock().or_poisoned();
-            let result = state
-                .terminal
-                .get_or_insert_with(|| Err("static render task ended before completion".into()))
-                .clone();
-            (std::mem::take(&mut state.waiters), result)
-        };
-        for waiter in waiters {
-            let _ = waiter.send(result.clone());
-        }
-        if let Some(runtime) = self.runtime.upgrade() {
-            let mut entries = runtime.work.lock().or_poisoned();
-            for key in self.key.keys() {
-                if entries
-                    .get(key)
-                    .is_some_and(|entry| entry.as_ptr() == Arc::as_ptr(&self.work))
-                {
-                    entries.remove(key);
-                }
-            }
-        }
-    }
 }
 
 // Generation work is keyed by the replaceable publication directory entry,
@@ -550,7 +414,7 @@ impl StaticRuntime {
             .await
             .map_err(|err| err.to_string())?;
         let route = artifact.route().clone();
-        let mut template = Some(RenderTemplate {
+        let callbacks = RenderTemplate {
             options,
             artifact,
             render: Box::new(move || {
@@ -560,108 +424,35 @@ impl StaticRuntime {
                     additional_context.clone(),
                 ))
             }),
-        });
-        let (work, fresh, rx) = loop {
-            let (work, fresh) = {
-                let mut entries = self.work.lock().or_poisoned();
-                // Every spelling of one entry must find its active work
-                // before a new one is registered under any of them.
-                if let Some(work) = key.keys().find_map(|key| {
-                    entries
-                        .get(key)
-                        .and_then(std::sync::Weak::upgrade)
-                        .filter(|work| work.state.lock().or_poisoned().terminal.is_none())
-                }) {
-                    (work, false)
-                } else {
-                    let work = Arc::new(StaticWork {
-                        #[cfg(test)]
-                        abandonment_observer: Mutex::new(None),
-                        state: Mutex::new(WorkState::default()),
-                        wake: futures::task::AtomicWaker::new(),
-                    });
-                    for key in key.keys() {
-                        entries.insert(key.clone(), Arc::downgrade(&work));
-                    }
-                    (work, true)
-                }
-            };
-            #[cfg(test)]
-            if let Some(pause) = self.registration_pause.lock().unwrap().take() {
-                let _ = pause.arrived.send(());
-                let _ = pause.resume.recv();
-            }
-            let (tx, rx) = futures::channel::oneshot::channel();
-            {
-                let mut state = work.state.lock().or_poisoned();
-                // Cancellation or completion can win after the registry lookup.
-                // Such a result belongs to that generation's waiters, never to
-                // a new request. No SSR or I/O operation is retried here.
-                if state.terminal.is_some() {
-                    continue;
-                }
-                if state.blocked_render {
-                    return Err(policy
-                        .as_ref()
-                        .expect("only managed work waits for capacity")
-                        .render_capacity_error());
-                }
-                state.waiters.retain(|waiter| !waiter.is_canceled());
-                state.waiters.push(tx);
-                if !state.running && state.requested.is_none() {
-                    state.requested = template.take();
-                }
-            }
-            break (work, fresh, rx);
         };
-        if fresh {
-            let guard = StaticTaskGuard {
-                work: work.clone(),
-                runtime: Arc::downgrade(self),
-                key,
-            };
-            ntex::rt::spawn(ScopedWork::new(
-                Generation {
-                    guard,
-                    policy,
-                    regenerate,
-                }
-                .run(),
-            ));
+        let entry = Entry {
+            key,
+            policy: policy.clone(),
+            regenerates: !regenerate.is_empty(),
+            callbacks,
+        };
+        // Callbacks a work does not use are destroyed here, after `admit`
+        // returns and outside the locks of the work.
+        match self.admit(entry) {
+            Admission::Started {
+                caller,
+                seat,
+                callbacks,
+            } => {
+                ntex::rt::spawn(ScopedWork::new(
+                    Generation::new(seat, policy, regenerate, callbacks).run(),
+                ));
+                caller.await
+            }
+            Admission::Joined { caller, unused } => {
+                drop(unused);
+                caller.await
+            }
+            Admission::Refused { refusal, unused } => {
+                drop(unused);
+                Err(refusal)
+            }
         }
-        // A caller joining a running generation shares its current template.
-        // Drop unused callback captures outside the lock and only after the
-        // task guard owns every accepted waiter, including during unwinding.
-        let waiter = StaticWaiter { receiver: rx, work };
-        drop(template);
-        waiter.work.wake.wake();
-        waiter
-            .await
-            .unwrap_or_else(|_| Err("static render was cancelled".into()))
-    }
-}
-
-impl WorkState {
-    /// Closes admission for callers refused a render slot: their captures and
-    /// waiters leave while the last accepted template stays.
-    fn refuse(
-        &mut self,
-    ) -> (
-        Option<RenderTemplate>,
-        Vec<futures::channel::oneshot::Sender<StaticResult>>,
-    ) {
-        self.blocked_render = true;
-        self.running = false;
-        (self.requested.take(), std::mem::take(&mut self.waiters))
-    }
-    fn reopen(&mut self) {
-        self.blocked_render = false;
-    }
-    /// Reopens admission and takes the template a refreshed request supplied.
-    fn begin_render(&mut self) -> Option<RenderTemplate> {
-        self.blocked_render = false;
-        self.running = true;
-        self.requested.take()
     }
 }
 
@@ -3622,7 +3413,6 @@ mod waiter_registration_contract {
     #[derive(Clone, Copy)]
     enum Arrival {
         Before,
-        Overlap,
         After,
     }
 
@@ -3754,28 +3544,13 @@ mod waiter_registration_contract {
             drop(first.take());
             cleaned.take().unwrap().await.unwrap();
         }
-        let mut pause = None;
-        let mut resume = None;
-        if matches!(arrival, Arrival::Overlap) {
-            let (arrived_tx, arrived) = futures::channel::oneshot::channel();
-            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-            *runtime.registration_pause.lock().unwrap() = Some(RegistrationPause {
-                arrived: arrived_tx,
-                resume: resume_rx,
-            });
-            pause = Some(arrived);
-            resume = Some(resume_tx);
-        }
         let second_runtime = runtime.clone();
-        let (mut worker, finished) = WorkerGuard::spawn(resume, move || async move {
+        let (mut worker, finished) = WorkerGuard::spawn(None, move || async move {
             second_runtime
                 .render(options, "/waiter".into(), app, context, Vec::new())
                 .await
                 .is_ok()
         });
-        if let Some(pause) = pause {
-            pause.await.unwrap();
-        }
         if matches!(arrival, Arrival::Before) {
             poll_fn(|cx| {
                 let waiters = runtime
@@ -3798,7 +3573,6 @@ mod waiter_registration_contract {
             if let Some(cleaned) = cleaned.take() {
                 cleaned.await.unwrap();
             }
-            worker.resume.release();
             drop(release);
         }
         let result = finished.await.unwrap();
@@ -3996,19 +3770,27 @@ mod waiter_registration_contract {
         entered
             .await
             .expect("joined unused template reaches capture Drop");
-        let (observed_tx, observed) = futures::channel::oneshot::channel();
-        let work = runtime
-            .work
-            .lock()
-            .unwrap()
-            .values()
-            .find_map(std::sync::Weak::upgrade)
-            .expect("initial generation remains active");
-        *work.abandonment_observer.lock().unwrap() = Some(observed_tx);
         drop(first);
-        observed
-            .await
-            .expect("abandonment sees the joined waiter before its capture unwinds");
+        // The first caller leaves at once; the joined caller, whose unused
+        // capture is being destroyed, stays admitted.
+        let waiting = runtime
+            .snapshot()
+            .iter()
+            .map(|row| row.callers)
+            .sum::<usize>();
+        assert_eq!(waiting, 1, "the joined caller waits when the first leaves");
+        // One scheduler turn lets the generation task see that a caller
+        // still waits before the capture unwinds.
+        let mut turned = false;
+        poll_fn(|cx| {
+            if std::mem::replace(&mut turned, true) {
+                std::task::Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        })
+        .await;
         worker.resume.release();
         let caught_panic = finished
             .await
@@ -4036,6 +3818,137 @@ mod waiter_registration_contract {
         })
     }
 
+    /// The render slots of the work a caller arrives at.
+    #[derive(Clone, Copy)]
+    enum RenderSlots {
+        Unlimited,
+        One,
+    }
+
+    /// A route without regeneration: the only caller of a suspended render
+    /// leaves, and a second caller, on another worker, arrives while the
+    /// destructor of the abandoned render still runs. Observes how the second
+    /// caller is answered and how often its own callbacks rendered.
+    async fn arrive_during_abandonment(
+        slots: RenderSlots,
+    ) -> (Result<&'static str, String>, usize) {
+        ensure_executor_initialized();
+        let root = crate::tests::temp_site_root("abandoned_render_arrival");
+        let options = LeptosOptions::builder()
+            .output_name("abandoned_render_arrival")
+            .site_root(root.to_string_lossy().into_owned())
+            .build();
+        let runtime = Arc::new(StaticRuntime::default());
+        let _policy = match slots {
+            RenderSlots::Unlimited => None,
+            RenderSlots::One => {
+                let policy = StaticRoutePolicy::open(
+                    &*root,
+                    StaticStorageLimits::new(),
+                    StaticWorkLimits::new().with_renders(1),
+                )
+                .await
+                .unwrap();
+                policy.bind(&runtime).unwrap();
+                Some(policy)
+            }
+        };
+        let (started_tx, started) = futures::channel::oneshot::channel();
+        let (_release, released) = futures::channel::oneshot::channel::<()>();
+        let gate = Arc::new(Mutex::new(Some((started_tx, released))));
+        let first_app = move || {
+            let gate = gate.lock().unwrap().take();
+            Suspend::new(async move {
+                if let Some((started, released)) = gate {
+                    let _ = started.send(());
+                    let _ = released.await;
+                }
+                "first caller"
+            })
+        };
+        let (entered_tx, entered) = futures::channel::oneshot::channel();
+        let (resume, resume_rx) = std::sync::mpsc::channel();
+        let cleanup = Arc::new(Mutex::new(Some((entered_tx, resume_rx))));
+        let first_context = move || {
+            if let Some((entered, resume)) = cleanup.lock().unwrap().take() {
+                let resume = Mutex::new(resume);
+                on_cleanup(move || {
+                    let _ = entered.send(());
+                    let resume = resume.lock().unwrap();
+                    let _ = resume.recv_timeout(std::time::Duration::from_secs(5));
+                });
+            }
+        };
+        let mut first = Box::pin(runtime.render(
+            options.clone(),
+            "/abandoned".into(),
+            first_app,
+            first_context,
+            Vec::new(),
+        ));
+        match futures::future::select(first.as_mut(), started).await {
+            futures::future::Either::Right((Ok(()), _)) => {}
+            _ => panic!("first generation must wait for its release"),
+        }
+        let abandoned = runtime.snapshot().first().map(|row| row.work).unwrap();
+        let rendered = Arc::new(AtomicUsize::new(0));
+        let answer = Arc::new(Mutex::new(None));
+        let second_runtime = runtime.clone();
+        let second_rendered = rendered.clone();
+        let second_answer = answer.clone();
+        let (mut worker, finished) = WorkerGuard::spawn(Some(resume.clone()), move || async move {
+            entered
+                .await
+                .expect("the abandoned render reaches its destructor");
+            let app = move || {
+                second_rendered.fetch_add(1, Ordering::SeqCst);
+                "second caller"
+            };
+            let mut future = Box::pin(second_runtime.render(
+                options,
+                "/abandoned".into(),
+                app,
+                || {},
+                Vec::new(),
+            ));
+            // The destructor resumes once this caller is answered or has
+            // joined the work of the abandoned render.
+            let mut resume = ResumeOnDrop(Some(resume));
+            let result = poll_fn(|cx| {
+                let result = future.as_mut().poll(cx);
+                let joined = second_runtime
+                    .snapshot()
+                    .iter()
+                    .any(|row| row.work == abandoned && row.callers > 0);
+                if result.is_ready() || joined {
+                    resume.release();
+                }
+                result
+            })
+            .await;
+            let published = matches!(result, Ok(StaticOutcome::Published));
+            *second_answer.lock().unwrap() = Some(match result {
+                Ok(StaticOutcome::Published) => Ok("published"),
+                Ok(StaticOutcome::Inline { .. }) => Ok("inline"),
+                Err(error) => Err(error.to_string()),
+            });
+            published
+        });
+        drop(first);
+        let _ = finished.await.unwrap();
+        worker.join();
+        let answer = answer.lock().unwrap().take().unwrap();
+        (answer, rendered.load(Ordering::SeqCst))
+    }
+
+    fn bounded_abandonment(slots: RenderSlots) -> (Result<&'static str, String>, usize) {
+        crate::tests::run_ntex(async move {
+            ntex::time::timeout(ntex::time::Millis(5000), arrive_during_abandonment(slots))
+                .await
+                .expect("arrival during abandonment must progress")
+        })
+    }
+
     fn bounded_eof() -> (bool, usize) {
         crate::tests::run_ntex(async {
             ntex::time::timeout(ntex::time::Millis(5000), arrive_during_eof())
@@ -4045,7 +3958,7 @@ mod waiter_registration_contract {
     }
 
     lets_expect! {
-        expect(bounded_capture_drop()) as unused_joined_template {
+        expect(bounded_capture_drop()) as an_unused_template_of_a_joined_caller {
             when its_capture_panics_during_drop {
                 to cancels_the_last_waiter_and_cleans_the_generation { equal((true, true)) }
             }
@@ -4055,13 +3968,17 @@ mod waiter_registration_contract {
                 to completes_the_registered_generation { equal((true, 2usize)) }
             }
         }
+        expect(bounded_abandonment(slots)) as a_caller_arriving_while_an_abandoned_render_is_destroyed {
+            let slots = RenderSlots::Unlimited;
+            to is_rendered_with_its_own_callbacks { equal((Ok("published"), 1)) }
+            when the_policy_allows_one_render {
+                let slots = RenderSlots::One;
+                to is_rendered_with_its_own_callbacks { equal((Ok("published"), 1)) }
+            }
+        }
         expect(bounded(arrival)) as registration_of_static_waiter {
             let arrival = Arrival::Before;
             to serves_the_remaining_waiter { equal((true, 1usize, true)) }
-            when arrival_overlaps_abandonment {
-                let arrival = Arrival::Overlap;
-                to starts_a_fresh_generation { equal((true, 2usize, true)) }
-            }
             when abandoned_task_has_finished {
                 let arrival = Arrival::After;
                 to starts_a_fresh_generation { equal((true, 2usize, true)) }
