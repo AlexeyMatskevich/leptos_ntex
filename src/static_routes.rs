@@ -8,6 +8,7 @@
 
 mod generation;
 mod policy;
+mod scratch;
 mod storage;
 mod work;
 
@@ -28,13 +29,12 @@ use ntex::http::{StatusCode, header};
 use ntex::web::error::StateExtractorError;
 use ntex::web::{self, ErrorRenderer, HttpRequest, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use crate::owner::ScopedWork;
@@ -228,10 +228,13 @@ fn swap_ascii_case(name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     })
 }
 
-// Temporary files of this publisher are renamed away while they are listed.
+/// Whether `name` is a staging name, which [`scratch::staging_name`] makes,
+/// or a name of the form `.leptos-<digest>.tmp.<pid>.<n>` that 0.8.0 staged
+/// under. A staged file is renamed away while its directory is listed.
 fn is_transient_publication_name(name: &std::ffi::OsStr) -> bool {
     let bytes = name.as_encoded_bytes();
-    bytes.starts_with(b".leptos-") && bytes.windows(5).any(|window| window == b".tmp.")
+    bytes.starts_with(b".leptos-")
+        && (bytes.ends_with(b".tmp") || bytes.windows(5).any(|window| window == b".tmp."))
 }
 
 #[cfg(unix)]
@@ -813,72 +816,6 @@ fn validate_static_file(root: &Path, file_path: &Path) -> Option<PathBuf> {
     root.canonical_file(file_path).ok()
 }
 
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct TempFileGuard<'a> {
-    dir: &'a cap_std::fs::Dir,
-    name: Option<PathBuf>,
-}
-
-impl Drop for TempFileGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(name) = self.name.take() {
-            let _ = self.dir.remove_file(name);
-        }
-    }
-}
-
-fn prepare_file<'a>(
-    dir: &'a cap_std::fs::Dir,
-    name: &Path,
-    contents: &[u8],
-) -> io::Result<TempFileGuard<'a>> {
-    use sha2::Digest;
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    // A full destination name can fit while its temporary suffix does not.
-    // The digest keeps destinations distinct without extending their length.
-    let digest = sha2::Sha256::digest(name.as_os_str().as_encoded_bytes());
-    let temp = PathBuf::from(format!(
-        ".leptos-{digest:x}.tmp.{}.{seq}",
-        std::process::id()
-    ));
-    create_temporary(dir, temp, contents)
-}
-
-fn create_temporary<'a>(
-    dir: &'a cap_std::fs::Dir,
-    temp: PathBuf,
-    contents: &[u8],
-) -> io::Result<TempFileGuard<'a>> {
-    use std::io::Write;
-    let mut options = cap_std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    let mut file = dir.open_with(&temp, &options)?;
-    let guard = TempFileGuard {
-        dir,
-        name: Some(temp),
-    };
-    file.write_all(contents)?;
-    file.sync_all()?;
-    Ok(guard)
-}
-
-fn publish_file(
-    dir: &cap_std::fs::Dir,
-    mut temp: TempFileGuard<'_>,
-    name: &Path,
-) -> io::Result<()> {
-    dir.rename(
-        temp.name
-            .as_ref()
-            .expect("owned unpublished temporary file"),
-        dir,
-        name,
-    )?;
-    temp.name = None;
-    Ok(())
-}
-
 #[cfg(test)]
 fn write_file_atomic(file_path: &Path, contents: &[u8]) -> io::Result<()> {
     let parent = file_path
@@ -886,8 +823,8 @@ fn write_file_atomic(file_path: &Path, contents: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing parent"))?;
     let root = crate::fs_boundary::SiteRoot::open(parent)?;
     let (dir, name) = root.parent(file_path, false)?;
-    let temp = prepare_file(&dir, &name, contents)?;
-    publish_file(&dir, temp, &name)
+    let scratch = scratch::ScratchLock::acquire(&dir, &name)?;
+    scratch.stage(scratch::Part::Html, contents)?.publish()
 }
 
 const METADATA_DIRECTORY: &str = ".leptos-static-metadata";
@@ -955,14 +892,6 @@ fn lock_name(name: &Path) -> PathBuf {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(name.as_os_str().as_encoded_bytes());
     PathBuf::from(format!(".leptos-static-{:02}.lock", digest[0] % 32))
-}
-
-fn lock_file(
-    dir: &cap_std::fs::Dir,
-    name: &Path,
-    write: bool,
-) -> io::Result<crate::fs_boundary::FileLock> {
-    crate::fs_boundary::lock_entry(dir, &lock_name(name), write)
 }
 
 fn body_digest(file: &mut fs::File) -> io::Result<String> {
@@ -1247,18 +1176,17 @@ async fn write_static_route_managed(
         let metadata_bytes = serde_json::to_vec(&metadata).map_err(io::Error::other)?;
         coordination.admit(&file_path, html.len() as u64, metadata_bytes.len() as u64)?;
         let (dir, name) = root.parent(&file_path, true)?;
-        let _lock = lock_file(&dir, &name, true)?;
-        let metadata_path = metadata_name(&name);
-        let html_temp = prepare_file(&dir, &name, html.as_bytes())?;
-        let metadata_temp = prepare_file(&dir, &metadata_path, &metadata_bytes)?;
+        let scratch = scratch::ScratchLock::acquire(&dir, &name)?;
+        let staged_html = scratch.stage(scratch::Part::Html, html.as_bytes())?;
+        let staged_metadata = scratch.stage(scratch::Part::Metadata, &metadata_bytes)?;
         let _publication = publication_lock(&dir, true)?;
         dir.create_dir_all(METADATA_DIRECTORY)?;
-        publish_file(&dir, metadata_temp, &metadata_path)?;
+        staged_metadata.publish()?;
         #[cfg(unix)]
         crate::fs_boundary::sync_dir(&dir.open_dir(METADATA_DIRECTORY)?)?;
         #[cfg(test)]
         test_hooks::after_metadata(&file_path)?;
-        publish_file(&dir, html_temp, &name)?;
+        staged_html.publish()?;
         #[cfg(unix)]
         crate::fs_boundary::sync_dir(&dir)?;
         coordination.commit();
@@ -1613,6 +1541,13 @@ mod tests {
     use super::*;
     use lets_expect::lets_expect;
 
+    /// Whether `name` is a hidden entry of static publication other than its
+    /// lock files and metadata directory, such as a staged file.
+    fn is_stray_entry(name: &std::ffi::OsStr) -> bool {
+        let name = name.to_string_lossy();
+        name.starts_with(".leptos-") && !name.ends_with(".lock") && name != METADATA_DIRECTORY
+    }
+
     async fn cancelled_initial_render(survivor: bool) -> (usize, usize, bool) {
         use crate::tests::temp_site_root;
         use leptos::prelude::{Suspend, on_cleanup};
@@ -1770,7 +1705,7 @@ mod tests {
         let leftovers = fs::read_dir(&root)
             .unwrap()
             .map(Result::unwrap)
-            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+            .filter(|entry| is_stray_entry(&entry.file_name()))
             .count();
         Ok((body, parts.status, cookies, leftovers))
     }
@@ -1838,7 +1773,7 @@ mod tests {
         let leftovers = fs::read_dir(&root)
             .unwrap()
             .map(Result::unwrap)
-            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+            .filter(|entry| is_stray_entry(&entry.file_name()))
             .count();
         PublicationObservation {
             body,
@@ -1881,7 +1816,7 @@ mod tests {
         let leftovers = fs::read_dir(&root)
             .unwrap()
             .map(Result::unwrap)
-            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+            .filter(|entry| is_stray_entry(&entry.file_name()))
             .count();
         AtomicObservation {
             result,
@@ -2144,30 +2079,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn occupied_temporary() -> (Result<(), io::ErrorKind>, String, bool) {
-        let root = temp_site_root("occupied_temp_contract");
-        let outside = root.join("outside.txt");
-        fs::write(&outside, "UNRELATED").unwrap();
-        let name = PathBuf::from(".occupied.tmp");
-        std::os::unix::fs::symlink(&outside, root.join(&name)).unwrap();
-        let dir = cap_std::fs::Dir::open_ambient_dir(root.as_path(), cap_std::ambient_authority())
-            .unwrap();
-        let result = create_temporary(&dir, name.clone(), b"RENDER")
-            .map(drop)
-            .map_err(|error| error.kind());
-        (
-            result,
-            fs::read_to_string(&outside).unwrap(),
-            fs::symlink_metadata(root.join(name)).is_ok_and(|meta| meta.file_type().is_symlink()),
-        )
-    }
-    #[cfg(unix)]
-    lets_expect! {
-        expect(occupied_temporary()) as the_preexisting_temporary_entry {
-            to does_not_modify_or_remove_a_foreign_entry { equal((Err(io::ErrorKind::AlreadyExists), "UNRELATED".to_owned(), true)) }
-        }
-    }
     async fn legacy_transition() -> (String, Option<StatusCode>) {
         use std::io::Read;
         let root = temp_site_root("legacy_transition");
@@ -3462,6 +3373,77 @@ mod publication_process_specs {
                 when the_html_already_exists {
                     let existing = true;
                     to commits_complete_pairs_under_one_parent_lock { equal(Ok((true, true, true))) }
+                }
+            }
+        }
+    }
+
+    /// The names in the site root other than lock files after a publisher is
+    /// killed with its HTML staged and another process publishes the same
+    /// page.
+    fn entries_after_a_killed_publisher(long: bool, existing: bool) -> Result<Vec<String>, String> {
+        if let Ok(root) = std::env::var(CHILD_ROOT) {
+            child(root).map_err(|error| error.to_string())?;
+            // A worker reports through its events; it has no listing to check.
+            std::process::exit(0);
+        }
+        let root = temp_site_root("publication_killed");
+        let segment = if long {
+            format!("P{}", "a".repeat(249))
+        } else {
+            "Page".to_owned()
+        };
+        if existing {
+            let options = LeptosOptions::builder()
+                .output_name("publication_killed")
+                .site_root(root.to_string_lossy().into_owned())
+                .build();
+            let route = format!("/{segment}");
+            run_ntex(
+                async move { write_static_route(&options, None, &route, "old-body".into()).await },
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        let mut killed = Worker::start(&root, &segment, true);
+        killed.event("ready");
+        // The paused publisher has staged its HTML and published its metadata.
+        killed.event("metadata");
+        let next = Worker::start(&root, &segment, false);
+        next.event("ready");
+        // Its digest hook reports before it waits for the scratch lock.
+        next.next_event();
+        killed.process.kill().map_err(|error| error.to_string())?;
+        killed.process.wait().map_err(|error| error.to_string())?;
+        // A worker reports `done` only after its publication succeeded.
+        if next.events.recv_timeout(Duration::from_secs(10)).as_deref() != Ok("done") {
+            return Err("the next publication of the page failed".into());
+        }
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&*root).map_err(|error| error.to_string())? {
+            let name = entry.map_err(|error| error.to_string())?.file_name();
+            let name = name.to_string_lossy().into_owned();
+            if !name.ends_with(".lock") {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+    lets_expect! {
+        expect(entries_after_a_killed_publisher(long, existing)) as a_publication_after_a_killed_publisher {
+            let long = false;
+            let existing = false;
+            to leaves_only_the_pair_and_lock_files { equal(Ok(vec![".leptos-static-metadata".to_owned(), "Page.html".to_owned()])) }
+            when the_html_already_exists {
+                let existing = true;
+                to leaves_only_the_pair_and_lock_files { equal(Ok(vec![".leptos-static-metadata".to_owned(), "Page.html".to_owned()])) }
+            }
+            when the_name_needs_bounded_metadata {
+                let long = true;
+                to leaves_only_the_pair_and_lock_files { equal(Ok(vec![".leptos-static-metadata".to_owned(), format!("P{}.html", "a".repeat(249))])) }
+                when the_html_already_exists {
+                    let existing = true;
+                    to leaves_only_the_pair_and_lock_files { equal(Ok(vec![".leptos-static-metadata".to_owned(), format!("P{}.html", "a".repeat(249))])) }
                 }
             }
         }

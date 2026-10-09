@@ -1,0 +1,14 @@
+about = "staging refuses a regular file that is already under the staging name instead of removing it"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_the_staging_name_of_a_page::when_a_remnant_of_an_earlier_holder_is_there::to_is_taken_over_by_the_staged_bytes",
+    "static_routes::scratch::specs::expect_the_staging_name_of_a_page::when_a_remnant_of_an_earlier_holder_is_there::to_is_removed_with_the_staged_file",
+    "static_routes::scratch::specs::expect_the_staging_name_of_a_page::when_the_remnant_is_a_hard_link_of_another_file::to_is_taken_over_by_the_staged_bytes",
+    "static_routes::scratch::specs::expect_the_staging_name_of_a_page::when_the_staged_file_is_the_metadata::when_a_remnant_of_an_earlier_holder_is_there::to_is_taken_over_by_the_staged_bytes",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "                if !self.dir.symlink_metadata(&staging)?.is_file() {\n"
+replace = "                if !self.dir.symlink_metadata(&staging)?.is_file() || true {\n"

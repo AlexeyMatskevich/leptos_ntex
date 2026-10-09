@@ -1,0 +1,13 @@
+about = "staging removes any entry other than a directory that is under the staging name, so a symlink or a fifo that no publisher made is removed"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_the_preexisting_temporary_entry::to_does_not_modify_or_remove_a_foreign_entry",
+    "static_routes::scratch::specs::expect_the_staging_name_of_a_page::when_a_fifo_is_there::to_refuses_to_stage",
+    "static_routes::scratch::specs::expect_the_staging_name_of_a_page::when_a_fifo_is_there::to_keeps_the_fifo",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "                if !self.dir.symlink_metadata(&staging)?.is_file() {\n"
+replace = "                if self.dir.symlink_metadata(&staging)?.is_dir() {\n"

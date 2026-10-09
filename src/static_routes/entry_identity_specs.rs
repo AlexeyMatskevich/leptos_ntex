@@ -357,8 +357,8 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
                 // While the first generation is pending, the entry takes the
                 // spelling that generation will publish under.
                 let adopted = root.join(format!("{first_name}.html"));
-                fs::rename(&stored_entry, root.join(".leptos-adopt.tmp.1.1")).unwrap();
-                fs::rename(root.join(".leptos-adopt.tmp.1.1"), &adopted).unwrap();
+                fs::rename(&stored_entry, root.join(".leptos-adopt.tmp")).unwrap();
+                fs::rename(root.join(".leptos-adopt.tmp"), &adopted).unwrap();
                 let listed = fs::read_dir(&*root)
                     .unwrap()
                     .filter_map(Result::ok)

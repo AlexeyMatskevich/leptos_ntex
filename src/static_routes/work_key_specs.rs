@@ -145,14 +145,14 @@ fn observe_replacement(spelling: Spelling, adopts_published_spelling: bool) -> R
     let before = static_work_key(&dir.join(alias));
     // Publication prepares a temporary file and renames it over the entry
     // under the requested spelling.
-    fs::write(dir.join(".leptos-temp.tmp.1.1"), "published").unwrap();
-    fs::rename(dir.join(".leptos-temp.tmp.1.1"), dir.join(alias)).unwrap();
+    fs::write(dir.join(".leptos-temp.tmp"), "published").unwrap();
+    fs::rename(dir.join(".leptos-temp.tmp"), dir.join(alias)).unwrap();
     assert!(fs::symlink_metadata(dir.join(alias)).unwrap().is_file());
     if adopts_published_spelling {
         // A filesystem may store the replacing name instead of keeping the
         // replaced one. Give the regular entry the published spelling.
-        fs::rename(dir.join(alias), dir.join(".leptos-temp.tmp.1.2")).unwrap();
-        fs::rename(dir.join(".leptos-temp.tmp.1.2"), dir.join(alias)).unwrap();
+        fs::rename(dir.join(alias), dir.join(".leptos-temp.tmp")).unwrap();
+        fs::rename(dir.join(".leptos-temp.tmp"), dir.join(alias)).unwrap();
         let listed = fs::read_dir(dir)
             .unwrap()
             .filter_map(Result::ok)

@@ -1,0 +1,14 @@
+about = "staging refuses a regular file that is already under the staging name instead of removing it, so a page whose publisher was killed after staging is not published again"
+spec = "src/static_routes.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_process_specs::expect_a_publication_after_a_killed_publisher::to_leaves_only_the_pair_and_lock_files",
+    "static_routes::publication_process_specs::expect_a_publication_after_a_killed_publisher::when_the_html_already_exists::to_leaves_only_the_pair_and_lock_files",
+    "static_routes::publication_process_specs::expect_a_publication_after_a_killed_publisher::when_the_name_needs_bounded_metadata::to_leaves_only_the_pair_and_lock_files",
+    "static_routes::publication_process_specs::expect_a_publication_after_a_killed_publisher::when_the_name_needs_bounded_metadata::when_the_html_already_exists::to_leaves_only_the_pair_and_lock_files",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "                if !self.dir.symlink_metadata(&staging)?.is_file() {\n"
+replace = "                if !self.dir.symlink_metadata(&staging)?.is_file() || true {\n"

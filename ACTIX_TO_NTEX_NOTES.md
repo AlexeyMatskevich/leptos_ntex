@@ -63,12 +63,15 @@ does; all of them adapted to ntex types:
   through its blocking executor. Response construction still reads file metadata
   synchronously for the unsupported-date guard and range preview/size checks.
   Open directory capabilities anchor lookup and
-  publication; temporary files are created exclusively and removed only by
-  their owner. Static HTML and durable response metadata use a digest and an
-  advisory lock shared by cooperating processes. Each file replacement is
-  atomic, but the pair is not a power-loss transaction: an interrupted pair with
-  a mismatching digest is rejected until regeneration. Identical old/new HTML
-  bytes can match new metadata even before the HTML replacement.
+  publication. A temporary file is named after the file it replaces and is
+  created exclusively while its publisher holds the scratch lock of the page;
+  writing the files of a page removes a temporary file of that page that a
+  publisher left when its process ended. Static HTML and durable response
+  metadata use a digest and an advisory lock shared by cooperating processes.
+  Each file replacement is atomic, but the pair is not a power-loss
+  transaction: an interrupted pair with a mismatching digest is rejected until
+  regeneration. Identical old/new HTML bytes can match new metadata even before
+  the HTML replacement.
 
 ## Original to this crate
 

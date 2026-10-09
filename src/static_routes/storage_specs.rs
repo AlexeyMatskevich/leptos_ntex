@@ -383,8 +383,7 @@ mod filesystem {
         publish_like_the_publisher(&root, relative, &[1; 32], &[2; 8]);
         if matches!(publication, Publication::Remnant) {
             fs::write(
-                root.join(relative)
-                    .with_file_name(".leptos-remnant.tmp.1.1"),
+                root.join(relative).with_file_name(".leptos-remnant.tmp"),
                 [0; 17],
             )
             .unwrap();

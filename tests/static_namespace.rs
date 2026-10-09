@@ -142,7 +142,14 @@ fn run(existing: bool, obstruction: Obstruction) -> Observation {
         let temporary_count = std::fs::read_dir(&root.0)
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name.to_string_lossy().contains(".tmp."))
+            .filter(|name| {
+                // Hidden entries of publication other than its lock files and
+                // metadata directory, such as staged files.
+                let name = name.to_string_lossy();
+                name.starts_with(".leptos-")
+                    && !name.ends_with(".lock")
+                    && name != ".leptos-static-metadata"
+            })
             .count();
         Observation {
             status,
