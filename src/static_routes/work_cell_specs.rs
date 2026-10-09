@@ -1395,11 +1395,11 @@ lets_expect! {
         when awaiting_a_slot_for_a_refresh {
             let standing = Standing::AwaitingSlotForRefresh;
             when a_request_arrives {
-                to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
             }
             when a_request_arrives_without_waiting_capacity {
                 let event = Event::ARequestArrivesWithoutWaitingCapacity;
-                to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
             }
             when a_startup_page_arrives {
                 let event = Event::AStartupPageArrives;
@@ -1425,7 +1425,17 @@ lets_expect! {
         when handed_the_slot_it_awaits {
             let standing = Standing::AwaitingSlotGranted;
             when a_request_arrives {
-                to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+                to offers_its_callbacks { have(outcome) equal(Outcome::Offered) }
+                to stops_waiting_for_the_slot { have(position) equal(Position::Idle) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+            when a_request_arrives_without_waiting_capacity {
+                let event = Event::ARequestArrivesWithoutWaitingCapacity;
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+            }
+            when a_startup_page_arrives {
+                let event = Event::AStartupPageArrives;
+                to offers_its_callbacks { have(outcome) equal(Outcome::Offered) }
             }
             when the_task_begins_a_render {
                 let event = Event::TheTaskBeginsARender;
@@ -1446,7 +1456,7 @@ lets_expect! {
         when awaiting_a_slot_for_startup {
             let standing = Standing::AwaitingSlotForStartup;
             when a_request_arrives {
-                to is_refused_with_the_stored_refusal { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
+                to is_refused_for_the_render_slot { have(outcome) equal(Outcome::Refused("static renders capacity exhausted (limit 1)".to_owned())) }
             }
             when a_startup_page_arrives {
                 let event = Event::AStartupPageArrives;
@@ -1476,6 +1486,19 @@ lets_expect! {
         }
         when handed_the_slot_it_awaits_for_startup {
             let standing = Standing::AwaitingSlotForStartupGranted;
+            when a_request_arrives {
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+                to stops_waiting_for_the_slot { have(position) equal(Position::Idle) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+            when a_request_arrives_without_waiting_capacity {
+                let event = Event::ARequestArrivesWithoutWaitingCapacity;
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
+            }
+            when a_startup_page_arrives {
+                let event = Event::AStartupPageArrives;
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+            }
             when its_callers_leave {
                 let event = Event::ItsCallersLeave;
                 to stops_waiting_for_the_slot { have(position) equal(Position::Idle) }

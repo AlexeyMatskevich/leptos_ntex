@@ -534,7 +534,9 @@ fn episodes(between: Episode) -> Vec<(&'static str, bool, bool)> {
                     Taken::Queued { mut ticket } => {
                         // The queue refused nobody: the caller that does not
                         // wait meanwhile is the first refused.
-                        let refusal = ticket.refusal();
+                        let refusal = ticket
+                            .redeem_or_refuse()
+                            .expect_err("the held unit is not handed to the ticket yet");
                         drop(held);
                         held = ticket
                             .redeem()
@@ -554,6 +556,42 @@ fn episodes(between: Episode) -> Vec<(&'static str, bool, bool)> {
             (pool.resource, first.opens_episode, second.opens_episode)
         })
         .collect()
+}
+
+/// Where a ticket of a pool of one render slot stands when it is redeemed
+/// or refused.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// The held slot has not returned.
+    Waiting,
+    /// The held slot returned and the queue handed it to the ticket.
+    Handed,
+}
+
+/// A ticket of a pool of one render slot, at `place`, is redeemed or
+/// refused, and then a caller that does not wait asks for the slot. What the
+/// ticket received, its slot or whether its refusal opened an episode, and
+/// whether the refusal of the later caller opened one.
+fn a_ticket_redeemed_or_refused(place: Place) -> (Result<(), bool>, bool) {
+    let pool = PermitPool::new("renders", Some(1));
+    let held = pool.acquire(1).unwrap();
+    let wake = Arc::new(AtomicWaker::new());
+    let Taken::Queued { mut ticket } = pool.take_or_queue(&wake) else {
+        panic!("a pool whose slot is held queues");
+    };
+    let _held = match place {
+        Place::Waiting => Some(held),
+        Place::Handed => {
+            drop(held);
+            None
+        }
+    };
+    let answer = ticket.redeem_or_refuse();
+    let later = pool.acquire(1).unwrap_err();
+    (
+        answer.map(drop).map_err(|refusal| refusal.opens_episode),
+        later.opens_episode,
+    )
 }
 
 /// A pool of two stream units, one of which is held, refuses a stream that
@@ -583,6 +621,17 @@ lets_expect! {
     expect(refusals_of_more_units_than_are_free()) as refusals_of_more_stream_units_than_are_free {
         to open_an_episode_while_a_unit_is_free_and_again_only_after_a_unit_returns {
             equal((true, true, false, true))
+        }
+    }
+
+    expect(a_ticket_redeemed_or_refused(place)) as a_ticket_redeemed_or_refused {
+        when the_queue_has_not_handed_it_the_slot {
+            let place = Place::Waiting;
+            to is_refused_and_opens_an_episode { equal((Err(true), false)) }
+        }
+        when the_queue_has_handed_it_the_slot {
+            let place = Place::Handed;
+            to yields_the_slot_and_opens_no_episode { equal((Ok(()), true)) }
         }
     }
 

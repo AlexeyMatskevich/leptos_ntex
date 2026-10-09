@@ -1,4 +1,4 @@
-about = "static work admits a request caller while the render it wants waits for a render slot"
+about = "static work admits a request caller while the render it wants waits for a render slot that the queue has not handed it"
 spec = "src/static_routes/work_specs.rs"
 target = "lib"
 fails = [
@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        (Turn::AwaitingSlot { ticket }, Demand::Request) => {\n            return Joining::Refused {\n                refusal: NotAdmitted::Capacity(ticket.refusal()),\n                unused: callbacks,\n            };\n        }\n"
-replace = "        (Turn::AwaitingSlot { .. }, Demand::Request) => false,\n"
+find = "            Err(refusal) => {\n                return Joining::Refused {\n                    refusal: NotAdmitted::Capacity(refusal),\n                    unused: callbacks,\n                };\n            }\n"
+replace = "            Err(_) => {}\n"

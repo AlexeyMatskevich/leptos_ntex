@@ -406,17 +406,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StaticWorkLimits::with_renders`, that returns while static generations
   wait for a slot of that policy to the generation that has waited longest.
   A generation waits for a slot to regenerate its page, or to render a page
-  of `try_generate` as the next entry describes. The slot stays with that
-  generation until its render starts, the generation ends, or neither its
-  regeneration nor a page of `try_generate` waits for it any longer. While a
-  generation waits, no render slot of its policy is free: another static
-  generation under that policy that needs one for a cache miss is refused it,
-  so the cache miss is answered with `503`, as when every slot is in use, and
-  another generation that needs one for a page of `try_generate` queues
-  behind it. In 0.8.0 a returned slot was free, and the first generation that
-  asked for a slot after the return took it, whether a waiting regeneration
-  or a generation for a cache miss or a page of `try_generate`; a waiting
-  regeneration that did not take it waited for the next returned slot.
+  of `try_generate` as the next entry describes, from the moment it queues
+  for the slot until the queue hands it one or it leaves the queue, and it
+  can queue again for a later render. The slot stays with that generation
+  until its render starts, the generation ends, or neither its regeneration,
+  nor a page of `try_generate`, nor a cache miss that joined it waits for
+  that render any longer. While a generation waits, no render slot of its
+  policy is free: another static generation under that policy that needs one
+  for a cache miss is refused it, so the cache miss is answered with `503`,
+  as when every slot is in use, and another generation that needs one for a
+  page of `try_generate` queues behind it. In 0.8.0 a returned slot was free,
+  and the first generation that asked for a slot after the return took it,
+  whether a waiting regeneration or a generation for a cache miss or a page
+  of `try_generate`; a waiting regeneration that did not take it waited for
+  the next returned slot.
 - Under `StaticWorkLimits::with_renders` with a limit above zero, let the
   static generation of a page of `try_generate` wait for a render slot while
   every slot of its policy is in use, and let a page of `try_generate` that

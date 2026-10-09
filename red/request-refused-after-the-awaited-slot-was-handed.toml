@@ -1,0 +1,16 @@
+about = "a static work refuses a request with the capacity refusal of the render slot that the queue has already handed to the render the work waits for"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits::when_a_request_arrives::to_offers_its_callbacks",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits::when_a_request_arrives::to_stops_waiting_for_the_slot",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits::when_a_request_arrives_without_waiting_capacity::to_is_refused_for_waiting_capacity",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits_for_startup::when_a_request_arrives::to_shares_the_render_of_its_creator",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits_for_startup::when_a_request_arrives::to_stops_waiting_for_the_slot",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits_for_startup::when_a_request_arrives_without_waiting_capacity::to_is_refused_for_waiting_capacity",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            Ok(slot) => {\n                open.render_slot = Some(slot);\n                open.turn = Turn::Idle;\n            }\n"
+replace = "            Ok(slot) => {\n                let _slot = slot;\n                return Joining::Refused {\n                    refusal: NotAdmitted::Capacity(policy.unwrap().render().unwrap_err()),\n                    unused: callbacks,\n                };\n            }\n"

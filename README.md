@@ -453,13 +453,18 @@ such as a publisher that is not bound to the installed policy, returns `500`.
 Cache hits continue serving existing artifacts. No eviction is performed. A
 static generation that needs a render slot to regenerate its page after an ISR
 trigger, or to render a path of `try_generate`, waits for one while every render
-slot of its policy is in use, unless the render limit is zero. A path of
-`try_generate` that meets the waiting generation of its page waits with it, and
-a cache miss of that page is refused while the generation waits. Returned render
-slots go to the waiting generations of their policy in the order the generations
-began to wait, and while a generation waits no render slot of its policy is free
-for any other static render. Filesystem admission failures are reported and
-require a later trigger or cache miss after the condition has been resolved.
+slot of its policy is in use, unless the render limit is zero. A
+generation waits from the moment it queues for a slot until the queue hands it a
+returned slot or it leaves the queue, and it can queue again for a later render.
+A path of `try_generate` that meets the waiting generation of its page waits
+with it, and a cache miss of that page is refused while the generation waits.
+Returned render slots go to the waiting generations of their policy in the order
+the generations began to wait, and while a generation waits no render slot of
+its policy is free for any other static render. While a generation holds a slot
+that the queue handed it and its render has not started, a cache miss of its
+page is not refused for a render slot. Filesystem admission failures are
+reported and require a later trigger or cache miss after the condition has been
+resolved.
 Under a policy, when the first publication of a page of `try_generate` fails
 while an earlier process left the page on disk, the page keeps its regeneration
 subscription, so that a later trigger can publish it; a failed first

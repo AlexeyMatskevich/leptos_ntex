@@ -263,10 +263,10 @@ enum Turn {
     Idle,
     /// The render that a due refresh or a waiting [`Demand::Startup`] caller
     /// wants holds `ticket`, a place in the queue for a render slot of the
-    /// policy of the work; [`Demand::Request`] callers are refused with
-    /// [`Ticket::refusal`] meanwhile. The ticket leaves the queue, or returns
-    /// the slot handed to it, when the work ends or when neither a refresh is
-    /// due nor a [`Demand::Startup`] caller waits.
+    /// policy of the work; [`join`] says what a [`Demand::Request`] caller
+    /// receives meanwhile. The ticket leaves the queue, or returns the slot
+    /// handed to it, when the work ends or when neither a refresh is due nor
+    /// a [`Demand::Startup`] caller waits.
     AwaitingSlot { ticket: Ticket },
     /// A render or its publication runs; callers admitted now share its
     /// result.
@@ -833,12 +833,14 @@ enum Joining {
 }
 
 /// Admits a caller that asks for `demand` into an open work, or refuses
-/// it: a [`Demand::Request`] caller while the work waits for a render slot,
-/// with the refusal of that slot, and otherwise any caller when `policy`, the
-/// policy that governs the work, has no waiting unit for it. The callbacks of
-/// an admitted caller that arrives while nobody waits and no render runs are
-/// offered to the next render; any other admitted caller shares the render
-/// of the work.
+/// it: a [`Demand::Request`] caller while the work waits for a render slot
+/// that the queue has not handed it, with the refusal of that slot, and
+/// otherwise any caller when `policy`, the policy that governs the work, has
+/// no waiting unit for it. A [`Demand::Request`] caller that finds the slot
+/// handed to the work puts the slot in the state of the work, which no
+/// longer waits for it. The callbacks of an admitted caller that arrives
+/// while nobody waits and no render runs are offered to the next render;
+/// any other admitted caller shares the render of the work.
 fn join(
     open: &mut held::Open,
     out: &mut Outbox,
@@ -846,17 +848,23 @@ fn join(
     callbacks: RenderTemplate,
     policy: Option<&StaticRoutePolicy>,
 ) -> Joining {
-    let offers = match (&open.turn, demand) {
-        (Turn::AwaitingSlot { ticket }, Demand::Request) => {
-            return Joining::Refused {
-                refusal: NotAdmitted::Capacity(ticket.refusal()),
-                unused: callbacks,
-            };
+    if let (Turn::AwaitingSlot { ticket }, Demand::Request) = (&mut open.turn, demand) {
+        match ticket.redeem_or_refuse() {
+            Ok(slot) => {
+                open.render_slot = Some(slot);
+                open.turn = Turn::Idle;
+            }
+            Err(refusal) => {
+                return Joining::Refused {
+                    refusal: NotAdmitted::Capacity(refusal),
+                    unused: callbacks,
+                };
+            }
         }
-        (Turn::Idle | Turn::Abandoning, _) | (Turn::AwaitingSlot { .. }, Demand::Startup) => {
-            open.callers.is_empty()
-        }
-        (Turn::Rendering, _) => false,
+    }
+    let offers = match open.turn {
+        Turn::Idle | Turn::AwaitingSlot { .. } | Turn::Abandoning => open.callers.is_empty(),
+        Turn::Rendering => false,
     };
     let waiting = match policy.map(StaticRoutePolicy::waiter).transpose() {
         Ok(waiting) => waiting,
@@ -934,11 +942,8 @@ impl StaticRuntime {
     /// reaches the open work before it ends, or a new one is registered
     /// under any spelling of its key.
     ///
-    /// The policy that governs the work counts its callers: an open work
-    /// refuses a [`Demand::Request`] caller while the work waits for a render
-    /// slot, then any caller when its policy has no waiting unit for it.
-    /// Whether the caller's thread has a request scope does not change what an
-    /// open work answers it. A new work is registered only under the request
+    /// An open work admits or refuses a caller as [`join`] says; whether the
+    /// caller's thread has a request scope does not change what it answers. A new work is registered only under the request
     /// scope `entry.owner` names, and ends when that scope closes; without one
     /// the caller is [`Admission::Unowned`], before any unit is taken. A new
     /// work is governed by `entry.policy`; it is not registered when that
@@ -1368,7 +1373,8 @@ impl TaskSeat {
     /// is due or a [`Demand::Startup`] caller waits, the work takes a slot or
     /// a place in the queue for one, or is refused, as
     /// [`super::policy::PermitPool::take_or_queue`] decides; in the queue,
-    /// the [`Demand::Request`] callers are refused and the others wait.
+    /// the [`Demand::Request`] callers are refused, unless the queue has
+    /// already handed the place a slot, and the others wait.
     pub(super) fn poll_begin(&self, cx: &mut Context<'_>) -> Poll<Result<Begin, Closed>> {
         self.work.task.register(cx.waker());
         let policy = self.work.policy.as_ref();
@@ -1391,11 +1397,18 @@ impl TaskSeat {
                             open.render_slot = Some(slot);
                             Step::Stay(Poll::Ready(begin(open)))
                         }
-                        Taken::Queued { ticket } => {
+                        Taken::Queued { mut ticket } => {
                             if open.callers.requests_wait() {
-                                let refusal = ticket.refusal();
-                                out.reports.extend(refusal.report());
-                                open.callers.refuse_requests(&refusal.error(), out);
+                                match ticket.redeem_or_refuse() {
+                                    Ok(slot) => {
+                                        open.render_slot = Some(slot);
+                                        return Step::Stay(Poll::Ready(begin(open)));
+                                    }
+                                    Err(refusal) => {
+                                        out.reports.extend(refusal.report());
+                                        open.callers.refuse_requests(&refusal.error(), out);
+                                    }
+                                }
                             }
                             if open.callers.is_empty() {
                                 open.offered.withdraw(&mut out.discarded);
@@ -1556,8 +1569,8 @@ pub(super) struct WorkSnapshot {
     /// The address of the work behind the entry, equal for every entry of
     /// one work.
     pub(super) work: usize,
-    /// Whether the work waits for a render slot; a [`Demand::Request`]
-    /// caller that arrives meanwhile is refused with a capacity error.
+    /// Whether the work waits for a render slot; [`join`] says what a
+    /// [`Demand::Request`] caller that arrives meanwhile receives.
     pub(super) awaiting_slot: bool,
     /// The admitted callers the work holds for a result.
     pub(super) callers: usize,

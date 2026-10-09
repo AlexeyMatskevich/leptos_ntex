@@ -1,0 +1,11 @@
+about = "a ticket that the queue has handed a unit refuses a caller that does not wait and opens an episode of refusals"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_a_ticket_redeemed_or_refused::when_the_queue_has_handed_it_the_slot::to_yields_the_slot_and_opens_no_episode",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        self.take_granted(&mut state)\n            .ok_or_else(|| self.pool.refuse(&mut state))\n"
+replace = "        None::<Permit>.ok_or_else(|| self.pool.refuse(&mut state))\n"

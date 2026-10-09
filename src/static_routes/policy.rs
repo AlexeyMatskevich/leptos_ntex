@@ -459,7 +459,8 @@ impl PermitPool {
     /// Takes one unit now, or queues a ticket for one when no unit is free;
     /// one acquisition of the pool lock decides which. A pool whose limit is
     /// zero refuses instead: it has no unit to wait for. Queueing refuses
-    /// nobody; [`Ticket::refusal`] refuses a caller that does not wait.
+    /// nobody; [`Ticket::redeem_or_refuse`] refuses a caller that does not wait
+    /// until the queue hands the ticket a unit.
     ///
     /// Units go to waiting tickets in the order the tickets queued: a unit
     /// that returns while a ticket waits is handed to the ticket that has
@@ -545,16 +546,23 @@ pub(super) struct Ticket {
 }
 
 impl Ticket {
-    /// Refuses a caller that does not wait while this ticket does: no unit
-    /// of the pool is free then.
-    pub(super) fn refusal(&self) -> Refusal {
-        let mut state = self.pool.lock();
-        self.pool.refuse(&mut state)
-    }
     /// The unit, once the queue has handed this ticket one; the ticket is
     /// spent then, and dropping it returns nothing.
     pub(super) fn redeem(&mut self) -> Option<Permit> {
         let mut state = self.pool.lock();
+        self.take_granted(&mut state)
+    }
+    /// The unit, once the queue has handed this ticket one, as
+    /// [`Ticket::redeem`] takes it; until then, the refusal of a caller that
+    /// does not wait while this ticket does, since no unit of the pool is
+    /// free then. One acquisition of the pool lock decides which, so a
+    /// ticket handed a unit refuses nobody and opens no episode.
+    pub(super) fn redeem_or_refuse(&mut self) -> Result<Permit, Refusal> {
+        let mut state = self.pool.lock();
+        self.take_granted(&mut state)
+            .ok_or_else(|| self.pool.refuse(&mut state))
+    }
+    fn take_granted(&self, state: &mut PoolState) -> Option<Permit> {
         let granted = state
             .granted
             .iter()

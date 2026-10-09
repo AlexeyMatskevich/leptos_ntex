@@ -8,10 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        (Turn::AwaitingSlot { ticket }, Demand::Request) => {\n"
-replace = "        (Turn::AwaitingSlot { ticket }, _) => {\n"
-
-[[edit]]
-file = "src/static_routes/work.rs"
-find = "        (Turn::Idle | Turn::Abandoning, _) | (Turn::AwaitingSlot { .. }, Demand::Startup) => {\n"
-replace = "        (Turn::Idle | Turn::Abandoning, _) => {\n"
+find = "    if let (Turn::AwaitingSlot { ticket }, Demand::Request) = (&mut open.turn, demand) {\n"
+replace = "    if let (Turn::AwaitingSlot { ticket }, _) = (&mut open.turn, demand) {\n"
