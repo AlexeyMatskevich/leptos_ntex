@@ -1,0 +1,14 @@
+about = "a publication takes every hidden regular file beside its page for a file that it staged, so it removes the staged files of other pages and hidden files that no publisher staged"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_remnant_of_another_page_is_beside_it::to_keeps_the_other_remnant",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_remnant_of_another_page_is_beside_it::when_one_entry_is_missing::to_keeps_the_other_remnant",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_hidden_file_of_no_publisher_is_beside_it::to_keeps_the_hidden_file",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_hidden_file_of_no_publisher_is_beside_it::when_one_entry_is_missing::to_keeps_the_hidden_file",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "    for part in Part::ALL {\n        let staging = staging_name(&part.destination(name));\n"
+replace = "    let _ = name;\n    for entry in dir.entries()? {\n        let staging = PathBuf::from(entry?.file_name());\n        let hidden = staging.as_os_str().as_encoded_bytes();\n        if !hidden.starts_with(b\".leptos-\") || hidden.ends_with(b\".lock\") {\n            continue;\n        }\n"

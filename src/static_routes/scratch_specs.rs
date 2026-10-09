@@ -19,7 +19,7 @@ fn occupied_temporary() -> (Result<(), io::ErrorKind>, String, bool) {
     std::os::unix::fs::symlink(&outside, root.join(&name)).unwrap();
     let dir =
         cap_std::fs::Dir::open_ambient_dir(root.as_path(), cap_std::ambient_authority()).unwrap();
-    let lock = ScratchLock::acquire(&dir, Path::new("page.html")).unwrap();
+    let lock = ScratchLock::acquire(dir, Path::new("page.html")).unwrap();
     let result = lock
         .stage(Part::Html, b"RENDER")
         .map(drop)
@@ -95,7 +95,7 @@ fn staging_over(part: Part, occupant: Occupant) -> StagingOverOccupant {
     }
     let dir =
         cap_std::fs::Dir::open_ambient_dir(root.as_path(), cap_std::ambient_authority()).unwrap();
-    let lock = ScratchLock::acquire(&dir, Path::new("page.html")).unwrap();
+    let lock = ScratchLock::acquire(dir, Path::new("page.html")).unwrap();
     let staged = lock
         .stage(part, b"RENDER")
         .and_then(|staged| {
@@ -162,6 +162,349 @@ lets_expect! {
                 let occupant = Occupant::Directory;
                 to refuses_to_stage { have(staged) equal(Err(io::ErrorKind::AlreadyExists)) }
                 to keeps_the_directory { have(left) equal(Some(Kind::Directory)) }
+            }
+        }
+    }
+}
+
+/// The staging name of the HTML of `other.html`, another page of the same
+/// directory: the SHA-256 digest of `other.html` between `.leptos-` and
+/// `.tmp`.
+const OTHER_PAGE_STAGING_NAME: &str =
+    ".leptos-672d3b0aa81be24bc158aafcf59984192bd1686cb14b7682545ac5cf9d0e6bee.tmp";
+
+/// What an earlier publisher of `page.html` left when it was killed: it
+/// stages the HTML first and the metadata second, and publishes the
+/// metadata before the HTML, so its HTML is staged whenever anything is.
+#[derive(Clone, Copy, Debug)]
+enum Left {
+    Nothing,
+    Html,
+    HtmlAndMetadata,
+}
+/// An entry beside `page.html` that its publication does not own.
+#[derive(Clone, Copy, Debug)]
+enum Beside {
+    Nothing,
+    RemnantOfAnotherPage,
+    HiddenFileOfNoPublisher,
+}
+#[derive(Debug)]
+struct PublicationAfterAKilledPublisher {
+    /// The outcome of the next publication of `page.html` in that process.
+    published: Result<(), StaticStorageError>,
+    /// The staging names of `page.html` still in its directory afterwards.
+    staging_of_the_page: usize,
+    /// Whether the entry beside the page is still there afterwards.
+    kept_beside: bool,
+    /// The number of entries in the site root afterwards.
+    entries_in_the_root: usize,
+}
+/// A publisher of `page.html` was killed after staging: its scratch lock
+/// file and 17-byte staged files are in the site root when a process opens
+/// a policy with `limits` and publishes the 7-byte page `written`. With
+/// [`Left::Nothing`], the site root holds only the entry `beside`.
+fn after_a_killed_publisher(
+    left: Left,
+    beside: Beside,
+    limits: StaticStorageLimits,
+) -> PublicationAfterAKilledPublisher {
+    let root = temp_site_root("staging_after_a_killed_publisher");
+    if !matches!(left, Left::Nothing) {
+        fs::write(root.join(lock_name(Path::new("page.html"))), b"").unwrap();
+        fs::write(root.join(PAGE_STAGING_NAME), [0; 17]).unwrap();
+    }
+    if matches!(left, Left::HtmlAndMetadata) {
+        fs::write(root.join(METADATA_STAGING_NAME), [0; 17]).unwrap();
+    }
+    let beside = match beside {
+        Beside::Nothing => None,
+        Beside::RemnantOfAnotherPage => Some(root.join(OTHER_PAGE_STAGING_NAME)),
+        Beside::HiddenFileOfNoPublisher => Some(root.join(".leptos-unrelated")),
+    };
+    if let Some(beside) = &beside {
+        fs::write(beside, [0; 17]).unwrap();
+    }
+    let options = LeptosOptions::builder()
+        .output_name("staging_after_a_killed_publisher")
+        .site_root(root.to_string_lossy().into_owned())
+        .build();
+    let site = root.to_path_buf();
+    let published = crate::tests::run_ntex(async move {
+        let policy = StaticRoutePolicy::open(&site, limits, StaticWorkLimits::new())
+            .await
+            .unwrap();
+        write_static_route_managed(
+            &options,
+            None,
+            "/page".into(),
+            "written".into(),
+            Some(policy),
+            None,
+        )
+        .await
+    })
+    .map_err(|error| match error {
+        StaticPolicyError::Storage(error) => error,
+        other => panic!("the publication failed outside storage: {other}"),
+    });
+    let staging_of_the_page = [PAGE_STAGING_NAME, METADATA_STAGING_NAME]
+        .into_iter()
+        .filter(|name| fs::symlink_metadata(root.join(name)).is_ok())
+        .count();
+    PublicationAfterAKilledPublisher {
+        published,
+        staging_of_the_page,
+        kept_beside: beside.is_none_or(|beside| fs::symlink_metadata(beside).is_ok()),
+        entries_in_the_root: fs::read_dir(&*root).unwrap().count(),
+    }
+}
+fn entries(limit: u64) -> StaticStorageLimits {
+    StaticStorageLimits::new().with_namespace_entries(limit)
+}
+fn bytes(limit: u64) -> StaticStorageLimits {
+    StaticStorageLimits::new().with_logical_file_bytes(limit)
+}
+fn exceeded(resource: &'static str, limit: u64, required: u64) -> Result<(), StaticStorageError> {
+    Err(StaticStorageError::LimitExceeded {
+        resource,
+        limit,
+        required,
+    })
+}
+// The peak of the publication of `page.html` in a site root that holds no
+// other entry: six entries, which are the control file, the scratch and
+// publication locks, the metadata directory and the two staged files, and
+// 125 bytes, which are the 40-byte control record, the 7-byte HTML and its
+// 78-byte metadata. An entry beside the page adds one entry.
+lets_expect! {
+    expect(after_a_killed_publisher(left, beside, limits)) as a_publication_after_a_publisher_killed_after_staging {
+        let left = Left::Html;
+        let beside = Beside::Nothing;
+        let limits = entries(6);
+        to publishes_the_page_at_the_peak_of_its_own_files { have(published) equal(Ok(())) }
+        to leaves_no_staging_entry_of_the_page { have(staging_of_the_page) equal(0) }
+        when one_entry_is_missing {
+            let limits = entries(5);
+            to refuses_the_peak_of_its_own_files { have(published) equal(exceeded("namespace entries", 5, 6)) }
+            to removes_the_staged_files_all_the_same { have(staging_of_the_page) equal(0) }
+        }
+        when bytes_are_bounded {
+            let limits = bytes(125);
+            to publishes_the_page_at_the_peak_of_its_own_files { have(published) equal(Ok(())) }
+            to leaves_no_staging_entry_of_the_page { have(staging_of_the_page) equal(0) }
+            when one_byte_is_missing {
+                let limits = bytes(124);
+                to refuses_the_peak_of_its_own_files { have(published) equal(exceeded("logical file bytes", 124, 125)) }
+                to removes_the_staged_files_all_the_same { have(staging_of_the_page) equal(0) }
+            }
+        }
+        when the_metadata_was_staged_too {
+            let left = Left::HtmlAndMetadata;
+            to publishes_the_page_at_the_peak_of_its_own_files { have(published) equal(Ok(())) }
+            to leaves_no_staging_entry_of_the_page { have(staging_of_the_page) equal(0) }
+            when one_entry_is_missing {
+                let limits = entries(5);
+                to refuses_the_peak_of_its_own_files { have(published) equal(exceeded("namespace entries", 5, 6)) }
+                to removes_the_staged_files_all_the_same { have(staging_of_the_page) equal(0) }
+            }
+            when bytes_are_bounded {
+                let limits = bytes(125);
+                to publishes_the_page_at_the_peak_of_its_own_files { have(published) equal(Ok(())) }
+            }
+        }
+        when nothing_was_left {
+            let left = Left::Nothing;
+            to publishes_the_page_at_the_peak_of_its_own_files { have(published) equal(Ok(())) }
+            when one_entry_is_missing {
+                let limits = entries(5);
+                to refuses_the_peak_of_its_own_files { have(published) equal(exceeded("namespace entries", 5, 6)) }
+                to creates_no_entry { have(entries_in_the_root) equal(1) }
+            }
+        }
+        when a_remnant_of_another_page_is_beside_it {
+            let beside = Beside::RemnantOfAnotherPage;
+            let limits = entries(7);
+            to publishes_the_page_and_counts_the_other_remnant { have(published) equal(Ok(())) }
+            to keeps_the_other_remnant { have(kept_beside) equal(true) }
+            when one_entry_is_missing {
+                let limits = entries(6);
+                to refuses_the_peak_with_the_other_remnant { have(published) equal(exceeded("namespace entries", 6, 7)) }
+                to keeps_the_other_remnant { have(kept_beside) equal(true) }
+            }
+        }
+        when a_hidden_file_of_no_publisher_is_beside_it {
+            let beside = Beside::HiddenFileOfNoPublisher;
+            let limits = entries(7);
+            to publishes_the_page_and_counts_the_hidden_file { have(published) equal(Ok(())) }
+            to keeps_the_hidden_file { have(kept_beside) equal(true) }
+            when one_entry_is_missing {
+                let limits = entries(6);
+                to refuses_the_peak_with_the_hidden_file { have(published) equal(exceeded("namespace entries", 6, 7)) }
+                to keeps_the_hidden_file { have(kept_beside) equal(true) }
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PublicationIntoAManagedDirectory {
+    /// The outcome of the publication.
+    published: Result<(), StaticStorageError>,
+    /// Whether the staged HTML that a killed publisher left is still there.
+    kept_the_staged_file: bool,
+}
+/// A publisher of `sub/page.html` was killed after staging its HTML, and
+/// `sub` is the root of a storage policy. A publisher that no policy binds
+/// publishes the page with the parent of `sub` as its site root.
+fn unbound_into_a_managed_directory() -> PublicationIntoAManagedDirectory {
+    let root = temp_site_root("staging_into_a_managed_directory");
+    let sub = root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join(lock_name(Path::new("page.html"))), b"").unwrap();
+    fs::write(sub.join(PAGE_STAGING_NAME), [0; 17]).unwrap();
+    let options = LeptosOptions::builder()
+        .output_name("staging_into_a_managed_directory")
+        .site_root(root.to_string_lossy().into_owned())
+        .build();
+    let managed = sub.clone();
+    let published = crate::tests::run_ntex(async move {
+        let _policy = StaticRoutePolicy::open(
+            &managed,
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new(),
+        )
+        .await
+        .unwrap();
+        write_static_route_managed(
+            &options,
+            None,
+            "/sub/page".into(),
+            "written".into(),
+            None,
+            None,
+        )
+        .await
+    })
+    .map_err(|error| match error {
+        StaticPolicyError::Storage(error) => error,
+        other => panic!("the publication failed outside storage: {other}"),
+    });
+    PublicationIntoAManagedDirectory {
+        published,
+        kept_the_staged_file: fs::symlink_metadata(sub.join(PAGE_STAGING_NAME)).is_ok(),
+    }
+}
+lets_expect! {
+    expect(unbound_into_a_managed_directory()) as a_publication_that_no_policy_binds_into_a_directory_that_a_policy_manages {
+        to is_refused_for_want_of_the_policy { have(published) equal(Err(StaticStorageError::BindingRequired)) }
+        to leaves_the_staged_file_of_the_page { have(kept_the_staged_file) equal(true) }
+    }
+}
+
+/// Restores the permissions of a directory that a fixture made read-only.
+struct Writable(PathBuf);
+impl Drop for Writable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+#[derive(Debug)]
+struct PublicationsOverAFixedRemnant {
+    /// The error of the first publication, as displayed.
+    refused: Option<String>,
+    /// Whether the staged HTML is still there after that publication.
+    kept_the_staged_file: bool,
+    /// The outcome of the next publication of the page in the same process,
+    /// once the staged HTML has been removed by hand.
+    published_once_removed: Result<(), StaticStorageError>,
+}
+/// A publisher of `pages/page.html` was killed after staging its HTML, and
+/// the directory `pages` no longer lets this process remove entries. A
+/// process publishes `pages/page.html` under a policy with `limits`, or
+/// without a policy; then `pages` lets it remove entries again, the staged
+/// HTML is removed by hand, and the process publishes the page again.
+///
+/// Once the staged HTML is gone, the peak of that publication is seven
+/// entries: the control file, the directory `pages` and the scratch lock of
+/// the page, which are there, and the two staged files, the publication
+/// lock and the metadata directory.
+fn over_a_remnant_that_cannot_be_removed(
+    limits: Option<StaticStorageLimits>,
+) -> PublicationsOverAFixedRemnant {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_site_root("staging_over_a_fixed_remnant");
+    let pages = root.join("pages");
+    fs::create_dir(&pages).unwrap();
+    fs::write(pages.join(lock_name(Path::new("page.html"))), b"").unwrap();
+    fs::write(pages.join(PAGE_STAGING_NAME), [0; 17]).unwrap();
+    fs::set_permissions(&pages, fs::Permissions::from_mode(0o555)).unwrap();
+    let _writable = Writable(pages.clone());
+    let options = LeptosOptions::builder()
+        .output_name("staging_over_a_fixed_remnant")
+        .site_root(root.to_string_lossy().into_owned())
+        .build();
+    let site = root.to_path_buf();
+    let storage = |error: StaticPolicyError| match error {
+        StaticPolicyError::Storage(error) => error,
+        other => panic!("the publication failed outside storage: {other}"),
+    };
+    crate::tests::run_ntex(async move {
+        let policy = match limits {
+            Some(limits) => Some(
+                StaticRoutePolicy::open(&site, limits, StaticWorkLimits::new())
+                    .await
+                    .unwrap(),
+            ),
+            None => None,
+        };
+        let refused = write_static_route_managed(
+            &options,
+            None,
+            "/pages/page".into(),
+            "written".into(),
+            policy.clone(),
+            None,
+        )
+        .await
+        .err()
+        .map(|error| storage(error).to_string());
+        let kept_the_staged_file = fs::symlink_metadata(pages.join(PAGE_STAGING_NAME)).is_ok();
+        fs::set_permissions(&pages, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_file(pages.join(PAGE_STAGING_NAME)).unwrap();
+        let published_once_removed = write_static_route_managed(
+            &options,
+            None,
+            "/pages/page".into(),
+            "written".into(),
+            policy,
+            None,
+        )
+        .await
+        .map_err(storage);
+        PublicationsOverAFixedRemnant {
+            refused,
+            kept_the_staged_file,
+            published_once_removed,
+        }
+    })
+}
+lets_expect! {
+    expect(over_a_remnant_that_cannot_be_removed(limits)) as a_publication_over_a_staged_file_it_cannot_remove {
+        let limits = None;
+        to fails_with_an_error_that_names_the_staged_file { have(refused) equal(Some(format!("cannot remove {PAGE_STAGING_NAME} beside page.html, a temporary file that an earlier publication of the page left: Permission denied (os error 13)"))) }
+        to keeps_the_staged_file { have(kept_the_staged_file) equal(true) }
+        to publishes_the_page_once_the_file_is_removed { have(published_once_removed) equal(Ok(())) }
+        when a_policy_bounds_the_site {
+            let limits = Some(entries(7));
+            to fails_with_an_error_that_names_the_staged_file { have(refused) equal(Some(format!("cannot remove {PAGE_STAGING_NAME} beside page.html, a temporary file that an earlier publication of the page left: Permission denied (os error 13)"))) }
+            to keeps_the_staged_file { have(kept_the_staged_file) equal(true) }
+            to publishes_the_page_at_the_peak_of_its_own_files_once_the_file_is_removed { have(published_once_removed) equal(Ok(())) }
+            when one_entry_is_missing {
+                let limits = Some(entries(6));
+                to fails_with_an_error_that_names_the_staged_file { have(refused) equal(Some(format!("cannot remove {PAGE_STAGING_NAME} beside page.html, a temporary file that an earlier publication of the page left: Permission denied (os error 13)"))) }
+                to refuses_the_peak_of_its_own_files_once_the_file_is_removed { have(published_once_removed) equal(exceeded("namespace entries", 6, 7)) }
             }
         }
     }

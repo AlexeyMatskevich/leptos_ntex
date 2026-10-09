@@ -294,11 +294,14 @@ the captured status and headers.
 Generation uses capability-relative file operations, exclusive temporary-file
 creation, and advisory locks shared by cooperating adapter processes. A
 temporary file is named after the file it replaces and is created while its
-publisher holds the scratch bucket lock of the page, so writing the files of a
-page removes a temporary file of that page that a publisher left when its
-process ended. Until then, such a file counts toward the storage limits of a
-policy. Temporary files named `.leptos-<digest>.tmp.<process id>.<n>`, which
-0.8.0 created, are not removed. A reader
+publisher holds the scratch bucket lock of the page, so a later publication of
+the page removes a temporary file of that page that a publisher left when its
+process ended. The publication removes the file before the storage limits of a
+policy are checked; until then, the file counts toward those limits. If the file
+cannot be removed, for example because the directory of the page does not let
+the process remove entries, publications of the page fail with an error that
+names the file while it stays. Temporary files named `.leptos-<digest>.tmp.<process id>.<n>`,
+which 0.8.0 created, are not removed. A reader
 verifies that the selected HTML bytes match the digest stored with the metadata.
 The two file replacements are not a power-loss transaction: interruption between
 them can temporarily make the route unavailable until regeneration. If the old

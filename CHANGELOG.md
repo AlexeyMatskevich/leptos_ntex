@@ -232,10 +232,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none in both cases, so the regeneration events of a page already on disk
   did not refresh the page that cache hits kept serving.
 - Remove the temporary file that a static publisher left when its process
-  ended during a publication, when a later publication writes the files of
-  the same page. A temporary file is now named `.leptos-<digest>.tmp`, where
-  the digest is the SHA-256 of the path of the file that it replaces relative
-  to the directory of the page, and is created and removed while its
+  ended during a publication, in a later publication of the same page. A
+  temporary file is now named `.leptos-<digest>.tmp`, where the digest is the
+  SHA-256 of the path of the file that it replaces relative to the directory
+  of the page, and is created and removed while its
   publisher holds the scratch bucket lock of the page, so a regular file under
   that name while the lock is held was left by a publisher that ended before
   removing it, and is removed. An entry of another type under that name is
@@ -247,10 +247,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   temporary file on disk, where it counted against the `StaticStorageLimits`
   of a policy, and a publication of a later process with the same process
   identifier failed when it chose the name of that file. Files named in that
-  form are not removed. Under a `StaticRoutePolicy`, a temporary file still
-  counts toward the storage limits until it is removed, and a publication that
-  it would bring over a limit is refused before it writes its files, so the
-  file stays.
+  form are not removed. Under a `StaticRoutePolicy`, a publication removes the
+  temporary files of its page before the policy checks the publication
+  against its storage limits, so they do not count toward that publication,
+  and they are removed even when the limits then refuse it. When such a file
+  cannot be removed, the publication fails with an error that names the file:
+  `cannot remove .leptos-<digest>.tmp beside <page file>, a temporary file
+  that an earlier publication of the page left: <error>`, and publications
+  of the page fail while the file stays.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on

@@ -1,0 +1,11 @@
+about = "a publisher that no policy binds removes the files staged for its page before its admission, so it removes a file in a directory that a policy manages and is then refused for want of that policy"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_that_no_policy_binds_into_a_directory_that_a_policy_manages::to_leaves_the_staged_file_of_the_page",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        if self.storage.is_none() {\n            return Ok(None);\n        }\n        let Some(found) = find()? else {\n"
+replace = "        let Some(found) = find()? else {\n"

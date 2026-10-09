@@ -1,0 +1,11 @@
+about = "a publisher that no policy binds does not look for a policy in the directory of its page, so it publishes into a directory that a policy manages"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_that_no_policy_binds_into_a_directory_that_a_policy_manages::to_is_refused_for_want_of_the_policy",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            if active_policy(Anchor::Ambient(&canonical_parent))?\n"
+replace = "            if false\n"

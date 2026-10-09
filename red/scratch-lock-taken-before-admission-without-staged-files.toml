@@ -1,0 +1,11 @@
+about = "a publication takes the scratch lock of its page before its admission whenever the directory of the page exists, so a publication that the storage limits refuse leaves a scratch lock file that they did not admit"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_nothing_was_left::when_one_entry_is_missing::to_creates_no_entry",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "        if staged_files(&dir, &name)?.is_empty() {\n            return Ok(None);\n        }\n"
+replace = ""

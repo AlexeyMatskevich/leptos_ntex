@@ -1,0 +1,12 @@
+about = "a publication that fails to remove a file that a killed publisher staged for its page moves the publication generation only when the removal succeeds, so the cached inventory keeps counting the file after it is removed by hand, and the storage limits refuse the next publication at the peak of its own files"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_over_a_staged_file_it_cannot_remove::when_a_policy_bounds_the_site::to_publishes_the_page_at_the_peak_of_its_own_files_once_the_file_is_removed",
+    "static_routes::scratch::specs::expect_a_publication_over_a_staged_file_it_cannot_remove::when_a_policy_bounds_the_site::when_one_entry_is_missing::to_refuses_the_peak_of_its_own_files_once_the_file_is_removed",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        self.bump()?;\n        let reclaimed = reclaim(found)?;\n"
+replace = "        let reclaimed = reclaim(found)?;\n        self.bump()?;\n"

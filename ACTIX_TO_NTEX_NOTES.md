@@ -65,7 +65,7 @@ does; all of them adapted to ntex types:
   Open directory capabilities anchor lookup and
   publication. A temporary file is named after the file it replaces and is
   created exclusively while its publisher holds the scratch lock of the page;
-  writing the files of a page removes a temporary file of that page that a
+  a later publication of the page removes a temporary file of that page that a
   publisher left when its process ended. Static HTML and durable response
   metadata use a digest and an advisory lock shared by cooperating processes.
   Each file replacement is atomic, but the pair is not a power-loss

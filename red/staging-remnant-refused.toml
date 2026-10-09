@@ -1,4 +1,4 @@
-about = "staging refuses a regular file that is already under the staging name instead of removing it"
+about = "the scratch lock keeps a regular file that is already under a staging name of its page instead of removing it, so staging refuses it"
 spec = "src/static_routes/scratch_specs.rs"
 target = "lib"
 fails = [
@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "                if !self.dir.symlink_metadata(&staging)?.is_file() {\n"
-replace = "                if !self.dir.symlink_metadata(&staging)?.is_file() || true {\n"
+find = "            Ok(metadata) if metadata.is_file() => staged.push(staging),\n"
+replace = "            Ok(metadata) if metadata.is_file() && false => staged.push(staging),\n"

@@ -1,0 +1,27 @@
+about = "a publication removes the files that a killed publisher staged for its page only once the storage limits have admitted it, so the limits count those files beside the files that replace them, and a publication that they refuse leaves them"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::to_publishes_the_page_at_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_one_entry_is_missing::to_refuses_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_one_entry_is_missing::to_removes_the_staged_files_all_the_same",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_bytes_are_bounded::to_publishes_the_page_at_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_bytes_are_bounded::when_one_byte_is_missing::to_refuses_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_bytes_are_bounded::when_one_byte_is_missing::to_removes_the_staged_files_all_the_same",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_the_metadata_was_staged_too::to_publishes_the_page_at_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_the_metadata_was_staged_too::when_one_entry_is_missing::to_refuses_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_the_metadata_was_staged_too::when_one_entry_is_missing::to_removes_the_staged_files_all_the_same",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_the_metadata_was_staged_too::when_bytes_are_bounded::to_publishes_the_page_at_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_remnant_of_another_page_is_beside_it::to_publishes_the_page_and_counts_the_other_remnant",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_remnant_of_another_page_is_beside_it::when_one_entry_is_missing::to_refuses_the_peak_with_the_other_remnant",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_hidden_file_of_no_publisher_is_beside_it::to_publishes_the_page_and_counts_the_hidden_file",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_hidden_file_of_no_publisher_is_beside_it::when_one_entry_is_missing::to_refuses_the_peak_with_the_hidden_file",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::to_leaves_no_staging_entry_of_the_page",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_bytes_are_bounded::to_leaves_no_staging_entry_of_the_page",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_the_metadata_was_staged_too::to_leaves_no_staging_entry_of_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let reclaimed = coordination.reclaim_before_admission(\n            || scratch::ScratchLock::find_staged_files(&root, &file_path),\n            |(dir, name)| scratch::ScratchLock::acquire(dir, &name),\n        )?;\n"
+replace = "        let reclaimed: Option<scratch::ScratchLock> = None;\n"

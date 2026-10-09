@@ -1,0 +1,13 @@
+about = "a failed removal of a file that a killed publisher staged fails the publication with the bare error of the removal, which names neither the file nor its page"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_over_a_staged_file_it_cannot_remove::to_fails_with_an_error_that_names_the_staged_file",
+    "static_routes::scratch::specs::expect_a_publication_over_a_staged_file_it_cannot_remove::when_a_policy_bounds_the_site::to_fails_with_an_error_that_names_the_staged_file",
+    "static_routes::scratch::specs::expect_a_publication_over_a_staged_file_it_cannot_remove::when_a_policy_bounds_the_site::when_one_entry_is_missing::to_fails_with_an_error_that_names_the_staged_file",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "            dir.remove_file(&staging).map_err(|error| {\n                io::Error::new(\n                    error.kind(),\n                    format!(\n                        \"cannot remove {} beside {}, a temporary file that an earlier publication of the page left: {error}\",\n                        staging.display(),\n                        name.display(),\n                    ),\n                )\n            })?;\n"
+replace = "            dir.remove_file(&staging)?;\n"

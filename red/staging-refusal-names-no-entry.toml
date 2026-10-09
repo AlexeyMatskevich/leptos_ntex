@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "                    return Err(io::Error::new(\n                        error.kind(),\n                        format!(\n                            \"cannot stage {}: the staging entry {} beside {} is not a regular file\",\n                            destination.display(),\n                            staging.display(),\n                            self.name.display(),\n                        ),\n                    ));\n"
-replace = "                    return Err(error);\n"
+find = "                .map_err(|error| match error.kind() {\n                    io::ErrorKind::AlreadyExists => io::Error::new(\n"
+replace = "                .map_err(|error| match error.kind() {\n                    io::ErrorKind::NotFound => io::Error::new(\n"

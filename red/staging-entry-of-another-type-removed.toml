@@ -1,4 +1,4 @@
-about = "staging removes any entry other than a directory that is under the staging name, so a symlink or a fifo that no publisher made is removed"
+about = "the scratch lock removes any entry other than a directory that is under a staging name of its page, so a symlink or a fifo that no publisher made is removed"
 spec = "src/static_routes/scratch_specs.rs"
 target = "lib"
 fails = [
@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "                if !self.dir.symlink_metadata(&staging)?.is_file() {\n"
-replace = "                if self.dir.symlink_metadata(&staging)?.is_dir() {\n"
+find = "            Ok(metadata) if metadata.is_file() => staged.push(staging),\n"
+replace = "            Ok(metadata) if !metadata.is_dir() => staged.push(staging),\n"

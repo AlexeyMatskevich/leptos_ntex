@@ -832,7 +832,7 @@ fn write_file_atomic(file_path: &Path, contents: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing parent"))?;
     let root = crate::fs_boundary::SiteRoot::open(parent)?;
     let (dir, name) = root.parent(file_path, false)?;
-    let scratch = scratch::ScratchLock::acquire(&dir, &name)?;
+    let scratch = scratch::ScratchLock::acquire(dir, &name)?;
     scratch.stage(scratch::Part::Html, contents)?.publish()
 }
 
@@ -1185,12 +1185,22 @@ async fn write_static_route_managed(
             headers,
         );
         let metadata_bytes = serde_json::to_vec(&metadata).map_err(io::Error::other)?;
+        let reclaimed = coordination.reclaim_before_admission(
+            || scratch::ScratchLock::find_staged_files(&root, &file_path),
+            |(dir, name)| scratch::ScratchLock::acquire(dir, &name),
+        )?;
         coordination.admit(&file_path, html.len() as u64, metadata_bytes.len() as u64)?;
-        let (dir, name) = root.parent(&file_path, true)?;
-        let scratch = scratch::ScratchLock::acquire(&dir, &name)?;
+        let scratch = match reclaimed {
+            Some(scratch) => scratch,
+            None => {
+                let (dir, name) = root.parent(&file_path, true)?;
+                scratch::ScratchLock::acquire(dir, &name)?
+            }
+        };
+        let dir = scratch.dir();
         let staged_html = scratch.stage(scratch::Part::Html, html.as_bytes())?;
         let staged_metadata = scratch.stage(scratch::Part::Metadata, &metadata_bytes)?;
-        let _publication = publication_lock(&dir, true)?;
+        let _publication = publication_lock(dir, true)?;
         dir.create_dir_all(METADATA_DIRECTORY)?;
         staged_metadata.publish()?;
         #[cfg(unix)]
@@ -1199,7 +1209,7 @@ async fn write_static_route_managed(
         test_hooks::after_metadata(&file_path)?;
         staged_html.publish()?;
         #[cfg(unix)]
-        crate::fs_boundary::sync_dir(&dir)?;
+        crate::fs_boundary::sync_dir(dir)?;
         coordination.commit();
         Ok::<_, StaticStorageError>(())
     })

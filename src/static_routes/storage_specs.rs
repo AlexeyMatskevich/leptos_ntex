@@ -412,6 +412,87 @@ mod filesystem {
         }
         coordinate(&root, Some(&ours))?.admit(&root.join("other.html"), 40, 0)
     }
+    /// What the `reclaim` of [`PublicationGuard::reclaim_before_admission`]
+    /// does with the files `a.tmp` and `b.tmp` of the site root, which its
+    /// `find` finds, or that `find` finds nothing.
+    #[derive(Clone, Copy, Debug)]
+    enum Reclaim {
+        NothingFound,
+        RemovesBoth,
+        FailsWithoutChanges,
+        RemovesOneAndFails,
+        RemovesOneAndTheProcessEnds,
+        CreatesOneAndFails,
+    }
+    #[derive(Debug)]
+    struct AfterReclaim {
+        /// The publication generation of the control record afterwards.
+        generation: u64,
+        /// The admission of the next publication of `page.html` with the
+        /// same storage.
+        admitted: Result<(), StaticStorageError>,
+    }
+    /// A policy with `limit` namespace entries is installed over a site root
+    /// that holds `a.tmp` and `b.tmp`, at generation zero. A publication runs
+    /// `reclaim_before_admission` with `reclaim`; a reclaim that ends its
+    /// process unwinds instead, without the panic hook. Then the next
+    /// publication of `page.html` is admitted with the same storage.
+    ///
+    /// The peak of that admission is the entries left in the root and five
+    /// more: the two staged files, the scratch and publication locks and the
+    /// metadata directory.
+    fn after_reclaim(reclaim: Reclaim, limit: u64) -> AfterReclaim {
+        let root = temp_site_root("static_storage_reclaim");
+        fs::write(root.join("a.tmp"), [0; 17]).unwrap();
+        fs::write(root.join("b.tmp"), [0; 17]).unwrap();
+        let storage = Storage::open(
+            &root,
+            StaticStorageLimits::new().with_namespace_entries(limit),
+        )
+        .unwrap();
+        let generation = {
+            let guard = coordinate(&root, Some(&storage)).unwrap();
+            let site = root.clone();
+            let find = || Ok(Some(()).filter(|()| !matches!(reclaim, Reclaim::NothingFound)));
+            let run = move |()| -> io::Result<()> {
+                let failed = || Err(io::Error::other("the reclaim failed"));
+                match reclaim {
+                    Reclaim::NothingFound | Reclaim::RemovesBoth => {
+                        fs::remove_file(site.join("a.tmp"))?;
+                        fs::remove_file(site.join("b.tmp"))
+                    }
+                    Reclaim::FailsWithoutChanges => failed(),
+                    Reclaim::RemovesOneAndFails => {
+                        fs::remove_file(site.join("a.tmp"))?;
+                        failed()
+                    }
+                    Reclaim::RemovesOneAndTheProcessEnds => {
+                        fs::remove_file(site.join("a.tmp"))?;
+                        std::panic::resume_unwind(Box::new("the process ends"))
+                    }
+                    Reclaim::CreatesOneAndFails => {
+                        fs::write(site.join("c.tmp"), b"")?;
+                        failed()
+                    }
+                }
+            };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                guard.reclaim_before_admission(find, run)
+            }));
+            read_record(&mut guard.control_file())
+                .unwrap()
+                .unwrap()
+                .generation
+        };
+        let admitted =
+            coordinate(&root, Some(&storage))
+                .unwrap()
+                .admit(&root.join("page.html"), 7, 2);
+        AfterReclaim {
+            generation,
+            admitted,
+        }
+    }
     /// The site root sits below a directory that grants search but not read
     /// permission, as deployment trees owned by another account often do.
     fn unreadable_ancestor(bound: bool) -> Result<(), StaticStorageError> {
@@ -789,6 +870,65 @@ mod filesystem {
         }
         expect(foreign_publication()) as admission_after_a_foreign_publication {
             to charges_the_bytes_the_other_process_published { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 100, RECORD_LEN as u64 + 110))) }
+        }
+        expect(after_reclaim(reclaim, limit)) as the_next_admission_after_a_reclaim_before_admission {
+            let reclaim = Reclaim::NothingFound;
+            let limit = 8;
+            to keeps_the_publication_generation { have(generation) equal(0) }
+            to admits_the_peak_over_both_files { have(admitted) equal(Ok(())) }
+            when one_entry_is_missing {
+                let limit = 7;
+                to refuses_the_peak_over_both_files { have(admitted) equal(Err(exceeded("namespace entries", 7, 8))) }
+            }
+            when the_reclaim_removes_both_files {
+                let reclaim = Reclaim::RemovesBoth;
+                let limit = 6;
+                to moves_the_publication_generation { have(generation) equal(1) }
+                to admits_the_peak_without_them { have(admitted) equal(Ok(())) }
+                when one_entry_is_missing {
+                    let limit = 5;
+                    to refuses_the_peak_without_them { have(admitted) equal(Err(exceeded("namespace entries", 5, 6))) }
+                }
+            }
+            when the_reclaim_fails_without_changes {
+                let reclaim = Reclaim::FailsWithoutChanges;
+                to moves_the_publication_generation { have(generation) equal(1) }
+                to admits_the_peak_over_both_files { have(admitted) equal(Ok(())) }
+                when one_entry_is_missing {
+                    let limit = 7;
+                    to refuses_the_peak_over_both_files { have(admitted) equal(Err(exceeded("namespace entries", 7, 8))) }
+                }
+            }
+            when the_reclaim_removes_one_file_and_fails {
+                let reclaim = Reclaim::RemovesOneAndFails;
+                let limit = 7;
+                to moves_the_publication_generation { have(generation) equal(1) }
+                to admits_the_peak_over_the_file_left { have(admitted) equal(Ok(())) }
+                when one_entry_is_missing {
+                    let limit = 6;
+                    to refuses_the_peak_over_the_file_left { have(admitted) equal(Err(exceeded("namespace entries", 6, 7))) }
+                }
+            }
+            when the_process_ends_after_the_reclaim_removed_one_file {
+                let reclaim = Reclaim::RemovesOneAndTheProcessEnds;
+                let limit = 7;
+                to moves_the_publication_generation { have(generation) equal(1) }
+                to admits_the_peak_over_the_file_left { have(admitted) equal(Ok(())) }
+                when one_entry_is_missing {
+                    let limit = 6;
+                    to refuses_the_peak_over_the_file_left { have(admitted) equal(Err(exceeded("namespace entries", 6, 7))) }
+                }
+            }
+            when the_reclaim_creates_a_file_and_fails {
+                let reclaim = Reclaim::CreatesOneAndFails;
+                let limit = 9;
+                to moves_the_publication_generation { have(generation) equal(1) }
+                to admits_the_peak_over_the_three_files { have(admitted) equal(Ok(())) }
+                when one_entry_is_missing {
+                    let limit = 8;
+                    to refuses_the_peak_over_the_three_files { have(admitted) equal(Err(exceeded("namespace entries", 8, 9))) }
+                }
+            }
         }
         expect(unreadable_ancestor(bound)) as site_root_below_an_unreadable_ancestor {
             let bound = true;

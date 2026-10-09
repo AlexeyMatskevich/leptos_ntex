@@ -1,0 +1,19 @@
+about = "a reclaim before an admission moves the publication generation only after it returned what it reclaimed, so a reclaim that changes the root and then fails, or whose process ends before it returns, leaves the cached inventory of the earlier root, and the next admission charges what the reclaim removed and misses what it created"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_reclaim_fails_without_changes::to_moves_the_publication_generation",
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_reclaim_removes_one_file_and_fails::to_moves_the_publication_generation",
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_reclaim_removes_one_file_and_fails::to_admits_the_peak_over_the_file_left",
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_reclaim_removes_one_file_and_fails::when_one_entry_is_missing::to_refuses_the_peak_over_the_file_left",
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_process_ends_after_the_reclaim_removed_one_file::to_moves_the_publication_generation",
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_process_ends_after_the_reclaim_removed_one_file::to_admits_the_peak_over_the_file_left",
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_process_ends_after_the_reclaim_removed_one_file::when_one_entry_is_missing::to_refuses_the_peak_over_the_file_left",
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_reclaim_creates_a_file_and_fails::to_moves_the_publication_generation",
+    "static_routes::storage::specs::filesystem::expect_the_next_admission_after_a_reclaim_before_admission::when_the_reclaim_creates_a_file_and_fails::when_one_entry_is_missing::to_refuses_the_peak_over_the_three_files",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        self.bump()?;\n        let reclaimed = reclaim(found)?;\n"
+replace = "        let reclaimed = reclaim(found)?;\n        self.bump()?;\n"
