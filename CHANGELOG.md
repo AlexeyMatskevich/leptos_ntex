@@ -178,15 +178,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `try_generate`, was neither polled after the result arrived nor dropped.
 - Count a cache miss or a page of `try_generate` that joins a static
   generation against `StaticWorkLimits::with_waiters` of the policy that
-  governs the generation, as the documentation of `StaticWorkLimits` defines
-  it. 0.8.0 counted such a caller against the policy of its own `site_root`,
-  so a caller whose `site_root` could not be canonicalized, such as one
-  spelled through a directory that does not exist, joined a generation under
-  a policy without being counted. In the other direction, a caller whose own
-  `site_root` has a policy and that joins a generation started without a
-  policy, such as one started under a `site_root` that could not be
-  canonicalized, is no longer counted; 0.8.0 counted it against the policy
-  of its own `site_root`.
+  governs the generation. 0.8.0 counted such a caller against the policy of
+  its own `site_root`, so a caller whose `site_root` could not be
+  canonicalized, such as one spelled through a directory that does not
+  exist, joined a generation under a policy without taking a waiting unit
+  of that policy. The same rule changes the count in the other direction: a
+  caller whose own `site_root` has a policy and that joins a generation
+  started without a policy, such as one started under a `site_root` that
+  could not be canonicalized, is no longer counted; 0.8.0 counted it against
+  the policy of its own `site_root`.
 - End a static generation when the request scope that owns it closes: the
   outermost open `RequestScope` of the thread that started the generation,
   which on a worker is the scope that `RequestRuntime` opens. Closing a

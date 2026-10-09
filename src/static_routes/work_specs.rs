@@ -1,5 +1,5 @@
 use super::*;
-use crate::LeptosRoutes;
+use crate::{LeptosRoutes, tests::support};
 use futures::{
     Future, Stream,
     channel::{mpsc, oneshot},
@@ -321,12 +321,42 @@ async fn startup(case: StartupCase) -> (usize, usize, bool) {
     (completed, failures, retained)
 }
 
+/// Holds the render of `/one` that follows the installation of its
+/// regeneration stream until the specification releases it.
+#[derive(Default)]
+struct RefreshHold {
+    /// What the next render of `/one` waits for; set as the regeneration
+    /// stream of `/one` is installed.
+    armed: Mutex<Option<oneshot::Receiver<()>>>,
+    /// Releases that render when it is sent or dropped.
+    release: Mutex<Option<oneshot::Sender<()>>>,
+    /// That render has started to wait.
+    holding: std::sync::atomic::AtomicBool,
+}
+impl RefreshHold {
+    fn arm(&self) {
+        let (release, armed) = oneshot::channel();
+        *self.armed.lock().unwrap() = Some(armed);
+        *self.release.lock().unwrap() = Some(release);
+    }
+    fn release(&self) {
+        drop(self.release.lock().unwrap().take());
+    }
+    /// [`RefreshHold::arm`] was called and the hold was not released since.
+    fn is_armed(&self) -> bool {
+        self.release.lock().unwrap().is_some()
+    }
+}
+
 /// Two pages with a regeneration subscription; the stream of the first page
-/// has one event ready when it is installed.
-fn refreshed_shell(signals: Arc<Signals>) -> impl IntoView {
+/// has one event ready when it is installed, and `hold` holds the render of
+/// the first page that follows that installation.
+fn refreshed_shell(signals: Arc<Signals>, hold: Arc<RefreshHold>) -> impl IntoView {
     let refreshed = {
         let signals = signals.clone();
+        let hold = hold.clone();
         StaticRoute::new().regenerate(move |_| {
+            hold.arm();
             let subscription = signals.subscribe();
             if let Some(sender) = signals.senders.lock().unwrap().last() {
                 sender.unbounded_send(()).unwrap();
@@ -335,22 +365,64 @@ fn refreshed_shell(signals: Arc<Signals>) -> impl IntoView {
         })
     };
     let quiet = StaticRoute::new().regenerate(move |_| signals.subscribe());
+    let one = move || {
+        let armed = hold.armed.lock().unwrap().take();
+        let hold = hold.clone();
+        Suspend::new(async move {
+            if let Some(armed) = armed {
+                hold.holding.store(true, Ordering::SeqCst);
+                let _ = armed.await;
+            }
+            "one"
+        })
+    };
     view! {
         <Router><Routes fallback=|| "missing">
-            <LeptosRoute path=path!("/one") ssr=SsrMode::Static(refreshed) view=|| "one"/>
+            <LeptosRoute path=path!("/one") ssr=SsrMode::Static(refreshed) view=one/>
             <LeptosRoute path=path!("/two") ssr=SsrMode::Static(quiet) view=|| "two"/>
         </Routes></Router>
     }
 }
 
+/// How startup generation with an early refresh ended.
+#[derive(Debug, PartialEq)]
+struct EarlyRefresh {
+    /// The completed pages, each failed page with its error as it prints,
+    /// and how many subscriptions were installed.
+    outcome: (usize, Vec<(String, String)>, usize),
+    /// What became of the refresh of `/one` by the time `try_generate`
+    /// returned.
+    refresh: Refresh,
+}
+
+/// What became of the refresh of `/one` in startup generation.
+#[derive(Debug, PartialEq)]
+enum Refresh {
+    /// No regeneration stream of `/one` was installed, so nothing armed the
+    /// hold of its refresh.
+    NotArmed,
+    /// The hold was armed, but no render slot was in use when
+    /// `try_generate` returned.
+    ArmedWithoutASlot,
+    /// The hold was armed, a render slot was in use when
+    /// `try_generate` returned, and no generation waited for a slot while
+    /// the refresh was held.
+    HeldWhileNobodyWaited,
+    /// A generation waited for a render slot while the refresh was held,
+    /// and the refresh was released for it.
+    ReleasedForAWaitingGeneration,
+}
+
 /// Startup generation of `/one`, then `/two`, under
-/// `StaticWorkLimits::with_renders(renders)`. The subscription of `/one`
-/// fires as it is installed, so the refresh of `/one` wants a render slot
-/// when `/two` wants its first. The completed pages, each failed page with
-/// its error as it prints, and how many subscriptions were installed.
-async fn startup_with_an_early_refresh(renders: u64) -> (usize, Vec<(String, String)>, usize) {
+/// `StaticWorkLimits::with_renders(renders)`. Once installed, the
+/// subscription of `/one` fires, and the render of `/one` that this starts,
+/// its refresh, is held until a generation waits for a render slot or
+/// `try_generate` returns, so that the refresh renders when `/two` wants its
+/// first render slot.
+async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
     let root = crate::tests::temp_site_root("static_policy_startup_refresh");
     let signals = Arc::new(Signals::default());
+    let hold = Arc::new(RefreshHold::default());
     let policy = StaticRoutePolicy::open(
         &*root,
         StaticStorageLimits::new(),
@@ -358,16 +430,49 @@ async fn startup_with_an_early_refresh(renders: u64) -> (usize, Vec<(String, Str
     )
     .await
     .unwrap();
+    let slots = policy.clone();
     let app_fn = {
         let signals = signals.clone();
-        move || refreshed_shell(signals.clone())
+        let hold = hold.clone();
+        move || refreshed_shell(signals.clone(), hold.clone())
     };
     let (_, generator) = crate::tests::gen_route_list_with_ssg(app_fn);
-    let result = generator
-        .with_static_policy(policy)
-        .unwrap()
-        .try_generate(&options(&root))
-        .await;
+    let runtime = generator.2.clone();
+    let options = options(&root);
+    let mut generate = std::pin::pin!(
+        generator
+            .with_static_policy(policy)
+            .unwrap()
+            .try_generate(&options)
+    );
+    let mut released_for_a_waiting_generation = false;
+    let result = futures::future::poll_fn(|cx| {
+        if let Poll::Ready(result) = generate.as_mut().poll(cx) {
+            return Poll::Ready(result);
+        }
+        if !released_for_a_waiting_generation {
+            if hold.holding.load(Ordering::SeqCst)
+                && runtime.snapshot().iter().any(|row| row.awaiting_slot)
+            {
+                released_for_a_waiting_generation = true;
+                hold.release();
+            } else {
+                cx.waker().wake_by_ref();
+            }
+        }
+        Poll::Pending
+    })
+    .await;
+    let refresh = if released_for_a_waiting_generation {
+        Refresh::ReleasedForAWaitingGeneration
+    } else if !hold.is_armed() {
+        Refresh::NotArmed
+    } else if slots.renders_in_use() > 0 {
+        Refresh::HeldWhileNobodyWaited
+    } else {
+        Refresh::ArmedWithoutASlot
+    };
+    hold.release();
     let (completed, failures) = match result {
         Ok(report) => (report.completed, Vec::new()),
         Err(error) => (
@@ -390,7 +495,10 @@ async fn startup_with_an_early_refresh(renders: u64) -> (usize, Vec<(String, Str
         }
     })
     .await;
-    (completed, failures, installed)
+    EarlyRefresh {
+        outcome: (completed, failures, installed),
+        refresh,
+    }
 }
 
 /// A listing composed by hand and a generator built separately share the
@@ -495,17 +603,19 @@ lets_expect! {
             to skips_it_without_failure { equal((2, 0, true)) }
         }
     }
-    expect(run(startup_with_an_early_refresh(renders))) as managed_static_startup_with_an_early_refresh {
+    expect(support::runtime::run(move || startup_with_an_early_refresh(renders))) as managed_static_startup_with_an_early_refresh {
         let renders = 2;
-        to completes_every_page { equal((2, Vec::<(String, String)>::new(), 2)) }
+        to completes_every_page { have(outcome) equal((2, Vec::<(String, String)>::new(), 2)) }
+        to renders_the_later_page_beside_the_refresh { have(refresh) equal(Refresh::HeldWhileNobodyWaited) }
         when a_refresh_of_an_earlier_page_holds_the_slot {
             let renders = 1;
-            to completes_every_page { equal((2, Vec::<(String, String)>::new(), 2)) }
+            to completes_every_page { have(outcome) equal((2, Vec::<(String, String)>::new(), 2)) }
+            to queues_the_later_page_for_the_slot { have(refresh) equal(Refresh::ReleasedForAWaitingGeneration) }
         }
         when render_capacity_is_zero {
             let renders = 0;
             to refuses_every_page {
-                equal((
+                have(outcome) equal((
                     0,
                     vec![
                         ("/one".to_owned(), "static renders capacity exhausted (limit 0)".to_owned()),
@@ -514,6 +624,7 @@ lets_expect! {
                     0,
                 ))
             }
+            to holds_no_refresh { have(refresh) equal(Refresh::NotArmed) }
         }
     }
 }

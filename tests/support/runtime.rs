@@ -14,6 +14,9 @@
 //! A step or a run that reaches its limit fails: it writes its message to
 //! standard error and unwinds with the message as the payload, without the
 //! panic hook, so that no panic report is printed for it.
+//!
+//! [`returned`] tells the one panic that a scenario expects of one of its
+//! threads from any other panic of that thread.
 
 use std::{
     cell::Cell,
@@ -159,7 +162,8 @@ where
 }
 
 /// [`run`] with a step deadline of `step_ms` milliseconds instead of the
-/// one of [`limits_from`], for the specifications of this module.
+/// one of [`limits_from`], for a specification that sets the deadline of
+/// its steps itself.
 #[doc(hidden)]
 pub fn run_with_deadline_ms<T, F>(step_ms: u64, make: impl FnOnce() -> F + Send + 'static) -> T
 where
@@ -170,9 +174,28 @@ where
     watched(limits, of_a_scenario(), make)
 }
 
+/// What a thread of a scenario returned, from `outcome`, the result of
+/// running it: `Some` of its output when it returned, and `None` when it
+/// panicked with `expected`, that is with a `&'static str` payload equal to
+/// it. Any other panic is resumed with its payload, so that it fails the
+/// leaf: every panic when `expected` is `None`, and otherwise every panic
+/// with another payload, such as a named step that did not happen.
+pub fn returned<T>(outcome: thread::Result<T>, expected: Option<&'static str>) -> Option<T> {
+    match outcome {
+        Ok(output) => Some(output),
+        Err(payload)
+            if expected
+                .is_some_and(|expected| payload.downcast_ref::<&str>() == Some(&expected)) =>
+        {
+            None
+        }
+        Err(payload) => panic::resume_unwind(payload),
+    }
+}
+
 /// The Runner of [`run`] and [`worker`].
 fn of_a_scenario() -> impl ntex::rt::Runner {
-    leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime)
+    super::adapter::RequestRuntime::new(ntex::rt::DefaultRuntime)
 }
 
 fn watched<R, T, F>(limits: Limits, runner: R, make: impl FnOnce() -> F + Send + 'static) -> T

@@ -4,6 +4,8 @@
 
 mod support;
 
+use leptos_ntex_unofficial as adapter;
+
 use futures::{FutureExt, channel::oneshot};
 use leptos_ntex_unofficial::{Request, RequestAccessError, RequestRuntime};
 use lets_expect::*;

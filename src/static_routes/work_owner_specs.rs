@@ -3,7 +3,10 @@
 //! share the runtime of one route listing, as the workers of a server do.
 
 use super::*;
-use crate::{LeptosRoutes, RequestAccessError};
+use crate::{
+    LeptosRoutes, RequestAccessError,
+    tests::support::runtime::{returned, run_with_deadline_ms, within},
+};
 use futures::channel::oneshot;
 use leptos::prelude::*;
 use leptos_router::{
@@ -317,7 +320,7 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>)
                         if resumed.panics.swap(false, Ordering::SeqCst) {
                             // Unwinds without the panic hook, as the worker
                             // that panics does.
-                            std::panic::resume_unwind(Box::new("the render of the page panics"));
+                            std::panic::resume_unwind(Box::new(RENDER_PANIC));
                         }
                         "page"
                     })
@@ -582,16 +585,20 @@ async fn within_deadline<T>(future: impl Future<Output = T>) -> Option<T> {
     }
 }
 
-/// Ready once `ready` holds; checked on every poll of this worker.
-async fn until(mut ready: impl FnMut() -> bool) {
-    futures::future::poll_fn(|cx| {
-        if ready() {
-            Poll::Ready(())
-        } else {
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    })
+/// Ready once `ready` holds, checked on every poll of this worker: the
+/// named step `step` of [`within`].
+async fn until(step: &'static str, mut ready: impl FnMut() -> bool) {
+    within(
+        step,
+        futures::future::poll_fn(|cx| {
+            if ready() {
+                Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }),
+    )
     .await;
 }
 
@@ -605,6 +612,118 @@ fn worker_system(fate: Fate) -> ntex::rt::SystemRunner {
         )
     }
 }
+
+/// The panic of a worker whose fate is [`Fate::Panics`].
+const WORKER_PANIC: &str = "the worker panics";
+
+/// The panic of a render of the page under [`Fate::ItsGenerationTaskPanics`].
+const RENDER_PANIC: &str = "the render of the page panics";
+
+impl Fate {
+    /// The panic that this fate makes the System of the worker end with, if
+    /// any; [`returned`] states which panics a leaf takes for it.
+    fn panic(self) -> Option<&'static str> {
+        match self {
+            Self::Panics => Some(WORKER_PANIC),
+            Self::ItsGenerationTaskPanics => Some(RENDER_PANIC),
+            Self::ReturnsNormally | Self::ClosesItsScopeWhileRunning | Self::ClosesANestedScope => {
+                None
+            }
+        }
+    }
+}
+
+/// What `thread` returned; a panic of the thread is resumed with its
+/// payload.
+fn joined<T>(thread: std::thread::JoinHandle<T>) -> T {
+    thread
+        .join()
+        .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
+
+/// A payload that the System of the worker may panic with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Payload {
+    /// The panic of [`Fate::Panics`].
+    TheWorkerPanics,
+    /// The panic of [`Fate::ItsGenerationTaskPanics`].
+    TheRenderPanics,
+    /// Another `&'static str` message.
+    AnotherStaticMessage,
+    /// A named step of a scenario that did not happen.
+    AStepThatDidNotHappen,
+    /// A value that is not text.
+    NotText,
+}
+
+const PAYLOADS: [Payload; 5] = [
+    Payload::TheWorkerPanics,
+    Payload::TheRenderPanics,
+    Payload::AnotherStaticMessage,
+    Payload::AStepThatDidNotHappen,
+    Payload::NotText,
+];
+
+/// The step deadline of the scenario whose step does not happen, in
+/// milliseconds.
+const EXPIRING_STEP_MS: u64 = 100;
+
+impl Payload {
+    /// This payload; [`Payload::AStepThatDidNotHappen`] as a run throws it
+    /// whose step waits for an event that never comes.
+    fn thrown(self) -> Box<dyn std::any::Any + Send> {
+        match self {
+            Self::TheWorkerPanics => Box::new(WORKER_PANIC),
+            Self::TheRenderPanics => Box::new(RENDER_PANIC),
+            Self::AnotherStaticMessage => Box::new("called `Option::unwrap()` on a `None` value"),
+            Self::AStepThatDidNotHappen => std::panic::catch_unwind(|| {
+                run_with_deadline_ms(EXPIRING_STEP_MS, || {
+                    within("an event that never comes", std::future::pending::<()>())
+                })
+            })
+            .expect_err("a step whose event never comes fails"),
+            Self::NotText => Box::new(()),
+        }
+    }
+}
+
+/// How the panic of the System of a worker ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ending {
+    /// It was taken for the fate of the worker.
+    TakenForItsFate,
+    /// It was resumed.
+    Resumed,
+}
+
+/// How [`returned`] ends the panic of the System of a worker under `fate`,
+/// whose panic it expects, for each of [`PAYLOADS`].
+fn endings(fate: Fate) -> [(Payload, Ending); 5] {
+    PAYLOADS.map(|payload| {
+        let thrown = payload.thrown();
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            returned::<()>(Err(thrown), fate.panic())
+        }));
+        let ending = match ended {
+            Ok(_) => Ending::TakenForItsFate,
+            Err(_) => Ending::Resumed,
+        };
+        (payload, ending)
+    })
+}
+
+/// Every payload of [`PAYLOADS`] resumed.
+const RESUMED_WHATEVER_ITS_PAYLOAD: [(Payload, Ending); 5] = [
+    (Payload::TheWorkerPanics, Ending::Resumed),
+    (Payload::TheRenderPanics, Ending::Resumed),
+    (Payload::AnotherStaticMessage, Ending::Resumed),
+    (Payload::AStepThatDidNotHappen, Ending::Resumed),
+    (Payload::NotText, Ending::Resumed),
+];
+
+/// The step of a worker that waits for the answer of the cache miss that
+/// starts the generation of the page.
+const FIRST_MISS_ANSWERED: &str = "the cache miss that starts the generation is answered";
 
 /// The worker that starts the generation of the page, meets `fate` once the
 /// generation stands as `standing` says, and returns what it observed when
@@ -640,29 +759,45 @@ async fn owner(
     let mut first = (standing != Standing::SubscribedAtStartup).then(|| miss(&app));
     let gone = match standing {
         Standing::IdleSubscribed => {
-            let first = first.take().unwrap().await.unwrap();
+            let first = within(FIRST_MISS_ANSWERED, first.take().unwrap())
+                .await
+                .unwrap();
             assert_eq!(first, StatusCode::OK, "the page is published");
             None
         }
         Standing::SubscribedAtStartup => {
             let generator = site.generator.lock().unwrap().take().unwrap();
-            let report = generator.try_generate(&options(&site)).await.unwrap();
+            let report = within(
+                "try_generate publishes the page",
+                generator.try_generate(&options(&site)),
+            )
+            .await
+            .unwrap();
             assert_eq!(report.completed, 1, "the page is published");
             None
         }
         Standing::AwaitingSlotForRefresh => {
-            let first = first.take().unwrap().await.unwrap();
+            let first = within(FIRST_MISS_ANSWERED, first.take().unwrap())
+                .await
+                .unwrap();
             assert_eq!(first, StatusCode::OK, "the page is published");
             *site.held_slot.lock().unwrap() = Some(site.policy.render().unwrap());
             site.streams.fire();
-            until(|| site.awaiting_slot()).await;
+            until("the refresh of the page waits for the render slot", || {
+                site.awaiting_slot()
+            })
+            .await;
             None
         }
         Standing::RenderingForACaller => {
-            started.await.unwrap();
+            within("the render of the page starts", started)
+                .await
+                .unwrap();
             let (go, admitted) = joiner.expect("a rendering page has a joiner");
             let _ = go.send(());
-            admitted.await.unwrap();
+            within("a cache miss on another worker joins the render", admitted)
+                .await
+                .unwrap();
             Some(gone)
         }
     };
@@ -671,7 +806,7 @@ async fn owner(
         Fate::Panics => {
             // Unwinds without the panic hook, so that the output of a run
             // shows only the panics a specification does not expect.
-            std::panic::resume_unwind(Box::new("the worker panics"))
+            std::panic::resume_unwind(Box::new(WORKER_PANIC))
         }
         Fate::ItsGenerationTaskPanics => {
             gate.panics.store(true, Ordering::SeqCst);
@@ -685,7 +820,10 @@ async fn owner(
                 }
             }
             let _ = within_deadline(async {
-                until(|| site.open_works() == Some(0)).await;
+                until("the generation of the page ends", || {
+                    site.open_works() == Some(0)
+                })
+                .await;
                 if let Some(first) = first.take() {
                     let _ = first.await;
                 }
@@ -742,12 +880,16 @@ async fn joiner(
     observed: oneshot::Receiver<()>,
 ) -> (Option<StatusCode>, Option<StatusCode>) {
     let app = app(site.clone()).await;
-    go.await.unwrap();
+    within("the owner says that the render runs", go)
+        .await
+        .unwrap();
     let joined = miss(&app);
-    until(|| site.callers() == 2).await;
+    until("the cache miss joins the render", || site.callers() == 2).await;
     let _ = admitted.send(());
     let answer = within_deadline(joined).await.map(Result::unwrap);
-    observed.await.unwrap();
+    within("the aftermath of the owner is observed", observed)
+        .await
+        .unwrap();
     let next = match answer {
         Some(_) => within_deadline(miss(&app)).await.map(Result::unwrap),
         None => None,
@@ -791,23 +933,23 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
                     channels,
                 ))
             }));
-            (observed.ok().flatten(), site.held())
+            (returned(observed, fate.panic()).flatten(), site.held())
         })
     };
-    let (observed, held) = owner_thread.join().unwrap();
+    let (observed, held) = joined(owner_thread);
     let mut aftermath = observed.unwrap_or_else(|| Aftermath {
         held,
         ..site.aftermath()
     });
     if let Some((thread, observed)) = joiner_thread {
         let _ = observed.send(());
-        let (answer, next) = thread.join().unwrap();
+        let (answer, next) = joined(thread);
         aftermath.joiner = answer;
         aftermath.next_miss = next;
     }
     if standing != Standing::RenderingForACaller && holders == Holders::Kept {
         let visitor = site.clone();
-        aftermath.next_request = std::thread::spawn(move || {
+        aftermath.next_request = joined(std::thread::spawn(move || {
             ntex::rt::System::new(
                 "visitor",
                 crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
@@ -816,9 +958,7 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
                 let app = app(visitor).await;
                 within_deadline(miss(&app)).await.map(Result::unwrap)
             })
-        })
-        .join()
-        .unwrap();
+        }));
         aftermath.subscriptions_after_the_next_request =
             site.streams.created.load(Ordering::SeqCst);
     }
@@ -917,16 +1057,18 @@ fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
             let mut answers = Vec::new();
             for _ in 0..3 {
                 let app_fn = site.app_fn.clone();
-                let answer = runtime
-                    .render(
+                let answer = within(
+                    "a cache miss without a request scope is answered",
+                    runtime.render(
                         Demand::Request,
                         options(&site),
                         ArtifactPath::from(PAGE),
                         move || app_fn(),
                         || {},
                         regenerate.clone(),
-                    )
-                    .await;
+                    ),
+                )
+                .await;
                 answers.push(answer.map(drop));
             }
             answers
@@ -1285,6 +1427,45 @@ lets_expect! {
                 to reports_the_path_once { have(reports) equal(vec![GENERATION_TASK_PANICKED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![GENERATION_TASK_PANICKED.to_owned()])) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
+            }
+        }
+    }
+
+    expect(endings(fate)) as a_panic_of_the_worker_that_starts_the_generation {
+        when its_fate_returns_normally {
+            let fate = Fate::ReturnsNormally;
+            to is_resumed_whatever_its_payload { equal(RESUMED_WHATEVER_ITS_PAYLOAD) }
+        }
+        when its_fate_panics {
+            let fate = Fate::Panics;
+            to is_taken_for_its_fate_only_with_the_payload_of_the_worker {
+                equal([
+                    (Payload::TheWorkerPanics, Ending::TakenForItsFate),
+                    (Payload::TheRenderPanics, Ending::Resumed),
+                    (Payload::AnotherStaticMessage, Ending::Resumed),
+                    (Payload::AStepThatDidNotHappen, Ending::Resumed),
+                    (Payload::NotText, Ending::Resumed),
+                ])
+            }
+        }
+        when its_fate_closes_its_scope_while_running {
+            let fate = Fate::ClosesItsScopeWhileRunning;
+            to is_resumed_whatever_its_payload { equal(RESUMED_WHATEVER_ITS_PAYLOAD) }
+        }
+        when its_fate_closes_a_nested_scope {
+            let fate = Fate::ClosesANestedScope;
+            to is_resumed_whatever_its_payload { equal(RESUMED_WHATEVER_ITS_PAYLOAD) }
+        }
+        when its_fate_is_that_its_generation_task_panics {
+            let fate = Fate::ItsGenerationTaskPanics;
+            to is_taken_for_its_fate_only_with_the_payload_of_the_render {
+                equal([
+                    (Payload::TheWorkerPanics, Ending::Resumed),
+                    (Payload::TheRenderPanics, Ending::TakenForItsFate),
+                    (Payload::AnotherStaticMessage, Ending::Resumed),
+                    (Payload::AStepThatDidNotHappen, Ending::Resumed),
+                    (Payload::NotText, Ending::Resumed),
+                ])
             }
         }
     }

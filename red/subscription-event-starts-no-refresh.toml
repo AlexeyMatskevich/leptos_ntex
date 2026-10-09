@@ -1,0 +1,12 @@
+about = "an event of the regeneration stream of an idle static generation does not make its refresh due, so no refresh renders"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_managed_static_startup_with_an_early_refresh::to_renders_the_later_page_beside_the_refresh",
+    "static_routes::work_specs::expect_managed_static_startup_with_an_early_refresh::when_a_refresh_of_an_earlier_page_holds_the_slot::to_queues_the_later_page_for_the_slot",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            Turn::Idle => {\n                open.refresh_due = true;\n                Step::Stay(())\n            }\n"
+replace = "            Turn::Idle => Step::Stay(()),\n"

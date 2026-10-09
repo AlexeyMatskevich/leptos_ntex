@@ -11,6 +11,8 @@
 
 mod support;
 
+use leptos_ntex_unofficial as adapter;
+
 use lets_expect::*;
 use semver::{Op, Version, VersionReq};
 use serde::Deserialize;

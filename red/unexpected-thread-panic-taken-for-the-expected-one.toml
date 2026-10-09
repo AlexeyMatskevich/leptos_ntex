@@ -1,0 +1,13 @@
+about = "a thread of a scenario that is expected not to panic has any panic whose payload is not a static string, such as a named step that did not happen, taken for an expected panic instead of resumed"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_panic_of_the_worker_that_starts_the_generation::when_its_fate_returns_normally::to_is_resumed_whatever_its_payload",
+    "static_routes::work_owner_specs::expect_a_panic_of_the_worker_that_starts_the_generation::when_its_fate_closes_its_scope_while_running::to_is_resumed_whatever_its_payload",
+    "static_routes::work_owner_specs::expect_a_panic_of_the_worker_that_starts_the_generation::when_its_fate_closes_a_nested_scope::to_is_resumed_whatever_its_payload",
+]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "        Err(payload)\n            if expected\n                .is_some_and(|expected| payload.downcast_ref::<&str>() == Some(&expected)) =>\n        {\n            None\n        }\n"
+replace = "        Err(payload) if payload.downcast_ref::<&str>() == expected.as_ref() => None,\n"

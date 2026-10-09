@@ -1,9 +1,13 @@
-//! Helpers that a test target under `tests/` includes with `mod support;`.
+//! Helpers that a test target includes: a target under `tests/` with
+//! `mod support;`, and the unit tests of the library from `src/tests.rs`.
+//! The module that includes it names the adapter crate `adapter`.
 
 #![allow(
     dead_code,
     reason = "a test target that includes this module may use only a part of it"
 )]
+
+use super::adapter;
 
 pub mod gate;
 pub mod ntex_family;

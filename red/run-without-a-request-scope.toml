@@ -5,5 +5,5 @@ fails = ["expect_a_request_registered_in_a_run::to_is_registered_in_the_request_
 
 [[edit]]
 file = "tests/support/runtime.rs"
-find = "    leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime)\n"
+find = "    super::adapter::RequestRuntime::new(ntex::rt::DefaultRuntime)\n"
 replace = "    ntex::rt::DefaultRuntime\n"

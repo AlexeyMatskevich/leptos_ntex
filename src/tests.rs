@@ -5,6 +5,10 @@
 // registration table — that are not exported from the public API.
 // ---------------------------------------------------------------------------
 
+use crate as adapter;
+#[path = "../tests/support/mod.rs"]
+pub(crate) mod support;
+
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, provide_meta_context};
 use leptos_router::{
