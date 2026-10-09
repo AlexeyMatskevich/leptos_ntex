@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        crate::owner::finish_all(owned.into_iter().map(|work| {\n            move || {\n                if let Some(work) = work.upgrade() {\n                    work.owner_stopped();\n                }\n            }\n        }));\n"
-replace = "        for work in owned {\n            if let Some(work) = work.upgrade() {\n                work.owner_stopped();\n            }\n        }\n"
+find = "        crate::owner::finish_all(\n            owned\n                .iter()\n                .filter_map(|work| work.upgrade())\n                .flat_map(|work| {\n                    let task_of = work.clone();\n                    [\n                        Box::new(move || work.owner_stopped()) as Box<dyn FnOnce()>,\n                        Box::new(move || TaskSlot::end_task_of(&task_of)),\n                    ]\n                }),\n        );\n"
+replace = "        for work in owned.iter().filter_map(|work| work.upgrade()) {\n            work.owner_stopped();\n            TaskSlot::end_task_of(&work);\n        }\n"

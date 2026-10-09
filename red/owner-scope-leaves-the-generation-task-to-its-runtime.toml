@@ -1,0 +1,18 @@
+about = "closing a request scope ends the static works it owns but leaves their generation tasks to the runtime that polls them, so a task that waits when that runtime stops is never destroyed and keeps the callbacks, regeneration streams and reactive scope of its generation, and a task that the runtime polls again runs on after its work ended"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_idle_subscribed::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_subscribed_at_startup::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_rendering_for_a_caller::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_returns_normally::when_awaiting_a_slot_for_a_refresh::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_idle_subscribed::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_rendering_for_a_caller::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_panics::when_awaiting_a_slot_for_a_refresh::to_keeps_nothing_of_the_application",
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_its_scope_while_running::when_rendering_for_a_caller::to_runs_no_more_of_the_render",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                        Box::new(move || TaskSlot::end_task_of(&task_of)),\n"
+replace = "                        Box::new(move || drop(task_of)),\n"

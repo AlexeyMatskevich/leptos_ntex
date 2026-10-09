@@ -461,8 +461,8 @@ impl StaticRuntime {
                 seat,
                 callbacks,
             } => {
-                // The task and its reactive scope end inside `WhileOpen`, under
-                // its destructor policy.
+                // The task and its reactive scope are held on this thread and
+                // end as `WhileOpen` says, under its destructor policy.
                 ntex::rt::spawn(WhileOpen::new(seat, |seat| {
                     ScopedWork::new(Generation::new(seat, policy, regenerate, callbacks).run())
                 }));

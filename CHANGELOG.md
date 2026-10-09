@@ -209,6 +209,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   regeneration and fewer stream units were left than its regeneration
   streams, or when no render slot was free for the first render of its
   generation.
+- Drop what a static generation holds of the application when the request
+  scope that owns it closes: its rendering callbacks, the app function and
+  `additional_context`, its regeneration streams, and the reactive scopes of
+  its renders, whose `on_cleanup` callbacks run then. With ntex's default
+  Neon backend on ntex-rt 3.17.2, 0.8.0 kept them, with the task of the
+  generation, after the worker that ran the generation stopped or panicked
+  while that task waited: that runtime does not destroy a waiting task when
+  it stops.
 - Keep the regeneration subscription of a page of `try_generate` under a
   `StaticRoutePolicy` when the first publication of its static generation
   fails while an earlier process left the page on disk, so that the next

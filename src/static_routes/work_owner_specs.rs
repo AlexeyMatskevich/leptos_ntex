@@ -104,6 +104,10 @@ struct Aftermath {
     subscriptions: usize,
     /// Regeneration streams of the page not dropped yet.
     live_streams: usize,
+    /// What the generation of the page holds for the application, observed
+    /// on the thread of the worker that started it once the request scope
+    /// that owns the generation closed, before that thread exits.
+    held: Held,
     /// The status of the cache miss on another worker that joined the
     /// render; `None` when it did not come within [`DEADLINE`].
     joiner: Option<StatusCode>,
@@ -124,6 +128,78 @@ struct Aftermath {
     /// The diagnostic lines of that runtime written before the request scope
     /// that owns the generation closed; `None` while it is open.
     reports_when_its_scope_closed: Option<Vec<String>>,
+}
+
+/// What the application handed to the adapter and the adapter has not
+/// dropped yet: what a generation holds while it is open.
+#[derive(Debug, Default, PartialEq)]
+struct Held {
+    /// Copies of the application callbacks, the app function and
+    /// `additional_context`, that the adapter made while the worker that
+    /// started the generation served; a generation keeps one of each as its
+    /// rendering callbacks, and a render runs with more.
+    callbacks: usize,
+    /// Regeneration streams of the page.
+    streams: usize,
+    /// Reactive scopes of renders of the page that were not cleaned up.
+    render_scopes: usize,
+}
+
+/// Nothing of the application is held.
+const NOTHING_HELD: Held = Held {
+    callbacks: 0,
+    streams: 0,
+    render_scopes: 0,
+};
+
+/// What an open generation that published the page and installed its
+/// regeneration stream holds: its rendering callbacks, the stream, and the
+/// reactive scope of the render that installed the stream.
+const SUBSCRIBED_GENERATION: Held = Held {
+    callbacks: 2,
+    streams: 1,
+    render_scopes: 1,
+};
+
+thread_local! {
+    /// Set on the thread of the worker that starts the generation of the
+    /// page once its application is built.
+    static SERVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Captured by the application callbacks of the workers and the generator;
+/// [`Held::callbacks`] counts the copies made on a thread while [`SERVING`]
+/// is set there.
+struct CallbackCopy {
+    live: Arc<AtomicUsize>,
+    counted: bool,
+}
+impl CallbackCopy {
+    fn original(live: Arc<AtomicUsize>) -> Self {
+        Self {
+            live,
+            counted: false,
+        }
+    }
+}
+impl Clone for CallbackCopy {
+    fn clone(&self) -> Self {
+        let counted = SERVING.with(std::cell::Cell::get);
+        if counted {
+            self.live.fetch_add(1, Ordering::SeqCst);
+        }
+        Self {
+            live: self.live.clone(),
+            counted,
+        }
+    }
+}
+impl Drop for CallbackCopy {
+    fn drop(&mut self) {
+        if self.counted {
+            self.live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 /// The first render of the page waits until it is released, and says when it
@@ -191,7 +267,7 @@ impl Drop for Stream {
     }
 }
 
-fn page(gate: Arc<Gate>, streams: Arc<Streams>) -> impl IntoView {
+fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>) -> impl IntoView {
     let route = StaticRoute::new().regenerate(move |_| {
         streams.created.fetch_add(1, Ordering::SeqCst);
         streams.live.fetch_add(1, Ordering::SeqCst);
@@ -206,6 +282,11 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>) -> impl IntoView {
         <Router><Routes fallback=|| "missing">
             <LeptosRoute path=path!("/pages/held") ssr=SsrMode::Static(route)
                 view=move || {
+                    render_scopes.fetch_add(1, Ordering::SeqCst);
+                    let cleaned = render_scopes.clone();
+                    on_cleanup(move || {
+                        cleaned.fetch_sub(1, Ordering::SeqCst);
+                    });
                     let started = gate.started.lock().unwrap().take();
                     let release = gate.release.lock().unwrap().take();
                     let gone = GoneOnDrop(gate.gone.lock().unwrap().take());
@@ -244,6 +325,11 @@ struct Site {
     runtime: Weak<StaticRuntime>,
     streams: Arc<Streams>,
     app_fn: Arc<dyn Fn() -> AnyView + Send + Sync>,
+    /// The copies of the application callbacks that [`Held::callbacks`]
+    /// counts.
+    callback_copies: Arc<AtomicUsize>,
+    /// The reactive scopes of renders of the page not cleaned up yet.
+    render_scopes: Arc<AtomicUsize>,
     /// A render slot of the policy held outside the generation of the page.
     held_slot: Arc<Mutex<Option<policy::Permit>>>,
     witness: Arc<ScopeWitness>,
@@ -282,15 +368,31 @@ impl Site {
         ))
         .unwrap();
         let streams = Arc::new(Streams::default());
+        let render_scopes = Arc::new(AtomicUsize::new(0));
         let app_fn: Arc<dyn Fn() -> AnyView + Send + Sync> = {
             let streams = streams.clone();
             let gate = gate.clone();
-            Arc::new(move || page(gate.clone(), streams.clone()).into_any())
+            let render_scopes = render_scopes.clone();
+            Arc::new(move || page(gate.clone(), streams.clone(), render_scopes.clone()).into_any())
         };
-        let (routes, generator) = crate::tests::gen_route_list_with_ssg({
-            let app_fn = app_fn.clone();
-            move || app_fn()
-        });
+        let callback_copies = Arc::new(AtomicUsize::new(0));
+        let (routes, generator) = crate::tests::gen_route_list_with_exclusions_and_ssg_and_context(
+            {
+                let app_fn = app_fn.clone();
+                let copy = CallbackCopy::original(callback_copies.clone());
+                move || {
+                    let _copy = &copy;
+                    app_fn()
+                }
+            },
+            None,
+            {
+                let copy = CallbackCopy::original(callback_copies.clone());
+                move || {
+                    let _copy = &copy;
+                }
+            },
+        );
         policy.configure_routes(&routes).unwrap();
         let runtime = Arc::downgrade(&routes[0].runtime);
         let witness = Arc::new(ScopeWitness {
@@ -306,6 +408,8 @@ impl Site {
             runtime,
             streams,
             app_fn,
+            callback_copies,
+            render_scopes,
             held_slot: Arc::default(),
             witness,
         }
@@ -358,6 +462,15 @@ impl Site {
         drop(self.generator.lock().unwrap().take());
     }
 
+    /// What the application handed to the adapter and the adapter holds.
+    fn held(&self) -> Held {
+        Held {
+            callbacks: self.callback_copies.load(Ordering::SeqCst),
+            streams: self.streams.live.load(Ordering::SeqCst),
+            render_scopes: self.render_scopes.load(Ordering::SeqCst),
+        }
+    }
+
     fn aftermath(&self) -> Aftermath {
         drop(self.held_slot.lock().unwrap().take());
         Aftermath {
@@ -368,6 +481,7 @@ impl Site {
             published: self.root.join("pages/held.html").is_file(),
             subscriptions: self.streams.created.load(Ordering::SeqCst),
             live_streams: self.streams.live.load(Ordering::SeqCst),
+            held: self.held(),
             joiner: None,
             next_miss: None,
             next_request: None,
@@ -402,12 +516,19 @@ async fn app(
     >,
 > {
     let app_fn = site.app_fn.clone();
+    let app_copy = CallbackCopy::original(site.callback_copies.clone());
+    let context_copy = CallbackCopy::original(site.callback_copies.clone());
     Rc::new(
-        test::init_service(
-            App::new()
-                .state(options(&site))
-                .leptos_routes(site.routes(), move || app_fn()),
-        )
+        test::init_service(App::new().state(options(&site)).leptos_routes_with_context(
+            site.routes(),
+            move || {
+                let _copy = &context_copy;
+            },
+            move || {
+                let _copy = &app_copy;
+                app_fn()
+            },
+        ))
         .await,
     )
 }
@@ -487,6 +608,7 @@ async fn owner(
         Arc::downgrade(&site.witness) as Weak<ScopeWitness>;
     crate::request::bind_to_scope(crate::request::executor_scope().unwrap(), witness).unwrap();
     let app = app(site.clone()).await;
+    SERVING.with(|serving| serving.set(true));
     let (started, gone) = {
         let (started, started_rx) = oneshot::channel();
         let (gone, gone_rx) = oneshot::channel();
@@ -560,16 +682,16 @@ async fn owner(
                 drop(app);
                 site.release_the_listing();
             }
-            drop(scope.take());
-            drop(nested.take());
-            if let Some(release) = gate.releaser.lock().unwrap().take() {
-                let _ = release.send(());
-            }
             let streams_dropped = {
                 let (dropped, dropped_rx) = oneshot::channel();
                 *site.streams.dropped.lock().unwrap() = Some(dropped);
                 dropped_rx
             };
+            drop(scope.take());
+            drop(nested.take());
+            if let Some(release) = gate.releaser.lock().unwrap().take() {
+                let _ = release.send(());
+            }
             // The generation settles: the render is gone and its caller is
             // answered, or the regeneration stream of the page is dropped.
             match gone {
@@ -638,14 +760,29 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
         Some((thread, observed, channels)) => (Some((thread, observed)), Some(channels)),
         None => (None, None),
     };
+    // What the generation holds is observed on the thread of the worker
+    // once its System returned or panicked, before the thread exits.
     let owner_thread = {
         let site = site.clone();
         std::thread::spawn(move || {
-            worker_system(fate).block_on(owner(site, fate, standing, holders, gate, channels))
+            let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                worker_system(fate).block_on(owner(
+                    site.clone(),
+                    fate,
+                    standing,
+                    holders,
+                    gate,
+                    channels,
+                ))
+            }));
+            (observed.ok().flatten(), site.held())
         })
     };
-    let observed = owner_thread.join().ok().flatten();
-    let mut aftermath = observed.unwrap_or_else(|| site.aftermath());
+    let (observed, held) = owner_thread.join().unwrap();
+    let mut aftermath = observed.unwrap_or_else(|| Aftermath {
+        held,
+        ..site.aftermath()
+    });
     if let Some((thread, observed)) = joiner_thread {
         let _ = observed.send(());
         let (answer, next) = thread.join().unwrap();
@@ -808,6 +945,7 @@ lets_expect! {
 
         when its_owner_returns_normally {
             when idle_subscribed {
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
@@ -816,6 +954,7 @@ lets_expect! {
             }
             when subscribed_at_startup {
                 let standing = Standing::SubscribedAtStartup;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
@@ -824,6 +963,7 @@ lets_expect! {
             }
             when rendering_for_a_caller {
                 let standing = Standing::RenderingForACaller;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_awaited_generations_ended { have(reports) equal(vec![AWAITED_GENERATION_ENDED.to_owned()]) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
                 to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
@@ -831,6 +971,7 @@ lets_expect! {
             }
             when awaiting_a_slot_for_a_refresh {
                 let standing = Standing::AwaitingSlotForRefresh;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to leaves_the_slot_reusable { have(slot_free) equal(true) }
@@ -839,6 +980,7 @@ lets_expect! {
         when its_owner_panics {
             let fate = Fate::Panics;
             when idle_subscribed {
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
@@ -847,6 +989,7 @@ lets_expect! {
             }
             when subscribed_at_startup {
                 let standing = Standing::SubscribedAtStartup;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
@@ -855,12 +998,14 @@ lets_expect! {
             }
             when rendering_for_a_caller {
                 let standing = Standing::RenderingForACaller;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
                 to lets_the_next_cache_miss_publish_the_page { have(next_miss) equal(Some(StatusCode::OK)) }
             }
             when awaiting_a_slot_for_a_refresh {
                 let standing = Standing::AwaitingSlotForRefresh;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_generations_ended { have(reports) equal(vec![WORKER_PANICKED.to_owned()]) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to leaves_the_slot_reusable { have(slot_free) equal(true) }
@@ -869,6 +1014,7 @@ lets_expect! {
         when its_owner_closes_its_scope_while_running {
             let fate = Fate::ClosesItsScopeWhileRunning;
             when idle_subscribed {
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to returns_its_stream_capacity { have(stream_units) equal(0) }
@@ -877,12 +1023,14 @@ lets_expect! {
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
                 when nothing_else_holds_its_static_runtime {
                     let holders = Holders::Released;
+                    to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                     to returns_its_stream_capacity { have(stream_units) equal(0) }
                     to drops_its_regeneration_stream { have(live_streams) equal(0) }
                 }
             }
             when subscribed_at_startup {
                 let standing = Standing::SubscribedAtStartup;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to drops_its_regeneration_stream { have(live_streams) equal(0) }
@@ -890,12 +1038,14 @@ lets_expect! {
                 to installs_no_regeneration_stream_for_the_next_request { have(subscriptions_after_the_next_request) equal(1) }
                 when nothing_else_holds_its_static_runtime {
                     let holders = Holders::Released;
+                    to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                     to returns_its_stream_capacity { have(stream_units) equal(0) }
                     to drops_its_regeneration_stream { have(live_streams) equal(0) }
                 }
             }
             when rendering_for_a_caller {
                 let standing = Standing::RenderingForACaller;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_once_how_many_awaited_generations_ended { have(reports) equal(vec![AWAITED_GENERATION_ENDED.to_owned()]) }
                 to runs_no_more_of_the_render { have(render_resumed) equal(false) }
                 to publishes_nothing { have(published) equal(false) }
@@ -907,6 +1057,7 @@ lets_expect! {
             }
             when awaiting_a_slot_for_a_refresh {
                 let standing = Standing::AwaitingSlotForRefresh;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
                 to drops_its_regeneration_stream { have(live_streams) equal(0) }
@@ -916,6 +1067,7 @@ lets_expect! {
         when its_owner_closes_a_nested_scope {
             let fate = Fate::ClosesANestedScope;
             when idle_subscribed {
+                to keeps_what_it_holds_for_the_application { have(held) equal(SUBSCRIBED_GENERATION) }
                 to reports_nothing { have(reports) equal(Vec::<String>::new()) }
                 to keeps_the_work_open { have(open_works) equal(Some(1)) }
             }
@@ -923,24 +1075,28 @@ lets_expect! {
         when its_generation_task_panics {
             let fate = Fate::ItsGenerationTaskPanics;
             when idle_subscribed {
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![GENERATION_TASK_PANICKED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![GENERATION_TASK_PANICKED.to_owned()])) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
             }
             when subscribed_at_startup {
                 let standing = Standing::SubscribedAtStartup;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![GENERATION_TASK_PANICKED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![GENERATION_TASK_PANICKED.to_owned()])) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
             }
             when rendering_for_a_caller {
                 let standing = Standing::RenderingForACaller;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![GENERATION_TASK_PANICKED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![GENERATION_TASK_PANICKED.to_owned()])) }
                 to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
             }
             when awaiting_a_slot_for_a_refresh {
                 let standing = Standing::AwaitingSlotForRefresh;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
                 to reports_the_path_once { have(reports) equal(vec![GENERATION_TASK_PANICKED.to_owned()]) }
                 to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![GENERATION_TASK_PANICKED.to_owned()])) }
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }

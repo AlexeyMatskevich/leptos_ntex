@@ -21,7 +21,8 @@
 //! on, and that scope closing ends it. Only that thread ends a work: callers
 //! on other threads enter it through [`StaticWork::visit`], which cannot end
 //! it, so [`WhileOpen`] sees the end of a work before the next poll of its
-//! task.
+//! task. The task of a work is held on that thread too, as [`WhileOpen`]
+//! says, so that the scope closing destroys it there.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -34,10 +35,12 @@
 
 use futures::{channel::oneshot, task::AtomicWaker};
 use std::{
+    cell::RefCell,
     collections::HashMap,
     future::Future,
     path::PathBuf,
     pin::Pin,
+    rc::{self, Rc},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
@@ -806,7 +809,8 @@ impl StaticWork {
     }
 
     /// Ends the work as stopped with its owner and wakes its task, so that
-    /// [`WhileOpen`] destroys the task before it runs again.
+    /// a runtime that still runs completes [`WhileOpen`]; the owner scope
+    /// destroys the task itself, as [`StaticRuntime::scope_closed`] says.
     fn owner_stopped(&self) {
         let _ = self.step(|_, out| {
             out.wake_task = true;
@@ -1051,16 +1055,23 @@ impl ScopeBound for StaticRuntime {
     /// Ends the open works `scope` owns, then reports the works it owned
     /// that ended with nothing reported, as [`scope_report`] says. Each work
     /// ends under the destructor policy of [`crate::owner::finish_all`], so a
-    /// panic of one does not keep the others open.
+    /// panic of one does not keep the others open. The task of each work is
+    /// destroyed on this thread once the work ended, as [`WhileOpen`] says,
+    /// in a step of its own in the same batch.
     fn scope_closed(&self, scope: ScopeId, end: ScopeEnd) {
         let owned = self.registry().by_owner.remove(&scope).unwrap_or_default();
-        crate::owner::finish_all(owned.into_iter().map(|work| {
-            move || {
-                if let Some(work) = work.upgrade() {
-                    work.owner_stopped();
-                }
-            }
-        }));
+        crate::owner::finish_all(
+            owned
+                .iter()
+                .filter_map(|work| work.upgrade())
+                .flat_map(|work| {
+                    let task_of = work.clone();
+                    [
+                        Box::new(move || work.owner_stopped()) as Box<dyn FnOnce()>,
+                        Box::new(move || TaskSlot::end_task_of(&task_of)),
+                    ]
+                }),
+        );
         let ended = self.registry().ended.remove(&scope).unwrap_or_default();
         if let Some(report) = scope_report(end, ended) {
             self.emit(&report);
@@ -1068,67 +1079,152 @@ impl ScopeBound for StaticRuntime {
     }
 }
 
-/// Polls the generation task of a work while the work is open. Once the work
-/// has ended, the next poll destroys the task before it runs again. The task
-/// is destroyed under the destructor policy of [`crate::owner::finish_all`],
-/// there and when the runtime destroys this future. It is the only poll of
-/// the task, and it marks the work as polled while it polls the task, so
-/// that a panic that begins inside that poll ends the work as
-/// [`Ended::TaskPanicked`] before it leaves this poll, whether the task drops
-/// its seat while it unwinds or the panic reaches this poll first; the panic
-/// is not caught.
-pub(super) struct WhileOpen<F> {
+/// The generation task of a work, held on the thread that registered the
+/// work: the thread of its owner scope, which ends the work. [`WhileOpen`]
+/// polls it from the runtime of that thread.
+struct TaskSlot {
     work: Arc<StaticWork>,
-    task: Option<Pin<Box<F>>>,
+    /// Empty while [`WhileOpen`] polls the task, and once it was destroyed.
+    task: RefCell<Option<Pin<Box<dyn Future<Output = Closed>>>>>,
 }
 
-impl<F: Future<Output = Closed>> WhileOpen<F> {
-    /// The task `run` makes of `seat`, polled while the work of `seat` is
-    /// open.
-    pub(super) fn new(seat: TaskSeat, run: impl FnOnce(TaskSeat) -> F) -> Self {
-        let work = seat.work.clone();
-        Self {
-            work,
-            task: Some(Box::pin(run(seat))),
+/// The tasks of the works registered on one thread, by work.
+struct TaskSlots(RefCell<HashMap<*const StaticWork, Rc<TaskSlot>>>);
+
+impl Drop for TaskSlots {
+    /// The tasks of works whose owner scope never closed are left rather
+    /// than destroyed while the thread-local values of the thread are
+    /// destroyed.
+    fn drop(&mut self) {
+        std::mem::forget(std::mem::take(self.0.get_mut()));
+    }
+}
+
+thread_local! {
+    static TASK_SLOTS: TaskSlots = TaskSlots(RefCell::new(HashMap::new()));
+}
+
+impl TaskSlot {
+    /// Ends the task of `work`, if this thread holds it.
+    fn end_task_of(work: &Arc<StaticWork>) {
+        let slot = TASK_SLOTS
+            .try_with(|slots| slots.0.borrow().get(&Arc::as_ptr(work)).cloned())
+            .ok()
+            .flatten();
+        if let Some(slot) = slot {
+            slot.end();
         }
     }
-}
 
-impl<F> WhileOpen<F> {
-    fn destroy_task(&mut self) {
-        let task = self.task.take();
-        crate::owner::finish_all([move || drop(task)]);
+    /// Removes this slot from the slots of its thread, then destroys the
+    /// task it holds under the destructor policy of
+    /// [`crate::owner::finish_all`].
+    fn end(&self) {
+        let key: *const StaticWork = Arc::as_ptr(&self.work);
+        let removed = TASK_SLOTS
+            .try_with(|slots| {
+                let mut slots = slots.0.borrow_mut();
+                let ours = slots
+                    .get(&key)
+                    .is_some_and(|slot| std::ptr::eq(Rc::as_ptr(slot), self));
+                if ours { slots.remove(&key) } else { None }
+            })
+            .ok()
+            .flatten();
+        destroy(self.task.borrow_mut().take());
+        drop(removed);
     }
 }
 
-impl<F: Future<Output = Closed>> Future for WhileOpen<F> {
+/// Destroys a task under the destructor policy of
+/// [`crate::owner::finish_all`].
+fn destroy(task: Option<Pin<Box<dyn Future<Output = Closed>>>>) {
+    crate::owner::finish_all([move || drop(task)]);
+}
+
+/// A task taken out of its slot for one poll; destroyed as [`destroy`]
+/// does unless it is put back.
+struct Polling(Option<Pin<Box<dyn Future<Output = Closed>>>>);
+
+impl Drop for Polling {
+    fn drop(&mut self) {
+        destroy(self.0.take());
+    }
+}
+
+/// Polls the generation task of a work while the work is open. The task is
+/// held in a [`TaskSlot`] on the thread that registered the work, and this
+/// future holds only a weak handle on it, so that the task is destroyed on
+/// that thread whether or not the runtime that runs this future still runs:
+/// by the poll in which the task or its work ends, by the drop of this
+/// future, and by the owner scope of the work when it closes, as
+/// [`StaticRuntime::scope_closed`] says. Each destroys it under the
+/// destructor policy of [`crate::owner::finish_all`]. A runtime that stops
+/// without destroying this future keeps only the handle.
+///
+/// This is the only poll of the task, and it marks the work as polled while
+/// it polls the task, so that a panic that begins inside that poll ends the
+/// work as [`Ended::TaskPanicked`] before it leaves this poll, whether the
+/// task drops its seat while it unwinds or the panic reaches this poll
+/// first; the panic is not caught.
+pub(super) struct WhileOpen {
+    slot: rc::Weak<TaskSlot>,
+}
+
+impl WhileOpen {
+    /// The task `run` makes of `seat`, held on this thread and polled while
+    /// the work of `seat` is open.
+    pub(super) fn new<F: Future<Output = Closed> + 'static>(
+        seat: TaskSeat,
+        run: impl FnOnce(TaskSeat) -> F,
+    ) -> Self {
+        let work = seat.work.clone();
+        let task: Pin<Box<dyn Future<Output = Closed>>> = Box::pin(run(seat));
+        let slot = Rc::new(TaskSlot {
+            work,
+            task: RefCell::new(Some(task)),
+        });
+        let held = Rc::downgrade(&slot);
+        let replaced =
+            TASK_SLOTS.with(|slots| slots.0.borrow_mut().insert(Arc::as_ptr(&slot.work), slot));
+        drop(replaced);
+        Self { slot: held }
+    }
+}
+
+impl Future for WhileOpen {
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let this = self.get_mut();
-        if this.work.is_closed() {
-            this.destroy_task();
+        let Some(slot) = self.slot.upgrade() else {
             return Poll::Ready(());
-        }
-        let Some(task) = this.task.as_mut() else {
+        };
+        let mut taken = Polling(slot.task.borrow_mut().take());
+        let Some(task) = taken.0.as_mut() else {
             return Poll::Ready(());
         };
         let polled = {
-            let _panic = PanicOfThePoll::watch(&this.work);
+            let _panic = PanicOfThePoll::watch(&slot.work);
             task.as_mut().poll(cx)
         };
         match polled {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Closed(())) => {
-                this.destroy_task();
+            Poll::Pending if !slot.work.is_closed() => {
+                *slot.task.borrow_mut() = taken.0.take();
+                Poll::Pending
+            }
+            Poll::Pending | Poll::Ready(Closed(())) => {
+                drop(taken);
+                slot.end();
                 Poll::Ready(())
             }
         }
     }
 }
 
-impl<F> Drop for WhileOpen<F> {
+impl Drop for WhileOpen {
     fn drop(&mut self) {
-        self.destroy_task();
+        if let Some(slot) = self.slot.upgrade() {
+            slot.end();
+        }
     }
 }
 

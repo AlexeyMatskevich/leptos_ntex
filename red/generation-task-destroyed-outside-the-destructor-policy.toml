@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        crate::owner::finish_all([move || drop(task)]);\n"
-replace = "        drop(task);\n"
+find = "    crate::owner::finish_all([move || drop(task)]);\n"
+replace = "    drop(task);\n"
