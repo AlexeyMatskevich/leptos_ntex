@@ -12,5 +12,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            if opened.is_none() {\n"
+find = "            if !matches!(stored, Stored::Page(..)) {\n"
 replace = "            if true {\n"

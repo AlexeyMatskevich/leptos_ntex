@@ -5,5 +5,5 @@ fails = ["static_routes::report_specs::expect_a_stored_page_that_cannot_be_read:
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            if err.kind() != io::ErrorKind::NotFound {\n                runtime.emit(&Report::Unserved {\n                    path: page.clone(),\n                    error: err.to_string(),\n                });\n            }\n"
-replace = "            let _ = (runtime, page);\n"
+find = "    if let Stored::Unreadable(error) = &stored {\n        runtime.emit(&Report::Unserved {\n            path: page.clone(),\n            error: error.clone(),\n        });\n    }\n"
+replace = "    let _ = (runtime, page);\n"

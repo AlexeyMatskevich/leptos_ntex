@@ -1,0 +1,13 @@
+about = "a request whose read of the page its generation published fails reports that page again as unavailable after publication, after the read reported it"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_request_for_a_static_page::when_the_read_of_the_published_page_fails::to_reports_the_read_once",
+    "static_routes::report_specs::expect_a_request_for_a_static_page::when_the_task_of_the_read_of_the_published_page_panics::to_reports_the_read_once",
+    "static_routes::report_specs::expect_a_request_for_a_static_page::when_the_page_is_stored::when_its_read_fails::when_the_read_of_the_published_page_fails_too::to_reports_each_read_once",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                (None, Stored::Absent) => {\n"
+replace = "                (None, Stored::Absent | Stored::Unreadable(_)) => {\n"

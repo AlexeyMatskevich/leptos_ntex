@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        if let Some(report) = scope_report(end, ended) {\n            self.emit(&report);\n        }\n"
-replace = "        let _ = scope_report(end, ended);\n"
+find = "            if let Some(report) = scope_report(end, ended) {\n                self.emit(&report);\n            }\n"
+replace = "            let _ = scope_report(end, ended);\n"

@@ -466,12 +466,12 @@ page is not refused for a render slot. Filesystem admission failures are
 reported and require a later trigger or cache miss after the condition has been
 resolved.
 Under a policy, when the first publication of a page of `try_generate` fails
-while an earlier process left the page on disk, the page keeps its regeneration
-subscription, so that a later trigger can publish it; a failed first
-publication of a page that is not on disk installs no subscription, and the
-next cache miss of the page starts a generation. An error render, such as a
-`404`, holds its regeneration subscription like a successful one, so that a
-later trigger can publish the page once it exists.
+while an earlier process left the page on disk and the generation reads it
+there, the page keeps its regeneration subscription, so that a later trigger can
+publish it; a failed first publication of a page that is not on disk installs no
+subscription, and the next cache miss of the page starts a generation. An error
+render, such as a `404`, holds its regeneration subscription like a successful
+one, so that a later trigger can publish the page once it exists.
 
 Static generation writes the warnings described here as `tracing` events with
 the target `leptos_ntex_unofficial::diag` when the `tracing` feature is enabled,
@@ -480,15 +480,16 @@ render or publication fails is reported once, with its path, however many cache
 misses wait for it and when none does, as for a regeneration after an ISR
 trigger. An error render that leaves a published page in place is reported: a
 page that the same generation published earlier, or a page that an earlier
-process left on disk when a path of `try_generate` renders it. A route that
-declares regeneration is reported when the render that was to install the
-regeneration provides no route parameters, as when the app function renders the
-route without a `Router`. A work limit that refuses is reported at its first
-refusal, and again only after a unit of it has become free, not for each refused
-request. A generation whose task panics is reported with its path. When a panic
-closes the request scope of a worker, or that scope closes while requests wait
-for a generation it ran, one line reports how many of its generations ended
-with it.
+process left on disk when a path of `try_generate` renders it and the generation
+reads that page. A generation that looks for the stored page and cannot read it
+reports that, and proceeds as if no page were stored. A route that declares
+regeneration is reported when the render that was to install the regeneration
+provides no route parameters, as when the app function renders the route without
+a `Router`. A work limit that refuses is reported at its first refusal, and
+again only after a unit of it has become free, not for each refused request. A
+generation whose task panics is reported with its path. When a panic closes the
+request scope of a worker, or that scope closes while requests wait for a
+generation it ran, one line reports how many of its generations ended with it.
 
 Storage accounting includes existing assets, metadata, hidden locks, staging,
 crash remnants and missing parent directories. It reserves the publication peak

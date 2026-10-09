@@ -1,0 +1,12 @@
+about = "a static generation that cannot read the stored page when it looks at it takes the page as not stored without a report"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_an_error_render_of_a_path_of_try_generate::when_an_earlier_process_published_the_page::when_the_look_for_it_fails::to_reports_the_look_instead",
+    "static_routes::report_specs::expect_an_error_render_of_a_path_of_try_generate::when_an_earlier_process_published_the_page::when_the_task_of_the_look_for_it_panics::to_reports_the_look_instead",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "                    Err(error) => (false, Some(error)),\n"
+replace = "                    Err(_) => (false, None),\n"

@@ -366,13 +366,16 @@ impl Ended {
 /// - the first refusal of a pool of a policy while no episode of refusals is
 ///   open, by the transition or the admission that met it, as
 ///   [`Refusal`] says;
-/// - a render or its publication, by [`TaskSeat::deliver`], through
+/// - a render or its publication, and the look of its generation at the
+///   stored page after it, by [`TaskSeat::deliver`], through
 ///   [`reports_for`];
 /// - the end of a work, by the transition that ends it, through
 ///   [`reports_for_end`], or by its owner scope when that scope closes,
 ///   through [`scope_report`]; a work whose task panics ends inside the poll
 ///   of [`WhileOpen`];
-/// - a stored page that cannot be served, by the request that reads it.
+/// - a read of a stored page that a request makes, by
+///   [`super::open_static_response`], and a page that the request finds
+///   absent after its generation published it, by that request.
 ///
 /// [`StaticRuntime::emit`] writes each report.
 pub(super) enum Report {
@@ -402,6 +405,9 @@ pub(super) enum Report {
     ScopeEnded { generations: usize, panicked: bool },
     /// The stored page of `path` could not be served.
     Unserved { path: Arc<str>, error: String },
+    /// The generation of `path` could not read the stored page when it
+    /// looked at it, as [`Rendered::page_unread`] says.
+    PageUnread { path: Arc<str>, error: String },
 }
 
 impl std::fmt::Display for Report {
@@ -427,7 +433,7 @@ impl std::fmt::Display for Report {
             }
             Self::CapacityExhausted { resource, limit } => write!(
                 f,
-                "static {resource} capacity exhausted (limit {limit}); further refusals are not reported until a unit of it returns"
+                "static {resource} capacity exhausted (limit {limit}); further refusals are not reported until a unit of it returns and no waiting generation takes it"
             ),
             Self::ScopeEnded {
                 generations,
@@ -444,6 +450,10 @@ impl std::fmt::Display for Report {
             Self::Unserved { path, error } => {
                 write!(f, "static page {path} could not be served: {error}")
             }
+            Self::PageUnread { path, error } => write!(
+                f,
+                "static generation of {path} could not read the stored page: {error}; it proceeded as if no page were stored"
+            ),
         }
     }
 }
@@ -455,6 +465,9 @@ pub(super) struct Rendered {
     /// The page is on disk after this render, as the generation learned it
     /// (`generation::page_on_disk`); an error render leaves it in place.
     pub(super) page_published: bool,
+    /// The generation looked at the stored page after this render and could
+    /// not read it, for this reason; `page_published` is false then.
+    pub(super) page_unread: Option<String>,
     /// This render was to install the regeneration that the route declares,
     /// and provided no route parameters to install it with.
     pub(super) regeneration_unavailable: bool,
@@ -462,9 +475,10 @@ pub(super) struct Rendered {
 
 /// What a render reports: a failure, other than a refusal of a pool of the
 /// policy, which its pool reports; an error render that left a published
-/// page in place; and a declared regeneration that the render could not
-/// install. A successful publication, and an error render of a page that
-/// was not on disk, report nothing.
+/// page in place; a look at the stored page that could not read it; and a
+/// declared regeneration that the render could not install. A successful
+/// publication, and an error render of a page that was not on disk, report
+/// nothing.
 fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Vec<Report> {
     let outcome = match &rendered.result {
         Ok(StaticOutcome::Published) => None,
@@ -485,10 +499,21 @@ fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Vec<Report> {
             error: error.clone(),
         }),
     };
+    let unread = rendered
+        .page_unread
+        .as_ref()
+        .map(|error| Report::PageUnread {
+            path: path.clone(),
+            error: error.clone(),
+        });
     let regeneration = rendered
         .regeneration_unavailable
         .then(|| Report::RegenerationUnavailable { path: path.clone() });
-    outcome.into_iter().chain(regeneration).collect()
+    outcome
+        .into_iter()
+        .chain(unread)
+        .chain(regeneration)
+        .collect()
 }
 
 /// Who reports the end of a work.
@@ -1059,12 +1084,19 @@ impl StaticRuntime {
 impl ScopeBound for StaticRuntime {
     /// Ends the open works `scope` owns, then reports the works it owned
     /// that ended with nothing reported, as [`scope_report`] says. Each work
-    /// ends under the destructor policy of [`crate::owner::finish_all`], so a
-    /// panic of one does not keep the others open. The task of each work is
-    /// destroyed on this thread once the work ended, as [`WhileOpen`] says,
-    /// in a step of its own in the same batch.
+    /// ends, and the report is made, in one batch under the destructor policy
+    /// of [`crate::owner::finish_all`], the report last: a panic while one
+    /// work ends neither keeps the others open nor skips the report. The task
+    /// of each work is destroyed on this thread once the work ended, as
+    /// [`WhileOpen`] says, in a step of its own in the same batch.
     fn scope_closed(&self, scope: ScopeId, end: ScopeEnd) {
         let owned = self.registry().by_owner.remove(&scope).unwrap_or_default();
+        let report = move || {
+            let ended = self.registry().ended.remove(&scope).unwrap_or_default();
+            if let Some(report) = scope_report(end, ended) {
+                self.emit(&report);
+            }
+        };
         crate::owner::finish_all(
             owned
                 .iter()
@@ -1072,15 +1104,12 @@ impl ScopeBound for StaticRuntime {
                 .flat_map(|work| {
                     let task_of = work.clone();
                     [
-                        Box::new(move || work.owner_stopped()) as Box<dyn FnOnce()>,
+                        Box::new(move || work.owner_stopped()) as Box<dyn FnOnce() + '_>,
                         Box::new(move || TaskSlot::end_task_of(&task_of)),
                     ]
-                }),
+                })
+                .chain([Box::new(report) as Box<dyn FnOnce() + '_>]),
         );
-        let ended = self.registry().ended.remove(&scope).unwrap_or_default();
-        if let Some(report) = scope_report(end, ended) {
-            self.emit(&report);
-        }
     }
 }
 

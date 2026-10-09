@@ -372,8 +372,7 @@ struct PoolState {
     queue: VecDeque<Queued>,
     /// The tickets handed a unit that they have not redeemed yet.
     granted: Vec<u64>,
-    /// An episode of refusals is open: the pool refused a unit since a unit
-    /// last returned to it.
+    /// An episode of refusals is open, as [`Refusal`] says.
     refusing: bool,
 }
 

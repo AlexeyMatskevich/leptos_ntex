@@ -33,10 +33,36 @@ const KEPT_PUBLISHED: &str = "static generation of /pages/live rendered the stat
 /// while its render provided no route parameters.
 const REGENERATION_UNAVAILABLE: &str = "static generation of /pages/live installed no regeneration: its render provided no route parameters to subscribe with";
 /// The line that opens an episode of refusals for the render limit 1.
-const RENDERS_EXHAUSTED: &str = "static renders capacity exhausted (limit 1); further refusals are not reported until a unit of it returns";
+const RENDERS_EXHAUSTED: &str = "static renders capacity exhausted (limit 1); further refusals are not reported until a unit of it returns and no waiting generation takes it";
 /// The line of a stored page of [`PAGE`] that could not be read.
 const UNSERVED: &str =
     "static page /pages/live could not be served: the stored page cannot be read";
+/// The line of a read of the stored page of [`PAGE`] whose blocking task
+/// panicked.
+const UNSERVED_INCOMPLETE: &str = "static page /pages/live could not be served: static page read did not complete: its blocking task panicked or its thread pool stopped";
+/// The line of a request that finds no file of [`PAGE`] after its
+/// generation published the page.
+const UNSERVED_AFTER_PUBLICATION: &str = "static page /pages/live could not be served: static representation unavailable after publication";
+/// The line of a generation of [`PAGE`] whose look for the stored page
+/// failed.
+const LOOK_FAILED: &str = "static generation of /pages/live could not read the stored page: the stored page cannot be read; it proceeded as if no page were stored";
+/// The line of a generation of [`PAGE`] whose look for the stored page did
+/// not complete.
+const LOOK_INCOMPLETE: &str = "static generation of /pages/live could not read the stored page: static page read did not complete: its blocking task panicked or its thread pool stopped; it proceeded as if no page were stored";
+/// The staging name of the page file `live.html` of [`PAGE`]: the SHA-256
+/// digest of `live.html` between `.leptos-` and `.tmp`.
+const PAGE_STAGING_NAME: &str =
+    ".leptos-14ac15a1272fb2427f2d27e9ff43f2726cae89cbb62734c0b45a02b82f27045e.tmp";
+/// The staging name of the metadata of `live.html`: the SHA-256 digest of
+/// `.leptos-static-metadata/live.html` between `.leptos-` and `.tmp`.
+const METADATA_STAGING_NAME: &str =
+    ".leptos-10572cb465b42e81514dbab9ec153bfe12dcf83b22dfe0d019b613c467cb6556.tmp";
+/// The line of a generation of [`PAGE`] that a directory under
+/// [`PAGE_STAGING_NAME`] refused.
+const PAGE_STAGING_NAME_TAKEN: &str = "static generation of /pages/live failed: cannot stage live.html: the staging entry .leptos-14ac15a1272fb2427f2d27e9ff43f2726cae89cbb62734c0b45a02b82f27045e.tmp beside live.html is not a regular file";
+/// The line of a generation of [`PAGE`] that a directory under
+/// [`METADATA_STAGING_NAME`] refused.
+const METADATA_STAGING_NAME_TAKEN: &str = "static generation of /pages/live failed: cannot stage .leptos-static-metadata/live.html: the staging entry .leptos-10572cb465b42e81514dbab9ec153bfe12dcf83b22dfe0d019b613c467cb6556.tmp beside live.html is not a regular file";
 /// The line of a resolved path that cannot name the file of a static page.
 const NEVER_ADMITTED: &str = "static generation of /docs/index failed: invalid static route path";
 
@@ -353,6 +379,73 @@ async fn unreadable_stored_page() -> Served {
     }
 }
 
+/// What happens at the start of a read of the stored page of [`PAGE`].
+#[derive(Clone, Copy, Debug)]
+enum AtRead {
+    Nothing,
+    /// The page file is removed.
+    TheFileIsRemoved,
+    /// The read fails with an error.
+    ItFails,
+    /// The blocking task of the read panics.
+    ItsTaskPanics,
+}
+
+impl AtRead {
+    fn hook(self, file: PathBuf) -> Box<dyn FnOnce() -> io::Result<()> + Send> {
+        Box::new(move || match self {
+            Self::Nothing => Ok(()),
+            Self::TheFileIsRemoved => fs::remove_file(&file),
+            Self::ItFails => Err(io::Error::other("the stored page cannot be read")),
+            // Unwinds without the panic hook, so that the output of a run
+            // shows only the panics a specification does not expect.
+            Self::ItsTaskPanics => {
+                std::panic::resume_unwind(Box::new("the blocking task of the read panics"))
+            }
+        })
+    }
+}
+
+/// A request for [`PAGE`], whose page an earlier process stored without
+/// metadata when `stored` holds. Its first read of the stored page meets
+/// `first`; when it renders the page, its read of the page that the
+/// generation published meets `reopened`.
+async fn requested(stored: bool, first: AtRead, reopened: AtRead) -> Served {
+    let root = crate::tests::temp_site_root("static_reports_read");
+    let file = root.join("pages/live.html");
+    if stored {
+        fs::create_dir(root.join("pages")).unwrap();
+        fs::write(&file, "stored").unwrap();
+    }
+    let page = Page::default();
+    let (runtime, _, app) = site(&page, &root, None).await;
+    let _reads = test_hooks::on_reads(
+        file.clone(),
+        vec![first.hook(file.clone()), reopened.hook(file)],
+    );
+    Served {
+        status: miss(&app).await,
+        reports: runtime.reports(),
+    }
+}
+
+/// A cache miss of [`PAGE`] while a directory is under the staging name of
+/// `part` of its page file.
+async fn staging_name_taken(part: scratch::Part) -> Served {
+    let root = crate::tests::temp_site_root("static_reports_staging");
+    let name = match part {
+        scratch::Part::Html => PAGE_STAGING_NAME,
+        scratch::Part::Metadata => METADATA_STAGING_NAME,
+    };
+    fs::create_dir_all(root.join("pages").join(name)).unwrap();
+    let page = Page::default();
+    let (runtime, _, app) = site(&page, &root, None).await;
+    Served {
+        status: miss(&app).await,
+        reports: runtime.reports(),
+    }
+}
+
 /// A route `/docs/:slug` whose prerendered values are `plain` and `index`.
 fn docs() -> impl IntoView {
     let slugs = StaticRoute::new().prerender_params(|| async {
@@ -415,14 +508,17 @@ fn missing_page() -> impl IntoView {
 }
 
 /// `try_generate` over [`missing_page`]; when `stored`, an earlier process
-/// left the page on disk. The lines of the static runtime afterwards.
-async fn error_render_at_startup(stored: bool) -> Vec<String> {
+/// left the page on disk. The look of the generation for the stored page
+/// meets `look`. The lines of the static runtime afterwards.
+async fn error_render_at_startup(stored: bool, look: AtRead) -> Vec<String> {
     let root = crate::tests::temp_site_root("static_reports_startup_error");
     if stored {
         write_static_route(&options(&root), None, PAGE, "stored".to_owned())
             .await
             .unwrap();
     }
+    let file = root.join("pages/live.html");
+    let _reads = test_hooks::on_reads(file.clone(), vec![look.hook(file)]);
     let (routes, generator) = crate::tests::gen_route_list_with_ssg(missing_page);
     let generated = generator.try_generate(&options(&root)).await;
     assert!(generated.is_ok(), "an error render does not fail the path");
@@ -475,10 +571,20 @@ lets_expect! {
         to is_reported_with_its_path { equal(vec![NEVER_ADMITTED.to_owned()]) }
     }
 
-    expect(run(error_render_at_startup(stored))) as an_error_render_of_a_path_of_try_generate {
+    expect(run(error_render_at_startup(stored, look))) as an_error_render_of_a_path_of_try_generate {
+        let look = AtRead::Nothing;
+
         when an_earlier_process_published_the_page {
             let stored = true;
             to is_reported_once { equal(vec![KEPT_PUBLISHED.to_owned()]) }
+            when the_look_for_it_fails {
+                let look = AtRead::ItFails;
+                to reports_the_look_instead { equal(vec![LOOK_FAILED.to_owned()]) }
+            }
+            when the_task_of_the_look_for_it_panics {
+                let look = AtRead::ItsTaskPanics;
+                to reports_the_look_instead { equal(vec![LOOK_INCOMPLETE.to_owned()]) }
+            }
         }
         when the_page_is_not_published {
             let stored = false;
@@ -490,6 +596,63 @@ lets_expect! {
         when its_parameters_are_unavailable {
             to serves_the_page { have(status) equal(StatusCode::OK) }
             to reports_that_regeneration_is_inactive { have(reports) equal(vec![REGENERATION_UNAVAILABLE.to_owned()]) }
+        }
+    }
+
+    expect(run(requested(stored, first, reopened))) as a_request_for_a_static_page {
+        let stored = false;
+        let first = AtRead::Nothing;
+        let reopened = AtRead::Nothing;
+
+        to serves_the_page_it_published { have(status) equal(StatusCode::OK) }
+        to reports_nothing { have(reports) equal(Vec::<String>::new()) }
+        when the_published_file_is_removed_before_it_is_read {
+            let reopened = AtRead::TheFileIsRemoved;
+            to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
+            to reports_the_missing_page_once { have(reports) equal(vec![UNSERVED_AFTER_PUBLICATION.to_owned()]) }
+        }
+        when the_read_of_the_published_page_fails {
+            let reopened = AtRead::ItFails;
+            to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
+            to reports_the_read_once { have(reports) equal(vec![UNSERVED.to_owned()]) }
+        }
+        when the_task_of_the_read_of_the_published_page_panics {
+            let reopened = AtRead::ItsTaskPanics;
+            to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
+            to reports_the_read_once { have(reports) equal(vec![UNSERVED_INCOMPLETE.to_owned()]) }
+        }
+        when the_page_is_stored {
+            let stored = true;
+            to serves_the_stored_page { have(status) equal(StatusCode::OK) }
+            to reports_nothing { have(reports) equal(Vec::<String>::new()) }
+            when its_read_fails {
+                let first = AtRead::ItFails;
+                to serves_the_page_it_published { have(status) equal(StatusCode::OK) }
+                to reports_the_read_once { have(reports) equal(vec![UNSERVED.to_owned()]) }
+                when the_read_of_the_published_page_fails_too {
+                    let reopened = AtRead::ItFails;
+                    to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
+                    to reports_each_read_once { have(reports) equal(vec![UNSERVED.to_owned(); 2]) }
+                }
+            }
+            when the_task_of_its_read_panics {
+                let first = AtRead::ItsTaskPanics;
+                to serves_the_page_it_published { have(status) equal(StatusCode::OK) }
+                to reports_the_read_once { have(reports) equal(vec![UNSERVED_INCOMPLETE.to_owned()]) }
+            }
+        }
+    }
+
+    expect(run(staging_name_taken(part))) as a_generation_whose_staging_name_another_entry_takes {
+        when it_is_the_name_of_the_page {
+            let part = scratch::Part::Html;
+            to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
+            to reports_the_entry { have(reports) equal(vec![PAGE_STAGING_NAME_TAKEN.to_owned()]) }
+        }
+        when it_is_the_name_of_the_metadata {
+            let part = scratch::Part::Metadata;
+            to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
+            to reports_the_entry { have(reports) equal(vec![METADATA_STAGING_NAME_TAKEN.to_owned()]) }
         }
     }
 }

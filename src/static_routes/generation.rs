@@ -10,8 +10,8 @@ use or_poisoned::OrPoisoned;
 
 use super::work::{Begin, Closed, Rendered, StreamEnd, TaskSeat};
 use super::{
-    Permit, RenderTemplate, RenderedRoute, StaticOutcome, StaticResult, StaticRoutePolicy,
-    read_paired_static_file, was_error_status, write_static_route_managed,
+    Permit, RenderTemplate, RenderedRoute, StaticOutcome, StaticResult, StaticRoutePolicy, Stored,
+    read_stored, was_error_status, write_static_route_managed,
 };
 use crate::owner::{OwnerCleanup, ScopedWork};
 use crate::response::ResponseOptions;
@@ -165,10 +165,13 @@ impl Generation {
         let installing = owner.is_some()
             && self.policy.is_some()
             && matches!(self.regeneration, Regeneration::Pending(_));
-        let page_published =
+        let (page_published, page_unread) =
             match page_on_disk(self.page_published, &result, for_startup, installing) {
-                OnDisk::Known(on_disk) => on_disk,
-                OnDisk::Look => stored(&self.template).await,
+                OnDisk::Known(on_disk) => (on_disk, None),
+                OnDisk::Look => match stored(&self.template).await {
+                    Ok(on_disk) => (on_disk, None),
+                    Err(error) => (false, Some(error)),
+                },
             };
         self.page_published = page_published;
         let regeneration_unavailable = match owner {
@@ -178,6 +181,7 @@ impl Generation {
         Ok(Rendered {
             result,
             page_published,
+            page_unread,
             regeneration_unavailable,
         })
     }
@@ -324,14 +328,17 @@ fn page_on_disk(
     }
 }
 
-/// Whether the page of `template` is on disk: a cache hit would read it. A
-/// look that does not complete counts as no page.
-async fn stored(template: &RenderTemplate) -> bool {
+/// Whether the page of `template` is on disk, read as a cache hit reads it
+/// ([`read_stored`]), or why the read could not tell: the render reports
+/// that as [`Rendered::page_unread`] and takes the page as not on disk.
+async fn stored(template: &RenderTemplate) -> Result<bool, String> {
     let root = std::path::PathBuf::from(&*template.options.site_root);
     let file = root.join(template.artifact.file().as_path());
-    ntex::rt::spawn_blocking(move || read_paired_static_file(&root, &file).is_ok())
-        .await
-        .unwrap_or(false)
+    match read_stored(root, file).await {
+        Stored::Page(..) => Ok(true),
+        Stored::Absent => Ok(false),
+        Stored::Unreadable(error) => Err(error),
+    }
 }
 
 /// A regeneration stream with its share of the work. Fields drop in

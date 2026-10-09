@@ -1,0 +1,12 @@
+about = "a read of a stored static page whose blocking task does not complete is taken as finding no page, so a request reports nothing about it"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_request_for_a_static_page::when_the_page_is_stored::when_the_task_of_its_read_panics::to_reports_the_read_once",
+    "static_routes::report_specs::expect_a_request_for_a_static_page::when_the_task_of_the_read_of_the_published_page_panics::to_reports_the_read_once",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        Err(error) => Stored::Unreadable(error.to_string()),\n"
+replace = "        Err(_) => Stored::Absent,\n"

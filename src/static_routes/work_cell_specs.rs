@@ -74,6 +74,7 @@ fn published() -> Rendered {
     Rendered {
         result: Ok(StaticOutcome::Published),
         page_published: true,
+        page_unread: None,
         regeneration_unavailable: false,
     }
 }
@@ -1034,6 +1035,58 @@ fn scope_closing_over_a_panicking_destructor() -> (bool, usize) {
     (panicked, entries)
 }
 
+/// Whether the destructor of the callbacks that a caller offered panics.
+#[derive(Clone, Copy, Debug)]
+enum Destructor {
+    Returns,
+    Panics,
+}
+
+/// What closing the scope of the bench reported.
+#[derive(Debug)]
+struct Closing {
+    /// The lines the static runtime wrote while the scope closed.
+    lines: Vec<String>,
+    /// The scopes whose ended works are still to be reported.
+    unreported_scopes: usize,
+}
+
+/// The scope of the bench owns two works, a caller waiting for each: a
+/// resting one, at which the caller offered callbacks whose destructor
+/// returns or panics as `destructor` says, then a fresh one of another page.
+/// The scope closes.
+fn closing_reports(destructor: Destructor) -> Closing {
+    let mut bench = Bench::reach(Pool::Free, Standing::Resting);
+    let panics = matches!(destructor, Destructor::Panics);
+    let Admission::Joined { caller, .. } = bench.admit(true, panics) else {
+        panic!("a request joins a resting work");
+    };
+    bench.callers.push(caller);
+    let Admission::Started { caller, seat, .. } = bench.runtime.admit(Entry {
+        key: StaticWorkKey {
+            entry: bench.root.join("other.html"),
+            published: None,
+        },
+        path: "/other".into(),
+        demand: Demand::Request,
+        policy: Some(bench.policy.clone()),
+        streams: 0,
+        owner: crate::request::executor_scope(),
+        callbacks: callbacks(bench.capture(false)),
+    }) else {
+        panic!("the first caller of another page starts a work");
+    };
+    let before = bench.runtime.reports().len();
+    let scope = bench.scope.take();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(scope)));
+    let closing = Closing {
+        lines: bench.runtime.reports().split_off(before),
+        unreported_scopes: bench.runtime.registry().ended.len(),
+    };
+    drop((caller, seat));
+    closing
+}
+
 const UNWINDING_CHILD: &str = "LEPTOS_NTEX_WHILE_OPEN_UNWINDING_CHILD";
 
 /// A destructor that panics.
@@ -1096,11 +1149,13 @@ enum RenderResult {
 }
 
 /// What a render of `/cell` that produced `result` reports, when the page is
-/// on disk after it or not, and when the regeneration it was to install was
+/// on disk after it or not, when the look at the stored page after it could
+/// not read the page or not, and when the regeneration it was to install was
 /// unavailable or not.
 fn render_report(
     result: RenderResult,
     page_published: bool,
+    page_unread: bool,
     regeneration_unavailable: bool,
 ) -> Vec<String> {
     let result = match result {
@@ -1134,6 +1189,7 @@ fn render_report(
         &Rendered {
             result,
             page_published,
+            page_unread: page_unread.then(|| "the stored page cannot be read".to_owned()),
             regeneration_unavailable,
         },
     )
@@ -1612,11 +1668,22 @@ lets_expect! {
     expect(task_destroyed_while_unwinding()) as a_task_with_a_panicking_destructor_destroyed_during_an_unwind {
         to keeps_the_process_running { equal(Some(0)) }
     }
+    expect(closing_reports(destructor)) as a_scope_that_closes_while_callers_wait {
+        let destructor = Destructor::Returns;
+        to reports_once_how_many_generations_ended { have(lines) equal(vec!["static generations ended with the request scope that ran them while callers waited: 2".to_owned()]) }
+        to leaves_nothing_to_report { have(unreported_scopes) equal(0) }
+        when a_destructor_of_offered_callbacks_panics {
+            let destructor = Destructor::Panics;
+            to reports_once_how_many_generations_ended { have(lines) equal(vec!["static generations ended with the request scope that ran them while callers waited: 2".to_owned()]) }
+            to leaves_nothing_to_report { have(unreported_scopes) equal(0) }
+        }
+    }
 }
 
 lets_expect! {
-    expect(render_report(result, page_published, regeneration_unavailable)) as a_render_of_a_page {
+    expect(render_report(result, page_published, page_unread, regeneration_unavailable)) as a_render_of_a_page {
         let page_published = false;
+        let page_unread = false;
         let regeneration_unavailable = false;
 
         when it_is_published {
@@ -1631,6 +1698,10 @@ lets_expect! {
         when it_is_an_error_render {
             let result = RenderResult::ErrorRender;
             to reports_nothing { equal(Vec::<String>::new()) }
+            when the_look_at_the_stored_page_could_not_read_it {
+                let page_unread = true;
+                to reports_the_look { equal(vec!["static generation of /cell could not read the stored page: the stored page cannot be read; it proceeded as if no page were stored".to_owned()]) }
+            }
             when the_page_is_on_disk {
                 let page_published = true;
                 to reports_that_the_published_page_stays { equal(vec!["static generation of /cell rendered the status 404 Not Found; the published page was not replaced".to_owned()]) }
@@ -1667,6 +1738,13 @@ lets_expect! {
                 to reports_both_in_this_order { equal(vec![
                     "static generation of /cell failed: the render failed".to_owned(),
                     "static generation of /cell installed no regeneration: its render provided no route parameters to subscribe with".to_owned(),
+                ]) }
+            }
+            when the_look_at_the_stored_page_could_not_read_it {
+                let page_unread = true;
+                to reports_both_in_this_order { equal(vec![
+                    "static generation of /cell failed: the render failed".to_owned(),
+                    "static generation of /cell could not read the stored page: the stored page cannot be read; it proceeded as if no page were stored".to_owned(),
                 ]) }
             }
         }
@@ -1736,7 +1814,7 @@ lets_expect! {
         }
         when a_pool_refuses_it_first {
             let refused = Refused::Capacity { opens_episode: true };
-            to reports_the_episode { equal(Some("static waiters capacity exhausted (limit 0); further refusals are not reported until a unit of it returns".to_owned())) }
+            to reports_the_episode { equal(Some("static waiters capacity exhausted (limit 0); further refusals are not reported until a unit of it returns and no waiting generation takes it".to_owned())) }
         }
         when a_pool_refuses_it_again {
             let refused = Refused::Capacity { opens_episode: false };

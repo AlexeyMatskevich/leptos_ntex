@@ -48,7 +48,8 @@ impl<'d> ScratchLock<'d> {
     /// by an earlier holder that ended before removing it, such as a
     /// killed process: it is removed and the name is created again. An
     /// entry of another type is not a staged file; it is left in place,
-    /// and staging fails with [`io::ErrorKind::AlreadyExists`].
+    /// and staging fails with [`io::ErrorKind::AlreadyExists`] and an error
+    /// that names the entry.
     pub(super) fn stage(&self, part: Part, contents: &[u8]) -> io::Result<Staged<'_>> {
         use std::io::Write;
         let destination = match part {
@@ -64,7 +65,15 @@ impl<'d> ScratchLock<'d> {
         let mut file = match create() {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if !self.dir.symlink_metadata(&staging)?.is_file() {
-                    return Err(error);
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!(
+                            "cannot stage {}: the staging entry {} beside {} is not a regular file",
+                            destination.display(),
+                            staging.display(),
+                            self.name.display(),
+                        ),
+                    ));
                 }
                 self.dir.remove_file(&staging)?;
                 create()?

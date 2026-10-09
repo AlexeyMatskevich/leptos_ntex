@@ -1,0 +1,12 @@
+about = "the report that opens an episode of refusals says that refusals are reported again once a unit returns, also when a waiting generation takes that unit and the episode stays open"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_cache_misses_refused_for_the_render_limit::to_are_reported_once",
+    "static_routes::report_specs::expect_cache_misses_refused_for_the_render_limit::when_the_capacity_returns_between_them::to_are_reported_once_per_episode",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "further refusals are not reported until a unit of it returns and no waiting generation takes it\""
+replace = "further refusals are not reported until a unit of it returns\""

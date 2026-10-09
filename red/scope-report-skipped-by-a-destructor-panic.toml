@@ -1,0 +1,12 @@
+about = "a request scope that closes reports the static generations it owned after the batch that ends them, so a panic of a destructor in that batch skips the report and leaves its record"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_scope_that_closes_while_callers_wait::when_a_destructor_of_offered_callbacks_panics::to_reports_once_how_many_generations_ended",
+    "static_routes::work::specs::expect_a_scope_that_closes_while_callers_wait::when_a_destructor_of_offered_callbacks_panics::to_leaves_nothing_to_report",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                .chain([Box::new(report) as Box<dyn FnOnce() + '_>]),\n        );\n"
+replace = "        );\n        report();\n"

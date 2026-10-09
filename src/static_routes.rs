@@ -1030,6 +1030,8 @@ fn read_paired_static_file(
     root: &Path,
     file_path: &Path,
 ) -> io::Result<(ntex_files::NamedFile, Option<ResponseParts>)> {
+    #[cfg(test)]
+    test_hooks::before_read(file_path)?;
     let root = crate::fs_boundary::SiteRoot::open(root)?;
     let canonical = root.canonical_file(file_path)?;
     let (dir, name) = root.parent(&canonical, false)?;
@@ -1270,6 +1272,33 @@ pub(crate) mod test_hooks {
         }
     }
     type PublicationHook = Box<dyn FnOnce() -> io::Result<()> + Send>;
+    static READS: LazyLock<Mutex<HashMap<PathBuf, std::collections::VecDeque<PublicationHook>>>> =
+        LazyLock::new(Mutex::default);
+    /// Removes the hooks of [`on_reads`] that did not run.
+    pub(super) struct ReadsRegistration(PathBuf);
+    impl Drop for ReadsRegistration {
+        fn drop(&mut self) {
+            let hooks = READS.lock().or_poisoned().remove(&self.0);
+            drop(hooks);
+        }
+    }
+    /// Runs `hooks` in order, one at the start of each of the next reads of
+    /// the stored page `path`, until the registration is dropped.
+    pub(super) fn on_reads(path: PathBuf, hooks: Vec<PublicationHook>) -> ReadsRegistration {
+        READS
+            .lock()
+            .or_poisoned()
+            .insert(path.clone(), hooks.into());
+        ReadsRegistration(path)
+    }
+    pub(super) fn before_read(path: &Path) -> io::Result<()> {
+        let hook = READS
+            .lock()
+            .or_poisoned()
+            .get_mut(path)
+            .and_then(std::collections::VecDeque::pop_front);
+        hook.map_or(Ok(()), |hook| hook())
+    }
     static LOCKLESS_PIN: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
         LazyLock::new(Mutex::default);
     static LOCKLESS_VALIDATION: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
@@ -1396,10 +1425,10 @@ where
             let root = PathBuf::from(&*options.site_root);
             let file_path = root.join(artifact.file().as_path());
             let page: Arc<str> = artifact.route().as_str().into();
-            let (mut opened, mut parts) =
+            let mut stored =
                 open_static_response(&runtime, &page, root.clone(), file_path.clone()).await;
             let mut inline = None;
-            if opened.is_none() {
+            if !matches!(stored, Stored::Page(..)) {
                 #[cfg(test)]
                 test_hooks::after_miss(&root).await;
                 let rendered = runtime
@@ -1425,63 +1454,64 @@ where
                     }
                 };
                 match outcome {
-                    StaticOutcome::Inline {
-                        html,
-                        parts: rendered,
-                    } => {
-                        inline = Some(html);
-                        parts = rendered;
-                    }
+                    StaticOutcome::Inline { html, parts } => inline = Some((html, parts)),
                     StaticOutcome::Published => {
                         #[cfg(test)]
                         test_hooks::before_reopen(&root).expect("reopen hook failed");
-                        (opened, parts) =
-                            open_static_response(&runtime, &page, root, file_path).await;
+                        stored = open_static_response(&runtime, &page, root, file_path).await;
                     }
                 }
             }
             let served_from_file = inline.is_none();
-            let response = match inline {
+            let (response, parts) = match (inline, stored) {
                 // An inline render is an error response by construction; its
                 // captured status replaces this default below.
-                Some(html) => HttpResponse::NotFound()
-                    .content_type("text/html")
-                    .body(html),
-                None => match opened {
-                    Some(mut file) => {
-                        // MIME is application-selected representation metadata.
-                        // Apply it before NamedFile evaluates HTTP conditions and
-                        // ranges; the final header merge must not overwrite those
-                        // derived responses. Malformed selected values retain the
-                        // filename-derived default, like an absent override.
-                        let media_type = parts.as_ref().and_then(|parts| {
-                            parts
-                                .headers
-                                .get_all(header::CONTENT_TYPE)
-                                .last()
-                                .and_then(|value| value.to_str().ok())
-                                .and_then(|value| value.parse().ok())
-                        });
-                        if let Some(media_type) = media_type {
-                            file = file.set_content_type(media_type);
-                        }
-                        crate::files::file_response(
-                            file,
-                            &req,
-                            parts
-                                .as_ref()
-                                .and_then(|parts| parts.status)
-                                .unwrap_or(StatusCode::OK),
-                        )
+                (Some((html, parts)), _) => (
+                    HttpResponse::NotFound()
+                        .content_type("text/html")
+                        .body(html),
+                    parts,
+                ),
+                (None, Stored::Page(file, parts)) => {
+                    let mut file = *file;
+                    // MIME is application-selected representation metadata.
+                    // Apply it before NamedFile evaluates HTTP conditions and
+                    // ranges; the final header merge must not overwrite those
+                    // derived responses. Malformed selected values retain the
+                    // filename-derived default, like an absent override.
+                    let media_type = parts.as_ref().and_then(|parts| {
+                        parts
+                            .headers
+                            .get_all(header::CONTENT_TYPE)
+                            .last()
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.parse().ok())
+                    });
+                    if let Some(media_type) = media_type {
+                        file = file.set_content_type(media_type);
                     }
-                    None => {
-                        runtime.emit(&Report::Unserved {
-                            path: page,
-                            error: "static representation unavailable after publication".to_owned(),
-                        });
-                        HttpResponse::InternalServerError().finish()
-                    }
-                },
+                    let response = crate::files::file_response(
+                        file,
+                        &req,
+                        parts
+                            .as_ref()
+                            .and_then(|parts| parts.status)
+                            .unwrap_or(StatusCode::OK),
+                    );
+                    (response, parts)
+                }
+                // The page that the generation published is gone.
+                (None, Stored::Absent) => {
+                    runtime.emit(&Report::Unserved {
+                        path: page,
+                        error: "static representation unavailable after publication".to_owned(),
+                    });
+                    (HttpResponse::InternalServerError().finish(), None)
+                }
+                // `open_static_response` reported the read.
+                (None, Stored::Unreadable(_)) => {
+                    (HttpResponse::InternalServerError().finish(), None)
+                }
             };
             let mut response = NtexResponse(response);
             if let Some(mut parts) = parts {
@@ -1519,30 +1549,50 @@ where
     }
 }
 
-/// The stored page of `page` in `path` under `root`; a failure to read it
-/// other than its absence is reported.
+/// What a read of the stored page of a static route found.
+pub(super) enum Stored {
+    /// The page, with the response parts stored with it.
+    Page(Box<ntex_files::NamedFile>, Option<ResponseParts>),
+    /// No file of the page is stored.
+    Absent,
+    /// The read failed, or its blocking task did not complete; the error
+    /// says which.
+    Unreadable(String),
+}
+
+/// Reads the stored page in `path` under `root` in a blocking task, as a
+/// cache hit reads it.
+pub(super) async fn read_stored(root: PathBuf, path: PathBuf) -> Stored {
+    match blocking("static page read", move || {
+        read_paired_static_file(&root, &path)
+    })
+    .await
+    {
+        Ok(Ok((file, parts))) => Stored::Page(Box::new(file), parts),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => Stored::Absent,
+        Ok(Err(error)) => Stored::Unreadable(error.to_string()),
+        Err(error) => Stored::Unreadable(error.to_string()),
+    }
+}
+
+/// The stored page of `page` in `path` under `root`, read for a request as
+/// [`read_stored`] reads it. A read that finds the page
+/// [`Stored::Unreadable`] is reported here, once for each read; an absent
+/// page is not, since the request decides what its absence means.
 async fn open_static_response(
     runtime: &StaticRuntime,
     page: &Arc<str>,
     root: PathBuf,
     path: PathBuf,
-) -> (Option<ntex_files::NamedFile>, Option<ResponseParts>) {
-    match ntex::rt::spawn_blocking(move || read_paired_static_file(&root, &path)).await {
-        Ok(Ok((file, parts))) => (Some(file), parts),
-        Ok(Err(err)) => {
-            if err.kind() != io::ErrorKind::NotFound {
-                runtime.emit(&Report::Unserved {
-                    path: page.clone(),
-                    error: err.to_string(),
-                });
-            }
-            (None, None)
-        }
-        Err(err) => {
-            crate::files::warn_blocking_join_failed("static file open", &err);
-            (None, None)
-        }
+) -> Stored {
+    let stored = read_stored(root, path).await;
+    if let Stored::Unreadable(error) = &stored {
+        runtime.emit(&Report::Unserved {
+            path: page.clone(),
+            error: error.clone(),
+        });
     }
+    stored
 }
 
 #[cfg(test)]

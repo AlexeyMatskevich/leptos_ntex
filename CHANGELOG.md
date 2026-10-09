@@ -225,12 +225,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it stops.
 - Keep the regeneration subscription of a page of `try_generate` under a
   `StaticRoutePolicy` when the first publication of its static generation
-  fails while an earlier process left the page on disk, so that the next
-  event of its regeneration stream publishes the page again. Under a policy,
-  a failed first publication of a page that is not on disk still installs no
-  subscription. 0.8.0 installed none in both cases, so the regeneration
-  events of a page already on disk did not refresh the page that cache hits
-  kept serving.
+  fails while an earlier process left the page on disk and the generation
+  reads it there, so that the next event of its regeneration stream
+  publishes the page again. Under a policy, a failed first publication of a
+  page that is not on disk still installs no subscription. 0.8.0 installed
+  none in both cases, so the regeneration events of a page already on disk
+  did not refresh the page that cache hits kept serving.
 - Remove the temporary file that a static publisher left when its process
   ended during a publication, when a later publication writes the files of
   the same page. A temporary file is now named `.leptos-<digest>.tmp`, where
@@ -239,7 +239,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   publisher holds the scratch bucket lock of the page, so a regular file under
   that name while the lock is held was left by a publisher that ended before
   removing it, and is removed. An entry of another type under that name is
-  left in place, and the publication fails. 0.8.0 named a temporary file
+  left in place, and the publication fails with an error that names it:
+  `cannot stage <file>: the staging entry .leptos-<digest>.tmp beside <page
+  file> is not a regular file`. 0.8.0 named a temporary file
   `.leptos-<digest>.tmp.<process id>.<number>` and removed only the temporary
   files that its own process created, so a killed publisher left its
   temporary file on disk, where it counted against the `StaticStorageLimits`
@@ -445,8 +447,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report an error render, such as a `404`, that leaves a published page in
   place: a page that the same static generation published earlier, or a page
   that an earlier process left on disk when a path of `try_generate` renders
-  it: `static generation of <path> rendered the status <status>; the
-  published page was not replaced`. 0.8.0 reported nothing.
+  it and the generation reads that page: `static generation of <path>
+  rendered the status <status>; the published page was not replaced`. 0.8.0
+  reported nothing.
+- Report a static generation that looks for the stored page of its path and
+  cannot read it: `static generation of <path> could not read the stored
+  page: <error>; it proceeded as if no page were stored`. A generation that
+  has not learned yet that the page is on disk looks for it after a render of
+  a path of `try_generate` that publishes nothing, and under a
+  `StaticRoutePolicy` after a failed publication while the regeneration that
+  its route declares is not installed yet. When the read fails, the
+  generation reports no error render that leaves a published page in place
+  and, under a policy, installs no regeneration subscription after the failed
+  publication.
 - Report a static generation whose route declares regeneration while the
   render that was to install it provides no route parameters, as when the
   app function renders the route without a `Router`: `static generation of
@@ -456,8 +469,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report the refusals of a limit of `StaticWorkLimits` once for each episode
   of refusals. A refusal while no episode is open opens one and writes
   `static <resource> capacity exhausted (limit <n>); further refusals are not
-  reported until a unit of it returns`; the episode closes when a unit returns
-  to the limit and no generation waiting for a unit takes it. 0.8.0 wrote
+  reported until a unit of it returns and no waiting generation takes it`;
+  the episode closes when a unit returns to the limit and no generation
+  waiting for a unit takes it. 0.8.0 wrote
   `static rendering or storage failed: static <resource> capacity exhausted
   (limit <n>)` for each refused cache miss.
 - Report how many static generations ended with the request scope that ran
@@ -479,14 +493,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `static page publication`. 0.8.0 failed both with `All threads are busy`,
   the message of `BlockingError` of `ntex-rt`, which ntex-rt 3.17.2 also
   returns for a blocking task that panicked.
-- Report a stored static page that cannot be read as `static page <path>
-  could not be served: <error>`; 0.8.0 wrote
-  `static rendering or storage failed: <error>`.
+- Report a failed read of a stored static page for a request as `static
+  page <path> could not be served: <error>`, once for each read; 0.8.0 wrote
+  `static rendering or storage failed: <error>`. A read whose blocking task
+  did not complete is reported the same way, with the error `static page read
+  did not complete: its blocking task panicked or its thread pool stopped`;
+  0.8.0 wrote `static file open: blocking task failed: <error>`, with the
+  `tracing` feature as an error event with the target
+  `leptos_ntex_unofficial::files`, and without it through `eprintln!`
+  without a prefix. A request that finds no file of the page that its static
+  generation has just published reports `static page <path> could not be
+  served: static representation unavailable after publication`. When the
+  read of that page fails instead, only the failed read is reported; 0.8.0
+  also wrote `static rendering or storage failed: static representation
+  unavailable after publication` for it.
 - Write the reports that start with `static generation`, `static
   generations`, `static <resource> capacity exhausted` and `static page`
   through the diagnostics of the adapter. With the `tracing` feature they are
   `tracing` warning events with the target `leptos_ntex_unofficial::diag`;
-  0.8.0 recorded them with the target `leptos_ntex_unofficial::static_routes`.
+  0.8.0 recorded them with the target `leptos_ntex_unofficial::static_routes`,
+  apart from the read of a stored page whose blocking task did not complete,
+  as described above.
   Without it they are stderr lines that start with `warning: `, and a failed
   write to stderr is ignored; 0.8.0 wrote them without a prefix through
   `eprintln!`, which panics when the write fails.
