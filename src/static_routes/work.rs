@@ -1322,6 +1322,11 @@ impl Drop for TaskSeat {
 }
 
 impl TaskSeat {
+    /// The request scope that owns the work.
+    pub(super) fn owner(&self) -> ScopeId {
+        self.work.owner
+    }
+
     /// Ready when a render is wanted. A work with nothing wanted and nothing
     /// subscribed ends here.
     pub(super) fn poll_wanted(&self, cx: &mut Context<'_>) -> Poll<Result<(), Closed>> {

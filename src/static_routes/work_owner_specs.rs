@@ -3,7 +3,7 @@
 //! share the runtime of one route listing, as the workers of a server do.
 
 use super::*;
-use crate::LeptosRoutes;
+use crate::{LeptosRoutes, RequestAccessError};
 use futures::channel::oneshot;
 use leptos::prelude::*;
 use leptos_router::{
@@ -216,6 +216,17 @@ struct Gate {
     resumed: std::sync::atomic::AtomicBool,
     /// The next render that passes the gate panics; it clears this.
     panics: std::sync::atomic::AtomicBool,
+    /// What the render read of its request once it was released.
+    read: Mutex<Option<RequestRead>>,
+}
+
+/// What a render of the page read of the request in its context.
+#[derive(Debug, PartialEq)]
+struct RequestRead {
+    /// The request scope that the request is registered in.
+    scope: crate::request::ScopeId,
+    /// The path that `Request::with` read.
+    path: Result<String, RequestAccessError>,
 }
 
 struct GoneOnDrop(Option<oneshot::Sender<()>>);
@@ -291,12 +302,17 @@ fn page(gate: Arc<Gate>, streams: Arc<Streams>, render_scopes: Arc<AtomicUsize>)
                     let release = gate.release.lock().unwrap().take();
                     let gone = GoneOnDrop(gate.gone.lock().unwrap().take());
                     let resumed = gate.clone();
+                    let request = use_context::<crate::Request>();
                     Suspend::new(async move {
                         let _gone = gone;
                         if let (Some(started), Some(release)) = (started, release) {
                             let _ = started.send(());
                             let _ = release.await;
                             resumed.resumed.store(true, Ordering::SeqCst);
+                            *resumed.read.lock().unwrap() = request.map(|request| RequestRead {
+                                scope: request.scope(),
+                                path: request.with(|native| native.path().to_owned()),
+                            });
                         }
                         if resumed.panics.swap(false, Ordering::SeqCst) {
                             // Unwinds without the panic hook, as the worker
@@ -937,7 +953,176 @@ const AWAITED_GENERATION_ENDED: &str =
 /// The line of a generation whose task panicked.
 const GENERATION_TASK_PANICKED: &str = "static generation of /pages/held ended before it completed";
 
+/// The request scopes open on the thread of the worker, besides the one that
+/// owns the generation of the page, when a render of the page is first
+/// polled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scopes {
+    /// None.
+    OnlyItsOwner,
+    /// A scope opened after it, which stays open through the render.
+    ANestedScopeThatStaysOpen,
+    /// A scope opened after it, which closes while the render waits.
+    ANestedScopeThatClosesDuringTheRender,
+}
+
+/// Which render of the page the specification holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Render {
+    /// The first render, for the cache miss that started the generation; the
+    /// nested scope, if any, was opened before that miss.
+    TheFirst,
+    /// The render that an event of the regeneration stream starts once the
+    /// first one published the page; the nested scope, if any, was opened
+    /// after the first render.
+    ARegeneration,
+}
+
+/// Which of the request scopes of the worker a request is registered in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    TheOneThatOwnsTheGeneration,
+    TheNestedOne,
+    Another,
+}
+
+/// What the render held by the gate read of its request once released,
+/// while the request scope that owns the generation was open.
+#[derive(Debug, PartialEq)]
+struct RenderRequest {
+    /// The scope the request is registered in; `None` when the render read
+    /// no request.
+    scope: Option<Scope>,
+    /// The path that `Request::with` read; `None` when the render read no
+    /// request.
+    path: Option<Result<String, RequestAccessError>>,
+}
+
+/// One worker, under a `RequestScope` opened by hand that owns the
+/// generation of the page, holds the render that `render` names at the gate
+/// with `scopes` open, closes the nested scope there when `scopes` says so,
+/// and then releases the render.
+fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
+    ensure_executor_initialized();
+    let gate = Arc::new(Gate::default());
+    let site = Site::new(gate.clone());
+    let routes = site.routes();
+    let runtime = routes[0].runtime.clone();
+    let regenerate = routes[0].regenerate.clone();
+    ntex::rt::System::new("owner", ntex::rt::DefaultRuntime).block_on(async move {
+        let owner = crate::RequestScope::new();
+        let miss = || {
+            let runtime = runtime.clone();
+            let site = site.clone();
+            let regenerate = regenerate.clone();
+            ntex::rt::spawn(async move {
+                let app_fn = site.app_fn.clone();
+                runtime
+                    .render(
+                        Demand::Request,
+                        options(&site),
+                        ArtifactPath::from(PAGE),
+                        move || app_fn(),
+                        || {},
+                        regenerate,
+                    )
+                    .await
+                    .map(drop)
+            })
+        };
+        if render == Render::ARegeneration {
+            let first = within_deadline(miss()).await.map(Result::unwrap);
+            assert!(matches!(first, Some(Ok(()))), "the page is published");
+        }
+        let mut nested = (scopes != Scopes::OnlyItsOwner).then(crate::RequestScope::new);
+        let (started, release, gone) = {
+            let (started, started_rx) = oneshot::channel();
+            let (release, release_rx) = oneshot::channel::<()>();
+            let (gone, gone_rx) = oneshot::channel();
+            *gate.started.lock().unwrap() = Some(started);
+            *gate.release.lock().unwrap() = Some(release_rx);
+            *gate.gone.lock().unwrap() = Some(gone);
+            (started_rx, release, gone_rx)
+        };
+        let held = match render {
+            Render::TheFirst => Some(miss()),
+            Render::ARegeneration => {
+                site.streams.fire();
+                None
+            }
+        };
+        let _ = within_deadline(started).await;
+        let nested_id = nested.as_ref().map(crate::RequestScope::id);
+        if scopes == Scopes::ANestedScopeThatClosesDuringTheRender {
+            drop(nested.take());
+        }
+        let _ = release.send(());
+        let _ = within_deadline(async {
+            let _ = gone.await;
+            if let Some(held) = held {
+                let _ = held.await;
+            }
+        })
+        .await;
+        let read = gate.read.lock().unwrap().take();
+        drop(nested);
+        let owner_id = owner.id();
+        drop(owner);
+        RenderRequest {
+            scope: read.as_ref().map(|read| {
+                if read.scope == owner_id {
+                    Scope::TheOneThatOwnsTheGeneration
+                } else if Some(read.scope) == nested_id {
+                    Scope::TheNestedOne
+                } else {
+                    Scope::Another
+                }
+            }),
+            path: read.map(|read| read.path),
+        }
+    })
+}
+
 lets_expect! {
+    expect(render_request(scopes, render)) as the_request_of_a_static_render {
+        let scopes = Scopes::OnlyItsOwner;
+        let render = Render::TheFirst;
+
+        when it_is_the_first_render {
+            when only_the_scope_that_owns_the_generation_is_open {
+                to is_registered_in_the_scope_that_owns_the_generation { have(scope) equal(Some(Scope::TheOneThatOwnsTheGeneration)) }
+                to can_be_read_while_the_generation_is_open { have(path) equal(Some(Ok(PAGE.to_owned()))) }
+            }
+            when a_nested_scope_stays_open {
+                let scopes = Scopes::ANestedScopeThatStaysOpen;
+                to is_registered_in_the_scope_that_owns_the_generation { have(scope) equal(Some(Scope::TheOneThatOwnsTheGeneration)) }
+                to can_be_read_while_the_generation_is_open { have(path) equal(Some(Ok(PAGE.to_owned()))) }
+            }
+            when a_nested_scope_closes_during_the_render {
+                let scopes = Scopes::ANestedScopeThatClosesDuringTheRender;
+                to is_registered_in_the_scope_that_owns_the_generation { have(scope) equal(Some(Scope::TheOneThatOwnsTheGeneration)) }
+                to can_be_read_while_the_generation_is_open { have(path) equal(Some(Ok(PAGE.to_owned()))) }
+            }
+        }
+        when it_is_a_regeneration {
+            let render = Render::ARegeneration;
+            when only_the_scope_that_owns_the_generation_is_open {
+                to is_registered_in_the_scope_that_owns_the_generation { have(scope) equal(Some(Scope::TheOneThatOwnsTheGeneration)) }
+                to can_be_read_while_the_generation_is_open { have(path) equal(Some(Ok(PAGE.to_owned()))) }
+            }
+            when a_nested_scope_stays_open {
+                let scopes = Scopes::ANestedScopeThatStaysOpen;
+                to is_registered_in_the_scope_that_owns_the_generation { have(scope) equal(Some(Scope::TheOneThatOwnsTheGeneration)) }
+                to can_be_read_while_the_generation_is_open { have(path) equal(Some(Ok(PAGE.to_owned()))) }
+            }
+            when a_nested_scope_closes_during_the_render {
+                let scopes = Scopes::ANestedScopeThatClosesDuringTheRender;
+                to is_registered_in_the_scope_that_owns_the_generation { have(scope) equal(Some(Scope::TheOneThatOwnsTheGeneration)) }
+                to can_be_read_while_the_generation_is_open { have(path) equal(Some(Ok(PAGE.to_owned()))) }
+            }
+        }
+    }
+
     expect(aftermath(fate, standing, holders)) as a_static_generation {
         let fate = Fate::ReturnsNormally;
         let standing = Standing::IdleSubscribed;

@@ -82,7 +82,7 @@ fn callbacks(capture: Capture) -> RenderTemplate {
     RenderTemplate {
         options: LeptosOptions::builder().output_name("work_cell").build(),
         artifact: ArtifactPath::from("/cell"),
-        render: Box::new(move || {
+        render: Box::new(move |_| {
             let _capture = &capture;
             Box::pin(async { Err("the cell does not render".into()) })
         }),

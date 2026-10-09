@@ -209,6 +209,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   regeneration and fewer stream units were left than its regeneration
   streams, or when no render slot was free for the first render of its
   generation.
+- Register the `Request` that a static render provides to the application in
+  the request scope that owns its generation, so that closing a nested
+  `RequestScope` while the page renders does not close that request. 0.8.0
+  registered it in the most recently opened request scope that was open on
+  the thread when the render began; when that scope closed before the render
+  read the request, `Request::with` returned `RequestAccessError::Closed`.
 - Drop what a static generation holds of the application when the request
   scope that owns it closes: its rendering callbacks, the app function and
   `additional_context`, its regeneration streams, and the reactive scopes of

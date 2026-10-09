@@ -1,0 +1,16 @@
+about = "the request of a static render is registered in the most recently opened scope of the thread when the render begins rather than in the scope that owns its generation"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_the_first_render::when_a_nested_scope_stays_open::to_is_registered_in_the_scope_that_owns_the_generation",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_the_first_render::when_a_nested_scope_closes_during_the_render::to_is_registered_in_the_scope_that_owns_the_generation",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_the_first_render::when_a_nested_scope_closes_during_the_render::to_can_be_read_while_the_generation_is_open",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_a_regeneration::when_a_nested_scope_stays_open::to_is_registered_in_the_scope_that_owns_the_generation",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_a_regeneration::when_a_nested_scope_closes_during_the_render::to_is_registered_in_the_scope_that_owns_the_generation",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_a_regeneration::when_a_nested_scope_closes_during_the_render::to_can_be_read_while_the_generation_is_open",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let request = Request::try_new_in(owner, &mock_req)\n"
+replace = "        let _ = owner;\n        let request = Request::try_new(&mock_req)\n"

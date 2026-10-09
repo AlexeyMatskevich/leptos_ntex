@@ -82,6 +82,20 @@ impl Request {
     /// Registers a clone of a native request in the current local scope.
     pub fn try_new(req: &HttpRequest) -> Result<Self, RequestAccessError> {
         let registry = current_registry().ok_or(RequestAccessError::MissingScope)?;
+        Self::try_new_in(ScopeId(registry.id), req)
+    }
+
+    /// Registers a clone of a native request in `scope`, whichever scope is
+    /// current on this thread.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestAccessError::Closed`] when `scope` is not open on this thread.
+    pub(crate) fn try_new_in(
+        scope: ScopeId,
+        req: &HttpRequest,
+    ) -> Result<Self, RequestAccessError> {
+        let registry = registry(scope.0).ok_or(RequestAccessError::Closed)?;
         let id = registry.next.get();
         registry
             .next
@@ -139,6 +153,14 @@ impl Request {
     pub fn into_inner(self) -> HttpRequest {
         self.try_into_inner()
             .expect("Request::into_inner requires its live origin scope")
+    }
+}
+
+#[cfg(test)]
+impl Request {
+    /// The scope this request is registered in.
+    pub(crate) fn scope(&self) -> ScopeId {
+        ScopeId(self.0.scope)
     }
 }
 
@@ -355,7 +377,9 @@ pub(crate) fn check_registration_scope() {
 /// A static generation started on this thread belongs not to the most
 /// recently created live scope but to the earliest opened scope of the thread
 /// that is still open, and ends when that scope closes, even while it renders;
-/// closing a scope opened after it does not end it. Keep that scope open while
+/// closing a scope opened after it does not end it. The request in the context
+/// of its renders is registered in that scope too, so closing a scope opened
+/// after it does not close that request either. Keep that scope open while
 /// the generations started under it should run, and close it when the
 /// executor that runs them stops.
 ///
@@ -419,6 +443,13 @@ impl RequestScope {
     /// callers or callbacks may delay destruction of the underlying graph.
     pub fn collect(&self) -> usize {
         self.registry.collect()
+    }
+}
+#[cfg(test)]
+impl RequestScope {
+    /// The identity of this scope.
+    pub(crate) fn id(&self) -> ScopeId {
+        ScopeId(self.registry.id)
     }
 }
 impl Default for RequestScope {

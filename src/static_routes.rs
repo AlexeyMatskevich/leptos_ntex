@@ -94,11 +94,16 @@ type RenderedRoute = Result<(Owner, String), StaticPolicyError>;
 
 // A render request is distinct from the subscription that may trigger later
 // generations. Its factory can move to the worker that owns that subscription;
-// the future it creates is polled locally with its own rendering Owner.
+// the future it creates is polled locally with its own rendering Owner. The
+// factory is given the request scope that owns the generation, and the
+// request of the render is registered there.
 struct RenderTemplate {
     options: LeptosOptions,
     artifact: ArtifactPath,
-    render: Box<dyn Fn() -> futures::future::LocalBoxFuture<'static, RenderedRoute> + Send>,
+    render: Box<
+        dyn Fn(crate::request::ScopeId) -> futures::future::LocalBoxFuture<'static, RenderedRoute>
+            + Send,
+    >,
 }
 
 // Generation work is keyed by the replaceable publication directory entry,
@@ -435,9 +440,10 @@ impl StaticRuntime {
         let callbacks = RenderTemplate {
             options,
             artifact,
-            render: Box::new(move || {
+            render: Box::new(move |owner| {
                 Box::pin(StaticRouteGenerator::render_route(
                     route.clone(),
+                    owner,
                     app_fn.clone(),
                     additional_context.clone(),
                 ))
@@ -562,18 +568,21 @@ impl std::error::Error for StaticGenerationError {
 }
 
 impl StaticRouteGenerator {
+    /// Renders `route` for the generation that the request scope `owner`
+    /// owns; the synthetic request of the render is registered in `owner`.
     pub(crate) async fn render_route<IV: IntoView + 'static>(
         route: RoutePath,
+        owner: crate::request::ScopeId,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
         additional_context: impl Fn() + Clone + Send + 'static,
     ) -> RenderedRoute {
         let (meta_context, meta_output) = ServerMetaContext::new();
         let mock_req = crate::synthetic::static_render_request(&route)
             .map_err(|refusal| StaticPolicyError::Render(refusal.to_string()))?;
-        // The synthetic request joins the worker's scope like a served one.
-        // A generation runs only under the scope that owns it, so a scope is
-        // open here.
-        let request = Request::try_new(&mock_req)
+        // The synthetic request is registered in the scope that owns the
+        // generation, not in a scope opened after it, so closing such a scope
+        // does not close the request while the generation renders.
+        let request = Request::try_new_in(owner, &mock_req)
             .map_err(|error| StaticPolicyError::Render(error.to_string()))?;
         drop(mock_req);
         let additional_context = {

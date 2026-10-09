@@ -351,7 +351,9 @@ not moved to another worker. A request for a page that the generation had
 published is then served from the page's file and does not install a
 regeneration subscription, as after a restart (see above); the next cache miss
 of a page that it had not published starts a new generation. Closing a nested
-`RequestScope` does not end a generation.
+`RequestScope` does not end a generation, and does not close the `Request` that
+its renders provide to the application, which is registered in the scope that
+owns the generation.
 
 When a cache miss starts a new generation, its app function and
 `additional_context` become the rendering callbacks for later regeneration

@@ -124,7 +124,7 @@ impl Generation {
     /// Renders the template; `None` when the render was given up and
     /// destroyed while its slot still belonged to the work.
     async fn render(&mut self) -> Result<Option<RenderedRoute>, Closed> {
-        let render = (self.template.render)();
+        let render = (self.template.render)(self.seat.owner());
         let abandoned = std::future::poll_fn(|cx| self.seat.poll_abandoned(cx));
         match select(render, std::pin::pin!(abandoned)).await {
             Either::Left((rendered, _)) => Ok(Some(rendered)),
