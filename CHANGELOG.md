@@ -14,27 +14,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolved path, once into the path that the page is rendered for and the file
   that the page is stored in, which is named by the percent-decoded segments
   of that path. The path is percent-encoded in one way, so spellings of a path
-  whose segments decode to the same text share one page and one file. 0.8.0
-  named the file by the decoded segments but rendered the path as it was
-  spelled: a first request for `/%61bout` that a static route answered stored
-  in `about.html` the page of the route that Leptos matched for `/%61bout`
-  (with the routes `/about` and `/:slug` and `leptos_router` 0.8.15, the page
-  of `/:slug`), and later requests for `/about` were served that page. The
-  render of a resolved path that held a space panicked, and a resolved path
-  that held `?` or `#` was rendered as the path before that character; such
-  paths are now rendered in their percent-encoded form, and the page reads a
-  parameter value that holds a space, `?` or `#` as it was resolved. A path
-  whose percent-encoded form is longer than 65534 bytes, the most that
-  `http::Uri` accepts, is not rendered: a static route answers its request
-  with 500, and `try_generate` returns it among its failures; the render of a
-  resolved path longer than 65534 bytes panicked in 0.8.0. 0.8.0 also left
-  empty segments out of the name of the file: a request for `/files//a/x` that
-  a static route answered stored the page rendered for that path in
-  `files/a/x.html`. A static route now answers a path with an empty segment
-  before its last segment with 404 without rendering, and `try_generate`
-  returns such a resolved path among its failures without publishing it.
+  whose segments decode to the same text name one page and one file, and a
+  static route answers a request whose path is in another spelling with 404
+  (see the next entry). 0.8.0 named the file by the decoded segments but
+  rendered the path as it was spelled: a first request for `/%61bout` that a
+  static route answered stored in `about.html` the page of the route that
+  Leptos matched for `/%61bout` (with the routes `/about` and `/:slug` and
+  `leptos_router` 0.8.15, the page of `/:slug`), and later requests for
+  `/about` were served that page. The render of a resolved path
+  that held a space panicked, and a resolved path that held `?` or `#` was
+  rendered as the path before that character; such paths are now rendered in
+  their percent-encoded form, and the page reads a parameter value that holds
+  a space, `?` or `#` as it was resolved. A resolved path whose
+  percent-encoded form is longer than 65534 bytes, the most that `http::Uri`
+  accepts, is not rendered: `try_generate` returns it among its failures; the
+  render of a resolved path longer than 65534 bytes panicked in 0.8.0. 0.8.0
+  also left empty segments out of the name of the file: a request for
+  `/files//a/x` that a static route answered stored the page rendered for that
+  path in `files/a/x.html`. A static route now answers a path with an empty
+  segment before its last segment with 404 without rendering, and
+  `try_generate` returns such a resolved path among its failures without
+  publishing it.
   Migration: resolve, and link to, paths without an empty segment before the
   last segment, for example `/files/a/x` in place of `/files//a/x`.
+- Answer a request with 404 when a static route receives it and its path is
+  not in the canonical spelling that static routes render the page of that
+  path for, which the section Static routes and deployment of
+  [README.md](README.md) gives. A static route compares the request path with
+  its canonical spelling before it reads a published page or starts a render,
+  so a cache hit and a cache miss are answered alike: a request for
+  `/%61bout`, whose canonical spelling is `/about`, is answered with 404, and
+  so are requests for `/caf%c3%a9` and for `/café` sent without
+  percent-encoding, whose canonical spelling is `/caf%C3%A9`. In 0.8.0, a
+  cache hit for `/%61bout` read the page published in `about.html`, and a
+  cache miss for `/%61bout` went on to the render of `/%61bout` as it was
+  spelled; the same held for `/caf%c3%a9` and `/café` with the page in
+  `café.html` (see the previous entry).
+  Migration: link to static pages in the canonical spelling of their paths,
+  for example `/about` in place of `/%61bout` and `/caf%C3%A9` in place of
+  `/caf%c3%a9`.
 - Keep a static page out of the file of another static page and out of a
   directory at the name of the file of another page. A static route answers a
   path whose last segment is `index`, or a path with a segment ending in

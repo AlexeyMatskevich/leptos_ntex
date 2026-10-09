@@ -388,6 +388,20 @@ reaches `file_and_error_handler` is answered from the published file of `/x`
 or `/x/` like any other file under `site_root`, without the status and headers
 that the page set through `ResponseOptions` when it was rendered.
 
+Static routes render the page of a path for one spelling of the path, its
+canonical spelling. In the canonical spelling, each segment of the path is
+percent-decoded, where a `%` that two hex digits do not follow is the
+character `%`, and is encoded again: the ASCII characters from `!` to `~`
+other than `"`, `#`, `%`, `/`, `<`, `>`, `?`, `\`, `` ` ``, `{` and `}` are
+written as they are, and every other byte as `%XX` with uppercase hex digits.
+A static route answers a request whose path is in another spelling with `404`
+before a published page is read or a render starts: `/%61bout`, whose
+canonical spelling is `/about`, is answered with `404` whether or not the page
+of `/about` is published, and so are `/caf%c3%a9` and `/café` sent without
+percent-encoding, whose canonical spelling is `/caf%C3%A9`. Link to static
+pages in the canonical spelling. `try_generate` renders the page of a resolved
+path for the canonical spelling of that path.
+
 Static routes match `index` and `.html` in any ASCII case and without the code
 points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,
 U+206A to U+206F and U+FEFF). On a file system that opens one file for names

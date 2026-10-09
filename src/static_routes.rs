@@ -1429,9 +1429,16 @@ where
         let runtime = runtime.clone();
         async move {
             let options = state.get_ref().clone();
-            let Ok(artifact) = ArtifactPath::parse(req.uri().path()) else {
+            let requested = req.uri().path();
+            let Ok(artifact) = ArtifactPath::parse(requested) else {
                 return HttpResponse::NotFound().finish();
             };
+            // A request whose path is not in the spelling that
+            // `RoutePath::canonical` gives it is answered with 404 before a
+            // published page is read or a render starts.
+            if artifact.route().as_str() != requested {
+                return HttpResponse::NotFound().finish();
+            }
             let root = PathBuf::from(&*options.site_root);
             let file_path = root.join(artifact.file().as_path());
             let page: Arc<str> = artifact.route().as_str().into();

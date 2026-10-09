@@ -431,11 +431,13 @@ islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
   failures without publishing it. `leptos_actix` 0.8.8 names the file of such
   a path without refusing it and stores the page of `/x/index` in
   `x/index.html`, the file of `/x/`.
-- A static page is rendered for its path percent-encoded in one way, so
-  spellings of a path whose segments decode to the same text share one page
-  and one file, which is named by the decoded segments. `leptos_actix` 0.8.8
-  renders a static page for the path as it was requested or resolved and
-  names its file by that spelling.
+- A static page is rendered for its path percent-encoded in one way, which
+  the section Static routes and deployment of [README.md](README.md) gives,
+  so spellings of a path whose segments decode to the same text name one page
+  and one file, which is named by the decoded segments, and a static route
+  answers a request that spells the path in another way with 404 without
+  rendering. `leptos_actix` 0.8.8 renders a static page for the path as it was
+  requested or resolved and names its file by that spelling.
 
 
 ### Optional static admission

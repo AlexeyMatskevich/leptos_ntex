@@ -1529,26 +1529,6 @@ lets_expect::lets_expect! {
                 home: Some("HOME-PAGE"),
             })
         }
-        when the_first_request_percent_encodes_a_letter {
-            let first = "/%61bout";
-            to renders_the_page_of_the_decoded_path_and_keeps_each_page {
-                equal(AliasObservation {
-                    first: (StatusCode::OK, Some("ABOUT-PAGE")),
-                    about: Some("ABOUT-PAGE"),
-                    home: Some("HOME-PAGE"),
-                })
-            }
-        }
-        when the_first_request_encodes_a_letter_in_lowercase_hex {
-            let first = "/abou%74";
-            to renders_the_page_of_the_decoded_path_and_keeps_each_page {
-                equal(AliasObservation {
-                    first: (StatusCode::OK, Some("ABOUT-PAGE")),
-                    about: Some("ABOUT-PAGE"),
-                    home: Some("HOME-PAGE"),
-                })
-            }
-        }
         when the_first_request_names_the_index_file_of_the_root {
             let first = "/index";
             to is_refused_and_keeps_each_page {
@@ -1566,6 +1546,238 @@ lets_expect::lets_expect! {
                         about: Some("ABOUT-PAGE"),
                         home: Some("HOME-PAGE"),
                     })
+                }
+            }
+        }
+    }
+}
+
+/// Whether the page of a [`StaticAliasApp`] path is published before the
+/// request that a spelling of the path makes.
+#[derive(Clone, Copy, Debug)]
+enum Publication {
+    /// The site root is empty: the request is a cache miss.
+    Absent,
+    /// A request for the path as the page is rendered for published the page
+    /// first: the request is a cache hit.
+    Published,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SpellingObservation {
+    /// When the page is published first: the status of the response to the
+    /// request that published it and the pages under the site root after it.
+    published: Option<(StatusCode, Vec<String>)>,
+    /// The status of the response to the request for the spelling and the
+    /// page that it shows.
+    response: (StatusCode, Option<&'static str>),
+    /// How many times the app rendered for the request for the spelling.
+    rendered: usize,
+    /// The pages under the site root after the request for the spelling.
+    pages: Vec<String>,
+}
+
+/// Requests `spelling` from [`StaticAliasApp`]; with
+/// [`Publication::Published`], requests `page` first.
+async fn spelling_request(
+    page: &'static str,
+    spelling: &'static str,
+    publication: Publication,
+) -> SpellingObservation {
+    let root = temp_site_root("static_spelling");
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app_fn = {
+        let count = count.clone();
+        move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            StaticAliasApp()
+        }
+    };
+    let (routes, _generator) = gen_route_list_with_ssg(app_fn.clone());
+    let app = test::init_service(
+        NtexApp::new()
+            .state(static_options(&root))
+            .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+    )
+    .await;
+    let published = match publication {
+        Publication::Absent => None,
+        Publication::Published => {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri(page).to_request()).await;
+            let status = response.status();
+            test::read_body(response).await;
+            Some((status, pages_under(&root)))
+        }
+    };
+    let before = count.load(std::sync::atomic::Ordering::Relaxed);
+    let response =
+        test::call_service(&app, test::TestRequest::with_uri(spelling).to_request()).await;
+    let status = response.status();
+    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+    SpellingObservation {
+        published,
+        response: (status, alias_page(&body)),
+        rendered: count.load(std::sync::atomic::Ordering::Relaxed) - before,
+        pages: pages_under(&root),
+    }
+}
+
+lets_expect::lets_expect! {
+    expect(run_ntex(spelling_request(page, spelling, publication))) as the_static_page_requested_by_a_spelling {
+        let page = "/about";
+        let spelling = "/about";
+        let publication = Publication::Absent;
+        to renders_and_publishes_the_page {
+            equal(SpellingObservation {
+                published: None,
+                response: (StatusCode::OK, Some("ABOUT-PAGE")),
+                rendered: 1,
+                pages: vec!["about.html".to_owned()],
+            })
+        }
+        when the_page_is_published {
+            let publication = Publication::Published;
+            to serves_the_published_page_without_rendering {
+                equal(SpellingObservation {
+                    published: Some((StatusCode::OK, vec!["about.html".to_owned()])),
+                    response: (StatusCode::OK, Some("ABOUT-PAGE")),
+                    rendered: 0,
+                    pages: vec!["about.html".to_owned()],
+                })
+            }
+        }
+        when the_spelling_percent_encodes_a_character_that_the_page_path_holds_as_it_is {
+            let spelling = "/%61bout";
+            to is_refused_without_rendering_or_publishing {
+                equal(SpellingObservation {
+                    published: None,
+                    response: (StatusCode::NOT_FOUND, None),
+                    rendered: 0,
+                    pages: Vec::new(),
+                })
+            }
+            when the_page_is_published {
+                let publication = Publication::Published;
+                to is_refused_without_serving_the_published_page {
+                    equal(SpellingObservation {
+                        published: Some((StatusCode::OK, vec!["about.html".to_owned()])),
+                        response: (StatusCode::NOT_FOUND, None),
+                        rendered: 0,
+                        pages: vec!["about.html".to_owned()],
+                    })
+                }
+            }
+        }
+        when the_page_path_percent_encodes_text_outside_ascii {
+            let page = "/caf%C3%A9";
+            let spelling = "/caf%C3%A9";
+            to renders_and_publishes_the_page {
+                equal(SpellingObservation {
+                    published: None,
+                    response: (StatusCode::OK, Some("SLUG-PAGE")),
+                    rendered: 1,
+                    pages: vec!["caf\u{e9}.html".to_owned()],
+                })
+            }
+            when the_page_is_published {
+                let publication = Publication::Published;
+                to serves_the_published_page_without_rendering {
+                    equal(SpellingObservation {
+                        published: Some((StatusCode::OK, vec!["caf\u{e9}.html".to_owned()])),
+                        response: (StatusCode::OK, Some("SLUG-PAGE")),
+                        rendered: 0,
+                        pages: vec!["caf\u{e9}.html".to_owned()],
+                    })
+                }
+            }
+            when the_spelling_writes_the_hex_digits_in_lowercase {
+                let spelling = "/caf%c3%a9";
+                to is_refused_without_rendering_or_publishing {
+                    equal(SpellingObservation {
+                        published: None,
+                        response: (StatusCode::NOT_FOUND, None),
+                        rendered: 0,
+                        pages: Vec::new(),
+                    })
+                }
+                when the_page_is_published {
+                    let publication = Publication::Published;
+                    to is_refused_without_serving_the_published_page {
+                        equal(SpellingObservation {
+                            published: Some((StatusCode::OK, vec!["caf\u{e9}.html".to_owned()])),
+                            response: (StatusCode::NOT_FOUND, None),
+                            rendered: 0,
+                            pages: vec!["caf\u{e9}.html".to_owned()],
+                        })
+                    }
+                }
+            }
+            when the_spelling_holds_the_text_unencoded {
+                let spelling = "/caf\u{e9}";
+                to is_refused_without_rendering_or_publishing {
+                    equal(SpellingObservation {
+                        published: None,
+                        response: (StatusCode::NOT_FOUND, None),
+                        rendered: 0,
+                        pages: Vec::new(),
+                    })
+                }
+                when the_page_is_published {
+                    let publication = Publication::Published;
+                    to is_refused_without_serving_the_published_page {
+                        equal(SpellingObservation {
+                            published: Some((StatusCode::OK, vec!["caf\u{e9}.html".to_owned()])),
+                            response: (StatusCode::NOT_FOUND, None),
+                            rendered: 0,
+                            pages: vec!["caf\u{e9}.html".to_owned()],
+                        })
+                    }
+                }
+            }
+        }
+        when the_page_path_holds_a_percent_sign {
+            let page = "/50%25";
+            let spelling = "/50%25";
+            to renders_and_publishes_the_page {
+                equal(SpellingObservation {
+                    published: None,
+                    response: (StatusCode::OK, Some("SLUG-PAGE")),
+                    rendered: 1,
+                    pages: vec!["50%.html".to_owned()],
+                })
+            }
+            when the_page_is_published {
+                let publication = Publication::Published;
+                to serves_the_published_page_without_rendering {
+                    equal(SpellingObservation {
+                        published: Some((StatusCode::OK, vec!["50%.html".to_owned()])),
+                        response: (StatusCode::OK, Some("SLUG-PAGE")),
+                        rendered: 0,
+                        pages: vec!["50%.html".to_owned()],
+                    })
+                }
+            }
+            when the_spelling_holds_the_percent_sign_unencoded {
+                let spelling = "/50%";
+                to is_refused_without_rendering_or_publishing {
+                    equal(SpellingObservation {
+                        published: None,
+                        response: (StatusCode::NOT_FOUND, None),
+                        rendered: 0,
+                        pages: Vec::new(),
+                    })
+                }
+                when the_page_is_published {
+                    let publication = Publication::Published;
+                    to is_refused_without_serving_the_published_page {
+                        equal(SpellingObservation {
+                            published: Some((StatusCode::OK, vec!["50%.html".to_owned()])),
+                            response: (StatusCode::NOT_FOUND, None),
+                            rendered: 0,
+                            pages: vec!["50%.html".to_owned()],
+                        })
+                    }
                 }
             }
         }
@@ -1924,10 +2136,10 @@ fn long_route_request(uri: String) -> Option<String> {
     })
 }
 
-// The route that `RoutePath::canonical` writes is up to three times as long
-// as the request path, and `http::Uri` accepts at most 65534 bytes. A name
-// this long cannot be stored, so a page that is rendered fails to be
-// published.
+// `http::Uri` accepts at most 65534 bytes. A name this long cannot be stored,
+// so a page that is rendered fails to be published. The route that
+// `RoutePath::canonical` writes for a path that spells it in another way is
+// up to three times as long as the path.
 lets_expect::lets_expect! {
     expect(long_route_request(uri)) as the_static_request_for_a_long_route {
         // The route is the path: 7 + 65527 = 65534 bytes.
@@ -1941,45 +2153,24 @@ lets_expect::lets_expect! {
             }))
         }
 
-        when the_route_grows_by_percent_signs_to_the_most_that_the_uri_parser_accepts {
-            // 8 + 3 × 21842 = 65534 bytes.
-            let uri = format!("/files/x{}", "%".repeat(21_842));
-            to renders_the_page_and_fails_to_store_it {
+        when the_route_is_longer_than_the_uri_parser_accepts {
+            // The route writes each `%` as `%25`: 9 + 3 × 21842 = 65535 bytes.
+            let uri = format!("/files/xx{}", "%".repeat(21_842));
+            to is_refused_without_rendering {
                 equal(outcome(LongRouteRequest {
-                    status: StatusCode::INTERNAL_SERVER_ERROR,
-                    rendered: 1,
+                    status: StatusCode::NOT_FOUND,
+                    rendered: 0,
                     published: Vec::new(),
                 }))
             }
 
-            when the_route_is_one_byte_longer {
-                let uri = format!("/files/xx{}", "%".repeat(21_842));
-                to fails_without_rendering {
-                    equal(outcome(LongRouteRequest {
-                        status: StatusCode::INTERNAL_SERVER_ERROR,
-                        rendered: 0,
-                        published: Vec::new(),
-                    }))
-                }
-            }
-        }
-
-        when the_route_grows_by_text_outside_ascii_to_the_most_that_the_uri_parser_accepts {
-            // 8 + 6 × 10921 = 65534 bytes.
-            let uri = format!("/files/x{}", "é".repeat(10_921));
-            to renders_the_page_and_fails_to_store_it {
-                equal(outcome(LongRouteRequest {
-                    status: StatusCode::INTERNAL_SERVER_ERROR,
-                    rendered: 1,
-                    published: Vec::new(),
-                }))
-            }
-
-            when the_route_is_one_byte_longer {
+            when it_grows_by_text_outside_ascii {
+                // The route writes each `é` as `%C3%A9`: 9 + 6 × 10921 = 65535
+                // bytes.
                 let uri = format!("/files/xx{}", "é".repeat(10_921));
-                to fails_without_rendering {
+                to is_refused_without_rendering {
                     equal(outcome(LongRouteRequest {
-                        status: StatusCode::INTERNAL_SERVER_ERROR,
+                        status: StatusCode::NOT_FOUND,
                         rendered: 0,
                         published: Vec::new(),
                     }))
