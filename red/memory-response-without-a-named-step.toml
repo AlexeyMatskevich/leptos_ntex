@@ -1,0 +1,9 @@
+about = "a peer in memory waits for a response without the deadline of a named step"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_response_in_memory_that_never_comes::to_fails_with_the_name_of_the_step"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "        let framed = within(\"the response\", async {\n"
+replace = "        let framed = (async {\n"

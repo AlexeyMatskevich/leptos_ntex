@@ -1,0 +1,9 @@
+about = "the assertion of the members of a list field compares them in order"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_an_assertion_over_a_response::when_it_expects_the_members_of_a_list_field::to_holds_in_any_order"]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "        actual.sort();\n        wanted.sort_unstable();\n"
+replace = "        let _ = &mut wanted;\n"

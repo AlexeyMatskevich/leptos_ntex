@@ -1,6 +1,7 @@
 //! Specifications of the test support module: the temporary directories of
-//! `support::root`, the runs and named steps of `support::runtime` and the
-//! gates of `support::gate`.
+//! `support::root`, the runs and named steps of `support::runtime`, the
+//! gates of `support::gate`, the requests and snapshots of `support::http`
+//! and the peers of `support::wire`.
 
 mod support;
 
@@ -9,28 +10,37 @@ use leptos_ntex_unofficial as adapter;
 use futures::{FutureExt, channel::oneshot};
 use leptos_ntex_unofficial::{Request, RequestAccessError, RequestRuntime};
 use lets_expect::*;
-use ntex::{rt::DefaultRuntime, web::test::TestRequest};
+use ntex::{
+    rt::DefaultRuntime,
+    util::Bytes,
+    web::{App, HttpRequest, HttpResponse, test::TestRequest},
+};
 use std::{
     any::Any,
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::BTreeSet,
     ffi::OsStr,
-    io::ErrorKind,
+    io::{ErrorKind, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc, Barrier, Mutex,
         atomic::{AtomicU64, Ordering},
+        mpsc,
     },
+    time::Duration,
 };
 use support::{
     gate::gate,
+    http::{self, Call, Head, Snapshot},
     root::TempRoot,
     runtime::{
         Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_with,
         run_with_deadline_ms, settle, within, worker,
     },
+    wire::{self, Body, End, Framing, MemoryPeer, TcpPeer, Version},
 };
 
 /// What a leaf finds at a path.
@@ -898,6 +908,941 @@ lets_expect! {
         when it_yields_forever {
             let spawned = Spawned::YieldingForever;
             to has_not_finished_when_settle_returns { equal(false) }
+        }
+    }
+}
+
+/// What a scripted peer does with the one connection it accepts.
+#[derive(Clone, Copy, Debug)]
+enum Script {
+    /// Reads until the client has finished writing, writes the bytes, and
+    /// closes the connection in order.
+    Answers(&'static [u8]),
+    /// Reads until the client has finished writing and resets the
+    /// connection.
+    ReadsAndResets,
+    /// Stops reading after the first bytes of the request and resets the
+    /// connection.
+    StopsReading,
+    /// Reads until the client has finished writing and holds the connection
+    /// without writing until the leaf ends.
+    NeverAnswers,
+}
+
+/// A peer that plays `script` on a new listener, from a thread that is
+/// never joined, and the sender whose drop, when the leaf ends, lets a peer
+/// that holds its connection end.
+///
+/// The peer plays no script before the first bytes of the request or the
+/// end of the writing of the client have arrived on the accepted
+/// connection.
+fn scripted(script: Script) -> (SocketAddr, mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (hold, held) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut first = [0; 1];
+        loop {
+            match socket.read(&mut first) {
+                Ok(_) => break,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => panic!("the scripted peer cannot read the request: {error}"),
+            }
+        }
+        let read_to_the_end = |socket: &mut TcpStream| {
+            let mut request = Vec::new();
+            socket.read_to_end(&mut request).unwrap();
+        };
+        match script {
+            Script::Answers(bytes) => {
+                read_to_the_end(&mut socket);
+                socket.write_all(bytes).unwrap();
+            }
+            Script::ReadsAndResets => {
+                read_to_the_end(&mut socket);
+                socket2::SockRef::from(&socket)
+                    .set_linger(Some(Duration::ZERO))
+                    .unwrap();
+            }
+            Script::StopsReading => {
+                socket2::SockRef::from(&socket)
+                    .set_linger(Some(Duration::ZERO))
+                    .unwrap();
+            }
+            Script::NeverAnswers => {
+                read_to_the_end(&mut socket);
+                let _ = held.recv();
+            }
+        }
+    });
+    (address, hold)
+}
+
+/// A response head and body as text.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+}
+
+fn seen(framed: wire::Framed) -> Seen {
+    Seen {
+        status: framed.head.status,
+        headers: lines_of(framed.head.headers),
+        body: match framed.body {
+            Body::Forbidden => None,
+            Body::Complete(bytes) => Some(String::from_utf8(bytes).unwrap()),
+        },
+    }
+}
+
+fn lines_of(headers: Vec<(String, Vec<u8>)>) -> Vec<(String, String)> {
+    headers
+        .into_iter()
+        .map(|(name, value)| (name, String::from_utf8(value).unwrap()))
+        .collect()
+}
+
+/// What a connection carried, as text.
+#[derive(Debug, PartialEq)]
+struct Carried {
+    head: Option<(u16, Vec<(String, String)>)>,
+    after_head: String,
+    status_lines: usize,
+    end: End,
+}
+
+const GET: &[u8] = b"GET / HTTP/1.1\r\nhost: example.test\r\n\r\n";
+const HEAD: &[u8] = b"HEAD / HTTP/1.1\r\nhost: example.test\r\n\r\n";
+
+/// What a connection to a peer that plays `script` carries after the client
+/// sent `request` and finished writing.
+fn carried(script: Script, request: &'static [u8]) -> Ended<Carried> {
+    let (address, _hold) = scripted(script);
+    ended(|| {
+        let mut peer = TcpPeer::connect(address);
+        let sent = peer.send(request);
+        peer.finish_writing();
+        let ended = peer.read_to_end(sent);
+        assert_eq!(
+            ended.write_stopped_at, None,
+            "the request was written whole"
+        );
+        Carried {
+            head: ended.head.map(|head| (head.status, lines_of(head.headers))),
+            after_head: String::from_utf8(ended.after_head).unwrap(),
+            status_lines: ended.status_lines,
+            end: ended.end,
+        }
+    })
+}
+
+/// How much of a request the socket took.
+#[derive(Debug, PartialEq)]
+enum Written {
+    All,
+    StoppedBeforeTheEnd,
+}
+
+/// The size of the request written to a peer that may stop reading.
+const LARGE_REQUEST: usize = 16 * 1024 * 1024;
+
+/// How much of a large request the socket of a client takes when the peer
+/// plays `script`.
+fn written(script: Script) -> Written {
+    let (address, _hold) = scripted(script);
+    let mut peer = TcpPeer::connect(address);
+    let sent = peer.send(&vec![b'x'; LARGE_REQUEST]);
+    peer.finish_writing();
+    match peer.read_to_end(sent).write_stopped_at {
+        None => Written::All,
+        Some(at) if at < LARGE_REQUEST => Written::StoppedBeforeTheEnd,
+        Some(at) => panic!("the socket took {at} bytes of {LARGE_REQUEST}"),
+    }
+}
+
+/// The responses that a client reads for `calls`, sent in one write before
+/// it finished writing, from a peer that plays `script`.
+fn responses(script: Script, calls: &[Call]) -> Ended<Vec<Seen>> {
+    let (address, _hold) = scripted(script);
+    ended(|| {
+        let mut peer = TcpPeer::connect(address);
+        let request: Vec<u8> = calls
+            .iter()
+            .flat_map(|call| wire::request(call, Version::Http11, Framing::ContentLength))
+            .collect();
+        peer.send(&request).expect("the peer takes the requests");
+        peer.finish_writing();
+        calls.iter().map(|call| seen(peer.response(call))).collect()
+    })
+}
+
+/// How a run ends whose root future reads a response from a peer that
+/// never answers, with a step deadline of 25 ms.
+fn the_response_of_a_silent_peer() -> Ended<Seen> {
+    let (address, _hold) = scripted(Script::NeverAnswers);
+    ended(|| {
+        run_with_deadline_ms(25, move || async move {
+            let mut peer = TcpPeer::connect(address);
+            let call = Call::get("/");
+            peer.send(&wire::request(
+                &call,
+                Version::Http11,
+                Framing::ContentLength,
+            ))
+            .expect("the peer takes the request");
+            peer.finish_writing();
+            seen(peer.response(&call))
+        })
+    })
+}
+
+/// The bytes of `call` on the wire, as text.
+fn on_the_wire(call: Call, version: Version, framing: Framing) -> Ended<String> {
+    ended(|| String::from_utf8_lossy(&wire::request(&call, version, framing)).into_owned())
+}
+
+fn get_on(path: &str) -> Call {
+    Call::get(path).header("host", "example.test")
+}
+
+/// The responses that a peer in memory reads for `calls`, sent in one
+/// write, from an application that answers `/text` with a body of a length,
+/// `/streamed` with a streamed body and `/silent` never, with a step
+/// deadline of `step_ms`.
+fn served(calls: Vec<Call>, step_ms: u64) -> Ended<Vec<Seen>> {
+    ended(|| {
+        run_with_deadline_ms(step_ms, move || async move {
+            let mut peer = MemoryPeer::serve(
+                App::new()
+                    .route(
+                        "/text",
+                        ntex::web::route().to(async || HttpResponse::Ok().body("hello")),
+                    )
+                    .route(
+                        "/streamed",
+                        ntex::web::get().to(async || {
+                            HttpResponse::Ok().streaming(futures::stream::iter([
+                                Ok::<_, std::convert::Infallible>(Bytes::from_static(b"hel")),
+                                Ok(Bytes::from_static(b"lo")),
+                            ]))
+                        }),
+                    )
+                    .route(
+                        "/silent",
+                        ntex::web::get().to(async || {
+                            futures::future::pending::<()>().await;
+                            HttpResponse::Ok().finish()
+                        }),
+                    ),
+            )
+            .await;
+            let request: Vec<u8> = calls
+                .iter()
+                .flat_map(|call| wire::request(call, Version::Http11, Framing::ContentLength))
+                .collect();
+            peer.send(&request);
+            let mut seen_responses = Vec::new();
+            for call in &calls {
+                let framed = peer.response(call).await;
+                seen_responses.push(Seen {
+                    status: framed.head.status,
+                    headers: lines_of(
+                        framed
+                            .head
+                            .headers
+                            .into_iter()
+                            .filter(|(name, _)| name != "date")
+                            .collect(),
+                    ),
+                    body: match framed.body {
+                        Body::Forbidden => None,
+                        Body::Complete(bytes) => Some(String::from_utf8(bytes).unwrap()),
+                    },
+                });
+            }
+            seen_responses
+        })
+    })
+}
+
+/// What a service in process received.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Delivered {
+    method: String,
+    target: String,
+    /// The header lines whose names begin with `x-`, in order.
+    headers: Vec<(String, Vec<u8>)>,
+    chunks: Vec<Vec<u8>>,
+}
+
+/// What a service in process receives for `call`.
+fn delivered(call: Call) -> Ended<Delivered> {
+    ended(|| {
+        run(move || async move {
+            let received = Rc::new(RefCell::new(None));
+            let record = Rc::clone(&received);
+            let service = ntex::web::test::init_service(App::new().default_service(ntex::web::to(
+                move |request: HttpRequest, mut payload: ntex::web::types::Payload| {
+                    let record = Rc::clone(&record);
+                    async move {
+                        let mut chunks = Vec::new();
+                        while let Some(chunk) = payload.recv().await {
+                            chunks.push(chunk.unwrap().to_vec());
+                        }
+                        *record.borrow_mut() = Some(Delivered {
+                            method: request.method().as_str().to_owned(),
+                            target: request.uri().to_string(),
+                            headers: request
+                                .headers()
+                                .iter()
+                                .filter(|(name, _)| name.as_str().starts_with("x-"))
+                                .map(|(name, value)| {
+                                    (name.as_str().to_owned(), value.as_bytes().to_vec())
+                                })
+                                .collect(),
+                            chunks,
+                        });
+                        HttpResponse::Ok().finish()
+                    }
+                },
+            )))
+            .await;
+            http::call(&service, call).await;
+            received
+                .borrow_mut()
+                .take()
+                .expect("the service received the call")
+        })
+    })
+}
+
+/// The snapshot of a response in process whose header lines were added in
+/// the order `x-b: 1`, `x-a: 2`, `x-a: 3`.
+fn snapshot_in_process() -> (u16, Vec<(String, String)>, String) {
+    run(|| async {
+        let service =
+            ntex::web::test::init_service(App::new().default_service(ntex::web::to(async || {
+                HttpResponse::Created()
+                    .header("x-b", "1")
+                    .header("x-a", "2")
+                    .header("x-a", "3")
+                    .body("made")
+            })))
+            .await;
+        let snapshot = http::call(&service, Call::post("/")).await;
+        (
+            snapshot.head.status,
+            lines_of(snapshot.head.headers),
+            String::from_utf8(snapshot.body).unwrap(),
+        )
+    })
+}
+
+/// A named assertion of `support::http` with its expected values.
+#[derive(Clone, Copy, Debug)]
+enum Assertion {
+    Status(u16),
+    Header(&'static str, Option<&'static str>),
+    HeaderLines(&'static str, &'static [&'static str]),
+    HeaderMembers(&'static str, &'static [&'static str]),
+    Body(&'static str),
+    Contains(&'static str),
+    Omits(&'static str),
+}
+
+/// The verdict of `assertion` over a response with the status 200, the
+/// header lines `vary: accept`, `vary: accept-encoding, origin`,
+/// `x-one: 1` and `cache-control: no-cache="a, b", private`, and the body
+/// `hello world`.
+fn verdict(assertion: Assertion) -> Result<(), Vec<String>> {
+    let snapshot = Snapshot {
+        head: Head {
+            status: 200,
+            headers: vec![
+                ("vary".to_owned(), b"accept".to_vec()),
+                ("vary".to_owned(), b"accept-encoding, origin".to_vec()),
+                ("x-one".to_owned(), b"1".to_vec()),
+                (
+                    "cache-control".to_owned(),
+                    b"no-cache=\"a, b\", private".to_vec(),
+                ),
+            ],
+        },
+        body: b"hello world".to_vec(),
+    };
+    match assertion {
+        Assertion::Status(expected) => http::have_status(expected)(&snapshot),
+        Assertion::Header(name, expected) => http::have_header(name, expected)(&snapshot),
+        Assertion::HeaderLines(name, expected) => {
+            http::have_header_lines(name, expected)(&snapshot)
+        }
+        Assertion::HeaderMembers(name, expected) => {
+            http::have_header_members(name, expected)(&snapshot)
+        }
+        Assertion::Body(expected) => http::have_body(expected)(&snapshot),
+        Assertion::Contains(expected) => http::contain(expected)(&snapshot),
+        Assertion::Omits(unexpected) => http::omit(unexpected)(&snapshot),
+    }
+    .map_err(|error| error.message)
+}
+
+lets_expect! {
+    expect(carried(script, request)) as a_connection_read_to_its_end {
+        let script = Script::Answers(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let request = GET;
+        when a_peer_that_closes_in_order {
+            to reports_its_head_and_eof {
+                equal(Ended::Returned(Carried {
+                    head: Some((204, vec![])),
+                    after_head: String::new(),
+                    status_lines: 1,
+                    end: End::Eof,
+                }))
+            }
+        }
+        when a_head_response_followed_by_bytes {
+            let script = Script::Answers(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nbody");
+            let request = HEAD;
+            to reports_them_after_the_head {
+                equal(Ended::Returned(Carried {
+                    head: Some((200, vec![("content-length".to_owned(), "4".to_owned())])),
+                    after_head: "body".to_owned(),
+                    status_lines: 1,
+                    end: End::Eof,
+                }))
+            }
+        }
+        when a_second_status_line {
+            let script = Script::Answers(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\nHTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n");
+            to counts_it {
+                equal(Ended::Returned(Carried {
+                    head: Some((200, vec![("content-length".to_owned(), "0".to_owned())])),
+                    after_head: "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n".to_owned(),
+                    status_lines: 2,
+                    end: End::Eof,
+                }))
+            }
+        }
+        when a_peer_that_closes_without_an_answer {
+            let script = Script::Answers(b"");
+            to reports_no_head_and_eof {
+                equal(Ended::Returned(Carried {
+                    head: None,
+                    after_head: String::new(),
+                    status_lines: 0,
+                    end: End::Eof,
+                }))
+            }
+        }
+        when a_peer_that_resets {
+            let script = Script::ReadsAndResets;
+            to reports_reset {
+                equal(Ended::Returned(Carried {
+                    head: None,
+                    after_head: String::new(),
+                    status_lines: 0,
+                    end: End::Reset,
+                }))
+            }
+        }
+        when a_peer_whose_bytes_end_inside_a_response_head {
+            let script = Script::Answers(b"HTTP/1.1 200 OK\r\ncontent-");
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads connections whose bytes are empty or begin with a response head that httparse reads; revisit it for bytes that end inside a response head: \"HTTP/1.1 200 OK\\r\\ncontent-\"".to_owned()))
+            }
+        }
+        when a_peer_whose_bytes_do_not_begin_with_a_response_head {
+            let script = Script::Answers(b"hello\r\n");
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads connections whose bytes are empty or begin with a response head that httparse reads; revisit it for bytes that do not begin with a response head (invalid HTTP version): \"hello\\r\\n\"".to_owned()))
+            }
+        }
+    }
+
+    expect(written(script)) as a_large_request_written_to_a_peer {
+        let script = Script::Answers(b"HTTP/1.1 204 No Content\r\n\r\n");
+        to is_taken_whole { equal(Written::All) }
+        when a_peer_that_stops_reading {
+            let script = Script::StopsReading;
+            to reports_where_the_write_stopped { equal(Written::StoppedBeforeTheEnd) }
+        }
+    }
+
+    expect(responses(Script::Answers(answer), &calls)) as a_response_read_from_a_peer {
+        let calls = vec![Call::get("/")];
+        let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
+        to returns_its_head_and_its_body_up_to_its_length {
+            equal(Ended::Returned(vec![Seen {
+                status: 200,
+                headers: vec![("content-length".to_owned(), "5".to_owned())],
+                body: Some("hello".to_owned()),
+            }]))
+        }
+        when a_chunked_response {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nhel\r\n2\r\nlo\r\n0\r\n\r\n";
+            to returns_its_complete_body {
+                equal(Ended::Returned(vec![Seen {
+                    status: 200,
+                    headers: vec![("transfer-encoding".to_owned(), "chunked".to_owned())],
+                    body: Some("hello".to_owned()),
+                }]))
+            }
+            when it_has_trailer_fields {
+                let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nx-trailer: 1\r\n\r\n";
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for trailer fields: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: chunked\\r\\n\\r\\n5\\r\\nhello\\r\\n0\\r\\nx-trailer: 1\\r\\n\\r\\n\"".to_owned()))
+                }
+            }
+            when a_chunk_size_is_not_hexadecimal {
+                let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nzz\r\nhello\r\n0\r\n\r\n";
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for an invalid chunk size: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: chunked\\r\\n\\r\\nzz\\r\\nhello\\r\\n0\\r\\n\\r\\n\"".to_owned()))
+                }
+            }
+            when a_chunk_size_exceeds_the_address_space {
+                let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nffffffffffffffff\r\nhello\r\n0\r\n\r\n";
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for a chunk this large: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: chunked\\r\\n\\r\\nffffffffffffffff\\r\\nhello\\r\\n0\\r\\n\\r\\n\"".to_owned()))
+                }
+            }
+            when a_chunk_is_longer_than_its_size {
+                let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nhello\r\n0\r\n\r\n";
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for a chunk longer than its size: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: chunked\\r\\n\\r\\n3\\r\\nhello\\r\\n0\\r\\n\\r\\n\"".to_owned()))
+                }
+            }
+        }
+        when the_request_is_head {
+            let calls = vec![Call::head("/")];
+            to reads_nothing_past_the_head {
+                equal(Ended::Returned(vec![Seen {
+                    status: 200,
+                    headers: vec![("content-length".to_owned(), "5".to_owned())],
+                    body: None,
+                }]))
+            }
+            when a_second_response_follows_on_the_connection {
+                let calls = vec![Call::head("/"), Call::get("/")];
+                let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nnext";
+                to reads_the_second_response_whole {
+                    equal(Ended::Returned(vec![
+                        Seen {
+                            status: 200,
+                            headers: vec![("content-length".to_owned(), "5".to_owned())],
+                            body: None,
+                        },
+                        Seen {
+                            status: 200,
+                            headers: vec![("content-length".to_owned(), "4".to_owned())],
+                            body: Some("next".to_owned()),
+                        },
+                    ]))
+                }
+            }
+            when the_bytes_of_a_body_follow_the_head {
+                let calls = vec![Call::head("/"), Call::get("/")];
+                let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nnext";
+                to refuses_the_second_response {
+                    equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for bytes that are not a response head (invalid HTTP version): \"helloHTTP/1.1 200 OK\\r\\ncontent-length: 4\\r\\n\\r\\nnext\"".to_owned()))
+                }
+            }
+        }
+        when the_method_is_head_in_another_case {
+            let calls = vec![Call { method: "head", ..Call::get("/") }];
+            to reads_the_body_up_to_its_length {
+                equal(Ended::Returned(vec![Seen {
+                    status: 200,
+                    headers: vec![("content-length".to_owned(), "5".to_owned())],
+                    body: Some("hello".to_owned()),
+                }]))
+            }
+            when it_is_capitalised {
+                let calls = vec![Call { method: "Head", ..Call::get("/") }];
+                to reads_the_body_up_to_its_length {
+                    equal(Ended::Returned(vec![Seen {
+                        status: 200,
+                        headers: vec![("content-length".to_owned(), "5".to_owned())],
+                        body: Some("hello".to_owned()),
+                    }]))
+                }
+            }
+        }
+        when the_method_is_not_a_token {
+            let calls = vec![Call { method: "G T", ..Call::get("/") }];
+            to reads_the_body_up_to_its_length {
+                equal(Ended::Returned(vec![Seen {
+                    status: 200,
+                    headers: vec![("content-length".to_owned(), "5".to_owned())],
+                    body: Some("hello".to_owned()),
+                }]))
+            }
+        }
+        when the_content_length_has_leading_zeros {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 05\r\n\r\nhello";
+            to reads_the_body_up_to_its_length {
+                equal(Ended::Returned(vec![Seen {
+                    status: 200,
+                    headers: vec![("content-length".to_owned(), "05".to_owned())],
+                    body: Some("hello".to_owned()),
+                }]))
+            }
+        }
+        when the_content_length_has_a_sign {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: +5\r\n\r\nhello";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for a content-length that is not decimal digits within the range of usize: \"HTTP/1.1 200 OK\\r\\ncontent-length: +5\\r\\n\\r\\nhello\"".to_owned()))
+            }
+        }
+        when the_content_length_is_empty {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: \r\n\r\nhello";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for a content-length that is not decimal digits within the range of usize: \"HTTP/1.1 200 OK\\r\\ncontent-length: \\r\\n\\r\\nhello\"".to_owned()))
+            }
+        }
+        when the_content_length_is_a_list {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 5, 5\r\n\r\nhello";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for a content-length that is not decimal digits within the range of usize: \"HTTP/1.1 200 OK\\r\\ncontent-length: 5, 5\\r\\n\\r\\nhello\"".to_owned()))
+            }
+        }
+        when the_content_length_exceeds_the_range_of_usize {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 99999999999999999999999\r\n\r\nhello";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for a content-length that is not decimal digits within the range of usize: \"HTTP/1.1 200 OK\\r\\ncontent-length: 99999999999999999999999\\r\\n\\r\\nhello\"".to_owned()))
+            }
+        }
+        when the_status_is_no_content {
+            let answer: &'static [u8] = b"HTTP/1.1 204 No Content\r\n\r\n";
+            to reads_nothing_past_the_head {
+                equal(Ended::Returned(vec![Seen { status: 204, headers: vec![], body: None }]))
+            }
+        }
+        when the_status_is_not_modified {
+            let answer: &'static [u8] = b"HTTP/1.1 304 Not Modified\r\ncontent-length: 5\r\n\r\n";
+            to reads_nothing_past_the_head {
+                equal(Ended::Returned(vec![Seen {
+                    status: 304,
+                    headers: vec![("content-length".to_owned(), "5".to_owned())],
+                    body: None,
+                }]))
+            }
+        }
+        when the_status_is_informational {
+            let answer: &'static [u8] = b"HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\n\r\n";
+            to reads_nothing_past_the_head {
+                equal(Ended::Returned(vec![Seen {
+                    status: 101,
+                    headers: vec![("upgrade".to_owned(), "websocket".to_owned())],
+                    body: None,
+                }]))
+            }
+        }
+        when the_end_of_the_connection_delimits_the_body {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\n\r\nhello";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for a body delimited by the end of the connection: \"HTTP/1.1 200 OK\\r\\n\\r\\nhello\"".to_owned()))
+            }
+        }
+        when the_transfer_coding_is_not_chunked {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: gzip\r\n\r\n";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for this combination of content-length and transfer-encoding: \"HTTP/1.1 200 OK\\r\\ntransfer-encoding: gzip\\r\\n\\r\\n\"".to_owned()))
+            }
+        }
+        when the_connection_ends_before_the_response_is_complete {
+            let answer: &'static [u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhel";
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the connection ended before the response was complete: \"HTTP/1.1 200 OK\\r\\ncontent-length: 10\\r\\n\\r\\nhel\"".to_owned()))
+            }
+        }
+    }
+
+    expect(the_response_of_a_silent_peer()) as a_response_from_a_peer_that_never_answers {
+        to fails_with_the_name_of_the_step {
+            equal(Ended::Failed("the response: no progress within 25ms".to_owned()))
+        }
+    }
+
+    expect(on_the_wire(call, version, framing)) as the_bytes_of_a_request {
+        let call = Call::get("/page?q=1").header("host", "example.test");
+        let version = Version::Http11;
+        let framing = Framing::ContentLength;
+        to are_its_request_line_and_its_header_lines {
+            equal(Ended::Returned("GET /page?q=1 HTTP/1.1\r\nhost: example.test\r\n\r\n".to_owned()))
+        }
+        when it_repeats_a_header_and_has_a_value_that_is_not_utf8 {
+            let call = Call::get("/").header("x-a", "1").header("x-a", [0xff]);
+            to keep_each_line_and_its_bytes {
+                equal(Ended::Returned("GET / HTTP/1.1\r\nx-a: 1\r\nx-a: \u{fffd}\r\n\r\n".to_owned()))
+            }
+        }
+        when the_version_is_http_1_0 {
+            let version = Version::Http10;
+            to name_it_in_the_request_line {
+                equal(Ended::Returned("GET /page?q=1 HTTP/1.0\r\nhost: example.test\r\n\r\n".to_owned()))
+            }
+        }
+        when it_has_one_body_chunk {
+            let call = Call::post("/").body(["name=value"]);
+            to carry_it_with_its_length {
+                equal(Ended::Returned("POST / HTTP/1.1\r\ncontent-length: 10\r\n\r\nname=value".to_owned()))
+            }
+            when the_chunk_is_empty {
+                let call = Call::post("/").body([""]);
+                to carry_a_length_of_zero {
+                    equal(Ended::Returned("POST / HTTP/1.1\r\ncontent-length: 0\r\n\r\n".to_owned()))
+                }
+            }
+        }
+        when several_chunks_with_a_content_length {
+            let call = Call::post("/").body(["ab", "c"]);
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand delivers each chunk of a call by its framing; it cannot deliver several chunks with a content-length: their boundaries would not reach the server".to_owned()))
+            }
+        }
+        when the_framing_is_chunked {
+            let framing = Framing::Chunked;
+            let call = Call::post("/").body(["ab", "c"]);
+            to carry_each_chunk_and_the_last_chunk {
+                equal(Ended::Returned("POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n".to_owned()))
+            }
+            when a_chunk_is_empty {
+                let call = Call::post("/").body(["ab", ""]);
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand delivers each chunk of a call by its framing; it cannot deliver an empty chunk, which would end the body".to_owned()))
+                }
+            }
+            when the_version_is_http_1_0 {
+                let version = Version::Http10;
+                to is_refused_by_the_stand {
+                    equal(Ended::Failed("the wire stand delivers each chunk of a call by its framing; it cannot deliver a chunked body in HTTP/1.0".to_owned()))
+                }
+            }
+        }
+        when the_call_has_a_framing_header_line {
+            let call = Call::post("/").header("Content-Length", "3").body(["abc"]);
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the wire stand delivers each chunk of a call by its framing; it cannot deliver a framing header line of the call, which the framing writes".to_owned()))
+            }
+        }
+    }
+
+    expect(served(calls, 30_000)) as a_response_served_in_memory {
+        let calls = vec![get_on("/text")];
+        to has_its_head_and_its_body {
+            equal(Ended::Returned(vec![Seen {
+                status: 200,
+                headers: vec![("content-length".to_owned(), "5".to_owned())],
+                body: Some("hello".to_owned()),
+            }]))
+        }
+        when its_body_is_streamed {
+            let calls = vec![get_on("/streamed")];
+            to has_its_complete_body {
+                equal(Ended::Returned(vec![Seen {
+                    status: 200,
+                    headers: vec![("transfer-encoding".to_owned(), "chunked".to_owned())],
+                    body: Some("hello".to_owned()),
+                }]))
+            }
+        }
+        when the_request_is_head {
+            let calls = vec![Call::head("/text").header("host", "example.test")];
+            to has_no_body {
+                equal(Ended::Returned(vec![Seen {
+                    status: 200,
+                    headers: vec![("content-length".to_owned(), "5".to_owned())],
+                    body: None,
+                }]))
+            }
+            when a_request_follows_on_the_connection {
+                let calls = vec![Call::head("/text").header("host", "example.test"), get_on("/text")];
+                to is_followed_by_the_whole_second_response {
+                    equal(Ended::Returned(vec![
+                        Seen {
+                            status: 200,
+                            headers: vec![("content-length".to_owned(), "5".to_owned())],
+                            body: None,
+                        },
+                        Seen {
+                            status: 200,
+                            headers: vec![("content-length".to_owned(), "5".to_owned())],
+                            body: Some("hello".to_owned()),
+                        },
+                    ]))
+                }
+            }
+        }
+        when the_method_is_head_in_another_case {
+            let calls = vec![Call { method: "head", ..get_on("/text") }];
+            to has_its_body {
+                equal(Ended::Returned(vec![Seen {
+                    status: 200,
+                    headers: vec![("content-length".to_owned(), "5".to_owned())],
+                    body: Some("hello".to_owned()),
+                }]))
+            }
+        }
+    }
+
+    expect(served(vec![get_on("/silent")], 25)) as a_response_in_memory_that_never_comes {
+        to fails_with_the_name_of_the_step {
+            equal(Ended::Failed("the response: no progress within 25ms".to_owned()))
+        }
+    }
+
+    expect(delivered(call)) as a_call_in_process {
+        let call = Call::get("/page?q=1");
+        to delivers_its_method_and_its_target {
+            equal(Ended::Returned(Delivered {
+                method: "GET".to_owned(),
+                target: "/page?q=1".to_owned(),
+                ..Delivered::default()
+            }))
+        }
+        when it_repeats_a_header_and_has_a_value_that_is_not_utf8 {
+            let call = Call::get("/").header("x-a", "1").header("x-a", [0xff]);
+            to delivers_each_line_and_its_bytes_in_order {
+                equal(Ended::Returned(Delivered {
+                    method: "GET".to_owned(),
+                    target: "/".to_owned(),
+                    headers: vec![("x-a".to_owned(), b"1".to_vec()), ("x-a".to_owned(), vec![0xff])],
+                    ..Delivered::default()
+                }))
+            }
+        }
+        when it_has_a_body_of_several_chunks {
+            let call = Call::post("/").body(["ab", "c"]);
+            to delivers_each_chunk_as_a_chunk {
+                equal(Ended::Returned(Delivered {
+                    method: "POST".to_owned(),
+                    target: "/".to_owned(),
+                    chunks: vec![b"ab".to_vec(), b"c".to_vec()],
+                    ..Delivered::default()
+                }))
+            }
+        }
+        when its_target_does_not_parse_as_a_uri {
+            let call = Call::get("/a b");
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a URI, valid header lines and body chunks; it cannot deliver the target \"/a b\"".to_owned()))
+            }
+        }
+        when its_method_is_not_a_token {
+            let call = Call { method: "G T", ..Call::get("/") };
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a URI, valid header lines and body chunks; it cannot deliver the method \"G T\"".to_owned()))
+            }
+        }
+        when a_header_line_has_a_line_break {
+            let call = Call::get("/").header("x-a", "1\r\nx-b: 2");
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a URI, valid header lines and body chunks; it cannot deliver the header line \"x-a\": \"1\\r\\nx-b: 2\"".to_owned()))
+            }
+        }
+    }
+
+    expect(snapshot_in_process()) as the_snapshot_of_a_response_in_process {
+        to has_its_status_its_header_lines_by_name_and_its_body {
+            equal((
+                201,
+                vec![
+                    ("x-a".to_owned(), "2".to_owned()),
+                    ("x-a".to_owned(), "3".to_owned()),
+                    ("x-b".to_owned(), "1".to_owned()),
+                ],
+                "made".to_owned(),
+            ))
+        }
+    }
+
+    expect(ended(|| verdict(assertion))) as an_assertion_over_a_response {
+        let assertion = Assertion::Status(200);
+        to holds_for_the_status { equal(Ended::Returned(Ok(()))) }
+        when the_status_differs {
+            let assertion = Assertion::Status(404);
+            to fails_with_both_statuses {
+                equal(Ended::Returned(Err(vec!["expected the status 404, got 200".to_owned()])))
+            }
+        }
+        when it_expects_one_line_of_a_header {
+            let assertion = Assertion::Header("x-one", Some("1"));
+            to holds_for_that_line { equal(Ended::Returned(Ok(()))) }
+            when the_header_has_two_lines {
+                let assertion = Assertion::Header("vary", Some("accept"));
+                to fails_with_the_lines {
+                    equal(Ended::Returned(Err(vec!["expected vary: Some(\"accept\"), got the lines [\"accept\", \"accept-encoding, origin\"]".to_owned()])))
+                }
+            }
+        }
+        when it_expects_no_line_of_a_header {
+            let assertion = Assertion::Header("x-two", None);
+            to holds_without_that_header { equal(Ended::Returned(Ok(()))) }
+            when the_header_is_there {
+                let assertion = Assertion::Header("x-one", None);
+                to fails_with_the_lines {
+                    equal(Ended::Returned(Err(vec!["expected x-one: None, got the lines [\"1\"]".to_owned()])))
+                }
+            }
+        }
+        when it_expects_the_lines_of_a_header_in_order {
+            let assertion = Assertion::HeaderLines("vary", &["accept", "accept-encoding, origin"]);
+            to holds_for_them { equal(Ended::Returned(Ok(()))) }
+            when they_are_in_another_order {
+                let assertion = Assertion::HeaderLines("vary", &["accept-encoding, origin", "accept"]);
+                to fails_with_the_lines {
+                    equal(Ended::Returned(Err(vec!["expected the lines of vary [\"accept-encoding, origin\", \"accept\"], got [\"accept\", \"accept-encoding, origin\"]".to_owned()])))
+                }
+            }
+        }
+        when it_expects_the_members_of_a_list_field {
+            let assertion = Assertion::HeaderMembers("vary", &["origin", "accept", "accept-encoding"]);
+            to holds_in_any_order { equal(Ended::Returned(Ok(()))) }
+            when a_member_is_missing {
+                let assertion = Assertion::HeaderMembers("vary", &["origin", "accept"]);
+                to fails_with_the_members {
+                    equal(Ended::Returned(Err(vec!["expected the members of vary [\"origin\", \"accept\"] in any order, got [\"accept\", \"accept-encoding\", \"origin\"]".to_owned()])))
+                }
+            }
+            when a_member_is_not_a_token {
+                let assertion = Assertion::HeaderMembers("cache-control", &["no-cache=\"a, b\"", "private"]);
+                to is_refused_by_the_assertion {
+                    equal(Ended::Failed("the assertion of the members of a list field reads lists whose members are tokens; revisit it for the lines of cache-control [\"no-cache=\\\"a, b\\\", private\"]".to_owned()))
+                }
+            }
+        }
+        when it_expects_the_body {
+            let assertion = Assertion::Body("hello world");
+            to holds_for_it { equal(Ended::Returned(Ok(()))) }
+            when the_body_differs {
+                let assertion = Assertion::Body("hello");
+                to fails_with_both_bodies {
+                    equal(Ended::Returned(Err(vec!["expected the body \"hello\", got \"hello world\"".to_owned()])))
+                }
+            }
+        }
+        when it_expects_a_part_of_the_body {
+            let assertion = Assertion::Contains("world");
+            to holds_for_it { equal(Ended::Returned(Ok(()))) }
+            when the_body_lacks_it {
+                let assertion = Assertion::Contains("moon");
+                to fails_with_the_body {
+                    equal(Ended::Returned(Err(vec!["expected the body to contain \"moon\", got \"hello world\"".to_owned()])))
+                }
+            }
+        }
+        when it_expects_the_body_to_omit_a_part {
+            let assertion = Assertion::Omits("moon");
+            to holds_without_it { equal(Ended::Returned(Ok(()))) }
+            when the_body_has_it {
+                let assertion = Assertion::Omits("world");
+                to fails_with_the_body {
+                    equal(Ended::Returned(Err(vec!["expected the body to omit \"world\", got \"hello world\"".to_owned()])))
+                }
+            }
         }
     }
 }

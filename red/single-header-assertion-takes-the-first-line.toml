@@ -1,0 +1,9 @@
+about = "the assertion of one header line looks only at the first line of the name"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_an_assertion_over_a_response::when_it_expects_one_line_of_a_header::when_the_header_has_two_lines::to_fails_with_the_lines"]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "        let actual = lines(snapshot, name);\n        let wanted: Vec<String>"
+replace = "        let actual: Vec<String> = lines(snapshot, name).into_iter().take(1).collect();\n        let wanted: Vec<String>"

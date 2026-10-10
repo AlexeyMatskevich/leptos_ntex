@@ -1,0 +1,9 @@
+about = "the bytes of a request join several body chunks under one content-length"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_bytes_of_a_request::when_several_chunks_with_a_content_length::to_is_refused_by_the_stand"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "            _ => refuse(\n                \"several chunks with a content-length: their boundaries would not reach the server\",\n            ),\n"
+replace = "            chunks => {\n                let joined = chunks.concat();\n                bytes.extend_from_slice(format!(\"content-length: {}\\r\\n\\r\\n\", joined.len()).as_bytes());\n                bytes.extend_from_slice(&joined);\n            }\n"

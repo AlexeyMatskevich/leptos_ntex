@@ -1,0 +1,9 @@
+about = "the reader of a response cuts a chunk longer than its size to its size"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_response_read_from_a_peer::when_a_chunked_response::when_a_chunk_is_longer_than_its_size::to_is_refused_by_the_stand"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "        let Some(data) = chunk.strip_suffix(b\"\\r\\n\") else {\n            outside(\"a chunk longer than its size\", bytes)\n        };\n"
+replace = "        let data = &chunk[..chunk.len() - 2];\n"

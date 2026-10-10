@@ -1,0 +1,9 @@
+about = "the bytes of a request carry a framing header line of the call next to the one of the framing"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_bytes_of_a_request::when_the_call_has_a_framing_header_line::to_is_refused_by_the_stand"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "        refuse(\"a framing header line of the call, which the framing writes\");\n"
+replace = ""

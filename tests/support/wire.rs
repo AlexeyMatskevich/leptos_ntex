@@ -1,0 +1,583 @@
+//! HTTP/1 on the wire: the bytes of a request, [`request`], and two peers
+//! that read what a server writes back, [`TcpPeer`] over a real socket and
+//! [`MemoryPeer`] over the transport of `ntex::io::testing`.
+//!
+//! A peer reads a response with [`framed`], the one reader of HTTP/1
+//! responses of this module, and the bytes of a whole connection with
+//! [`ended`]. `httparse` reads the response heads and the chunk sizes.
+//!
+//! A stand refuses what it cannot deliver or read: it fails the leaf through
+//! `super::runtime::fail` with a message that names the area it is written
+//! for, and that area is to be revisited when a leaf needs more.
+
+use std::{
+    io::{ErrorKind, Read, Write},
+    net::{Shutdown, SocketAddr, TcpStream},
+};
+
+use ntex::{
+    SharedCfg,
+    http::{HttpService, Method, Request, Response, ResponseError, body::MessageBody},
+    io::{Io, testing::IoTest},
+    service::{IntoServiceFactory, Pipeline, ServiceFactory},
+};
+
+use super::{
+    http::{Call, Head},
+    runtime::{fail, no_progress, step_deadline, within},
+};
+
+/// The HTTP version of a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    Http10,
+    Http11,
+}
+
+/// How a request delimits its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framing {
+    ContentLength,
+    Chunked,
+}
+
+/// The bytes of `call` on the wire, with `version` and `framing`.
+///
+/// The request line is the method, the target and the version; the header
+/// lines follow as the call has them, and the framing adds its own line.
+/// With [`Framing::ContentLength`], a call without chunks has no body and no
+/// `content-length` line, and a call with one chunk, empty or not, has that
+/// chunk as its body and its length as `content-length`. With
+/// [`Framing::Chunked`], each chunk is a chunk of a `transfer-encoding:
+/// chunked` body, which the last chunk, of size zero, ends.
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` when the stand cannot
+/// deliver the call: several chunks with [`Framing::ContentLength`], whose
+/// boundaries would not reach the server; an empty chunk with
+/// [`Framing::Chunked`], which would end the body; [`Framing::Chunked`]
+/// with [`Version::Http10`], which has no chunked coding; and a header line
+/// of the call named `content-length` or `transfer-encoding`, which the
+/// framing writes.
+pub fn request(call: &Call, version: Version, framing: Framing) -> Vec<u8> {
+    if call.headers.iter().any(|(name, _)| {
+        name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+    }) {
+        refuse("a framing header line of the call, which the framing writes");
+    }
+    if (framing, version) == (Framing::Chunked, Version::Http10) {
+        refuse("a chunked body in HTTP/1.0");
+    }
+    let version = match version {
+        Version::Http10 => "HTTP/1.0",
+        Version::Http11 => "HTTP/1.1",
+    };
+    let mut bytes = format!("{} {} {version}\r\n", call.method, call.target).into_bytes();
+    for (name, value) in &call.headers {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(b": ");
+        bytes.extend_from_slice(value);
+        bytes.extend_from_slice(b"\r\n");
+    }
+    match framing {
+        Framing::ContentLength => match call.body.as_slice() {
+            [] => bytes.extend_from_slice(b"\r\n"),
+            [chunk] => {
+                bytes.extend_from_slice(
+                    format!("content-length: {}\r\n\r\n", chunk.len()).as_bytes(),
+                );
+                bytes.extend_from_slice(chunk);
+            }
+            _ => refuse(
+                "several chunks with a content-length: their boundaries would not reach the server",
+            ),
+        },
+        Framing::Chunked => {
+            if call.body.iter().any(Vec::is_empty) {
+                refuse("an empty chunk, which would end the body");
+            }
+            bytes.extend_from_slice(b"transfer-encoding: chunked\r\n\r\n");
+            for chunk in &call.body {
+                bytes.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+                bytes.extend_from_slice(chunk);
+                bytes.extend_from_slice(b"\r\n");
+            }
+            bytes.extend_from_slice(b"0\r\n\r\n");
+        }
+    }
+    bytes
+}
+
+fn refuse(what: &str) -> ! {
+    fail(format!(
+        "the wire stand delivers each chunk of a call by its framing; it cannot deliver {what}"
+    ))
+}
+
+/// One response, read up to the boundary its framing defines.
+#[derive(Debug)]
+pub struct Framed {
+    pub head: Head,
+    pub body: Body,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Body {
+    /// The method of the request or the status forbids a body (HEAD, 1xx,
+    /// 204, 304): nothing past the head was read.
+    Forbidden,
+    /// The body, its chunks joined when it was chunked.
+    Complete(Vec<u8>),
+}
+
+/// How a connection ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// The peer closed it in order (FIN).
+    Eof,
+    /// The peer reset it (RST).
+    Reset,
+}
+
+/// What a connection carried until it ended, from the bytes that no
+/// response read before took.
+#[derive(Debug)]
+pub struct Ended {
+    /// The number of bytes of the request that the socket took before a
+    /// write failed; `None` when it took all of them.
+    pub write_stopped_at: Option<usize>,
+    /// The first response head; `None` when the connection carried no bytes.
+    pub head: Option<Head>,
+    /// Every byte that followed the first response head, as received.
+    pub after_head: Vec<u8>,
+    /// The number of lines of the bytes that [`is_status_line`] takes for a
+    /// status line.
+    pub status_lines: usize,
+    pub end: End,
+}
+
+/// The number of header lines that a response head may have.
+const HEADER_LINES: usize = 64;
+
+/// Reads the response to `call` at the start of `bytes`: `Some` of the
+/// response and the number of bytes it takes, or `None` when `bytes` ends
+/// before the response does.
+///
+/// The area of this reader: a head that `httparse` reads with at most
+/// `HEADER_LINES` header lines, and a body that the method of `call` or the
+/// status forbids (HEAD; 1xx, 204, 304), that one `content-length` line
+/// delimits, or that `transfer-encoding: chunked` delimits, without trailer
+/// fields. It reads no further than the end of the response.
+///
+/// The method forbids a body when it is `HEAD` spelled as [`Method::HEAD`]
+/// spells it, since a method is case-sensitive; any other method, valid or
+/// not, does not. A `content-length` line delimits a body when its value is
+/// decimal digits only (`1*DIGIT`) and within the range of `usize`.
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` on bytes outside that
+/// area, such as a body delimited by the end of the connection.
+fn framed(bytes: &[u8], call: &Call) -> Option<(Framed, usize)> {
+    let mut lines = [httparse::EMPTY_HEADER; HEADER_LINES];
+    let mut response = httparse::Response::new(&mut lines);
+    let head_length = match response.parse(bytes) {
+        Ok(httparse::Status::Complete(length)) => length,
+        Ok(httparse::Status::Partial) => return None,
+        Err(error) => outside(
+            &format!("bytes that are not a response head ({error})"),
+            bytes,
+        ),
+    };
+    let head = head_of(&response);
+    let status = head.status;
+    if call.method == Method::HEAD.as_str() || matches!(status, 100..=199 | 204 | 304) {
+        return Some((
+            Framed {
+                head,
+                body: Body::Forbidden,
+            },
+            head_length,
+        ));
+    }
+    let lengths = head.values("content-length");
+    let codings = head.values("transfer-encoding");
+    let rest = &bytes[head_length..];
+    let (body, body_length) = match (lengths.as_slice(), codings.as_slice()) {
+        ([length], []) => {
+            let Some(length) = Some(*length)
+                .filter(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+                .and_then(|digits| std::str::from_utf8(digits).ok()?.parse::<usize>().ok())
+            else {
+                outside(
+                    "a content-length that is not decimal digits within the range of usize",
+                    bytes,
+                )
+            };
+            if rest.len() < length {
+                return None;
+            }
+            (rest[..length].to_vec(), length)
+        }
+        ([], [coding]) if coding.eq_ignore_ascii_case(b"chunked") => dechunked(rest, bytes)?,
+        ([], []) => outside("a body delimited by the end of the connection", bytes),
+        _ => outside(
+            "this combination of content-length and transfer-encoding",
+            bytes,
+        ),
+    };
+    Some((
+        Framed {
+            head,
+            body: Body::Complete(body),
+        },
+        head_length + body_length,
+    ))
+}
+
+/// The body of a chunked message at the start of `rest` and the number of
+/// bytes it takes, or `None` when `rest` ends before it does. `bytes` is the
+/// whole response, for the message of a refusal.
+fn dechunked(rest: &[u8], bytes: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let mut body = Vec::new();
+    let mut at = 0;
+    loop {
+        let (size_length, size) = match httparse::parse_chunk_size(&rest[at..]) {
+            Ok(httparse::Status::Complete(found)) => found,
+            Ok(httparse::Status::Partial) => return None,
+            Err(httparse::InvalidChunkSize) => outside("an invalid chunk size", bytes),
+        };
+        at += size_length;
+        if size == 0 {
+            return match rest.get(at..at + 2) {
+                None => None,
+                Some(b"\r\n") => Some((body, at + 2)),
+                Some(_) => outside("trailer fields", bytes),
+            };
+        }
+        let end = usize::try_from(size)
+            .ok()
+            .and_then(|size| at.checked_add(size)?.checked_add(2))
+            .unwrap_or_else(|| outside("a chunk this large", bytes));
+        let chunk = rest.get(at..end)?;
+        let Some(data) = chunk.strip_suffix(b"\r\n") else {
+            outside("a chunk longer than its size", bytes)
+        };
+        body.extend_from_slice(data);
+        at = end;
+    }
+}
+
+/// Reads `bytes`, all that a connection carried after the responses read
+/// before, into an [`Ended`] with `write_stopped_at` and `end`.
+///
+/// The area of this reader: bytes that are empty or begin with a response
+/// head that `httparse` reads with at most `HEADER_LINES` header lines.
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` on bytes outside that
+/// area.
+fn ended(bytes: &[u8], write_stopped_at: Option<usize>, end: End) -> Ended {
+    let mut lines = [httparse::EMPTY_HEADER; HEADER_LINES];
+    let mut response = httparse::Response::new(&mut lines);
+    let (head, after_head) = if bytes.is_empty() {
+        (None, Vec::new())
+    } else {
+        match response.parse(bytes) {
+            Ok(httparse::Status::Complete(length)) => {
+                (Some(head_of(&response)), bytes[length..].to_vec())
+            }
+            Ok(httparse::Status::Partial) => {
+                outside_of_a_connection("bytes that end inside a response head", bytes)
+            }
+            Err(error) => outside_of_a_connection(
+                &format!("bytes that do not begin with a response head ({error})"),
+                bytes,
+            ),
+        }
+    };
+    let status_lines = std::iter::once(0)
+        .chain(
+            bytes
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == b'\n')
+                .map(|(at, _)| at + 1),
+        )
+        .filter(|at| is_status_line(&bytes[*at..]))
+        .count();
+    Ended {
+        write_stopped_at,
+        head,
+        after_head,
+        status_lines,
+        end,
+    }
+}
+
+/// The head that `httparse` read into `response`, with lower-case names.
+fn head_of(response: &httparse::Response<'_, '_>) -> Head {
+    Head {
+        status: response.code.expect("a complete head has a status"),
+        headers: response
+            .headers
+            .iter()
+            .map(|line| (line.name.to_ascii_lowercase(), line.value.to_vec()))
+            .collect(),
+    }
+}
+
+/// Whether the line at the start of `bytes` is a status line: it is not
+/// empty, and `httparse` reads it as the status line of a response through
+/// its end, whatever follows it. [`ended`] asks this of the first line of
+/// the bytes of a connection and of each line after a line feed.
+fn is_status_line(bytes: &[u8]) -> bool {
+    if matches!(bytes.first(), None | Some(b'\r' | b'\n')) {
+        return false;
+    }
+    let mut lines = [httparse::EMPTY_HEADER; HEADER_LINES];
+    let mut response = httparse::Response::new(&mut lines);
+    let _ = response.parse(bytes);
+    response.reason.is_some()
+}
+
+fn outside(what: &str, bytes: &[u8]) -> ! {
+    fail(format!(
+        "the wire stand reads responses whose head httparse reads and whose body the request or the status forbids, one content-length delimits or chunked coding without trailer fields delimits; revisit it for {what}: {:?}",
+        String::from_utf8_lossy(bytes)
+    ))
+}
+
+fn outside_of_a_connection(what: &str, bytes: &[u8]) -> ! {
+    fail(format!(
+        "the wire stand reads connections whose bytes are empty or begin with a response head that httparse reads; revisit it for {what}: {:?}",
+        String::from_utf8_lossy(bytes)
+    ))
+}
+
+/// A client on a real TCP connection: how it ends, by FIN or RST, and what
+/// happens to unread data come from the kernel.
+///
+/// It blocks the thread that drives it. Each connect, read and write of the
+/// socket waits at most the step deadline of `super::runtime` and fails the
+/// leaf with the name of its step when it reaches it.
+pub struct TcpPeer {
+    socket: TcpStream,
+    /// Bytes read from the socket that no response has taken yet.
+    unread: Vec<u8>,
+}
+
+/// The size of one read from a socket.
+const READ_SIZE: usize = 16 * 1024;
+
+impl TcpPeer {
+    pub fn connect(address: SocketAddr) -> Self {
+        let deadline = step_deadline();
+        let socket = TcpStream::connect_timeout(&address, deadline).unwrap_or_else(|error| {
+            match error.kind() {
+                ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+                    no_progress("the connection to the peer", deadline)
+                }
+                _ => panic!("cannot connect to {address}: {error}"),
+            }
+        });
+        socket
+            .set_read_timeout(Some(deadline))
+            .expect("a socket takes a read timeout");
+        socket
+            .set_write_timeout(Some(deadline))
+            .expect("a socket takes a write timeout");
+        Self {
+            socket,
+            unread: Vec::new(),
+        }
+    }
+
+    /// Writes `bytes`: `Err` of the number of bytes the socket took when a
+    /// write failed because the peer reset or closed the connection.
+    pub fn send(&mut self, bytes: &[u8]) -> Result<(), usize> {
+        let mut written = 0;
+        while written < bytes.len() {
+            match self.socket.write(&bytes[written..]) {
+                Ok(0) => return Err(written),
+                Ok(count) => written += count,
+                Err(error) => match error.kind() {
+                    ErrorKind::Interrupted => {}
+                    ErrorKind::BrokenPipe
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted => return Err(written),
+                    ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+                        no_progress("the write to the peer", step_deadline())
+                    }
+                    _ => panic!("cannot write to the peer: {error}"),
+                },
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes the writing side of the connection.
+    pub fn finish_writing(&mut self) {
+        match self.socket.shutdown(Shutdown::Write) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotConnected => {}
+            Err(error) => panic!("cannot close the writing side: {error}"),
+        }
+    }
+
+    /// Reads the response to `call`, which was sent, with [`framed`]. The
+    /// bytes after it stay for the next response or for [`TcpPeer::read_to_end`].
+    ///
+    /// # Panics
+    ///
+    /// Fails the leaf through `super::runtime::fail` when the connection
+    /// ends before the response does.
+    pub fn response(&mut self, call: &Call) -> Framed {
+        loop {
+            if let Some((framed, length)) = framed(&self.unread, call) {
+                self.unread.drain(..length);
+                return framed;
+            }
+            if self.read("the response").is_some() {
+                incomplete(&self.unread);
+            }
+        }
+    }
+
+    /// Reads until the peer ends the connection and returns what it
+    /// carried, with `sent`, what [`TcpPeer::send`] returned for the
+    /// request, as `write_stopped_at`.
+    pub fn read_to_end(mut self, sent: Result<(), usize>) -> Ended {
+        let end = loop {
+            if let Some(end) = self.read("the end of the connection") {
+                break end;
+            }
+        };
+        ended(&self.unread, sent.err(), end)
+    }
+
+    /// Reads once from the socket into `unread`, as the named step `step`:
+    /// `None` when bytes came, and how the connection ended when it did.
+    fn read(&mut self, step: &'static str) -> Option<End> {
+        let mut buffer = [0; READ_SIZE];
+        loop {
+            match self.socket.read(&mut buffer) {
+                Ok(0) => return Some(End::Eof),
+                Ok(count) => {
+                    self.unread.extend_from_slice(&buffer[..count]);
+                    return None;
+                }
+                Err(error) => match error.kind() {
+                    ErrorKind::Interrupted => {}
+                    ErrorKind::ConnectionReset => return Some(End::Reset),
+                    ErrorKind::TimedOut | ErrorKind::WouldBlock => {
+                        no_progress(step, step_deadline())
+                    }
+                    _ => panic!("cannot read from the peer: {error}"),
+                },
+            }
+        }
+    }
+}
+
+fn incomplete(bytes: &[u8]) -> ! {
+    fail(format!(
+        "the connection ended before the response was complete: {:?}",
+        String::from_utf8_lossy(bytes)
+    ))
+}
+
+/// A client over the transport of `ntex::io::testing`: no port and no
+/// kernel; a server drives the other half on the current runtime.
+///
+/// The server may write to it only as much as its allowance, which starts
+/// at zero; [`MemoryPeer::response`] raises it while it reads and sets it
+/// back to zero when it returns.
+pub struct MemoryPeer {
+    client: IoTest,
+    /// Bytes read from the transport that no response has taken yet.
+    unread: Vec<u8>,
+}
+
+/// The allowance that [`MemoryPeer::response`] gives the server while it
+/// reads, in bytes.
+const READ_ALLOWANCE: usize = 64 * 1024;
+
+impl MemoryPeer {
+    /// Serves `app` with the HTTP/1 service of ntex, `HttpService::h1`, on
+    /// the current runtime, over a new transport whose client half the peer
+    /// holds.
+    pub async fn serve<U, S, B>(app: U) -> Self
+    where
+        U: IntoServiceFactory<S, Request, SharedCfg>,
+        S: ServiceFactory<Request, SharedCfg> + 'static,
+        S::Error: ResponseError,
+        S::InitError: std::fmt::Debug,
+        S::Response: Into<Response<B>>,
+        B: MessageBody + 'static,
+    {
+        let (client, server) = IoTest::create();
+        let factory = HttpService::h1(app);
+        let service = Pipeline::new(
+            factory
+                .create(SharedCfg::default())
+                .await
+                .expect("the HTTP/1 service starts"),
+        );
+        let io = Io::new(server, SharedCfg::default());
+        ntex::rt::spawn(async move {
+            let _ = service.call(io).await;
+        });
+        Self::over(client)
+    }
+
+    /// A peer over `client`, the client half of a transport whose server
+    /// half a stand drives itself.
+    pub fn over(client: IoTest) -> Self {
+        client.remote_buffer_cap(0);
+        Self {
+            client,
+            unread: Vec::new(),
+        }
+    }
+
+    /// Hands `bytes` to the server.
+    pub fn send(&self, bytes: &[u8]) {
+        self.client.write(bytes);
+    }
+
+    /// Reads the response to `call`, which was sent, with [`framed`], as the
+    /// named step `the response` of `super::runtime::within`. The bytes
+    /// after it stay for the next response.
+    ///
+    /// # Panics
+    ///
+    /// Fails the leaf through `super::runtime::fail` when the server ends
+    /// the connection before the response does.
+    pub async fn response(&mut self, call: &Call) -> Framed {
+        let framed = within("the response", async {
+            loop {
+                if let Some((framed, length)) = framed(&self.unread, call) {
+                    self.unread.drain(..length);
+                    return framed;
+                }
+                self.client.remote_buffer_cap(READ_ALLOWANCE);
+                let bytes = self
+                    .client
+                    .read()
+                    .await
+                    .expect("the transport of ntex::io::testing reads without errors");
+                if bytes.is_empty() {
+                    incomplete(&self.unread);
+                }
+                self.unread.extend_from_slice(&bytes);
+            }
+        })
+        .await;
+        self.client.remote_buffer_cap(0);
+        framed
+    }
+}

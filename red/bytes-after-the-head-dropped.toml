@@ -1,0 +1,9 @@
+about = "the bytes that follow the first response head of a connection are left out of what it carried"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_connection_read_to_its_end::when_a_head_response_followed_by_bytes::to_reports_them_after_the_head", "expect_a_connection_read_to_its_end::when_a_second_status_line::to_counts_it"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "(Some(head_of(&response)), bytes[length..].to_vec())"
+replace = "(Some(head_of(&response)), Vec::new())"

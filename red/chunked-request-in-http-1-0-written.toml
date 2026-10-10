@@ -1,0 +1,9 @@
+about = "the bytes of a request use the chunked coding in HTTP/1.0"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_bytes_of_a_request::when_the_framing_is_chunked::when_the_version_is_http_1_0::to_is_refused_by_the_stand"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "    if (framing, version) == (Framing::Chunked, Version::Http10) {\n        refuse(\"a chunked body in HTTP/1.0\");\n    }\n"
+replace = ""

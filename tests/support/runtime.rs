@@ -11,9 +11,7 @@
 //! message of its own. The step deadline is set by [`DEADLINE_VARIABLE`],
 //! whose values [`limits_from`] states.
 //!
-//! A step or a run that reaches its limit fails: it writes its message to
-//! standard error and unwinds with the message as the payload, without the
-//! panic hook, so that no panic report is printed for it.
+//! A step or a run that reaches its limit fails the leaf through [`fail`].
 //!
 //! [`returned`] tells the one panic that a scenario expects of one of its
 //! threads from any other panic of that thread.
@@ -116,12 +114,13 @@ pub(super) fn step_deadline() -> Duration {
 
 /// Fails the leaf: `step` did not happen within `deadline`.
 pub(super) fn no_progress(step: &str, deadline: Duration) -> ! {
-    expired(format!("{step}: no progress within {deadline:?}"))
+    fail(format!("{step}: no progress within {deadline:?}"))
 }
 
-/// Ends a step or a run that reached its limit, as the module documentation
-/// states.
-fn expired(message: String) -> ! {
+/// Fails the leaf with `message`: writes it to standard error and unwinds
+/// with it as the payload, without the panic hook, so that no panic report
+/// is printed for it.
+pub(super) fn fail(message: String) -> ! {
     eprintln!("{message}");
     panic::resume_unwind(Box::new(message))
 }
@@ -216,7 +215,7 @@ where
     match outcome.recv_timeout(limit) {
         Ok(Ok(output)) => output,
         Ok(Err(payload)) => panic::resume_unwind(payload),
-        Err(RecvTimeoutError::Timeout) => expired(format!(
+        Err(RecvTimeoutError::Timeout) => fail(format!(
             "the specification made no progress within {limit:?}"
         )),
         Err(RecvTimeoutError::Disconnected) => {

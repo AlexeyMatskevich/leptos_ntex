@@ -1,0 +1,9 @@
+about = "a call in process hands its body to the service as one chunk"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_call_in_process::when_it_has_a_body_of_several_chunks::to_delivers_each_chunk_as_a_chunk"]
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "    let chunks = call\n        .body\n        .into_iter()\n        .map(|chunk| Ok(Bytes::from(chunk)))\n        .collect::<Vec<_>>();\n"
+replace = "    let chunks = vec![Ok(Bytes::from(call.body.concat()))];\n"

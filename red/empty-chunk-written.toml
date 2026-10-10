@@ -1,0 +1,9 @@
+about = "the bytes of a chunked request carry an empty chunk, which ends the body early"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_bytes_of_a_request::when_the_framing_is_chunked::when_a_chunk_is_empty::to_is_refused_by_the_stand"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "            if call.body.iter().any(Vec::is_empty) {\n                refuse(\"an empty chunk, which would end the body\");\n            }\n"
+replace = ""
