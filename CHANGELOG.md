@@ -152,23 +152,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that the form redirect of `server_fn` gives a handshake with
   `Accept: text/html`; the rustdoc of `try_into_websocket` gives the rule. The
   `101` now carries the header fields that the application sets through
-  `ResponseOptions` and on the response of the function, except fields of the
-  handshake, of the connection and of a representation. Fields that an ntex
-  middleware adds to the response of the handler are not part of the `101`.
-  Since the connection is read only after the `101`, a function that waits for a
-  message of its input stream before it returns its output stream now does not
-  return; the rustdoc of `try_into_websocket` gives the response that decides
-  whether the service switches the connection. Tasks spawned through
-  `Server::spawn` of `NtexServerFnBackend` while the handlers of this crate
-  dispatch a WebSocket server function are now also cancelled when the
-  connection that `try_into_websocket` prepared for the handshake is released
-  without switching protocols; the rustdoc of `NtexServerFnBackend` gives the
-  rule. 0.8.0 took the connection and wrote the `101` in `try_into_websocket`,
-  before the function ran and without the fields of the application. With 0.8.0,
-  the client of a function that returned an error received the `101` and a Close
-  frame without a status code, and so did the client of a function that
-  suspended twice before it returned its output stream, in place of the messages
-  of the function.
+  `ResponseOptions` and on the response of the function, except the fields that
+  the same rustdoc lists, such as `Upgrade`, `Sec-WebSocket-Accept`,
+  `Content-Type` and `ETag`. Fields that an ntex middleware adds to the response
+  of the handler are not part of the `101`. Since the connection is read only
+  after the `101`, a function that waits for a message of its input stream
+  before it returns its output stream now does not return; the rustdoc of
+  `try_into_websocket` gives the response that decides whether the service
+  switches the connection. Tasks spawned through `Server::spawn` of
+  `NtexServerFnBackend` while the handlers of this crate dispatch a WebSocket
+  server function are now also cancelled when the connection that
+  `try_into_websocket` prepared for the handshake is released without switching
+  protocols; the rustdoc of `NtexServerFnBackend` gives the rule. 0.8.0 took the
+  connection and wrote the `101` in `try_into_websocket`, before the function
+  ran and without the fields of the application. With 0.8.0, the client of a
+  function that returned an error received the `101` and a Close frame without a
+  status code, and so did the client of a function that suspended twice before
+  it returned its output stream, in place of the messages of the function.
+  Migration: return the output stream of a WebSocket server function without
+  waiting for a message of its input stream, for example by building the output
+  stream from the input stream. To refuse the handshake in the function, for
+  example for a request that is not authenticated, set a status through
+  `ResponseOptions` before the function returns.
 
 ### Fixed
 

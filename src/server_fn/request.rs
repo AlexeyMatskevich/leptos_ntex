@@ -178,12 +178,17 @@ where
     /// and no status was set through the
     /// [`ResponseOptions`](crate::ResponseOptions) of the context. The `101`
     /// then carries the header fields of that response and of
-    /// `ResponseOptions`, except fields of the handshake, of the connection and
-    /// of a representation. Otherwise the service returns that response without
-    /// the upgrade, for example when that response does not carry the upgrade,
-    /// as the error of the function does not, when a status was set through
-    /// `ResponseOptions`, and when a middleware or the form redirect of
-    /// `server_fn` gives that response another status. The rustdoc of
+    /// `ResponseOptions`, except `Accept-Ranges`, `Connection`,
+    /// `Content-Digest`, `Content-Encoding`, `Content-Language`,
+    /// `Content-Length`, `Content-Location`, `Content-Range`, `Content-Type`,
+    /// `Digest`, `ETag`, `Keep-Alive`, `Last-Modified`, `Proxy-Connection`,
+    /// `Repr-Digest`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and the
+    /// fields whose names begin with `Sec-WebSocket-`. Otherwise the service
+    /// returns that response without the upgrade, for example when that
+    /// response does not carry the upgrade, as the error of the function does
+    /// not, when a status was set through `ResponseOptions`, and when a
+    /// middleware or the form redirect of `server_fn` gives that response
+    /// another status. The rustdoc of
     /// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context)
     /// gives how its handler answers the handshake then, and the rustdoc of
     /// [`get_server_fn_service`](crate::get_server_fn_service) what a handler

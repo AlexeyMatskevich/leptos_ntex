@@ -582,15 +582,11 @@ fn switching_protocols(
     response
 }
 
-/// Whether a `101` takes the field `name` from its handshake and not from
-/// the application: a field that [`REPRESENTATION_HEADERS`] or
-/// [`FAILED_REPRESENTATION_HEADERS`] lists, `Connection`, `Keep-Alive`,
-/// `Proxy-Connection`, `TE`, `Trailer` and
-/// `Upgrade`, and a field whose name begins with `sec-websocket-`.
-fn belongs_to_the_handshake(name: &header::HeaderName) -> bool {
-    REPRESENTATION_HEADERS.contains(name)
-        || FAILED_REPRESENTATION_HEADERS.contains(name)
-        || [
+/// Fields of the connection that the `101` of a handshake leaves out when
+/// the application sets them.
+static CONNECTION_FIELDS: std::sync::LazyLock<[header::HeaderName; 6]> =
+    std::sync::LazyLock::new(|| {
+        [
             header::CONNECTION,
             header::HeaderName::from_static("keep-alive"),
             header::HeaderName::from_static("proxy-connection"),
@@ -598,8 +594,29 @@ fn belongs_to_the_handshake(name: &header::HeaderName) -> bool {
             header::TRAILER,
             header::UPGRADE,
         ]
-        .contains(name)
-        || name.as_str().starts_with("sec-websocket-")
+    });
+
+/// The start of the names of the fields of the WebSocket protocol, which
+/// the `101` of a handshake leaves out when the application sets them.
+const HANDSHAKE_FIELD_PREFIX: &str = "sec-websocket-";
+
+/// The fields that the `101` of a handshake leaves out when the application
+/// sets them, besides those whose names begin with
+/// [`HANDSHAKE_FIELD_PREFIX`].
+fn handshake_fields() -> impl Iterator<Item = &'static header::HeaderName> {
+    REPRESENTATION_HEADERS
+        .iter()
+        .chain(FAILED_REPRESENTATION_HEADERS.iter())
+        .chain(CONNECTION_FIELDS.iter())
+}
+
+/// Whether the `101` of a handshake leaves out the field `name` that the
+/// application set: whether `name` is one of [`handshake_fields`] or begins
+/// with [`HANDSHAKE_FIELD_PREFIX`]. The rustdoc of
+/// `NtexRequest::try_into_websocket` lists these fields.
+fn belongs_to_the_handshake(name: &header::HeaderName) -> bool {
+    handshake_fields().any(|field| field == name)
+        || name.as_str().starts_with(HANDSHAKE_FIELD_PREFIX)
 }
 
 /// What the task of one upgraded connection needs besides the transport.
