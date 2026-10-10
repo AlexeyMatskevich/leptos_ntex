@@ -578,6 +578,9 @@ lets_expect! {
 #[cfg(feature = "islands-router")]
 mod keyed_lists {
     use super::*;
+    use futures::FutureExt;
+    use futures::channel::oneshot;
+    use leptos_router::hooks::use_params_map;
 
     /// The render mode of the route that holds the list.
     #[derive(Clone, Copy)]
@@ -586,6 +589,40 @@ mod keyed_lists {
         PartiallyBlocked,
         InOrder,
         Async,
+    }
+
+    impl Mode {
+        fn segment(self) -> &'static str {
+            match self {
+                Mode::OutOfOrder => "out",
+                Mode::PartiallyBlocked => "partial",
+                Mode::InOrder => "in",
+                Mode::Async => "async",
+            }
+        }
+    }
+
+    /// Where the page renders the list.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Place {
+        /// In the body of the route.
+        Page,
+        /// In the fallback of a `<Suspense>` whose children are pending.
+        SuspenseFallback,
+        /// In the fallback of an `<ErrorBoundary>` whose children are an error.
+        ErrorFallback,
+    }
+
+    impl Place {
+        const ALL: [Place; 3] = [Place::Page, Place::SuspenseFallback, Place::ErrorFallback];
+
+        fn segment(self) -> &'static str {
+            match self {
+                Place::Page => "page",
+                Place::SuspenseFallback => "suspense",
+                Place::ErrorFallback => "error",
+            }
+        }
     }
 
     /// The type of the keys the `<For>` gives its items.
@@ -597,21 +634,31 @@ mod keyed_lists {
         Markup,
     }
 
-    fn keyed_list_uri(mode: Mode, keys: Keys) -> &'static str {
-        match (mode, keys) {
-            (Mode::OutOfOrder, Keys::Integers) => "/out/integers",
-            (Mode::OutOfOrder, Keys::Strings) => "/out/strings",
-            (Mode::OutOfOrder, Keys::Markup) => "/out/markup",
-            (Mode::PartiallyBlocked, Keys::Integers) => "/partial/integers",
-            (Mode::PartiallyBlocked, Keys::Strings) => "/partial/strings",
-            (Mode::PartiallyBlocked, Keys::Markup) => "/partial/markup",
-            (Mode::InOrder, Keys::Integers) => "/in/integers",
-            (Mode::InOrder, Keys::Strings) => "/in/strings",
-            (Mode::InOrder, Keys::Markup) => "/in/markup",
-            (Mode::Async, Keys::Integers) => "/async/integers",
-            (Mode::Async, Keys::Strings) => "/async/strings",
-            (Mode::Async, Keys::Markup) => "/async/markup",
+    impl Keys {
+        const ALL: [Keys; 3] = [Keys::Integers, Keys::Strings, Keys::Markup];
+
+        fn segment(self) -> &'static str {
+            match self {
+                Keys::Integers => "integers",
+                Keys::Strings => "strings",
+                Keys::Markup => "markup",
+            }
         }
+
+        fn list(self) -> AnyView {
+            match self {
+                Keys::Integers => view! { <IntegerKeys/> }.into_any(),
+                Keys::Strings => view! { <StringKeys/> }.into_any(),
+                Keys::Markup => view! { <MarkupKeys/> }.into_any(),
+            }
+        }
+    }
+
+    thread_local! {
+        // Holds the children of the `<Suspense>` pending until the fixture has
+        // the response, whose first chunk carries the fallback.
+        static CHILDREN_RELEASE: std::cell::RefCell<Option<oneshot::Receiver<()>>> =
+            const { std::cell::RefCell::new(None) };
     }
 
     #[component]
@@ -641,23 +688,62 @@ mod keyed_lists {
         }
     }
 
+    /// The list that the route parameters `place` and `keys` name, by the
+    /// segments that [`keyed_list_page`] builds the path of.
+    #[component]
+    fn KeyedList() -> impl IntoView {
+        let params = use_params_map();
+        let segment = |name: &str| {
+            params
+                .with_untracked(|params| params.get(name))
+                .unwrap_or_default()
+        };
+        let place = Place::ALL
+            .into_iter()
+            .find(|place| place.segment() == segment("place"))
+            .expect("the path names a place of the fixture");
+        let keys = Keys::ALL
+            .into_iter()
+            .find(|keys| keys.segment() == segment("keys"))
+            .expect("the path names keys of the fixture");
+        match place {
+            Place::Page => keys.list(),
+            Place::SuspenseFallback => {
+                let release = CHILDREN_RELEASE
+                    .with(|release| release.borrow_mut().take())
+                    .expect("the fixture holds the children of the Suspense")
+                    .shared();
+                view! {
+                    <Suspense fallback=move || keys.list()>
+                        {move || {
+                            let release = release.clone();
+                            Suspend::new(async move {
+                                let _ = release.await;
+                                view! { <p>"resolved"</p> }
+                            })
+                        }}
+                    </Suspense>
+                }
+                .into_any()
+            }
+            Place::ErrorFallback => view! {
+                <ErrorBoundary fallback=move |_| keys.list()>
+                    {Err::<(), _>(std::fmt::Error)}
+                </ErrorBoundary>
+            }
+            .into_any(),
+        }
+    }
+
     #[component]
     fn KeyedListApp() -> impl IntoView {
         provide_meta_context();
         view! {
             <Router><main><Routes fallback=|| ()>
-                <Route path=path!("/out/integers") view=IntegerKeys/>
-                <Route path=path!("/out/strings") view=StringKeys/>
-                <Route path=path!("/out/markup") view=MarkupKeys/>
-                <Route path=path!("/partial/integers") ssr=SsrMode::PartiallyBlocked view=IntegerKeys/>
-                <Route path=path!("/partial/strings") ssr=SsrMode::PartiallyBlocked view=StringKeys/>
-                <Route path=path!("/partial/markup") ssr=SsrMode::PartiallyBlocked view=MarkupKeys/>
-                <Route path=path!("/in/integers") ssr=SsrMode::InOrder view=IntegerKeys/>
-                <Route path=path!("/in/strings") ssr=SsrMode::InOrder view=StringKeys/>
-                <Route path=path!("/in/markup") ssr=SsrMode::InOrder view=MarkupKeys/>
-                <Route path=path!("/async/integers") ssr=SsrMode::Async view=IntegerKeys/>
-                <Route path=path!("/async/strings") ssr=SsrMode::Async view=StringKeys/>
-                <Route path=path!("/async/markup") ssr=SsrMode::Async view=MarkupKeys/>
+                <Route path=path!("/out/:place/:keys") view=KeyedList/>
+                <Route path=path!("/partial/:place/:keys") ssr=SsrMode::PartiallyBlocked view=KeyedList/>
+                <Route path=path!("/in/:place/:keys") ssr=SsrMode::InOrder view=KeyedList/>
+                <Route path=path!("/async/:place/:keys") ssr=SsrMode::Async view=KeyedList/>
             </Routes></main></Router>
         }
     }
@@ -666,17 +752,50 @@ mod keyed_lists {
         view! { <!DOCTYPE html><html><head><MetaTags/></head><body><KeyedListApp/></body></html> }
     }
 
+    async fn keyed_list_page(mode: Mode, place: Place, keys: Keys) -> Page {
+        let routes = gen_route_list(KeyedListApp);
+        let app = test::init_service(NtexApp::new().leptos_routes(routes, keyed_list_shell)).await;
+        let release = (place == Place::SuspenseFallback).then(|| {
+            let (release, pending) = oneshot::channel();
+            CHILDREN_RELEASE.with(|slot| *slot.borrow_mut() = Some(pending));
+            release
+        });
+        let uri = format!("/{}/{}/{}", mode.segment(), place.segment(), keys.segment());
+        let response =
+            test::call_service(&app, test::TestRequest::get().uri(&uri).to_request()).await;
+        // The response holds its first chunk, so the fallback is out before
+        // the children resolve.
+        if let Some(release) = release {
+            let _ = release.send(());
+        }
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .map(|v| v.to_str().unwrap().to_string());
+        let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        Page {
+            status,
+            content_type,
+            html,
+        }
+    }
+
     const INTEGER_ITEMS: &str =
         "<!--bo-item-1--><li>1</li><!--bc-item-1--><!--bo-item-2--><li>2</li><!--bc-item-2-->";
     const STRING_ITEMS: &str = r#"<!--bo-item-"ada"--><li>ada</li><!--bc-item-"ada"--><!--bo-item-"bob"--><li>bob</li><!--bc-item-"bob"-->"#;
     const MARKUP_ITEMS: &str =
         r#"<!--bo-item-"--><b>ada</b>"--><li>item</li><!--bc-item-"--><b>ada</b>"-->"#;
 
+    // An in-order or async route awaits the children of a `<Suspense>` and
+    // renders them in place of the fallback, so the fallback of a pending
+    // `<Suspense>` is a place of the out-of-order and partially blocked
+    // routes only.
     lets_expect! {
-        expect(run_ntex(registered_page(Registration::App, KeyedListApp, keyed_list_shell, uri, HttpMethod::GET, false))) as keyed_list_markers {
+        expect(run_ntex(keyed_list_page(mode, place, keys))) as keyed_list_markers {
             let mode = Mode::OutOfOrder;
+            let place = Place::Page;
             let keys = Keys::Integers;
-            let uri = keyed_list_uri(mode, keys);
             to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
             when the_keys_are_strings {
                 let keys = Keys::Strings;
@@ -720,6 +839,78 @@ mod keyed_lists {
                 when the_keys_hold_markup {
                     let keys = Keys::Markup;
                     to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                }
+            }
+            when the_list_is_the_fallback_of_a_pending_suspense {
+                let place = Place::SuspenseFallback;
+                to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                when the_keys_are_strings {
+                    let keys = Keys::Strings;
+                    to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                }
+                when the_keys_hold_markup {
+                    let keys = Keys::Markup;
+                    to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                }
+                when the_route_renders_partially_blocked {
+                    let mode = Mode::PartiallyBlocked;
+                    to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                    when the_keys_are_strings {
+                        let keys = Keys::Strings;
+                        to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                    }
+                    when the_keys_hold_markup {
+                        let keys = Keys::Markup;
+                        to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                    }
+                }
+            }
+            when the_list_is_the_fallback_of_an_error_boundary {
+                let place = Place::ErrorFallback;
+                to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                when the_keys_are_strings {
+                    let keys = Keys::Strings;
+                    to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                }
+                when the_keys_hold_markup {
+                    let keys = Keys::Markup;
+                    to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                }
+                when the_route_renders_partially_blocked {
+                    let mode = Mode::PartiallyBlocked;
+                    to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                    when the_keys_are_strings {
+                        let keys = Keys::Strings;
+                        to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                    }
+                    when the_keys_hold_markup {
+                        let keys = Keys::Markup;
+                        to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                    }
+                }
+                when the_route_renders_in_order {
+                    let mode = Mode::InOrder;
+                    to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                    when the_keys_are_strings {
+                        let keys = Keys::Strings;
+                        to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                    }
+                    when the_keys_hold_markup {
+                        let keys = Keys::Markup;
+                        to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                    }
+                }
+                when the_route_renders_async {
+                    let mode = Mode::Async;
+                    to mark_each_item_with_its_key { render_page(INTEGER_ITEMS) }
+                    when the_keys_are_strings {
+                        let keys = Keys::Strings;
+                        to mark_each_item_with_its_key_as_json { render_page(STRING_ITEMS) }
+                    }
+                    when the_keys_hold_markup {
+                        let keys = Keys::Markup;
+                        to write_the_key_into_the_page_unescaped { render_page(MARKUP_ITEMS) }
+                    }
                 }
             }
         }

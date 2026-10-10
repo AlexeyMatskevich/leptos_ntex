@@ -119,23 +119,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these handlers serve, names that do not begin with `.` once these code
   points are removed.
 - With the `islands-router` feature, also enable `tachys/islands`, through a
-  new optional dependency on `tachys`, required as `0.2.18`, the version that
-  this repository's `Cargo.lock` held when it was added. With
-  `tachys/islands`, the streamed rendering of a keyed list in `tachys`
-  0.2.18 (`to_html_async_with_buf`) wrote the key of each item, serialized
-  as JSON, into the branch marker of the item, for example
-  `<!--bo-item-1-->`. 0.8.0 enabled only `leptos/islands-router`
-  and rendered these markers with an empty key, `<!--bo-item--->`.
-  `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8 enable `tachys/islands` under
-  their `islands-router` feature. `<For>` of `leptos` 0.8.20 requires its key
-  type to implement `SerializableKey`; with `tachys/islands`, `tachys` 0.2.18
-  implements it only for types that implement `serde::Serialize`, and
-  without it for every type. `tachys` 0.2.18 wrote the key into the marker,
-  an HTML comment, without escaping it, so a key whose JSON contains `-->`
-  ends the comment, and the rest of the key is parsed as markup of the page.
-  With this feature, key `<For>` items by values that hold no user input, such
-  as numeric ids. Migration: implement `serde::Serialize` for the key type of
-  each `<For>`, for example by deriving it.
+  new optional dependency on `tachys`, required as `0.2.19`. With
+  `tachys/islands`, `tachys` 0.2.19 wrote the key of each item of a keyed
+  list, serialized as JSON, into the branch marker of the item, for example
+  `<!--bo-item-1-->`, both in its streamed rendering
+  (`to_html_async_with_buf`) and in its synchronous rendering
+  (`to_html_with_buf`), which `leptos` 0.8.20 uses for the fallback of a
+  pending `<Suspense>` in an out-of-order stream and for the fallback of an
+  `<ErrorBoundary>`. In these fallbacks and with `tachys/islands`, `tachys`
+  0.2.18 wrote the marker without the key, `<!--bo-item-->`, and the key as
+  text before the item, so `0.2.19` is required. 0.8.0 enabled only
+  `leptos/islands-router`, and its streamed rendering wrote these markers with
+  an empty key, `<!--bo-item--->`. `leptos_axum` 0.8.9 and `leptos_actix`
+  0.8.8 enable `tachys/islands` under their `islands-router` feature. `<For>`
+  of `leptos` 0.8.20 requires its key type to implement `SerializableKey`;
+  with `tachys/islands`, `tachys` 0.2.19 implements it only for types that
+  implement `serde::Serialize`, and without it for every type. `tachys` 0.2.19
+  wrote the key into the marker, an HTML comment, without escaping it, so a
+  key whose JSON contains `-->` ends the comment, and the rest of the key is
+  parsed as markup of the page. With this feature, key `<For>` items by values
+  that hold no user input, such as numeric ids. Migration: implement
+  `serde::Serialize` for the key type of each `<For>`, for example by deriving
+  it.
 
 ### Fixed
 

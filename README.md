@@ -170,7 +170,7 @@ signatures, and runnable snippets.
 
 Nothing is enabled by default.
 
-With `islands-router`, `tachys` 0.2.18 implements `SerializableKey`, which
+With `islands-router`, `tachys` 0.2.19 implements `SerializableKey`, which
 `<For>` requires of its key type, only for types that implement
 `serde::Serialize`; implement it for the key type, for example by deriving it.
 With this feature, the keys of `<For>` items can be written into HTML comments
