@@ -5,5 +5,5 @@ fails = ["expect_the_thread_of_a_run::to_is_another_thread_with_the_name_of_the_
 
 [[edit]]
 file = "tests/support/runtime.rs"
-find = "    helper\n        .spawn(move || {\n            LIMITS.set(Some(limits));\n            deliver(panic::catch_unwind(AssertUnwindSafe(work)));\n        })\n        .expect(\"cannot spawn the thread of a run\");\n"
-replace = "    let _ = helper;\n    LIMITS.set(Some(limits));\n    deliver(panic::catch_unwind(AssertUnwindSafe(work)));\n"
+find = "    helper\n        .spawn(move || {\n            LIMITS.set(Some(bound));\n            deliver(panic::catch_unwind(AssertUnwindSafe(work)));\n        })\n        .expect(\"cannot spawn the thread of a run\");\n"
+replace = "    let _ = helper;\n    LIMITS.set(Some(bound));\n    deliver(panic::catch_unwind(AssertUnwindSafe(work)));\n"

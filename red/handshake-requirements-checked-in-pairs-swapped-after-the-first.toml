@@ -1,0 +1,14 @@
+about = "a handshake is checked for the Upgrade field before HTTP/1.1, for a Version field before the Connection field, for the key before a supported version and for a connection handed over before the Sec-WebSocket-Protocol list"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_upgrade_of_a_handshake_that_misses_two_requirements::when_they_are_http_1_1_and_an_upgrade_field_with_websocket::to_leaves_http_1_1",
+    "server_fn::websocket::specs::expect_the_upgrade_of_a_handshake_that_misses_two_requirements::when_they_are_a_connection_field_with_upgrade_and_a_version_field::to_leaves_the_connection_field",
+    "server_fn::websocket::specs::expect_the_upgrade_of_a_handshake_that_misses_two_requirements::when_they_are_a_supported_version_and_the_key::to_leaves_the_supported_version",
+    "server_fn::websocket::specs::expect_the_upgrade_of_a_handshake_that_misses_two_requirements::when_they_are_the_subprotocol_list_and_a_connection_handed_over::to_leaves_the_subprotocol_list",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        Self::Get,\n        Self::Http11,\n        Self::UpgradeWebsocket,\n        Self::ConnectionUpgrade,\n        Self::VersionPresent,\n        Self::VersionSupported,\n        Self::Key,\n        Self::Subprotocols,\n        Self::ConnectionHandedOver,\n    ];\n"
+replace = "        Self::Get,\n        Self::UpgradeWebsocket,\n        Self::Http11,\n        Self::VersionPresent,\n        Self::ConnectionUpgrade,\n        Self::Key,\n        Self::VersionSupported,\n        Self::ConnectionHandedOver,\n        Self::Subprotocols,\n    ];\n"

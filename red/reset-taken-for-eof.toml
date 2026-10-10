@@ -5,5 +5,5 @@ fails = ["expect_a_connection_read_to_its_end::when_a_peer_that_resets::to_repor
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "                    ErrorKind::ConnectionReset => return Some(End::Reset),\n"
-replace = "                    ErrorKind::ConnectionReset => return Some(End::Eof),\n"
+find = "                    _ if is_reset(&error) => return Some(End::Reset),\n"
+replace = "                    _ if is_reset(&error) => return Some(End::Eof),\n"

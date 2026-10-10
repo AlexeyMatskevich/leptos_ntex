@@ -1,0 +1,9 @@
+about = "a connection reports only the status lines at its start and after a line feed"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_connection_read_to_its_end::when_a_second_status_line::when_it_follows_a_body_without_a_line_feed::to_counts_it"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "    let status_lines = (0..bytes.len())\n"
+replace = "    let status_lines = std::iter::once(0)\n        .chain((1..bytes.len()).filter(|at| bytes[at - 1] == b'\\n'))\n"

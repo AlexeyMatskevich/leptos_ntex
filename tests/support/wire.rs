@@ -16,7 +16,10 @@
 use std::{
     io::{ErrorKind, Read, Write},
     net::{Shutdown, SocketAddr, TcpStream},
+    time::Duration,
 };
+
+use socket2::{Domain, Protocol, Socket, Type};
 
 use ntex::{
     SharedCfg,
@@ -140,7 +143,8 @@ pub enum Body {
 pub enum End {
     /// The peer closed it in order (FIN).
     Eof,
-    /// The peer reset it (RST).
+    /// A read returned an error that [`is_reset`] takes for a reset, such
+    /// as the one of a reset (RST) of the peer.
     Reset,
 }
 
@@ -155,8 +159,8 @@ pub struct Ended {
     pub head: Option<Head>,
     /// Every byte that followed the first response head, as received.
     pub after_head: Vec<u8>,
-    /// The number of lines of the bytes that [`is_status_line`] takes for a
-    /// status line.
+    /// The number of positions in the bytes at which [`is_status_line`]
+    /// takes what begins there for a status line.
     pub status_lines: usize,
     pub end: End,
 }
@@ -302,14 +306,7 @@ fn ended(bytes: &[u8], write_stopped_at: Option<usize>, end: End) -> Ended {
             ),
         }
     };
-    let status_lines = std::iter::once(0)
-        .chain(
-            bytes
-                .iter()
-                .enumerate()
-                .filter(|(_, byte)| **byte == b'\n')
-                .map(|(at, _)| at + 1),
-        )
+    let status_lines = (0..bytes.len())
         .filter(|at| is_status_line(&bytes[*at..]))
         .count();
     Ended {
@@ -337,10 +334,9 @@ fn head_of(response: &httparse::Response<'_, '_>) -> Head {
     }
 }
 
-/// Whether the line at the start of `bytes` is a status line: it is not
-/// empty, and `httparse` reads it as the status line of a response through
-/// its end, whatever follows it. [`ended`] asks this of the first line of
-/// the bytes of a connection and of each line after a line feed.
+/// Whether `bytes` begins with a status line: its first line is not empty,
+/// and `httparse` reads it as the status line of a response through its end,
+/// whatever follows it.
 fn is_status_line(bytes: &[u8]) -> bool {
     if matches!(bytes.first(), None | Some(b'\r' | b'\n')) {
         return false;
@@ -368,13 +364,21 @@ fn outside_of_a_connection(what: &str, bytes: &[u8]) -> ! {
 /// A client on a real TCP connection: how it ends, by FIN or RST, and what
 /// happens to unread data come from the kernel.
 ///
-/// It blocks the thread that drives it. Each connect, read and write of the
-/// socket waits at most the step deadline of `super::runtime` and fails the
-/// leaf with the name of its step when it reaches it.
+/// It blocks the thread that drives it. Its connect waits at most the step
+/// deadline of `super::runtime` at that time, which the socket takes as the
+/// timeout of its reads and writes before it connects. Before a read or a
+/// write, the peer gives the socket the step deadline at that time as the
+/// timeout of that operation, with [`timeout_after`]. A connect, read or
+/// write that reaches its timeout fails the leaf with the name of its step
+/// and that timeout.
 pub struct TcpPeer {
     socket: TcpStream,
     /// Bytes read from the socket that no response has taken yet.
     unread: Vec<u8>,
+    /// The timeout of the reads of the socket.
+    read_timeout: Duration,
+    /// The timeout of the writes of the socket.
+    write_timeout: Duration,
 }
 
 /// The size of one read from a socket.
@@ -383,29 +387,42 @@ const READ_SIZE: usize = 16 * 1024;
 impl TcpPeer {
     pub fn connect(address: SocketAddr) -> Self {
         let deadline = step_deadline();
-        let socket = TcpStream::connect_timeout(&address, deadline).unwrap_or_else(|error| {
-            match error.kind() {
+        let socket = Socket::new(
+            Domain::for_address(address),
+            Type::STREAM,
+            Some(Protocol::TCP),
+        )
+        .expect("a TCP socket opens");
+        socket
+            .set_read_timeout(Some(deadline))
+            .expect("a socket that is not connected takes a read timeout");
+        socket
+            .set_write_timeout(Some(deadline))
+            .expect("a socket that is not connected takes a write timeout");
+        socket
+            .connect_timeout(&address.into(), deadline)
+            .unwrap_or_else(|error| match error.kind() {
                 ErrorKind::TimedOut | ErrorKind::WouldBlock => {
                     no_progress("the connection to the peer", deadline)
                 }
                 _ => panic!("cannot connect to {address}: {error}"),
-            }
-        });
-        socket
-            .set_read_timeout(Some(deadline))
-            .expect("a socket takes a read timeout");
-        socket
-            .set_write_timeout(Some(deadline))
-            .expect("a socket takes a write timeout");
+            });
         Self {
-            socket,
+            socket: socket.into(),
             unread: Vec::new(),
+            read_timeout: deadline,
+            write_timeout: deadline,
         }
     }
 
     /// Writes `bytes`: `Err` of the number of bytes the socket took when a
-    /// write failed because the peer reset or closed the connection.
+    /// write failed with `BrokenPipe` or with an error that [`is_reset`]
+    /// takes for a reset.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), usize> {
+        let socket = &self.socket;
+        self.write_timeout = timeout_after(self.write_timeout, step_deadline(), |deadline| {
+            socket.set_write_timeout(Some(deadline))
+        });
         let mut written = 0;
         while written < bytes.len() {
             match self.socket.write(&bytes[written..]) {
@@ -413,11 +430,11 @@ impl TcpPeer {
                 Ok(count) => written += count,
                 Err(error) => match error.kind() {
                     ErrorKind::Interrupted => {}
-                    ErrorKind::BrokenPipe
-                    | ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted => return Err(written),
+                    _ if error.kind() == ErrorKind::BrokenPipe || is_reset(&error) => {
+                        return Err(written);
+                    }
                     ErrorKind::TimedOut | ErrorKind::WouldBlock => {
-                        no_progress("the write to the peer", step_deadline())
+                        no_progress("the write to the peer", self.write_timeout)
                     }
                     _ => panic!("cannot write to the peer: {error}"),
                 },
@@ -474,20 +491,26 @@ impl TcpPeer {
     }
 
     /// Reads until the peer ends the connection and returns what it
-    /// carried, with `sent`, what [`TcpPeer::send`] returned for the
-    /// request, as `write_stopped_at`.
-    pub fn read_to_end(mut self, sent: Result<(), usize>) -> Ended {
+    /// carried after the units that the peer read before, with `sent`,
+    /// what [`TcpPeer::send`] returned for the request, as
+    /// `write_stopped_at`. The bytes it returns do not stay for the next
+    /// read of the peer.
+    pub fn read_to_end(&mut self, sent: Result<(), usize>) -> Ended {
         let end = loop {
             if let Some(end) = self.read("the end of the connection") {
                 break end;
             }
         };
-        ended(&self.unread, sent.err(), end)
+        ended(&std::mem::take(&mut self.unread), sent.err(), end)
     }
 
     /// Reads once from the socket into `unread`, as the named step `step`:
     /// `None` when bytes came, and how the connection ended when it did.
     fn read(&mut self, step: &'static str) -> Option<End> {
+        let socket = &self.socket;
+        self.read_timeout = timeout_after(self.read_timeout, step_deadline(), |deadline| {
+            socket.set_read_timeout(Some(deadline))
+        });
         let mut buffer = [0; READ_SIZE];
         loop {
             match self.socket.read(&mut buffer) {
@@ -498,14 +521,55 @@ impl TcpPeer {
                 }
                 Err(error) => match error.kind() {
                     ErrorKind::Interrupted => {}
-                    ErrorKind::ConnectionReset => return Some(End::Reset),
+                    _ if is_reset(&error) => return Some(End::Reset),
                     ErrorKind::TimedOut | ErrorKind::WouldBlock => {
-                        no_progress(step, step_deadline())
+                        no_progress(step, self.read_timeout)
                     }
                     _ => panic!("cannot read from the peer: {error}"),
                 },
             }
         }
+    }
+}
+
+/// Whether `error`, which a read or a write of the socket of a [`TcpPeer`]
+/// returned, says that the connection was reset: its kind is
+/// `ConnectionReset` or `ConnectionAborted`, or, on Unix, its code is
+/// `EPROTOTYPE`.
+pub fn is_reset(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+    ) || is_eprototype(error)
+}
+
+#[cfg(unix)]
+fn is_eprototype(error: &std::io::Error) -> bool {
+    rustix::io::Errno::from_io_error(error) == Some(rustix::io::Errno::PROTOTYPE)
+}
+
+#[cfg(not(unix))]
+fn is_eprototype(_: &std::io::Error) -> bool {
+    false
+}
+
+/// The timeout of an operation of a socket once `set` was asked to change
+/// it from `current` to `deadline`: `set` is called only when the two
+/// differ, and the timeout is `deadline` when `set` succeeded and `current`
+/// when it failed, whatever the error. The operation that follows decides
+/// how the peer goes on.
+#[doc(hidden)]
+pub fn timeout_after(
+    current: Duration,
+    deadline: Duration,
+    set: impl FnOnce(Duration) -> std::io::Result<()>,
+) -> Duration {
+    if deadline == current {
+        return current;
+    }
+    match set(deadline) {
+        Ok(()) => deadline,
+        Err(_) => current,
     }
 }
 

@@ -1,0 +1,13 @@
+about = "a peer on a TCP connection fails the leaf when its socket refuses the timeout of a read or a write"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_timeout_of_an_operation_of_a_peer_on_tcp::when_the_socket_refuses_the_deadline_with_einval::to_stays_as_it_was",
+    "expect_the_timeout_of_an_operation_of_a_peer_on_tcp::when_the_socket_refuses_the_deadline_with_enobufs::to_stays_as_it_was",
+    "expect_the_timeout_of_an_operation_of_a_peer_on_tcp::when_the_setting_fails_without_a_code_of_the_operating_system::to_stays_as_it_was",
+]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "        Err(_) => current,\n"
+replace = "        Err(error) => fail(format!(\"the socket refused the timeout: {error}\")),\n"

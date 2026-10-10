@@ -5,5 +5,5 @@ fails = ["expect_a_large_request_written_to_a_peer::when_a_peer_that_stops_readi
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "                    | ErrorKind::ConnectionAborted => return Err(written),\n"
-replace = "                    | ErrorKind::ConnectionAborted => return Ok(()),\n"
+find = "                        return Err(written);\n                    }\n                    ErrorKind::TimedOut"
+replace = "                        return Ok(());\n                    }\n                    ErrorKind::TimedOut"

@@ -138,7 +138,14 @@ struct RefusedUpgrade {
 }
 
 fn refused_upgrade(requirement: Requirement) -> RefusedUpgrade {
-    let (request, payload) = violating(requirement).to_http_parts();
+    upgrade_refusal(violating(requirement))
+}
+
+/// What `try_into_websocket` of `request`, with `ServerFnError` as the
+/// error types, leaves: the requirement in the extensions of the request
+/// and the error it returns.
+fn upgrade_refusal(request: TestRequest) -> RefusedUpgrade {
+    let (request, payload) = request.to_http_parts();
     let upgrade = <crate::NtexRequest as server_fn::request::Req<
         ServerFnError,
         ServerFnError,
@@ -147,6 +154,51 @@ fn refused_upgrade(requirement: Requirement) -> RefusedUpgrade {
     let error = futures::executor::block_on(upgrade).err();
     let marker = request.extensions().get::<Requirement>().copied();
     RefusedUpgrade { marker, error }
+}
+
+/// The lines of a request of the test request builder of ntex that bear on
+/// the requirements of a handshake. [`HandshakeLines::VALID`] satisfies
+/// each requirement but `ConnectionHandedOver`, since the builder attaches
+/// no connection.
+#[derive(Clone)]
+struct HandshakeLines {
+    method: http::Method,
+    version: http::Version,
+    upgrade: &'static str,
+    connection: &'static str,
+    /// The `Sec-WebSocket-Version` line, when there is one.
+    websocket_version: Option<&'static str>,
+    key: &'static str,
+    /// The `Sec-WebSocket-Protocol` line, when there is one.
+    subprotocols: Option<&'static str>,
+}
+
+impl HandshakeLines {
+    const VALID: Self = Self {
+        method: http::Method::GET,
+        version: http::Version::HTTP_11,
+        upgrade: "websocket",
+        connection: "upgrade",
+        websocket_version: Some("13"),
+        key: "dGhlIHNhbXBsZSBub25jZQ==",
+        subprotocols: None,
+    };
+
+    fn request(&self) -> TestRequest {
+        let mut request = TestRequest::default()
+            .method(self.method.clone())
+            .version(self.version)
+            .header(header::UPGRADE, self.upgrade)
+            .header(header::CONNECTION, self.connection)
+            .header(header::SEC_WEBSOCKET_KEY, self.key);
+        if let Some(version) = self.websocket_version {
+            request = request.header(header::SEC_WEBSOCKET_VERSION, version);
+        }
+        if let Some(subprotocols) = self.subprotocols {
+            request = request.header(header::SEC_WEBSOCKET_PROTOCOL, subprotocols);
+        }
+        request
+    }
 }
 
 /// What `try_into_websocket` of a handshake that misses a requirement
@@ -192,19 +244,54 @@ fn bad_request(reason: &str) -> Refusal {
 }
 
 lets_expect! {
-    expect(Requirement::ALL) as the_requirements_of_a_handshake {
-        to are_checked_in_the_order_of_method_version_upgrade_fields_key_subprotocols_and_connection {
-            equal([
-                Requirement::Get,
-                Requirement::Http11,
-                Requirement::UpgradeWebsocket,
-                Requirement::ConnectionUpgrade,
-                Requirement::VersionPresent,
-                Requirement::VersionSupported,
-                Requirement::Key,
-                Requirement::Subprotocols,
-                Requirement::ConnectionHandedOver,
-            ])
+    expect(upgrade_refusal(lines.request())) as the_upgrade_of_a_handshake_that_misses_two_requirements {
+        when they_are_the_get_method_and_http_1_1 {
+            let lines = HandshakeLines { method: http::Method::POST, version: http::Version::HTTP_10, ..HandshakeLines::VALID };
+            to leaves_the_get_method {
+                equal(refused_for(Requirement::Get, "Method Not Allowed"))
+            }
+        }
+        when they_are_http_1_1_and_an_upgrade_field_with_websocket {
+            let lines = HandshakeLines { version: http::Version::HTTP_10, upgrade: "h2c", ..HandshakeLines::VALID };
+            to leaves_http_1_1 {
+                equal(refused_for(Requirement::Http11, "WebSocket requires HTTP/1.1"))
+            }
+        }
+        when they_are_an_upgrade_field_with_websocket_and_a_connection_field_with_upgrade {
+            let lines = HandshakeLines { upgrade: "h2c", connection: "keep-alive", ..HandshakeLines::VALID };
+            to leaves_the_upgrade_field {
+                equal(refused_for(Requirement::UpgradeWebsocket, "No WebSocket UPGRADE header found"))
+            }
+        }
+        when they_are_a_connection_field_with_upgrade_and_a_version_field {
+            let lines = HandshakeLines { connection: "keep-alive", websocket_version: None, ..HandshakeLines::VALID };
+            to leaves_the_connection_field {
+                equal(refused_for(Requirement::ConnectionUpgrade, "No CONNECTION upgrade"))
+            }
+        }
+        when they_are_a_version_field_and_a_supported_version {
+            let lines = HandshakeLines { websocket_version: None, ..HandshakeLines::VALID };
+            to leaves_the_version_field {
+                equal(refused_for(Requirement::VersionPresent, "Websocket version header is required"))
+            }
+        }
+        when they_are_a_supported_version_and_the_key {
+            let lines = HandshakeLines { websocket_version: Some("99"), key: "x", ..HandshakeLines::VALID };
+            to leaves_the_supported_version {
+                equal(refused_for(Requirement::VersionSupported, "Unsupported version"))
+            }
+        }
+        when they_are_the_key_and_the_subprotocol_list {
+            let lines = HandshakeLines { key: "x", subprotocols: Some("bad token"), ..HandshakeLines::VALID };
+            to leaves_the_key {
+                equal(refused_for(Requirement::Key, "Handshake error"))
+            }
+        }
+        when they_are_the_subprotocol_list_and_a_connection_handed_over {
+            let lines = HandshakeLines { subprotocols: Some("bad token"), ..HandshakeLines::VALID };
+            to leaves_the_subprotocol_list {
+                equal(refused_for(Requirement::Subprotocols, "Invalid Sec-WebSocket-Protocol"))
+            }
         }
     }
     expect(refused_upgrade(requirement)) as the_upgrade_of_a_handshake_that_misses_a_requirement {

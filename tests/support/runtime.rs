@@ -7,9 +7,10 @@
 //! through which the other async steps await, checks its deadline when its
 //! runtime polls it; `Gate::reached_blocking` waits on the thread that calls
 //! it. A run ([`run`], [`run_with`]) is waited for on the thread of the leaf
-//! with twice the step deadline as the timeout, and fails the leaf with a
-//! message of its own. The step deadline is set by [`DEADLINE_VARIABLE`],
-//! whose values [`limits_from`] states.
+//! with twice the step deadline of the run as the timeout, and fails the
+//! leaf with a message of its own. The step deadline is set by
+//! [`DEADLINE_VARIABLE`], whose values [`limits_from`] states, and for the
+//! steps of one future by [`with_step_deadline_ms`].
 //!
 //! A step or a run that reaches its limit fails the leaf through [`fail`].
 //!
@@ -94,22 +95,33 @@ pub fn limits_from(value: Option<&OsStr>) -> Limits {
         })
 }
 
-thread_local! {
-    /// The limits of the run or worker whose System this thread runs.
-    static LIMITS: Cell<Option<Limits>> = const { Cell::new(None) };
+/// Who set the limits of the waits of a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// The environment, through [`DEADLINE_VARIABLE`].
+    Environment,
+    /// The leaf, through [`run_with_deadline_ms`].
+    Leaf,
 }
 
-/// The limits of the run or worker on this thread; on another thread, the
-/// limits that the environment gives.
-fn limits() -> Limits {
-    LIMITS
-        .get()
-        .unwrap_or_else(|| limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref()))
+thread_local! {
+    /// The limits of the run or worker whose System this thread runs, and
+    /// who set them.
+    static LIMITS: Cell<Option<(Limits, Origin)>> = const { Cell::new(None) };
+}
+
+/// The limits of the run or worker on this thread and who set them; on
+/// another thread, the limits that the environment gives.
+fn bound() -> (Limits, Origin) {
+    LIMITS.get().unwrap_or_else(|| {
+        let limits = limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref());
+        (limits, Origin::Environment)
+    })
 }
 
 /// The deadline of a named step on this thread.
 pub(super) fn step_deadline() -> Duration {
-    limits().step()
+    bound().0.step()
 }
 
 /// Fails the leaf: `step` did not happen within `deadline`.
@@ -157,12 +169,13 @@ where
     F: Future<Output = T> + 'static,
     T: Send + 'static,
 {
-    watched(limits(), runner, make)
+    watched(bound(), runner, make)
 }
 
 /// [`run`] with a step deadline of `step_ms` milliseconds instead of the
-/// one of [`limits_from`], for a specification that sets the deadline of
-/// its steps itself.
+/// one of [`limits_from`], and so with a run limit of twice that, for a
+/// specification that names the limits of its run itself, as
+/// [`with_step_deadline_ms`] needs.
 #[doc(hidden)]
 pub fn run_with_deadline_ms<T, F>(step_ms: u64, make: impl FnOnce() -> F + Send + 'static) -> T
 where
@@ -170,7 +183,65 @@ where
     T: Send + 'static,
 {
     let limits = Limits::of_step(step_ms).expect("a step deadline from 1 to u64::MAX / 2");
-    watched(limits, of_a_scenario(), make)
+    watched((limits, Origin::Leaf), of_a_scenario(), make)
+}
+
+/// Awaits `steps` and returns its output. Each step that begins while
+/// `steps` is polled has a step deadline of `step_ms` milliseconds, counted
+/// from its beginning, so what the run did before `steps`, such as building
+/// its System and its peers, does not count against it. The run limit stays
+/// the one of the run.
+///
+/// It sets that deadline only for steps in a run whose limits the leaf
+/// names with [`run_with_deadline_ms`] and whose run limit is at least
+/// twice `step_ms`, as [`limits_from`] limits a run to twice its step
+/// deadline: under the limits that [`DEADLINE_VARIABLE`] gives, the run
+/// limit could end the run before its steps reach their deadline.
+///
+/// # Panics
+///
+/// When `step_ms` is not from 1 to `u64::MAX / 2`. When it is polled
+/// outside such a run, it fails the leaf through [`fail`] before it polls
+/// `steps`, with a message that names that area, the step deadline, and
+/// the run limit that the leaf named or the environment that gave it.
+pub async fn with_step_deadline_ms<T>(step_ms: u64, steps: impl Future<Output = T>) -> T {
+    let scoped = Limits::of_step(step_ms).expect("a step deadline from 1 to u64::MAX / 2");
+    let mut steps = pin!(steps);
+    poll_fn(|cx| {
+        let (run, origin) = bound();
+        let named = origin == Origin::Leaf;
+        let room = run.run_ms >= scoped.run_ms;
+        if !(named && room) {
+            outside_a_named_run(scoped, run, origin);
+        }
+        let limits = Limits {
+            run_ms: run.run_ms,
+            ..scoped
+        };
+        let _restored = Restored(LIMITS.replace(Some((limits, origin))));
+        steps.as_mut().poll(cx)
+    })
+    .await
+}
+
+fn outside_a_named_run(scoped: Limits, run: Limits, origin: Origin) -> ! {
+    let under = match origin {
+        Origin::Environment => "under the limits of the environment".to_owned(),
+        Origin::Leaf => format!("in a run limited to {:?}", run.run()),
+    };
+    fail(format!(
+        "with_step_deadline_ms sets a deadline for steps in a run whose limits the leaf names with run_with_deadline_ms and whose run limit is at least twice that deadline; revisit it for a step deadline of {:?} {under}",
+        scoped.step()
+    ))
+}
+
+/// Sets back the limits of the thread it holds when it drops.
+struct Restored(Option<(Limits, Origin)>);
+
+impl Drop for Restored {
+    fn drop(&mut self) {
+        LIMITS.set(self.0);
+    }
 }
 
 /// What a thread of a scenario returned, from `outcome`, the result of
@@ -197,7 +268,11 @@ fn of_a_scenario() -> impl ntex::rt::Runner {
     super::adapter::RequestRuntime::new(ntex::rt::DefaultRuntime)
 }
 
-fn watched<R, T, F>(limits: Limits, runner: R, make: impl FnOnce() -> F + Send + 'static) -> T
+fn watched<R, T, F>(
+    bound: (Limits, Origin),
+    runner: R,
+    make: impl FnOnce() -> F + Send + 'static,
+) -> T
 where
     R: ntex::rt::Runner,
     F: Future<Output = T> + 'static,
@@ -205,13 +280,13 @@ where
 {
     let (sender, outcome) = mpsc::sync_channel(1);
     start(
-        limits,
+        bound,
         move || on_a_system(runner, make),
         move |outcome| {
             let _ = sender.send(outcome);
         },
     );
-    let limit = limits.run();
+    let limit = bound.0.run();
     match outcome.recv_timeout(limit) {
         Ok(Ok(output)) => output,
         Ok(Err(payload)) => panic::resume_unwind(payload),
@@ -225,10 +300,11 @@ where
 }
 
 /// Runs `work` on a new thread that has the name of the calling thread and
-/// whose waits have `limits`, and hands its outcome, its value or the
-/// payload of its panic, to `deliver` on that thread.
+/// whose waits have the limits of `bound`, set by its origin, and hands its
+/// outcome, its value or the payload of its panic, to `deliver` on that
+/// thread.
 fn start<T>(
-    limits: Limits,
+    bound: (Limits, Origin),
     work: impl FnOnce() -> T + Send + 'static,
     deliver: impl FnOnce(thread::Result<T>) + Send + 'static,
 ) {
@@ -238,7 +314,7 @@ fn start<T>(
     }
     helper
         .spawn(move || {
-            LIMITS.set(Some(limits));
+            LIMITS.set(Some(bound));
             deliver(panic::catch_unwind(AssertUnwindSafe(work)));
         })
         .expect("cannot spawn the thread of a run");
@@ -335,7 +411,7 @@ where
     let (cancel, cancelled) = oneshot::channel::<()>();
     let (sender, outcome) = oneshot::channel();
     start(
-        limits(),
+        bound(),
         move || {
             on_a_system(of_a_scenario(), move || async move {
                 match select(pin!(make()), cancelled).await {

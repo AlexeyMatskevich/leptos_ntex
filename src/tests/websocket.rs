@@ -1056,6 +1056,22 @@ lets_expect! {
                     let callback_field = Some(("connection", "close"));
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
+                when it_is_keep_alive {
+                    let callback_field = Some(("keep-alive", "timeout=5"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_proxy_connection {
+                    let callback_field = Some(("proxy-connection", "keep-alive"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_te {
+                    let callback_field = Some(("te", "trailers"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_trailer {
+                    let callback_field = Some(("trailer", "expires"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
                 when it_is_sec_websocket_accept {
                     let callback_field = Some(("sec-websocket-accept", "forged"));
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
@@ -1068,12 +1084,60 @@ lets_expect! {
                     let callback_field = Some(("sec-websocket-extensions", "permessage-deflate"));
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
+                when it_is_sec_websocket_version {
+                    let callback_field = Some(("sec-websocket-version", "13"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
                 when it_is_an_unknown_sec_websocket_field {
                     let callback_field = Some(("sec-websocket-x", "1"));
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_content_length {
                     let callback_field = Some(("content-length", "5"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_content_type {
+                    let callback_field = Some(("content-type", "text/plain"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_content_encoding {
+                    let callback_field = Some(("content-encoding", "gzip"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_content_range {
+                    let callback_field = Some(("content-range", "bytes 0-4/5"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_accept_ranges {
+                    let callback_field = Some(("accept-ranges", "bytes"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_etag {
+                    let callback_field = Some(("etag", "\"tag\""));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_last_modified {
+                    let callback_field = Some(("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_content_digest {
+                    let callback_field = Some(("content-digest", "sha-256=:aGVsbG8=:"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_digest {
+                    let callback_field = Some(("digest", "sha-256=aGVsbG8="));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_content_language {
+                    let callback_field = Some(("content-language", "en"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_content_location {
+                    let callback_field = Some(("content-location", "/elsewhere"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_repr_digest {
+                    let callback_field = Some(("repr-digest", "sha-256=:aGVsbG8=:"));
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_transfer_encoding {

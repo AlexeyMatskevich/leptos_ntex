@@ -252,6 +252,17 @@ fn answered(handshake: Handshake) -> Answer {
     })
 }
 
+/// A `101` answer with no `sec-websocket-version` line, whose head arrived
+/// after the body of the function had run.
+fn switched() -> Answer {
+    Answer {
+        status: 101,
+        reason: "Switching Protocols".to_owned(),
+        versions: vec![],
+        body_ran: true,
+    }
+}
+
 /// A `400` answer with `reason` and no `sec-websocket-version` line, whose
 /// head arrived while the body of the function had not run.
 fn refused(reason: &str) -> Answer {
@@ -345,22 +356,22 @@ fn handed(received: Received) -> Handed {
 lets_expect! {
     expect(answered(handshake)) as a_handshake_to_a_websocket_function {
         let handshake = Handshake::Valid;
-        to switches_protocols { have(status) equal(101) }
+        to switches_protocols_after_the_function_ran { equal(switched()) }
         when the_version_is_legacy_eight {
             let handshake = Handshake::WithVersion("8");
-            to switches_protocols { have(status) equal(101) }
+            to switches_protocols_after_the_function_ran { equal(switched()) }
         }
         when the_version_is_legacy_seven {
             let handshake = Handshake::WithVersion("7");
-            to switches_protocols { have(status) equal(101) }
+            to switches_protocols_after_the_function_ran { equal(switched()) }
         }
         when the_upgrade_line_lists_websocket_in_another_case_after_another_protocol {
             let handshake = Handshake::WithUpgrade("h2c, WebSocket");
-            to switches_protocols { have(status) equal(101) }
+            to switches_protocols_after_the_function_ran { equal(switched()) }
         }
         when the_client_offers_a_valid_subprotocol {
             let handshake = Handshake::WithSubprotocols("json");
-            to switches_protocols { have(status) equal(101) }
+            to switches_protocols_after_the_function_ran { equal(switched()) }
         }
         when the_request_is_http_1_0 {
             let handshake = Handshake::InHttp10;

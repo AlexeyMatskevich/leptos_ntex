@@ -1,0 +1,9 @@
+about = "an error of the socket of a peer with the code EPROTOTYPE is not taken for a reset"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_an_error_of_the_socket_of_a_peer::when_its_code_is_eprototype::to_says_that_the_connection_was_reset"]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "    ) || is_eprototype(error)\n"
+replace = "    ) || (is_eprototype(error) && false)\n"

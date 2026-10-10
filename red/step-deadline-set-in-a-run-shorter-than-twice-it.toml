@@ -1,0 +1,11 @@
+about = "with_step_deadline_ms sets a deadline for steps in a run whose limit is less than twice that deadline"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_a_future_with_a_step_deadline_of_its_own::when_the_named_run_limit_is_less_than_twice_its_deadline::to_is_refused_by_the_stand",
+]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "        let room = run.run_ms >= scoped.run_ms;\n"
+replace = "        let room = true;\n"

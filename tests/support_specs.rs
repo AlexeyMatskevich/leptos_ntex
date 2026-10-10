@@ -40,7 +40,7 @@ use support::{
     root::TempRoot,
     runtime::{
         Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_with,
-        run_with_deadline_ms, settle, within, worker,
+        run_with_deadline_ms, settle, with_step_deadline_ms, within, worker,
     },
     wire::{self, Body, End, Framing, MemoryPeer, TcpPeer, Version},
     ws::{self, Frame},
@@ -380,9 +380,9 @@ fn limits_for(value: Option<&'static str>) -> Ended<Limits> {
     ended(|| limits_from(value.map(OsStr::new)))
 }
 
-/// The step deadline of the runs of the named steps below, whose root
-/// future begins its step. Their run limit is twice it, and the leaves below
-/// expect a step that never happens to fail by its name.
+/// The step deadline of the named steps below, whose root future begins its
+/// step. The leaves below expect a step that never happens to fail by its
+/// name.
 const STEP_MS: u64 = 2_000;
 
 #[derive(Clone, Copy, Debug)]
@@ -395,39 +395,78 @@ enum Step {
     TheEndOfAWorker,
 }
 
-/// How a run ends whose root future awaits `step` as a named step, with a
-/// step deadline of `STEP_MS`. A participant that never arrives keeps its
-/// pass until the run ends.
+/// How a run with a step deadline of [`RUN_STEP_MS`] ends whose root future
+/// awaits `step` as a named step, with a step deadline of `STEP_MS`. A
+/// participant that never arrives keeps its pass until the run ends.
 fn awaiting(step: Step) -> Ended<u8> {
     ended(|| {
-        run_with_deadline_ms(STEP_MS, move || async move {
-            match step {
-                Step::AnEventThatHappens => within("the ready event", async { 7 }).await,
-                Step::AnEventThatNeverHappens => {
-                    within("the awaited event", futures::future::pending()).await
+        run_with_deadline_ms(RUN_STEP_MS, move || {
+            with_step_deadline_ms(STEP_MS, async move {
+                match step {
+                    Step::AnEventThatHappens => within("the ready event", async { 7 }).await,
+                    Step::AnEventThatNeverHappens => {
+                        within("the awaited event", futures::future::pending()).await
+                    }
+                    Step::AnEventAtTheDeadline => {
+                        a_step_whose_event_comes_with_its_deadline("the event at the deadline")
+                            .await;
+                        7
+                    }
+                    Step::AnArrivalAtAGate => {
+                        let (mut gate, _pass) = gate();
+                        gate.reached("the participant arrives").await;
+                        7
+                    }
+                    Step::AnArrivalAtAGateAwaitedByBlocking => {
+                        let (mut gate, _pass) = gate();
+                        gate.reached_blocking("the participant arrives at the blocking gate");
+                        7
+                    }
+                    Step::TheEndOfAWorker => {
+                        worker(futures::future::pending::<u8>)
+                            .finished("the worker finishes")
+                            .await
+                    }
                 }
-                Step::AnEventAtTheDeadline => {
-                    a_step_whose_event_comes_with_its_deadline("the event at the deadline").await;
-                    7
-                }
-                Step::AnArrivalAtAGate => {
-                    let (mut gate, _pass) = gate();
-                    gate.reached("the participant arrives").await;
-                    7
-                }
-                Step::AnArrivalAtAGateAwaitedByBlocking => {
-                    let (mut gate, _pass) = gate();
-                    gate.reached_blocking("the participant arrives at the blocking gate");
-                    7
-                }
-                Step::TheEndOfAWorker => {
-                    worker(futures::future::pending::<u8>)
-                        .finished("the worker finishes")
-                        .await
-                }
-            }
+            })
         })
     })
+}
+
+/// The step deadline of the runs whose root future sets a deadline of its
+/// own for its steps with `with_step_deadline_ms`, in milliseconds; their
+/// run limit is twice that.
+const RUN_STEP_MS: u64 = 10_000;
+
+/// What polls a future that sets the deadline of its steps with
+/// `with_step_deadline_ms`.
+#[derive(Clone, Copy, Debug)]
+enum PolledIn {
+    /// The thread of the leaf, whose limits the environment gives.
+    TheThreadOfTheLeaf,
+    /// The root future of a run whose step deadline the leaf names, in
+    /// milliseconds, and whose run limit is twice that.
+    ANamedRun(u64),
+}
+
+/// How a future ends that sets a step deadline of `step_ms` for its steps
+/// with `with_step_deadline_ms` and is polled as `polled_in` says: in a
+/// named run it awaits a step that never happens; on the thread of the
+/// leaf, where no ntex runtime runs, it returns at once.
+fn steps_with_a_deadline_of(step_ms: u64, polled_in: PolledIn) -> Ended<u8> {
+    match polled_in {
+        PolledIn::TheThreadOfTheLeaf => {
+            ended(|| futures::executor::block_on(with_step_deadline_ms(step_ms, async { 7 })))
+        }
+        PolledIn::ANamedRun(run_step_ms) => ended(|| {
+            run_with_deadline_ms(run_step_ms, move || {
+                with_step_deadline_ms(
+                    step_ms,
+                    within("the awaited event", futures::future::pending()),
+                )
+            })
+        }),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -844,6 +883,34 @@ lets_expect! {
         }
     }
 
+    expect(steps_with_a_deadline_of(step_ms, polled_in)) as a_future_with_a_step_deadline_of_its_own {
+        let step_ms = 25;
+        let polled_in = PolledIn::ANamedRun(RUN_STEP_MS);
+        to fails_with_the_name_of_the_step {
+            equal(Ended::Failed("the awaited event: no progress within 25ms".to_owned()))
+        }
+        when the_named_run_limit_is_twice_its_deadline {
+            let step_ms = 2_000;
+            let polled_in = PolledIn::ANamedRun(2_000);
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the awaited event: no progress within 2s".to_owned()))
+            }
+        }
+        when the_named_run_limit_is_less_than_twice_its_deadline {
+            let step_ms = 2_001;
+            let polled_in = PolledIn::ANamedRun(2_000);
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("with_step_deadline_ms sets a deadline for steps in a run whose limits the leaf names with run_with_deadline_ms and whose run limit is at least twice that deadline; revisit it for a step deadline of 2.001s in a run limited to 4s".to_owned()))
+            }
+        }
+        when the_limits_come_from_the_environment {
+            let polled_in = PolledIn::TheThreadOfTheLeaf;
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("with_step_deadline_ms sets a deadline for steps in a run whose limits the leaf names with run_with_deadline_ms and whose run limit is at least twice that deadline; revisit it for a step deadline of 25ms under the limits of the environment".to_owned()))
+            }
+        }
+    }
+
     expect(passage(participant, Release::Opened)) as a_participant_at_a_gate {
         let participant = Participant::TaskOfTheRun;
         to passes_only_once_the_gate_opens {
@@ -1082,12 +1149,36 @@ fn responses(script: Script, calls: &[Call]) -> Ended<Vec<Seen>> {
     })
 }
 
-/// How a run ends whose root future reads a response from a peer that
-/// never answers, with a step deadline of 25 ms.
-fn the_response_of_a_silent_peer() -> Ended<Seen> {
+/// What the root future of a run does before it sets up its peer.
+#[derive(Clone, Copy, Debug)]
+enum Setup {
+    /// Nothing.
+    Prompt,
+    /// Blocks the thread of the run for [`SLOW_SETUP`].
+    Slow,
+}
+
+/// Four times the step deadline of 25 ms of the leaves that take
+/// [`Setup::Slow`]: a setup that outlasts twice that deadline.
+const SLOW_SETUP: Duration = Duration::from_millis(100);
+
+impl Setup {
+    fn perform(self) {
+        match self {
+            Self::Prompt => {}
+            Self::Slow => std::thread::sleep(SLOW_SETUP),
+        }
+    }
+}
+
+/// How a run with a step deadline of [`RUN_STEP_MS`] ends whose root future
+/// performs `setup` and reads a response from a peer that never answers,
+/// with a step deadline of 25 ms.
+fn the_response_of_a_silent_peer(setup: Setup) -> Ended<Seen> {
     let (address, _hold) = scripted(Script::NeverAnswers);
     ended(|| {
-        run_with_deadline_ms(25, move || async move {
+        run_with_deadline_ms(RUN_STEP_MS, move || async move {
+            setup.perform();
             let mut peer = TcpPeer::connect(address);
             let call = Call::get("/");
             peer.send(&wire::request(
@@ -1097,7 +1188,86 @@ fn the_response_of_a_silent_peer() -> Ended<Seen> {
             ))
             .expect("the peer takes the request");
             peer.finish_writing();
-            seen(peer.response(&call))
+            with_step_deadline_ms(25, async { seen(peer.response(&call)) }).await
+        })
+    })
+}
+
+/// Whether a client finishes writing after its request.
+#[derive(Clone, Copy, Debug)]
+enum Writing {
+    Finished,
+    Open,
+}
+
+/// What a client does once it has read the end of a connection.
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    ReadsAgain,
+    Writes,
+}
+
+/// The step deadline of what a client does after the end of a connection.
+#[derive(Clone, Copy, Debug)]
+enum DeadlineAfterTheEnd {
+    /// The one of the run, which the connect took.
+    OfTheConnect,
+    /// Another one, set with `with_step_deadline_ms`.
+    Changed,
+}
+
+/// The step deadline of [`DeadlineAfterTheEnd::Changed`], in milliseconds.
+const CHANGED_STEP_MS: u64 = 5_000;
+
+/// What a client on TCP saw: the end that its read to the end saw, and
+/// what it did next.
+#[derive(Debug, PartialEq)]
+struct AfterTheEnd {
+    end: End,
+    then: Done,
+}
+
+#[derive(Debug, PartialEq)]
+enum Done {
+    /// The end that a second read to the end saw.
+    Read(End),
+    /// What a second write of the request returned.
+    Written(Result<(), usize>),
+}
+
+/// What a client on TCP sees in a run with a step deadline of
+/// [`RUN_STEP_MS`]: it connects to a peer that plays `script`, sends a
+/// `GET`, finishes writing as `writing` says, reads to the end of the
+/// connection, and then does `then` with the step deadline that `deadline`
+/// names. A peer that ends the connection while the writing of the client
+/// is open is one that resets it: [`Script::Answers`] answers once the
+/// client has finished writing.
+fn after_the_end(
+    script: Script,
+    writing: Writing,
+    then: Then,
+    deadline: DeadlineAfterTheEnd,
+) -> Ended<AfterTheEnd> {
+    let (address, _hold) = scripted(script);
+    ended(|| {
+        run_with_deadline_ms(RUN_STEP_MS, move || async move {
+            let mut peer = TcpPeer::connect(address);
+            let sent = peer.send(GET);
+            if let Writing::Finished = writing {
+                peer.finish_writing();
+            }
+            let end = peer.read_to_end(sent).end;
+            let next = async {
+                match then {
+                    Then::ReadsAgain => Done::Read(peer.read_to_end(Ok(())).end),
+                    Then::Writes => Done::Written(peer.send(GET)),
+                }
+            };
+            let then = match deadline {
+                DeadlineAfterTheEnd::OfTheConnect => next.await,
+                DeadlineAfterTheEnd::Changed => with_step_deadline_ms(CHANGED_STEP_MS, next).await,
+            };
+            AfterTheEnd { end, then }
         })
     })
 }
@@ -1113,11 +1283,13 @@ fn get_on(path: &str) -> Call {
 
 /// The responses that a peer in memory reads for `calls`, sent in one
 /// write, from an application that answers `/text` with a body of a length,
-/// `/streamed` with a streamed body and `/silent` never, with a step
-/// deadline of `step_ms`.
-fn served(calls: Vec<Call>, step_ms: u64) -> Ended<Vec<Seen>> {
+/// `/streamed` with a streamed body and `/silent` never, after `setup`, in a
+/// run with a step deadline of [`RUN_STEP_MS`], with a step deadline of
+/// `step_ms` for the reads of the responses.
+fn served(calls: Vec<Call>, step_ms: u64, setup: Setup) -> Ended<Vec<Seen>> {
     ended(|| {
-        run_with_deadline_ms(step_ms, move || async move {
+        run_with_deadline_ms(RUN_STEP_MS, move || async move {
+            setup.perform();
             let mut peer = MemoryPeer::serve(
                 App::new()
                     .route(
@@ -1147,26 +1319,29 @@ fn served(calls: Vec<Call>, step_ms: u64) -> Ended<Vec<Seen>> {
                 .flat_map(|call| wire::request(call, Version::Http11, Framing::ContentLength))
                 .collect();
             peer.send(&request);
-            let mut seen_responses = Vec::new();
-            for call in &calls {
-                let framed = peer.response(call).await;
-                seen_responses.push(Seen {
-                    status: framed.head.status,
-                    headers: lines_of(
-                        framed
-                            .head
-                            .headers
-                            .into_iter()
-                            .filter(|(name, _)| name != "date")
-                            .collect(),
-                    ),
-                    body: match framed.body {
-                        Body::Forbidden => None,
-                        Body::Complete(bytes) => Some(String::from_utf8(bytes).unwrap()),
-                    },
-                });
-            }
-            seen_responses
+            with_step_deadline_ms(step_ms, async {
+                let mut seen_responses = Vec::new();
+                for call in &calls {
+                    let framed = peer.response(call).await;
+                    seen_responses.push(Seen {
+                        status: framed.head.status,
+                        headers: lines_of(
+                            framed
+                                .head
+                                .headers
+                                .into_iter()
+                                .filter(|(name, _)| name != "date")
+                                .collect(),
+                        ),
+                        body: match framed.body {
+                            Body::Forbidden => None,
+                            Body::Complete(bytes) => Some(String::from_utf8(bytes).unwrap()),
+                        },
+                    });
+                }
+                seen_responses
+            })
+            .await
         })
     })
 }
@@ -1389,6 +1564,102 @@ fn verdict(assertion: Assertion) -> Result<(), Vec<String>> {
     .map_err(|error| error.message)
 }
 
+/// The error of the code `EPROTOTYPE` of the operating system.
+#[cfg(unix)]
+fn eprototype() -> std::io::Error {
+    std::io::Error::from_raw_os_error(rustix::io::Errno::PROTOTYPE.raw_os_error())
+}
+
+/// What the setting of a timeout of a socket returns in
+/// [`a_timeout_after`]: success, an error with the code `EINVAL` or
+/// `ENOBUFS` of the operating system, or an error without such a code.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Setting {
+    Succeeds,
+    FailsWithEinval,
+    FailsWithEnobufs,
+    FailsWithoutACode,
+}
+
+/// The timeout of an operation of a socket after `wire::timeout_after`
+/// from a timeout of 30 s to `deadline`, with a setting that returns as
+/// `setting` says, and the deadlines that the setting was called with.
+#[cfg(unix)]
+fn a_timeout_after(deadline: Duration, setting: Setting) -> Ended<(Duration, Vec<Duration>)> {
+    ended(|| {
+        let mut calls = Vec::new();
+        let timeout = wire::timeout_after(Duration::from_secs(30), deadline, |deadline| {
+            calls.push(deadline);
+            let code =
+                |errno: rustix::io::Errno| std::io::Error::from_raw_os_error(errno.raw_os_error());
+            match setting {
+                Setting::Succeeds => Ok(()),
+                Setting::FailsWithEinval => Err(code(rustix::io::Errno::INVAL)),
+                Setting::FailsWithEnobufs => Err(code(rustix::io::Errno::NOBUFS)),
+                Setting::FailsWithoutACode => Err(std::io::Error::from(ErrorKind::InvalidInput)),
+            }
+        });
+        (timeout, calls)
+    })
+}
+
+#[cfg(unix)]
+lets_expect! {
+    expect(a_timeout_after(deadline, setting)) as the_timeout_of_an_operation_of_a_peer_on_tcp {
+        let deadline = Duration::from_millis(25);
+        let setting = Setting::Succeeds;
+        to is_the_deadline_that_the_socket_took {
+            equal(Ended::Returned((Duration::from_millis(25), vec![Duration::from_millis(25)])))
+        }
+        when the_deadline_is_the_timeout_already {
+            let deadline = Duration::from_secs(30);
+            to stays_without_a_setting {
+                equal(Ended::Returned((Duration::from_secs(30), vec![])))
+            }
+        }
+        when the_socket_refuses_the_deadline_with_einval {
+            let setting = Setting::FailsWithEinval;
+            to stays_as_it_was {
+                equal(Ended::Returned((Duration::from_secs(30), vec![Duration::from_millis(25)])))
+            }
+        }
+        when the_socket_refuses_the_deadline_with_enobufs {
+            let setting = Setting::FailsWithEnobufs;
+            to stays_as_it_was {
+                equal(Ended::Returned((Duration::from_secs(30), vec![Duration::from_millis(25)])))
+            }
+        }
+        when the_setting_fails_without_a_code_of_the_operating_system {
+            let setting = Setting::FailsWithoutACode;
+            to stays_as_it_was {
+                equal(Ended::Returned((Duration::from_secs(30), vec![Duration::from_millis(25)])))
+            }
+        }
+    }
+
+    expect(wire::is_reset(&error)) as an_error_of_the_socket_of_a_peer {
+        let error = std::io::Error::from(ErrorKind::ConnectionReset);
+        to says_that_the_connection_was_reset { be_true }
+        when it_is_an_aborted_connection {
+            let error = std::io::Error::from(ErrorKind::ConnectionAborted);
+            to says_that_the_connection_was_reset { be_true }
+        }
+        when its_code_is_eprototype {
+            let error = eprototype();
+            to says_that_the_connection_was_reset { be_true }
+        }
+        when it_is_a_broken_pipe {
+            let error = std::io::Error::from(ErrorKind::BrokenPipe);
+            to does_not_say_that_the_connection_was_reset { be_false }
+        }
+        when it_is_a_timeout {
+            let error = std::io::Error::from(ErrorKind::TimedOut);
+            to does_not_say_that_the_connection_was_reset { be_false }
+        }
+    }
+}
+
 lets_expect! {
     expect(carried(script, request)) as a_connection_read_to_its_end {
         let script = Script::Answers(b"HTTP/1.1 204 No Content\r\n\r\n");
@@ -1424,6 +1695,17 @@ lets_expect! {
                     status_lines: 2,
                     end: End::Eof,
                 }))
+            }
+            when it_follows_a_body_without_a_line_feed {
+                let script = Script::Answers(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nbodyHTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n");
+                to counts_it {
+                    equal(Ended::Returned(Carried {
+                        head: Some((200, vec![("content-length".to_owned(), "4".to_owned())])),
+                        after_head: "bodyHTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n".to_owned(),
+                        status_lines: 2,
+                        end: End::Eof,
+                    }))
+                }
             }
         }
         when a_peer_that_closes_without_an_answer {
@@ -1660,9 +1942,94 @@ lets_expect! {
         }
     }
 
-    expect(the_response_of_a_silent_peer()) as a_response_from_a_peer_that_never_answers {
+    expect(the_response_of_a_silent_peer(setup)) as a_response_from_a_peer_that_never_answers {
+        let setup = Setup::Prompt;
         to fails_with_the_name_of_the_step {
             equal(Ended::Failed("the response: no progress within 25ms".to_owned()))
+        }
+        when the_setup_of_the_run_outlasts_twice_the_step_deadline {
+            let setup = Setup::Slow;
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the response: no progress within 25ms".to_owned()))
+            }
+        }
+    }
+
+    expect(after_the_end(script, writing, then, deadline)) as a_peer_on_tcp_after_the_end_of_its_connection {
+        let script = Script::Answers(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let writing = Writing::Finished;
+        let then = Then::ReadsAgain;
+        let deadline = DeadlineAfterTheEnd::OfTheConnect;
+        to reads_eof_again {
+            equal(Ended::Returned(AfterTheEnd { end: End::Eof, then: Done::Read(End::Eof) }))
+        }
+        when it_writes {
+            let then = Then::Writes;
+            to has_no_byte_taken {
+                equal(Ended::Returned(AfterTheEnd { end: End::Eof, then: Done::Written(Err(0)) }))
+            }
+        }
+        when the_peer_reset_the_connection {
+            let script = Script::ReadsAndResets;
+            to reads_eof_after_the_reset {
+                equal(Ended::Returned(AfterTheEnd { end: End::Reset, then: Done::Read(End::Eof) }))
+            }
+            when it_writes {
+                let then = Then::Writes;
+                to has_no_byte_taken {
+                    equal(Ended::Returned(AfterTheEnd { end: End::Reset, then: Done::Written(Err(0)) }))
+                }
+            }
+            when it_had_not_finished_writing {
+                let script = Script::StopsReading;
+                let writing = Writing::Open;
+                to reads_eof_after_the_reset {
+                    equal(Ended::Returned(AfterTheEnd { end: End::Reset, then: Done::Read(End::Eof) }))
+                }
+                when it_writes {
+                    let then = Then::Writes;
+                    to has_no_byte_taken {
+                        equal(Ended::Returned(AfterTheEnd { end: End::Reset, then: Done::Written(Err(0)) }))
+                    }
+                }
+            }
+        }
+        when the_step_deadline_changed_after_the_connect {
+            let deadline = DeadlineAfterTheEnd::Changed;
+            to reads_eof_again {
+                equal(Ended::Returned(AfterTheEnd { end: End::Eof, then: Done::Read(End::Eof) }))
+            }
+            when it_writes {
+                let then = Then::Writes;
+                to has_no_byte_taken {
+                    equal(Ended::Returned(AfterTheEnd { end: End::Eof, then: Done::Written(Err(0)) }))
+                }
+            }
+            when the_peer_reset_the_connection {
+                let script = Script::ReadsAndResets;
+                to reads_eof_after_the_reset {
+                    equal(Ended::Returned(AfterTheEnd { end: End::Reset, then: Done::Read(End::Eof) }))
+                }
+                when it_writes {
+                    let then = Then::Writes;
+                    to has_no_byte_taken {
+                        equal(Ended::Returned(AfterTheEnd { end: End::Reset, then: Done::Written(Err(0)) }))
+                    }
+                }
+                when it_had_not_finished_writing {
+                    let script = Script::StopsReading;
+                    let writing = Writing::Open;
+                    to reads_eof_after_the_reset {
+                        equal(Ended::Returned(AfterTheEnd { end: End::Reset, then: Done::Read(End::Eof) }))
+                    }
+                    when it_writes {
+                        let then = Then::Writes;
+                        to has_no_byte_taken {
+                            equal(Ended::Returned(AfterTheEnd { end: End::Reset, then: Done::Written(Err(0)) }))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1730,7 +2097,7 @@ lets_expect! {
         }
     }
 
-    expect(served(calls, 30_000)) as a_response_served_in_memory {
+    expect(served(calls, RUN_STEP_MS, Setup::Prompt)) as a_response_served_in_memory {
         let calls = vec![get_on("/text")];
         to has_its_head_and_its_body {
             equal(Ended::Returned(vec![Seen {
@@ -1788,9 +2155,16 @@ lets_expect! {
         }
     }
 
-    expect(served(vec![get_on("/silent")], 25)) as a_response_in_memory_that_never_comes {
+    expect(served(vec![get_on("/silent")], 25, setup)) as a_response_in_memory_that_never_comes {
+        let setup = Setup::Prompt;
         to fails_with_the_name_of_the_step {
             equal(Ended::Failed("the response: no progress within 25ms".to_owned()))
+        }
+        when the_setup_of_the_run_outlasts_twice_the_step_deadline {
+            let setup = Setup::Slow;
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the response: no progress within 25ms".to_owned()))
+            }
         }
     }
 
@@ -2051,15 +2425,18 @@ fn refused(what: &str, bytes: &[u8]) -> String {
 }
 
 /// The `count` frames that a peer in memory reads from `frames`, which the
-/// server half of its transport wrote, with a step deadline of `step_ms`.
-fn frames_in_memory(frames: &[u8], count: usize, step_ms: u64) -> Ended<Vec<Frame>> {
+/// server half of its transport wrote, after `setup`, in a run with a step
+/// deadline of [`RUN_STEP_MS`], with a step deadline of `step_ms` for the
+/// reads of the frames.
+fn frames_in_memory(frames: &[u8], count: usize, step_ms: u64, setup: Setup) -> Ended<Vec<Frame>> {
     let frames = frames.to_vec();
     ended(|| {
-        run_with_deadline_ms(step_ms, move || async move {
+        run_with_deadline_ms(RUN_STEP_MS, move || async move {
+            setup.perform();
             let (client, server) = IoTest::create();
             let mut peer = MemoryPeer::over(client);
             server.write(&frames);
-            let read = peer.frames(count).await;
+            let read = with_step_deadline_ms(step_ms, peer.frames(count)).await;
             drop(server);
             read
         })
@@ -2209,7 +2586,7 @@ lets_expect! {
         }
     }
 
-    expect(frames_in_memory(&frames, count, 30_000)) as frames_read_in_memory {
+    expect(frames_in_memory(&frames, count, RUN_STEP_MS, Setup::Prompt)) as frames_read_in_memory {
         let frames = b"\x81\x05Hello".to_vec();
         let count = 1;
         to returns_the_frame { equal(Ended::Returned(vec![frame(true, OpCode::Text, b"Hello")])) }
@@ -2222,9 +2599,16 @@ lets_expect! {
         }
     }
 
-    expect(frames_in_memory(&[], 1, 25)) as a_frame_in_memory_that_never_comes {
+    expect(frames_in_memory(&[], 1, 25, setup)) as a_frame_in_memory_that_never_comes {
+        let setup = Setup::Prompt;
         to fails_with_the_name_of_the_step {
             equal(Ended::Failed("the frame: no progress within 25ms".to_owned()))
+        }
+        when the_setup_of_the_run_outlasts_twice_the_step_deadline {
+            let setup = Setup::Slow;
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the frame: no progress within 25ms".to_owned()))
+            }
         }
     }
 }
