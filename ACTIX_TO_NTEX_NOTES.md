@@ -268,9 +268,11 @@ crate-specific path:
 
 `NtexRequest::try_into_websocket` checks the handshake and gives `server_fn`
 its incoming stream, outgoing sink and a response that carries the prepared
-upgrade. The service of the function takes the connection with `take_io` and
-writes the `101`, built with ntex's public handshake builder, once the function
-and its middleware have returned. The axum and actix requests of `server_fn`
+upgrade. When the connection switches protocols, the outermost
+server-function service of the request takes it with `take_io` and writes the
+`101`, built with ntex's public handshake builder, after the function and its
+middleware have returned; the rustdoc of `NtexRequest::try_into_websocket`
+states which response decides. The axum and actix requests of `server_fn`
 0.8.13 return their upgrade as the response of the handler as well, so the
 function runs before the `101` there too. A private codec validates fields
 that ntex's decoded `Frame` loses: reserved bits, control-frame completeness,
@@ -296,8 +298,8 @@ a control frame behind queued data; the adapter does not create another
 unbounded control queue to bypass backpressure.
 
 When ntex reports the connection disconnected before the handshake is
-answered, the service of the function drops the future of the function and
-its middleware. The rustdoc of `NtexServerFnBackend` states when tasks
+answered, the outermost server-function service of the request drops the
+future of the function and its middleware. The rustdoc of `NtexServerFnBackend` states when tasks
 spawned through `Server::spawn` in an adapter dispatch are cancelled. If input
 remains full and the application keeps its receiver without reading, paused
 transport reads can delay even FIN/RST detection until input resumes. The

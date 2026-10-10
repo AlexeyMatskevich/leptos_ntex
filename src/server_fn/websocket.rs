@@ -291,10 +291,29 @@ pub(crate) struct Upgrade {
     connection: Connection,
 }
 
-/// Marks a request whose upgrade [`Upgrading`] finishes once the service of
-/// the function has returned its response.
+/// Marks a request whose upgrade an [`Upgrading`] finishes once the service
+/// that it wraps has returned its response. The mark is in the extensions of
+/// the request while the [`Settlement`] of that [`Upgrading`] lives.
 #[derive(Clone, Copy)]
 struct Deferred;
+
+/// The claim of an [`Upgrading`] on the upgrade of its request: it marks the
+/// request [`Deferred`] when it is made and removes the mark when it is
+/// dropped.
+struct Settlement(HttpRequest);
+
+impl Settlement {
+    fn claim(request: HttpRequest) -> Self {
+        request.extensions_mut().insert(Deferred);
+        Self(request)
+    }
+}
+
+impl Drop for Settlement {
+    fn drop(&mut self) {
+        self.0.extensions_mut().remove::<Deferred>();
+    }
+}
 
 impl Upgrade {
     /// The upgrade of `request` for a function whose input error type is
@@ -412,12 +431,15 @@ where
 /// [`chain`](super::registry::chain) puts around the function and its
 /// middleware.
 ///
-/// A request that does not carry its connection runs through the inner
-/// service as it is. A request that carries it is marked [`Deferred`] and
-/// runs while its connection is watched: when ntex reports the connection
-/// disconnected before the inner service returns, the future of the inner
-/// service is dropped, with the [`Upgrade`] that its response may already
-/// carry. Otherwise the response of the inner service goes to [`settle`].
+/// A request that does not carry its connection, or that is marked
+/// [`Deferred`] by an [`Upgrading`] whose service runs this one, runs through
+/// the inner service as it is, so the [`Upgrade`] that its response may carry
+/// goes on to the services around it. Otherwise the request is marked
+/// [`Deferred`] while it runs, and its connection is watched: when ntex
+/// reports the connection disconnected before the inner service returns, the
+/// future of the inner service is dropped, with the [`Upgrade`] that its
+/// response may already carry. Otherwise the response of the inner service
+/// goes to [`settle`].
 pub(crate) struct Upgrading(BoxedService<NtexRequest, NtexServerResponse>);
 
 impl Upgrading {
@@ -436,17 +458,20 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
         _ser: fn(ServerFnErrorErr) -> Bytes,
     ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
         let request = req.0.0.clone();
+        if request.extensions().contains::<Deferred>() {
+            return self.0.run(req);
+        }
         // ntex ends a connection after it answers a request that it flagged
         // as an upgrade, also after the handler dropped the payload of the
-        // request, so this subscription is made once per connection.
+        // request, so no later request of the connection subscribes again.
         let Some(gone) = carried_connection(&request).map(IoRef::on_disconnect) else {
             return self.0.run(req);
         };
-        request.extensions_mut().insert(Deferred);
+        let settlement = Settlement::claim(request);
         let run = self.0.run(req);
         Box::pin(SendWrapper::new(async move {
             match futures::future::select(run, gone).await {
-                futures::future::Either::Left((response, _)) => settle(response, &request),
+                futures::future::Either::Left((response, _)) => settle(response, &settlement.0),
                 futures::future::Either::Right(((), run)) => {
                     // The function, its middleware and the response they may
                     // hold, with its upgrade, are dropped here, in the

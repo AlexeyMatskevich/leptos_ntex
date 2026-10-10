@@ -1103,3 +1103,399 @@ lets_expect! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// When a server-function middleware runs the service of another WebSocket
+// server function.
+// ---------------------------------------------------------------------------
+
+/// How many services of other functions stand between the function that a
+/// handshake addresses and the body that answers it.
+#[derive(Clone, Copy, Debug)]
+enum Depth {
+    /// The handshake addresses `nested_echo`, whose body answers it.
+    None,
+    /// The handshake addresses `nesting_once`, whose middleware runs the
+    /// service of `nested_echo`.
+    Once,
+    /// The handshake addresses `nesting_twice`, whose middleware runs the
+    /// service of `nesting_once`.
+    Twice,
+}
+
+impl Depth {
+    /// The path of the function that the handshake addresses.
+    fn path(self) -> &'static str {
+        match self {
+            Self::None => "/api/nested_echo",
+            Self::Once => "/api/nesting_once",
+            Self::Twice => "/api/nesting_twice",
+        }
+    }
+}
+
+/// What the middleware of the function that a handshake addresses does with
+/// the response it got.
+#[derive(Clone, Copy, Debug)]
+enum Outermost {
+    Passes,
+    /// Sets the status `403` on the response it got.
+    SetsAStatus,
+    /// Announces that it waits once it got the response, and never returns.
+    Waits,
+}
+
+/// What the route gives the functions and their middleware through the
+/// context: what the outermost middleware does, the acknowledgment of the
+/// drop of the output of `nested_echo` and the announcement of a wait.
+#[derive(Clone)]
+struct Nesting {
+    outermost: Outermost,
+    dropped: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
+    waits: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
+}
+
+/// The middleware of a function at the path `own`: it runs the service of
+/// the function at `next` in place of its own function when `next` is
+/// given, and applies [`Nesting::outermost`] to the response when the
+/// request addresses `own`.
+struct Delegates {
+    own: &'static str,
+    next: Option<&'static str>,
+}
+
+struct Delegating {
+    own: &'static str,
+    next: Option<&'static str>,
+    function: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+}
+
+impl server_fn::middleware::Layer<NtexRequest, NtexServerResponse> for Delegates {
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(
+            inner.ser,
+            Delegating {
+                own: self.own,
+                next: self.next,
+                function: inner,
+            },
+        )
+    }
+}
+
+impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Delegating {
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+        let addressed = req.0.0.path() == self.own;
+        let answer = match self.next {
+            Some(next) => crate::get_server_fn_service(next, &ntex::http::Method::GET)
+                .expect("the next function is registered")
+                .run(req),
+            None => self.function.run(req),
+        };
+        Box::pin(async move {
+            let mut response = answer.await;
+            let nesting = use_context::<Nesting>().expect("the route provides the nesting");
+            match (addressed, nesting.outermost) {
+                (true, Outermost::SetsAStatus) => {
+                    *response.0.status_mut() = ntex::http::StatusCode::FORBIDDEN;
+                }
+                (true, Outermost::Waits) => {
+                    if let Some(waits) = nesting.waits.lock().unwrap().take() {
+                        let _ = waits.send(());
+                    }
+                    futures::future::pending::<()>().await;
+                }
+                (true, Outermost::Passes) | (false, _) => {}
+            }
+            response
+        })
+    }
+}
+
+/// A value that sends to its sender when it is dropped.
+struct DropProbe(Option<futures::channel::oneshot::Sender<()>>);
+
+impl Drop for DropProbe {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.send(());
+        }
+    }
+}
+
+#[server(
+    name = NestedEcho,
+    prefix = "/api",
+    endpoint = "nested_echo",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(Delegates { own: "/api/nested_echo", next: None })]
+async fn nested_echo(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    use futures::StreamExt;
+    let nesting = use_context::<Nesting>().expect("the route provides the nesting");
+    let probe = DropProbe(nesting.dropped.lock().unwrap().take());
+    let input: std::pin::Pin<Box<dyn futures::Stream<Item = _> + Send>> = input.into();
+    Ok(input
+        .map(move |item| {
+            let _ = &probe;
+            item
+        })
+        .into())
+}
+
+#[server(
+    name = NestingOnce,
+    prefix = "/api",
+    endpoint = "nesting_once",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(Delegates { own: "/api/nesting_once", next: Some("/api/nested_echo") })]
+async fn nesting_once(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    Ok(input)
+}
+
+#[server(
+    name = NestingTwice,
+    prefix = "/api",
+    endpoint = "nesting_twice",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(Delegates { own: "/api/nesting_twice", next: Some("/api/nesting_once") })]
+async fn nesting_twice(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    Ok(input)
+}
+
+/// Who answers a handshake to one of the nesting functions.
+#[derive(Clone, Copy, Debug)]
+enum Answerer {
+    /// The route of `handle_server_fns_with_context`.
+    CatchAll,
+    /// A handler of the application that runs the service of the addressed
+    /// function, and then, on a clone of the request, the service of
+    /// `nested_echo`, whose response it returns.
+    OwnHandlerThatRunsAnotherServiceAfterwards,
+}
+
+/// The handler of [`Answerer::OwnHandlerThatRunsAnotherServiceAfterwards`].
+async fn rerunning_handler(
+    nesting: Nesting,
+    req: ntex::web::HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> ntex::web::HttpResponse {
+    let owner = Owner::new();
+    owner.with(|| provide_context(nesting));
+    let run = |path: &str, request: NtexRequest| {
+        let mut service = crate::get_server_fn_service(path, &ntex::http::Method::GET)
+            .expect("the function is registered");
+        owner.with(|| leptos::reactive::computed::ScopedFuture::new(service.run(request)))
+    };
+    let first = run(
+        req.path(),
+        NtexRequest::from((req.clone(), payload.into_inner())),
+    )
+    .await;
+    drop(first);
+    run(
+        Depth::None.path(),
+        NtexRequest::from((req, ntex::http::Payload::None)),
+    )
+    .await
+    .take()
+}
+
+/// What a client sees of the answer to a handshake to a nesting function.
+#[derive(Debug, PartialEq)]
+struct Answer {
+    status: u16,
+    /// The frames that answer one message of the client after a `101`.
+    frames: Vec<support::ws::Frame>,
+    /// For an answer that is not `101`: whether the output of `nested_echo`
+    /// was dropped.
+    output_dropped: Option<bool>,
+}
+
+/// The handshake to the function at `depth`, answered by `answerer`, whose
+/// outermost middleware does `outermost`.
+fn nested_handshake(depth: Depth, outermost: Outermost, answerer: Answerer) -> Answer {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, MemoryPeer, Version};
+        register_explicit::<NestedEcho>();
+        register_explicit::<NestingOnce>();
+        register_explicit::<NestingTwice>();
+        let (dropped, dropped_rx) = futures::channel::oneshot::channel();
+        let nesting = Nesting {
+            outermost,
+            dropped: Arc::new(Mutex::new(Some(dropped))),
+            waits: Arc::new(Mutex::new(None)),
+        };
+        let app = NtexApp::new();
+        let mut peer = match answerer {
+            Answerer::CatchAll => {
+                MemoryPeer::serve(app.route(
+                    "/api/{tail}*",
+                    crate::handle_server_fns_with_context(move || {
+                        provide_context(nesting.clone());
+                    }),
+                ))
+                .await
+            }
+            Answerer::OwnHandlerThatRunsAnotherServiceAfterwards => {
+                MemoryPeer::serve(app.route(
+                    "/api/{tail}*",
+                    ntex::web::get().to(
+                        move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                            rerunning_handler(nesting.clone(), req, payload)
+                        },
+                    ),
+                ))
+                .await
+            }
+        };
+        let call = support::ws::handshake(depth.path());
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        let framed = peer.response(&call).await;
+        let status = framed.head.status;
+        if status == 101 {
+            peer.send(&support::ws::client_frame(0x82, ECHOED));
+            Answer {
+                status,
+                frames: peer.frames(1).await,
+                output_dropped: None,
+            }
+        } else {
+            let dropped = support::runtime::within("the drop of the output", dropped_rx)
+                .await
+                .is_ok();
+            Answer {
+                status,
+                frames: Vec::new(),
+                output_dropped: Some(dropped),
+            }
+        }
+    })
+}
+
+/// What a function whose client left before its handshake was answered
+/// leaves behind when it was run through the services of other functions.
+#[derive(Debug, PartialEq)]
+struct NestedLeft {
+    /// Whether the output of `nested_echo` was dropped once the runtime
+    /// settled after the client left.
+    output_dropped: bool,
+    /// Whether the client received bytes of an answer between the
+    /// announcement of the wait and its leaving.
+    answered: bool,
+}
+
+/// The handshake to the function at `depth`, answered by the route of
+/// `handle_server_fns_with_context`, whose client leaves once the outermost
+/// middleware announces that it waits after it got its response and the
+/// runtime has settled with the allowance of a read.
+fn nested_left(depth: Depth) -> NestedLeft {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, MemoryPeer, Version};
+        register_explicit::<NestedEcho>();
+        register_explicit::<NestingOnce>();
+        register_explicit::<NestingTwice>();
+        let (dropped, dropped_rx) = futures::channel::oneshot::channel();
+        let (waits, waits_rx) = futures::channel::oneshot::channel();
+        let nesting = Nesting {
+            outermost: Outermost::Waits,
+            dropped: Arc::new(Mutex::new(Some(dropped))),
+            waits: Arc::new(Mutex::new(Some(waits))),
+        };
+        let mut peer = MemoryPeer::serve(NtexApp::new().route(
+            "/api/{tail}*",
+            crate::handle_server_fns_with_context(move || {
+                provide_context(nesting.clone());
+            }),
+        ))
+        .await;
+        let call = support::ws::handshake(depth.path());
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        support::runtime::within("the announcement of the wait", waits_rx)
+            .await
+            .expect("the outermost middleware announces its wait");
+        let answered = !peer.written_while_settling().await.is_empty();
+        drop(peer);
+        support::runtime::settle().await;
+        let mut dropped_rx = dropped_rx;
+        NestedLeft {
+            output_dropped: matches!(dropped_rx.try_recv(), Ok(Some(()))),
+            answered,
+        }
+    })
+}
+
+lets_expect! {
+    expect(nested_handshake(depth, outermost, answerer)) as websocket_function_handshake_through_the_services_of_other_functions {
+        let outermost = Outermost::Passes;
+        let answerer = Answerer::CatchAll;
+        when the_addressed_function_answers_with_its_own_body {
+            let depth = Depth::None;
+            to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+            when its_middleware_sets_a_status {
+                let outermost = Outermost::SetsAStatus;
+                to answers_with_that_status_and_drops_the_output { have(status) equal(403), have(output_dropped) equal(Some(true)) }
+            }
+        }
+        when its_middleware_runs_the_service_of_another_function {
+            let depth = Depth::Once;
+            to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+            when that_middleware_sets_a_status_after_the_other_service_returned {
+                let outermost = Outermost::SetsAStatus;
+                to answers_with_that_status_and_drops_the_output { have(status) equal(403), have(output_dropped) equal(Some(true)) }
+                when the_application_runs_another_service_of_the_request_afterwards {
+                    let answerer = Answerer::OwnHandlerThatRunsAnotherServiceAfterwards;
+                    to switches_protocols_with_that_service { have(status) equal(101), have(frames) equal(the_echo()) }
+                }
+            }
+        }
+        when that_other_function_runs_the_service_of_a_third_function {
+            let depth = Depth::Twice;
+            to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+            when the_outermost_middleware_sets_a_status_after_the_other_service_returned {
+                let outermost = Outermost::SetsAStatus;
+                to answers_with_that_status_and_drops_the_output { have(status) equal(403), have(output_dropped) equal(Some(true)) }
+            }
+        }
+    }
+    expect(nested_left(depth)) as a_websocket_function_whose_client_leaves_while_the_outermost_middleware_waits {
+        when the_addressed_function_answers_with_its_own_body {
+            let depth = Depth::None;
+            to drops_the_output_and_answers_nothing { equal(NestedLeft { output_dropped: true, answered: false }) }
+        }
+        when its_middleware_runs_the_service_of_another_function {
+            let depth = Depth::Once;
+            to drops_the_output_and_answers_nothing { equal(NestedLeft { output_dropped: true, answered: false }) }
+        }
+        when that_other_function_runs_the_service_of_a_third_function {
+            let depth = Depth::Twice;
+            to drops_the_output_and_answers_nothing { equal(NestedLeft { output_dropped: true, answered: false }) }
+        }
+    }
+}

@@ -33,7 +33,7 @@ use std::io;
 /// Construct with [`NtexServerResponse::from`] and consume with [`NtexServerResponse::take`].
 ///
 /// The response of a WebSocket server function carries its upgrade until the
-/// service of the function finishes it, as `try_into_websocket` of
+/// handshake is answered, as `try_into_websocket` of
 /// [`NtexRequest`](crate::NtexRequest) describes. A server-function
 /// middleware that answers with another response in its place answers the
 /// handshake over HTTP.

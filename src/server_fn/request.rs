@@ -166,9 +166,16 @@ where
     /// and [`get_server_fn_service`](crate::get_server_fn_service) build, the
     /// connection is upgraded after the function and its server-function
     /// middleware have returned their response, so the function runs before
-    /// the `101`. The connection switches protocols when that response still
-    /// carries the upgrade, its status is `200` and no status was set through
-    /// the [`ResponseOptions`](crate::ResponseOptions) of the context. The
+    /// the `101`. When a server-function middleware runs such a service of
+    /// another function for the same request, the connection is upgraded
+    /// after the server-function middleware of the outermost of these
+    /// services has returned as well. The response that decides the answer to
+    /// the handshake is the one that the function and its server-function
+    /// middleware return or, in that case, the one that the server-function
+    /// middleware of the outermost of these services returns. The connection
+    /// switches protocols when that response carries the upgrade, its status
+    /// is `200` and no status was set through the
+    /// [`ResponseOptions`](crate::ResponseOptions) of the context. The
     /// `101` then carries the header fields of that response and of
     /// `ResponseOptions`, except fields of the handshake, of the connection and
     /// of a representation. Otherwise the handshake is answered with that
@@ -180,10 +187,10 @@ where
     /// middleware adds to the response of the handler are not part of the
     /// `101`. A function that waits for a message of its input stream before
     /// it returns its output stream leaves the handshake unanswered while it
-    /// waits. When ntex reports the connection disconnected before the service
-    /// returns, the service drops the future of the function and its
-    /// middleware. Called outside that service, this method upgrades the
-    /// connection before it returns.
+    /// waits. When ntex reports the connection disconnected before the
+    /// response that decides is returned, the future of the function and its
+    /// middleware is dropped. Called outside the service of a server function,
+    /// this method upgrades the connection before it returns.
     ///
     /// One worker-local task owns the connection. Its single inbound sender and
     /// outbound receiver apply backpressure before reading another message or

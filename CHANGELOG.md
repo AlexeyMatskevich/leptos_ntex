@@ -144,18 +144,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run a WebSocket server function before the `101` response. In the service
   of a server function, which the handlers of this crate and
   `get_server_fn_service` build, `NtexRequest::try_into_websocket` now checks
-  the handshake without taking the connection, and the service takes the
-  connection and writes the `101` once the function and its server-function
-  middleware have returned. An error of the function, a status set through
+  the handshake without taking the connection, and the connection is taken
+  and the `101` written after the function and its server-function middleware
+  have returned. An error of the function, a status set through
   `ResponseOptions`, and a server-function middleware that sets another status
   or answers with a response of its own now answer the handshake over HTTP,
   and the `101` carries the header fields that the application sets through
   `ResponseOptions` and on the response of the function, except fields of the
   handshake, of the connection and of a representation; the rustdoc of
-  `try_into_websocket` gives the rule. Fields that an ntex middleware adds to
-  the response of the handler are not part of the `101`. A function that waits
-  for a message of its input stream before it returns its output stream now
-  leaves the handshake unanswered while it waits. Tasks spawned through
+  `try_into_websocket` gives the rule. A status that the server-function
+  middleware of the function that a request addresses sets after it ran the
+  service that `get_server_fn_service` builds for another function, for the
+  same request, also answers the handshake over HTTP. Fields that an ntex
+  middleware adds to the response of the handler are not part of the `101`.
+  A function that waits for a message of its input stream before it returns
+  its output stream now leaves the handshake unanswered while it waits. Tasks
+  spawned through
   `Server::spawn` of `NtexServerFnBackend` while the handlers of this crate
   dispatch a WebSocket server function are now also cancelled when the
   function or its server-function middleware answers the handshake over HTTP;

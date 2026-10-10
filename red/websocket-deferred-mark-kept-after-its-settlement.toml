@@ -1,0 +1,15 @@
+about = "the mark of a request whose WebSocket upgrade a service finishes stays on the request after that service has returned"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake_through_the_services_of_other_functions::when_its_middleware_runs_the_service_of_another_function::when_that_middleware_sets_a_status_after_the_other_service_returned::when_the_application_runs_another_service_of_the_request_afterwards::to_switches_protocols_with_that_service",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        self.0.extensions_mut().remove::<Deferred>();
+"""
+replace = """
+        let _ = &self.0;
+"""
