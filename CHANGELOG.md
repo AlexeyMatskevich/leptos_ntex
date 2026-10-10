@@ -141,34 +141,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that hold no user input, such as numeric ids. Migration: implement
   `serde::Serialize` for the key type of each `<For>`, for example by deriving
   it.
-- Run a WebSocket server function before the `101` response. In the service
-  of a server function, which the handlers of this crate and
-  `get_server_fn_service` build, `NtexRequest::try_into_websocket` now checks
-  the handshake without taking the connection, and the connection is taken
-  and the `101` written after the function and its server-function middleware
-  have returned. An error of the function, a status set through
-  `ResponseOptions`, and a server-function middleware that sets another status
-  or answers with a response of its own now answer the handshake over HTTP,
-  and the `101` carries the header fields that the application sets through
+- Run a WebSocket server function before the `101` response. In the service of a
+  server function, which the handlers of this crate and `get_server_fn_service`
+  build, `NtexRequest::try_into_websocket` now checks the handshake without
+  taking the connection, and the connection is taken and the `101` written after
+  the function and its server-function middleware have returned. The handshake
+  can now be answered over HTTP, for example for an error of the function, for a
+  status set through `ResponseOptions`, for a server-function middleware that
+  sets another status or answers with a response of its own, and for the `302`
+  that the form redirect of `server_fn` gives a handshake with
+  `Accept: text/html`; the rustdoc of `try_into_websocket` gives the rule. The
+  `101` now carries the header fields that the application sets through
   `ResponseOptions` and on the response of the function, except fields of the
-  handshake, of the connection and of a representation; the rustdoc of
-  `try_into_websocket` gives the rule. A status that the server-function
-  middleware of the function that a request addresses sets after it ran the
-  service that `get_server_fn_service` builds for another function, for the
-  same request, also answers the handshake over HTTP. Fields that an ntex
+  handshake, of the connection and of a representation. Fields that an ntex
   middleware adds to the response of the handler are not part of the `101`.
-  A function that waits for a message of its input stream before it returns
-  its output stream now leaves the handshake unanswered while it waits. Tasks
-  spawned through
+  Since the connection is read only after the `101`, a function that waits for a
+  message of its input stream before it returns its output stream now does not
+  return; the rustdoc of `try_into_websocket` gives the response that decides
+  whether the service switches the connection. Tasks spawned through
   `Server::spawn` of `NtexServerFnBackend` while the handlers of this crate
   dispatch a WebSocket server function are now also cancelled when the
-  function or its server-function middleware answers the handshake over HTTP;
-  the rustdoc of `NtexServerFnBackend` gives the rule. 0.8.0 took the connection and wrote the `101` in
-  `try_into_websocket`, before the function ran and without the fields of the
-  application. With 0.8.0, the client of a function that returned an error
-  received the `101` and a Close frame without a status code, and so did the
-  client of a function that suspended twice before it returned its output
-  stream, in place of the messages of the function.
+  connection that `try_into_websocket` prepared for the handshake is released
+  without switching protocols; the rustdoc of `NtexServerFnBackend` gives the
+  rule. 0.8.0 took the connection and wrote the `101` in `try_into_websocket`,
+  before the function ran and without the fields of the application. With 0.8.0,
+  the client of a function that returned an error received the `101` and a Close
+  frame without a status code, and so did the client of a function that
+  suspended twice before it returned its output stream, in place of the messages
+  of the function.
 
 ### Fixed
 
@@ -321,6 +321,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep a server-function WebSocket connection open when a read of it reports
   a timeout that was flagged on its transport; the connection arms no timer
   on its transport. 0.8.0 ended the connection on such a report.
+- Refuse the WebSocket upgrade of a request whose connection this crate has
+  taken for a WebSocket upgrade, and a second upgrade in one dispatch of the
+  handlers of this crate. `NtexRequest::try_into_websocket` now returns the
+  error of a handshake whose connection is not available when it is called for
+  a request, or a clone of it, whose connection this crate has taken for a
+  WebSocket upgrade. It returns that error as well when it is called after an
+  upgrade was prepared in the same dispatch of the handlers of this crate, as
+  by a server-function middleware that runs the function a second time; the
+  rustdoc of `handle_server_fns_with_context` gives how its handler answers the
+  handshake then. 0.8.0 took the connection of the request again, and with
+  `ntex` 3.12.3 and `ntex-io` 3.13.1, taking it a second time panicked inside
+  `ntex-io`.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on

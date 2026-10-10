@@ -1,0 +1,16 @@
+about = "a request whose connection the WebSocket upgrade of this crate has taken still counts as carrying its connection, so a later service of a server function for that request prepares another upgrade and runs the function"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake_whose_upgrade_is_prepared_again::when_the_application_runs_the_service_of_a_function_after_another_switched_protocols::to_switches_protocols_with_the_other_and_refuses_the_function_before_its_body",
+    "tests::websocket::expect_websocket_function_handshake_whose_upgrade_is_prepared_again::when_the_application_runs_the_service_of_a_function_after_its_own_call_switched_protocols::to_switches_protocols_with_its_call_and_refuses_the_function_before_its_body",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        .filter(|_| request.head().upgrade() && !request.extensions().contains::<Taken>())
+"""
+replace = """
+        .filter(|_| request.head().upgrade())
+"""

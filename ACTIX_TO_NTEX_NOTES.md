@@ -297,17 +297,16 @@ an application that has stopped reading. A blocked input or transport can delay
 a control frame behind queued data; the adapter does not create another
 unbounded control queue to bypass backpressure.
 
-When ntex reports the connection disconnected before the handshake is
-answered, the outermost server-function service of the request drops the
-future of the function and its middleware. The rustdoc of `NtexServerFnBackend` states when tasks
-spawned through `Server::spawn` in an adapter dispatch are cancelled. If input
-remains full and the application keeps its receiver without reading, paused
-transport reads can delay even FIN/RST detection until input resumes. The
-adapter currently has no inactivity deadline that resolves that case. Owner
-leases keep user context alive until those tasks are dropped, then clean it
-even if application code retained an Owner clone. Direct callers of
-`Req::try_into_websocket` own their own spawned application tasks and must
-manage them themselves.
+The rustdoc of `NtexRequest::try_into_websocket` states when a disconnect that
+ntex reports drops the future of the function and its middleware. The rustdoc of
+`NtexServerFnBackend` states when tasks spawned through `Server::spawn` in an
+adapter dispatch are cancelled. If input remains full and the application keeps
+its receiver without reading, paused transport reads can delay even FIN/RST
+detection until input resumes. The adapter currently has no inactivity deadline
+that resolves that case. Owner leases keep user context alive until those tasks
+are dropped, then clean it even if application code retained an Owner clone.
+Direct callers of `Req::try_into_websocket` own their own spawned application
+tasks and must manage them themselves.
 
 What a handshake must satisfy, in the order it is checked, and the protocol
 versions it accepts are declared once, by `Requirement` and
@@ -319,10 +318,10 @@ encoder from recreating it for a 101 response.
 
 Origin policy, authentication and CSRF checks can run in middleware or in the
 function: the WebSocket server-function body executes before the 101 response.
-The rustdoc of `NtexRequest::try_into_websocket` states when the handshake is
-answered over HTTP instead and which header fields go with the 101. Headers
-that an ntex middleware adds to the returned response are not part of the 101:
-ntex discards that response once the connection is taken.
+The rustdoc of `NtexRequest::try_into_websocket` states when the service of the
+function switches the connection and which header fields go with the 101.
+Headers that an ntex middleware adds to the returned response are not part of
+the 101: ntex discards that response once the connection is taken.
 
 ## File serving and static publication
 

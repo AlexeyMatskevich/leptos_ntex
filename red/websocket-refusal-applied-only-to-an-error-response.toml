@@ -1,0 +1,19 @@
+about = "the dispatch answers with the refusal of a requirement that a call of try_into_websocket missed only when the response it got is a server-function error, so a handshake answered over HTTP with another response of the application goes out with that response"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake_whose_upgrade_is_prepared_again::when_the_middleware_of_the_function_runs_it_twice_in_one_dispatch::when_it_returns_the_response_of_the_first_run_with_another_status::to_refuses_the_handshake_as_one_whose_connection_is_not_available",
+    "tests::websocket::expect_websocket_function_handshake_whose_upgrade_is_prepared_again::when_the_middleware_of_the_function_runs_it_twice_in_one_dispatch::when_it_returns_the_response_of_the_first_run_with_another_status::when_the_function_is_registered_by_its_path::to_refuses_the_handshake_as_one_whose_connection_is_not_available",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = """
+                            .get::<super::websocket::Requirement>()
+                            .map(|requirement| requirement.refusal())
+"""
+replace = """
+                            .get::<super::websocket::Requirement>()
+                            .filter(|_| res.0.headers().contains_key(SERVER_FN_ERROR_HEADER))
+                            .map(|requirement| requirement.refusal())
+"""

@@ -1,0 +1,17 @@
+about = "the upgrade that the deciding response carries is not committed once another call of try_into_websocket in the dispatch was refused, so a middleware that returns the response of the run that prepared the upgrade gets its handshake refused instead of switched"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake_whose_upgrade_is_prepared_again::when_the_middleware_of_the_function_runs_it_twice_in_one_dispatch::when_it_returns_the_response_of_the_first_run::to_switches_protocols_with_the_first_run",
+    "tests::websocket::expect_websocket_function_handshake_whose_upgrade_is_prepared_again::when_the_middleware_of_the_function_runs_it_twice_in_one_dispatch::when_it_returns_the_response_of_the_first_run::when_the_function_is_registered_by_its_path::to_switches_protocols_with_the_first_run",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    let answered = response.0.status() != StatusCode::OK
+"""
+replace = """
+    let answered = request.extensions().contains::<Requirement>()
+        || response.0.status() != StatusCode::OK
+"""

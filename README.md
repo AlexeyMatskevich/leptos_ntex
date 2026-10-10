@@ -241,10 +241,12 @@ application inactivity timeout. The incoming payload limit
 does not limit application-produced output message sizes.
 
 A WebSocket server function runs before the `101`: the connection is upgraded
-once the function and its server-function middleware have returned, and an
-error of the function or a status set through `ResponseOptions` answers the
-handshake over HTTP instead. The `try_into_websocket` of `NtexRequest` in the
-[API docs](https://docs.rs/leptos-ntex-unofficial) gives the rule. Authenticate
+once the function and its server-function middleware have returned, and the
+handshake can be answered over HTTP instead, for example for an error of the
+function, for a status set through `ResponseOptions`, and for the `302` that the
+form redirect of `server_fn` gives a handshake with `Accept: text/html`. The
+`try_into_websocket` of `NtexRequest` in the [API
+docs](https://docs.rs/leptos-ntex-unofficial) gives the rule. Authenticate
 requests and check cookie/CSRF and WebSocket Origin policy in ntex middleware,
 in server-function middleware or in the function. The adapter does not provide
 an application Origin allowlist or authorization policy.

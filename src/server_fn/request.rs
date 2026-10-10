@@ -165,32 +165,48 @@ where
     /// In the service of a server function, which the handlers of this crate
     /// and [`get_server_fn_service`](crate::get_server_fn_service) build, the
     /// connection is upgraded after the function and its server-function
-    /// middleware have returned their response, so the function runs before
-    /// the `101`. When a server-function middleware runs such a service of
-    /// another function for the same request, the connection is upgraded
-    /// after the server-function middleware of the outermost of these
-    /// services has returned as well. The response that decides the answer to
-    /// the handshake is the one that the function and its server-function
+    /// middleware have returned their response, so the function runs before the
+    /// `101`. When a server-function middleware runs such a service of another
+    /// function for the same request, the connection is upgraded after the
+    /// server-function middleware of the outermost of these services has
+    /// returned as well. The response that decides whether the service switches
+    /// the connection is the one that the function and its server-function
     /// middleware return or, in that case, the one that the server-function
-    /// middleware of the outermost of these services returns. The connection
-    /// switches protocols when that response carries the upgrade, its status
-    /// is `200` and no status was set through the
-    /// [`ResponseOptions`](crate::ResponseOptions) of the context. The
-    /// `101` then carries the header fields of that response and of
+    /// middleware of the outermost of these services returns, and the service
+    /// that switches it is then the outermost one. The service switches the
+    /// connection when that response carries the upgrade, its status is `200`
+    /// and no status was set through the
+    /// [`ResponseOptions`](crate::ResponseOptions) of the context. The `101`
+    /// then carries the header fields of that response and of
     /// `ResponseOptions`, except fields of the handshake, of the connection and
-    /// of a representation. Otherwise the handshake is answered with that
-    /// response over HTTP: when the function returns an error, when a status
-    /// was set through `ResponseOptions`, and when a middleware sets another
-    /// status or answers with a response of its own.
-    /// [`redirect`](crate::redirect) sets no status for a request that does not
-    /// accept HTML, so its fields go with the `101`. Fields that an ntex
-    /// middleware adds to the response of the handler are not part of the
-    /// `101`. A function that waits for a message of its input stream before
-    /// it returns its output stream leaves the handshake unanswered while it
-    /// waits. When ntex reports the connection disconnected before the
-    /// response that decides is returned, the future of the function and its
-    /// middleware is dropped. Called outside the service of a server function,
-    /// this method upgrades the connection before it returns.
+    /// of a representation. Otherwise the service returns that response without
+    /// the upgrade, for example when that response does not carry the upgrade,
+    /// as the error of the function does not, when a status was set through
+    /// `ResponseOptions`, and when a middleware or the form redirect of
+    /// `server_fn` gives that response another status. The rustdoc of
+    /// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context)
+    /// gives how its handler answers the handshake then, and the rustdoc of
+    /// [`get_server_fn_service`](crate::get_server_fn_service) what a handler
+    /// of the application that runs the service is to do. The form redirect of
+    /// `server_fn` gives the response of the function to a handshake with
+    /// `Accept: text/html` the status `302`. [`redirect`](crate::redirect) sets
+    /// no status for a request that does not accept HTML, so its fields go with
+    /// the `101`. Fields that an ntex middleware adds to the response of the
+    /// handler are not part of the `101`. The connection is read only after the
+    /// `101`, so the input stream yields no message before the function returns
+    /// its output stream, and a function that waits for a message of its input
+    /// stream before it returns its output stream does not return. When ntex
+    /// reports the connection disconnected before the response that decides
+    /// whether the service switches the connection is returned, the future of
+    /// the function and its middleware is dropped. Called outside the service
+    /// of a server function, this method upgrades the connection before it
+    /// returns.
+    ///
+    /// A call for a request, or a clone of it, whose connection this crate has
+    /// taken for a WebSocket upgrade returns the error of a handshake whose
+    /// connection is not available. So does a call in a dispatch of the
+    /// handlers of this crate after one that prepared the upgrade in that
+    /// dispatch.
     ///
     /// One worker-local task owns the connection. Its single inbound sender and
     /// outbound receiver apply backpressure before reading another message or

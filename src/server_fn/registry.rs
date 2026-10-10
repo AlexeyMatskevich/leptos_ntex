@@ -141,10 +141,15 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// is avoided — each path gets its own handler closing over the
 /// pre-resolved [`ServerFnTraitObj`].
 ///
-/// For a WebSocket server function, the service applies the rule by which
-/// `try_into_websocket` of [`NtexRequest`] answers the handshake; when it
-/// upgrades the connection, it does so before its future completes. Return
-/// the response of the service from the handler.
+/// For a WebSocket server function, the service decides whether it switches the
+/// connection by the rule that the rustdoc of `try_into_websocket` of
+/// [`NtexRequest`] gives; when it upgrades the connection, it does so before
+/// its future completes. Return the response of the service from the handler.
+/// When the service does not switch the connection, it does not apply the
+/// status and the header fields of the
+/// [`ResponseOptions`](crate::ResponseOptions) of the context to the response
+/// that it returns; applying them to that response is up to the handler that
+/// runs the service.
 pub fn get_server_fn_service(
     path: &str,
     method: &HttpMethod,

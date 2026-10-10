@@ -41,7 +41,8 @@ use crate::{
 };
 
 /// Shared only within one dispatch. An upgrade takes the sender into its
-/// [`Connection`].
+/// [`Connection`], and [`Requirement::ConnectionHandedOver`] does not hold in
+/// the dispatch after that.
 #[derive(Clone)]
 pub(crate) struct ConnectionScope {
     sender: Arc<Mutex<Option<oneshot::Sender<()>>>>,
@@ -63,6 +64,11 @@ impl ConnectionScope {
 
     fn take_sender(&self) -> Option<oneshot::Sender<()>> {
         self.sender.lock().or_poisoned().take()
+    }
+
+    /// Whether no upgrade has taken the sender of the scope yet.
+    fn holds_its_sender(&self) -> bool {
+        self.sender.lock().or_poisoned().is_some()
     }
 }
 
@@ -100,8 +106,10 @@ pub(crate) enum Requirement {
     /// [`offered_subprotocols`] reads a list from the
     /// `Sec-WebSocket-Protocol` fields of the request.
     Subprotocols,
-    /// ntex flagged the request as an upgrade and attached a connection to
-    /// it.
+    /// [`carried_connection`] has the connection of the request, and no upgrade
+    /// has taken the sender of the [`ConnectionScope`] of the context, when the
+    /// context has one, so that a dispatch that provides that scope prepares
+    /// one upgrade.
     ConnectionHandedOver,
 }
 
@@ -156,7 +164,11 @@ impl Requirement {
                 }
             }
             Self::Subprotocols => offered_subprotocols(request).is_some(),
-            Self::ConnectionHandedOver => carried_connection(request).is_some(),
+            Self::ConnectionHandedOver => {
+                carried_connection(request).is_some()
+                    && leptos::context::use_context::<ConnectionScope>()
+                        .is_none_or(|scope| scope.holds_its_sender())
+            }
         }
     }
 
@@ -202,9 +214,25 @@ impl Requirement {
 }
 
 /// The connection of `request` when ntex flagged `request` as an upgrade and
-/// attached its connection to it.
+/// attached its connection to it, and no [`Upgrade`] has taken that connection,
+/// which [`take_connection`] marks [`Taken`].
 fn carried_connection(request: &HttpRequest) -> Option<&IoRef> {
-    request.io().filter(|_| request.head().upgrade())
+    request
+        .io()
+        .filter(|_| request.head().upgrade() && !request.extensions().contains::<Taken>())
+}
+
+/// Marks a request whose connection an [`Upgrade`] has taken from ntex.
+#[derive(Clone, Copy)]
+struct Taken;
+
+/// Takes the connection of `request` from ntex when [`carried_connection`]
+/// has it, and marks `request` [`Taken`].
+fn take_connection(request: &HttpRequest) -> Option<(IoBoxed, http::h1::Codec)> {
+    carried_connection(request)?;
+    let taken = request.head().take_io()?;
+    request.extensions_mut().insert(Taken);
+    Some(taken)
 }
 
 fn has_token(req: &HttpRequest, name: header::HeaderName, token: &str) -> bool {
@@ -348,23 +376,20 @@ impl Upgrade {
         ))
     }
 
-    /// Takes the connection of `request` from ntex, writes on it the `101`
-    /// that [`switching_protocols`] builds with the fields that `application`
-    /// returns, and spawns the task of the connection. `application` is
-    /// called once the connection is taken. Returns
-    /// [`Requirement::ConnectionHandedOver`] when ntex does not hand the
-    /// connection over. When the `101` cannot be encoded, the connection is
-    /// dropped with one diagnostic instead of served, and `Ok` is returned,
-    /// since the request no longer has a connection to answer on.
+    /// Takes the connection of `request` with [`take_connection`], writes on it
+    /// the `101` that [`switching_protocols`] builds with the fields that
+    /// `application` returns, and spawns the task of the connection.
+    /// `application` is called once the connection is taken. Returns
+    /// [`Requirement::ConnectionHandedOver`] when [`take_connection`] takes
+    /// nothing. When the `101` cannot be encoded, the connection is dropped
+    /// with one diagnostic instead of served, and `Ok` is returned, since the
+    /// request no longer has a connection to answer on.
     fn commit(
         self,
         request: &HttpRequest,
         application: impl FnOnce() -> header::HeaderMap,
     ) -> Result<(), Requirement> {
-        let (io, http_codec) = request
-            .head()
-            .take_io()
-            .ok_or(Requirement::ConnectionHandedOver)?;
+        let (io, http_codec) = take_connection(request).ok_or(Requirement::ConnectionHandedOver)?;
         let response = switching_protocols(request, self.protocol, application());
         if io
             .encode(
@@ -484,12 +509,13 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
     }
 }
 
-/// The answer to the handshake of `request`, whose service returned
-/// `response`, by the rule that the rustdoc of
+/// What the outermost service of a server function for `request` returns when
+/// its inner service returned `response`, by the rule that the rustdoc of
 /// `NtexRequest::try_into_websocket` gives: the [`Upgrade`] that `response`
-/// carries is committed, and ntex discards `response`, or it is dropped and
-/// `response` is the answer. A response that carries no upgrade is
-/// returned as it is.
+/// carries is committed and `response` is returned, or the upgrade is dropped
+/// and `response` is returned without it. A response that carries no upgrade is
+/// returned as it is. When the commit misses a requirement, the refusal of that
+/// requirement is returned instead.
 fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResponse {
     let upgrade = response.0.extensions_mut().remove::<Upgrade>();
     let Some(upgrade) = upgrade else {

@@ -1,0 +1,23 @@
+about = "the outermost service of a function answers a handshake whose deciding response carries no upgrade, while the request still carries its connection, with the refusal of a connection that is not available, so a server-function middleware that drops the waiting function and answers in its place does not answer the handshake with its response"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake::when_the_body_waits_for_its_input::when_a_middleware_drops_the_function_and_answers_once_it_waits::to_answers_with_that_response_and_drops_the_function_in_its_context",
+    "tests::websocket::expect_websocket_function_handshake::when_the_body_waits_for_its_input::when_a_middleware_drops_the_function_and_answers_once_it_waits::when_the_service_is_run_by_the_applications_own_handler::to_answers_with_that_response_and_drops_the_function_in_its_context",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    let Some(upgrade) = upgrade else {
+        return response;
+    };
+"""
+replace = """
+    let Some(upgrade) = upgrade else {
+        if carried_connection(request).is_some() {
+            return NtexServerResponse::from(Requirement::ConnectionHandedOver.refusal());
+        }
+        return response;
+    };
+"""

@@ -385,6 +385,13 @@ where
 /// Rejections before dispatch (including a declared oversized
 /// `Content-Length`) do not run `additional_context`.
 ///
+/// When a call of `try_into_websocket` for the request, or a clone of it,
+/// returned an error in a dispatch of this handler, and the connection did not
+/// switch protocols, the handler answers the handshake with the refusal of the
+/// requirement that the handshake missed, whose reason phrase names that
+/// requirement, in place of the response of the service of the function,
+/// unless it detected a payload overflow in that dispatch.
+///
 /// If your server functions expect some piece of context, make sure to
 /// provide it both here and in
 /// [`LeptosRoutes::leptos_routes_with_context`](crate::LeptosRoutes::leptos_routes_with_context)

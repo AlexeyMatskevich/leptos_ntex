@@ -32,11 +32,11 @@ use std::io;
 ///
 /// Construct with [`NtexServerResponse::from`] and consume with [`NtexServerResponse::take`].
 ///
-/// The response of a WebSocket server function carries its upgrade until the
-/// handshake is answered, as `try_into_websocket` of
-/// [`NtexRequest`](crate::NtexRequest) describes. A server-function
-/// middleware that answers with another response in its place answers the
-/// handshake over HTTP.
+/// In the service of a server function, the response of a WebSocket server
+/// function carries its upgrade until the outermost of the services of server
+/// functions around the function switches the connection or returns that
+/// response without the upgrade, as `try_into_websocket` of
+/// [`NtexRequest`](crate::NtexRequest) describes.
 pub struct NtexServerResponse(pub SendWrapper<HttpResponse>);
 
 impl NtexServerResponse {

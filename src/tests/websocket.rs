@@ -392,6 +392,9 @@ enum Layer {
     Replaces,
     /// Announces that it waits, and never returns.
     WaitsAfterTheFunction,
+    /// Once the function announces that it waits, drops the future of the
+    /// function and answers with a new response, `408`.
+    AnswersOnceTheFunctionWaits,
 }
 
 /// Who runs the service of the function.
@@ -444,13 +447,16 @@ fn case(
 
 /// What the route gives the function and its middleware through the
 /// context: the case, the gate of [`Body::SetsAFieldAfterItsGate`], the
-/// acknowledgment of the probe and the announcement of a wait.
+/// acknowledgment of the probe, and the announcement of a wait to the leaf
+/// and to [`Layer::AnswersOnceTheFunctionWaits`].
 #[derive(Clone)]
 struct Fixture {
     case: Case,
     pass: Arc<Mutex<Option<support::gate::Pass>>>,
     dropped: Arc<Mutex<Option<futures::channel::oneshot::Sender<bool>>>>,
     waits: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
+    tells_the_layer: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
+    heard_by_the_layer: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
 }
 
 impl Fixture {
@@ -479,6 +485,23 @@ impl Fixture {
         if let Some(waits) = self.waits.lock().unwrap().take() {
             let _ = waits.send(());
         }
+        if let Some(tells) = self.tells_the_layer.lock().unwrap().take() {
+            let _ = tells.send(());
+        }
+    }
+
+    /// The fields of a fixture that tell [`Layer::AnswersOnceTheFunctionWaits`]
+    /// of the announcement of a wait.
+    #[allow(clippy::type_complexity)]
+    fn told_to_the_layer() -> (
+        Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
+        Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
+    ) {
+        let (tells, heard) = futures::channel::oneshot::channel();
+        (
+            Arc::new(Mutex::new(Some(tells))),
+            Arc::new(Mutex::new(Some(heard))),
+        )
     }
 }
 
@@ -539,8 +562,23 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
         let answer = self.0.run(req);
         Box::pin(async move {
-            let mut response = answer.await;
             let fixture = use_context::<Fixture>().expect("the route provides the fixture");
+            if let Layer::AnswersOnceTheFunctionWaits = fixture.case.layer {
+                let heard = fixture
+                    .heard_by_the_layer
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("the fixture tells the layer of the wait");
+                return match futures::future::select(answer, heard).await {
+                    futures::future::Either::Left((response, _)) => response,
+                    futures::future::Either::Right((_, answer)) => {
+                        drop(answer);
+                        NtexServerResponse::from(ntex::web::HttpResponse::RequestTimeout().finish())
+                    }
+                };
+            }
+            let mut response = answer.await;
             match fixture.case.layer {
                 Layer::Passes => {}
                 Layer::SetsAField => {
@@ -565,6 +603,7 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped
                     fixture.announce_the_wait();
                     futures::future::pending::<()>().await;
                 }
+                Layer::AnswersOnceTheFunctionWaits => {}
             }
             response
         })
@@ -722,9 +761,10 @@ struct Seen {
     /// The frames that answer one message of the client after a `101`
     /// whose function returned an echo.
     frames: Vec<support::ws::Frame>,
-    /// For a function that returned a probed output and an answer that is
-    /// not `101`: whether the output was dropped while the context of its
-    /// request was readable.
+    /// For a function that returned a probed output or holds the probe while
+    /// it waits for its input, and an answer that is not `101`: whether the
+    /// output or the function was dropped while the context of its request
+    /// was readable.
     output_dropped_in_its_context: Option<bool>,
 }
 
@@ -738,12 +778,15 @@ fn handshake(case: Case) -> Seen {
         let (mut gate, pass) = support::gate::gate();
         let (dropped, dropped_rx) = futures::channel::oneshot::channel();
         let (waits, _waits_rx) = futures::channel::oneshot::channel();
+        let (tells_the_layer, heard_by_the_layer) = Fixture::told_to_the_layer();
         let (cleanups, _cleanups_rx) = futures::channel::mpsc::unbounded();
         let fixture = Fixture {
             case,
             pass: Arc::new(Mutex::new(Some(pass))),
             dropped: Arc::new(Mutex::new(Some(dropped))),
             waits: Arc::new(Mutex::new(Some(waits))),
+            tells_the_layer,
+            heard_by_the_layer,
         };
         let mut peer = shaped_peer(case, fixture, cleanups).await;
         let mut call = support::ws::handshake(ShapedWebsocket::PATH);
@@ -762,7 +805,10 @@ fn handshake(case: Case) -> Seen {
             gate.open();
         }
         let framed = peer.response(&call).await;
-        let probed = matches!(case.body, Body::SetsAStatus | Body::ReturnsAProbedOutput);
+        let probed = matches!(
+            case.body,
+            Body::SetsAStatus | Body::ReturnsAProbedOutput | Body::WaitsForItsInput
+        );
         let mut lines: Vec<(String, String)> = framed
             .head
             .headers
@@ -830,12 +876,15 @@ fn left(case: Case) -> Left {
         let (_gate, pass) = support::gate::gate();
         let (dropped, dropped_rx) = futures::channel::oneshot::channel();
         let (waits, waits_rx) = futures::channel::oneshot::channel();
+        let (tells_the_layer, heard_by_the_layer) = Fixture::told_to_the_layer();
         let (cleanups, mut cleaned) = futures::channel::mpsc::unbounded();
         let fixture = Fixture {
             case,
             pass: Arc::new(Mutex::new(Some(pass))),
             dropped: Arc::new(Mutex::new(Some(dropped))),
             waits: Arc::new(Mutex::new(Some(waits))),
+            tells_the_layer,
+            heard_by_the_layer,
         };
         let mut peer = shaped_peer(case, fixture, cleanups).await;
         let call = support::ws::handshake(ShapedWebsocket::PATH);
@@ -1073,6 +1122,23 @@ lets_expect! {
                     have(status) equal(302),
                     have_line("location", "/form"),
                     have(output_dropped_in_its_context) equal(Some(true)),
+                }
+            }
+        }
+        when the_body_waits_for_its_input {
+            let body = Body::WaitsForItsInput;
+            when a_middleware_drops_the_function_and_answers_once_it_waits {
+                let layer = Layer::AnswersOnceTheFunctionWaits;
+                to answers_with_that_response_and_drops_the_function_in_its_context {
+                    have(status) equal(408),
+                    have(output_dropped_in_its_context) equal(Some(true)),
+                }
+                when the_service_is_run_by_the_applications_own_handler {
+                    let runner = Runner::OwnHandler;
+                    to answers_with_that_response_and_drops_the_function_in_its_context {
+                        have(status) equal(408),
+                        have(output_dropped_in_its_context) equal(Some(true)),
+                    }
                 }
             }
         }
@@ -1496,6 +1562,430 @@ lets_expect! {
         when that_other_function_runs_the_service_of_a_third_function {
             let depth = Depth::Twice;
             to drops_the_output_and_answers_nothing { equal(NestedLeft { output_dropped: true, answered: false }) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// When the upgrade of a request is prepared again.
+// ---------------------------------------------------------------------------
+
+/// The middleware of `retried_echo`: it runs the function, and runs it again
+/// for a clone of the request once the first run returned, and returns the
+/// response that the [`Returned`] of the context names.
+struct RunsTwice;
+
+/// Which response the middleware of `retried_echo` returns, which the route
+/// gives it through the context.
+#[derive(Clone, Copy, Debug)]
+enum Returned {
+    /// The response of the second run; the response of the first run is
+    /// dropped before the second run.
+    Second,
+    /// The response of the first run; the response of the second run is
+    /// dropped.
+    First,
+    /// The response of the first run with the status `403`; the response of
+    /// the second run is dropped.
+    FirstWithAnotherStatus,
+}
+
+struct RunningTwice(server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>);
+
+impl server_fn::middleware::Layer<NtexRequest, NtexServerResponse> for RunsTwice {
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(inner.ser, RunningTwice(inner))
+    }
+}
+
+impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for RunningTwice {
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+        let again = NtexRequest::from((req.0.0.clone(), ntex::http::Payload::None));
+        let first = self.0.run(req);
+        let second = self.0.run(again);
+        Box::pin(async move {
+            let returned =
+                use_context::<Returned>().expect("the route provides the returned response");
+            match returned {
+                Returned::Second => {
+                    drop(first.await);
+                    second.await
+                }
+                Returned::First | Returned::FirstWithAnotherStatus => {
+                    let mut kept = first.await;
+                    drop(second.await);
+                    if matches!(returned, Returned::FirstWithAnotherStatus) {
+                        *kept.0.status_mut() = ntex::http::StatusCode::FORBIDDEN;
+                    }
+                    kept
+                }
+            }
+        })
+    }
+}
+
+#[server(
+    name = RetriedEcho,
+    prefix = "/api",
+    endpoint = "retried_echo",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(RunsTwice)]
+async fn retried_echo(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    Ok(input)
+}
+
+/// What the route gives `reports_and_waits` through the context: the
+/// sender of the report that its body runs.
+#[derive(Clone)]
+struct BodyReport(Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>);
+
+#[server(
+    name = ReportsAndWaits,
+    prefix = "/api",
+    endpoint = "reports_and_waits",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+async fn reports_and_waits(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    let report = use_context::<BodyReport>().expect("the route provides the report");
+    if let Some(sender) = report.0.lock().unwrap().take() {
+        let _ = sender.send(());
+    }
+    futures::future::pending::<()>().await;
+    Ok(input)
+}
+
+/// Which route of this crate dispatches a function.
+#[derive(Clone, Copy, Debug)]
+enum CrateRoute {
+    /// The route of `handle_server_fns_with_context`.
+    CatchAll,
+    /// The route that `leptos_routes_with_context` registers for the path of
+    /// the function.
+    ByPath,
+}
+
+/// Who prepares the upgrade of a handshake a second time.
+#[derive(Clone, Copy, Debug)]
+enum Again {
+    /// The middleware of `retried_echo`, in a dispatch of the [`CrateRoute`],
+    /// which returns the [`Returned`] response.
+    TheMiddlewareOfTheFunction(CrateRoute, Returned),
+    /// A handler of the application that runs the service of
+    /// `reports_and_waits` for a clone of the request after the
+    /// [`Switcher`] switched protocols.
+    TheApplicationAfterItSwitchedProtocols(Switcher),
+}
+
+/// What switches the protocols of the connection of a request before the
+/// handler of [`Again::TheApplicationAfterItSwitchedProtocols`] runs the
+/// service of `reports_and_waits` for a clone of that request.
+#[derive(Clone, Copy, Debug)]
+enum Switcher {
+    /// The service of `nested_echo`.
+    AnotherService,
+    /// A call of `try_into_websocket` of the handler, whose input the handler
+    /// echoes.
+    ACallOfTheHandler,
+}
+
+/// What the handler of [`Again::TheApplicationAfterItSwitchedProtocols`]
+/// saw of its run of `reports_and_waits`.
+#[derive(Debug, PartialEq)]
+struct SecondRun {
+    /// Whether the run returned before the body of the function reported
+    /// that it ran, or in the same poll.
+    returned: bool,
+    /// Whether the body of the function ran.
+    ran_the_body: bool,
+    /// The requirement that the request records as the one that its
+    /// handshake missed, once the run returned or the body ran.
+    recorded: Option<crate::server_fn::websocket::Requirement>,
+}
+
+/// The handler of [`Again::TheApplicationAfterItSwitchedProtocols`]: it
+/// switches protocols for the request with `switcher` and then runs the
+/// service of `reports_and_waits` for a clone of the request, sends what it
+/// saw of that run to `second`, and returns the response of `switcher`.
+async fn handler_that_runs_another_service_afterwards(
+    switcher: Switcher,
+    nesting: Nesting,
+    second: Arc<Mutex<Option<futures::channel::oneshot::Sender<SecondRun>>>>,
+    req: ntex::web::HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> ntex::web::HttpResponse {
+    let (report, ran) = futures::channel::oneshot::channel();
+    let owner = Owner::new();
+    owner.with(|| {
+        provide_context(nesting);
+        provide_context(BodyReport(Arc::new(Mutex::new(Some(report)))));
+    });
+    let run = |path: &str, request: NtexRequest| {
+        let mut service = crate::get_server_fn_service(path, &ntex::http::Method::GET)
+            .expect("the function is registered");
+        owner.with(|| leptos::reactive::computed::ScopedFuture::new(service.run(request)))
+    };
+    let clone = req.clone();
+    let request = NtexRequest::from((req, payload.into_inner()));
+    let first = match switcher {
+        Switcher::AnotherService => run(Depth::None.path(), request).await,
+        Switcher::ACallOfTheHandler => {
+            use futures::{SinkExt, StreamExt};
+            let (mut input, mut output, response) = <NtexRequest as server_fn::request::Req<
+                ServerFnError,
+                ServerFnError,
+                ServerFnError,
+            >>::try_into_websocket(request)
+            .await
+            .expect("the call switches protocols");
+            ntex::rt::spawn(async move {
+                while let Some(Ok(bytes)) = input.next().await {
+                    if output.send(bytes).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            response
+        }
+    };
+    let again = run(
+        ReportsAndWaits::PATH,
+        NtexRequest::from((clone.clone(), ntex::http::Payload::None)),
+    );
+    let mut ran = ran;
+    let returned = matches!(
+        futures::future::select(again, &mut ran).await,
+        futures::future::Either::Left(_)
+    );
+    let seen = SecondRun {
+        returned,
+        ran_the_body: !returned || matches!(ran.try_recv(), Ok(Some(()))),
+        recorded: clone
+            .extensions()
+            .get::<crate::server_fn::websocket::Requirement>()
+            .copied(),
+    };
+    if let Some(sender) = second.lock().unwrap().take() {
+        let _ = sender.send(seen);
+    }
+    first.take()
+}
+
+/// What a client sees of the answer to a handshake whose upgrade is
+/// prepared a second time.
+#[derive(Debug, PartialEq)]
+struct Repeated {
+    status: u16,
+    reason: String,
+    /// The frames that answer one message of the client after a `101`.
+    frames: Vec<support::ws::Frame>,
+    /// What the handler of the application saw of its second run.
+    second: Option<SecondRun>,
+}
+
+/// The handshake whose upgrade `again` prepares a second time.
+fn prepared_again(again: Again) -> Repeated {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, MemoryPeer, Version};
+        register_explicit::<RetriedEcho>();
+        register_explicit::<NestedEcho>();
+        register_explicit::<ReportsAndWaits>();
+        let (dropped, _dropped_rx) = futures::channel::oneshot::channel();
+        let nesting = Nesting {
+            outermost: Outermost::Passes,
+            dropped: Arc::new(Mutex::new(Some(dropped))),
+            waits: Arc::new(Mutex::new(None)),
+        };
+        let (second, second_rx) = futures::channel::oneshot::channel();
+        let second = Arc::new(Mutex::new(Some(second)));
+        let (path, mut peer, reports) = match again {
+            Again::TheMiddlewareOfTheFunction(route, returned) => {
+                use crate::LeptosRoutes;
+                let context = move || provide_context(returned);
+                let peer = match route {
+                    CrateRoute::CatchAll => {
+                        MemoryPeer::serve(NtexApp::new().route(
+                            "/api/{tail}*",
+                            crate::handle_server_fns_with_context(context),
+                        ))
+                        .await
+                    }
+                    CrateRoute::ByPath => {
+                        MemoryPeer::serve(NtexApp::new().leptos_routes_with_context(
+                            Vec::new(),
+                            context,
+                            || (),
+                        ))
+                        .await
+                    }
+                };
+                (RetriedEcho::PATH, peer, false)
+            }
+            Again::TheApplicationAfterItSwitchedProtocols(switcher) => (
+                Depth::None.path(),
+                MemoryPeer::serve(NtexApp::new().route(
+                    "/api/{tail}*",
+                    ntex::web::get().to(
+                        move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                            handler_that_runs_another_service_afterwards(
+                                switcher,
+                                nesting.clone(),
+                                second.clone(),
+                                req,
+                                payload,
+                            )
+                        },
+                    ),
+                ))
+                .await,
+                true,
+            ),
+        };
+        let call = support::ws::handshake(path);
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        let framed = peer.response(&call).await;
+        let frames = if framed.head.status == 101 {
+            peer.send(&support::ws::client_frame(0x82, ECHOED));
+            peer.frames(1).await
+        } else {
+            Vec::new()
+        };
+        let second = if reports {
+            support::runtime::within("the report of the second run", second_rx)
+                .await
+                .ok()
+        } else {
+            None
+        };
+        Repeated {
+            status: framed.head.status,
+            reason: framed.head.reason,
+            frames,
+            second,
+        }
+    })
+}
+
+lets_expect! {
+    expect(prepared_again(again)) as websocket_function_handshake_whose_upgrade_is_prepared_again {
+        when the_middleware_of_the_function_runs_it_twice_in_one_dispatch {
+            when it_returns_the_response_of_the_second_run {
+                let again = Again::TheMiddlewareOfTheFunction(CrateRoute::CatchAll, Returned::Second);
+                to refuses_the_handshake_as_one_whose_connection_is_not_available {
+                    equal(Repeated {
+                        status: 400,
+                        reason: "Connection upgrade is not available".to_owned(),
+                        frames: Vec::new(),
+                        second: None,
+                    })
+                }
+                when the_function_is_registered_by_its_path {
+                    let again = Again::TheMiddlewareOfTheFunction(CrateRoute::ByPath, Returned::Second);
+                    to refuses_the_handshake_as_one_whose_connection_is_not_available {
+                        equal(Repeated {
+                            status: 400,
+                            reason: "Connection upgrade is not available".to_owned(),
+                            frames: Vec::new(),
+                            second: None,
+                        })
+                    }
+                }
+            }
+            when it_returns_the_response_of_the_first_run {
+                let again = Again::TheMiddlewareOfTheFunction(CrateRoute::CatchAll, Returned::First);
+                to switches_protocols_with_the_first_run {
+                    equal(Repeated {
+                        status: 101,
+                        reason: "Switching Protocols".to_owned(),
+                        frames: the_echo(),
+                        second: None,
+                    })
+                }
+                when the_function_is_registered_by_its_path {
+                    let again = Again::TheMiddlewareOfTheFunction(CrateRoute::ByPath, Returned::First);
+                    to switches_protocols_with_the_first_run {
+                        equal(Repeated {
+                            status: 101,
+                            reason: "Switching Protocols".to_owned(),
+                            frames: the_echo(),
+                            second: None,
+                        })
+                    }
+                }
+            }
+            when it_returns_the_response_of_the_first_run_with_another_status {
+                let again = Again::TheMiddlewareOfTheFunction(CrateRoute::CatchAll, Returned::FirstWithAnotherStatus);
+                to refuses_the_handshake_as_one_whose_connection_is_not_available {
+                    equal(Repeated {
+                        status: 400,
+                        reason: "Connection upgrade is not available".to_owned(),
+                        frames: Vec::new(),
+                        second: None,
+                    })
+                }
+                when the_function_is_registered_by_its_path {
+                    let again = Again::TheMiddlewareOfTheFunction(CrateRoute::ByPath, Returned::FirstWithAnotherStatus);
+                    to refuses_the_handshake_as_one_whose_connection_is_not_available {
+                        equal(Repeated {
+                            status: 400,
+                            reason: "Connection upgrade is not available".to_owned(),
+                            frames: Vec::new(),
+                            second: None,
+                        })
+                    }
+                }
+            }
+        }
+        when the_application_runs_the_service_of_a_function_after_another_switched_protocols {
+            let again = Again::TheApplicationAfterItSwitchedProtocols(Switcher::AnotherService);
+            to switches_protocols_with_the_other_and_refuses_the_function_before_its_body {
+                equal(Repeated {
+                    status: 101,
+                    reason: "Switching Protocols".to_owned(),
+                    frames: the_echo(),
+                    second: Some(SecondRun {
+                        returned: true,
+                        ran_the_body: false,
+                        recorded: Some(
+                            crate::server_fn::websocket::Requirement::ConnectionHandedOver,
+                        ),
+                    }),
+                })
+            }
+        }
+        when the_application_runs_the_service_of_a_function_after_its_own_call_switched_protocols {
+            let again = Again::TheApplicationAfterItSwitchedProtocols(Switcher::ACallOfTheHandler);
+            to switches_protocols_with_its_call_and_refuses_the_function_before_its_body {
+                equal(Repeated {
+                    status: 101,
+                    reason: "Switching Protocols".to_owned(),
+                    frames: the_echo(),
+                    second: Some(SecondRun {
+                        returned: true,
+                        ran_the_body: false,
+                        recorded: Some(
+                            crate::server_fn::websocket::Requirement::ConnectionHandedOver,
+                        ),
+                    }),
+                })
+            }
         }
     }
 }
