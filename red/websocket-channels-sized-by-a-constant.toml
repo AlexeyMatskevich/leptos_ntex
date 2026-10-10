@@ -1,0 +1,11 @@
+about = "both channels of a WebSocket connection get a buffer of one message whatever ws_channel_buffer is configured"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_eight::to_holds_the_buffer_and_one_reservation",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        let capacity = ws_channel_capacity(config.ws_channel_buffer);\n"
+replace = "        let capacity = ws_channel_capacity(1);\n"

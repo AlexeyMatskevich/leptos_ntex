@@ -281,7 +281,7 @@ async fn finite_echo_websocket(
     Ok(input.take(2).into())
 }
 // These exercise delivery with a small channel and a paced producer. The client
-// drains network frames internally, so whole-chain bounds belong to flow_tests.
+// drains network frames internally, so whole-chain bounds belong to flow_specs.
 fn expected_sequence(count: usize) -> Vec<Observation> {
     (0..count)
         .map(|i| Observation::Data(Ok(format!("message-{i}"))))

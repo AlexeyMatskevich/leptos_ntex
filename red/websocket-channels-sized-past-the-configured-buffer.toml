@@ -1,0 +1,14 @@
+about = "both channels of a WebSocket connection get a buffer of 1 << 20 messages whatever ws_channel_buffer is configured, so a connection takes every message of the client while the function does not read and a producer of output runs ahead of a client that does not read"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::to_holds_the_buffer_and_one_reservation",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_eight::to_holds_the_buffer_and_one_reservation",
+    "server_fn::websocket::flow_specs::expect_a_peer_that_stops_reading::to_stops_the_producer_within_the_buffer_and_two_messages",
+    "server_fn::websocket::flow_specs::expect_a_peer_that_stops_reading::when_the_channel_buffer_is_eight::to_stops_the_producer_within_the_buffer_and_two_messages",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        let capacity = ws_channel_capacity(config.ws_channel_buffer);\n"
+replace = "        let capacity = ws_channel_capacity(1 << 20);\n"
