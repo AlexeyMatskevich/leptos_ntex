@@ -87,13 +87,17 @@ impl Call {
     }
 }
 
-/// The status and the header lines of a response. Names are lower case, and
-/// the values of one name keep their order. The order between different
-/// names is the order of the wire on a wire stand, and in process, where the
-/// header map of a response has no order, the byte order of the names.
+/// The status, the reason phrase and the header lines of a response. Names
+/// are lower case, and the values of one name keep their order. The order
+/// between different names is the order of the wire on a wire stand, and in
+/// process, where the header map of a response has no order, the byte order
+/// of the names.
 #[derive(Clone, Debug)]
 pub struct Head {
     pub status: u16,
+    /// The reason phrase: on a wire stand, the one of the status line; in
+    /// process, `ResponseHead::reason` of the response.
+    pub reason: String,
     pub headers: Vec<(String, Vec<u8>)>,
 }
 
@@ -163,6 +167,7 @@ where
         .await
         .expect("the service answers the call");
     let status = response.status().as_u16();
+    let reason = response.response().head().reason().to_owned();
     let mut by_name = BTreeMap::<String, Vec<Vec<u8>>>::new();
     for (name, value) in response.headers() {
         by_name
@@ -176,7 +181,11 @@ where
         .collect();
     let body = read_body(response).await.to_vec();
     Snapshot {
-        head: Head { status, headers },
+        head: Head {
+            status,
+            reason,
+            headers,
+        },
         body,
     }
 }

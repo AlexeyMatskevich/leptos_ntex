@@ -1244,6 +1244,47 @@ fn snapshot_in_process() -> (u16, Vec<(String, String)>, String) {
     })
 }
 
+/// Where a reason phrase is read: from a peer that answers with the bytes,
+/// or from a `400` response of a service in process, with its own reason
+/// phrase or without one.
+#[derive(Clone, Copy, Debug)]
+enum ReasonSource {
+    Peer(&'static [u8]),
+    InProcess(Option<&'static str>),
+}
+
+/// The reason phrase of the head that the stand reads from `source`.
+fn the_reason_phrase(source: ReasonSource) -> String {
+    match source {
+        ReasonSource::Peer(answer) => {
+            let (address, _hold) = scripted(Script::Answers(answer));
+            let mut peer = TcpPeer::connect(address);
+            let call = Call::get("/");
+            peer.send(&wire::request(
+                &call,
+                Version::Http11,
+                Framing::ContentLength,
+            ))
+            .expect("the peer takes the request");
+            peer.finish_writing();
+            peer.response(&call).head.reason
+        }
+        ReasonSource::InProcess(reason) => run(move || async move {
+            let service = ntex::web::test::init_service(App::new().default_service(ntex::web::to(
+                move || async move {
+                    let mut response = HttpResponse::BadRequest();
+                    if let Some(reason) = reason {
+                        response.reason(reason);
+                    }
+                    response.finish()
+                },
+            )))
+            .await;
+            http::call(&service, Call::get("/")).await.head.reason
+        }),
+    }
+}
+
 /// A named assertion of `support::http` with its expected values.
 #[derive(Clone, Copy, Debug)]
 enum Assertion {
@@ -1264,6 +1305,7 @@ fn verdict(assertion: Assertion) -> Result<(), Vec<String>> {
     let snapshot = Snapshot {
         head: Head {
             status: 200,
+            reason: "OK".to_owned(),
             headers: vec![
                 ("vary".to_owned(), b"accept".to_vec()),
                 ("vary".to_owned(), b"accept-encoding, origin".to_vec()),
@@ -1759,6 +1801,25 @@ lets_expect! {
                 ],
                 "made".to_owned(),
             ))
+        }
+    }
+
+    expect(the_reason_phrase(source)) as the_reason_phrase_of_a_response {
+        when read_from_a_peer {
+            let source = ReasonSource::Peer(b"HTTP/1.1 400 No CONNECTION upgrade\r\ncontent-length: 0\r\n\r\n");
+            to is_the_text_after_the_status_code { equal("No CONNECTION upgrade".to_owned()) }
+            when the_status_line_has_an_empty_reason {
+                let source = ReasonSource::Peer(b"HTTP/1.1 400 \r\ncontent-length: 0\r\n\r\n");
+                to is_empty { equal(String::new()) }
+            }
+        }
+        when read_in_process {
+            let source = ReasonSource::InProcess(Some("No CONNECTION upgrade"));
+            to is_the_reason_of_the_response { equal("No CONNECTION upgrade".to_owned()) }
+            when the_response_has_no_reason_of_its_own {
+                let source = ReasonSource::InProcess(None);
+                to is_the_canonical_reason_of_its_status { equal("Bad Request".to_owned()) }
+            }
         }
     }
 

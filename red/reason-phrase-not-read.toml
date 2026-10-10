@@ -1,0 +1,18 @@
+about = "the head of a response that a stand reads has an empty reason phrase, whatever the status line or the response holds"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_reason_phrase_of_a_response::when_read_from_a_peer::to_is_the_text_after_the_status_code",
+    "expect_the_reason_phrase_of_a_response::when_read_in_process::to_is_the_reason_of_the_response",
+    "expect_the_reason_phrase_of_a_response::when_read_in_process::when_the_response_has_no_reason_of_its_own::to_is_the_canonical_reason_of_its_status",
+]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "            .expect(\"a complete head has a reason phrase\")\n            .to_owned(),\n"
+replace = "            .map(|_| String::new())\n            .expect(\"a complete head has a reason phrase\"),\n"
+
+[[edit]]
+file = "tests/support/http.rs"
+find = "    let reason = response.response().head().reason().to_owned();\n"
+replace = "    let reason = String::new();\n"

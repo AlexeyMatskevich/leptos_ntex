@@ -8,9 +8,15 @@ use ntex::{
     ws,
 };
 use server_fn::{ServerFn, error::ServerFnError};
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use support::{
-    http::Head,
+    http::{Call, Head},
     wire::{self, End, Framing, MemoryPeer, TcpPeer, Version},
     ws::{Frame, client_frame},
 };
@@ -18,8 +24,6 @@ use support::{
 #[derive(Debug, PartialEq)]
 struct HandshakeObservation {
     status: u16,
-    transfer_encoding: bool,
-    versions: Option<String>,
     subprotocol: Option<String>,
 }
 
@@ -34,16 +38,6 @@ fn request_headers(
         "GET {} HTTP/1.1\r\nHost: localhost\r\nUpgrade: {upgrade}\r\nConnection: {connection}\r\nSec-WebSocket-Version: {version}\r\nSec-WebSocket-Key: {key}\r\n{extra}\r\n",
         EchoWebsocket::PATH
     )
-}
-
-async fn handshake(
-    key: &str,
-    upgrade: &str,
-    connection: &str,
-    version: &str,
-    extra: &str,
-) -> HandshakeObservation {
-    handshake_with_protocol(key, upgrade, connection, version, extra, None).await
 }
 
 async fn configured_handshake(configured: Option<&'static str>) -> HandshakeObservation {
@@ -107,8 +101,6 @@ async fn handshake_with_protocol(
     };
     HandshakeObservation {
         status,
-        transfer_encoding: header("transfer-encoding").is_some(),
-        versions: header("sec-websocket-version"),
         subprotocol: header("sec-websocket-protocol"),
     }
 }
@@ -132,28 +124,346 @@ lets_expect! {
             to upgrades_without_a_selected_protocol { have(status) equal(101), have(subprotocol) be_none }
         }
     }
-    expect(run_ntex(handshake(key, upgrade, connection, version, extra))) as handshake_contract {
-        let key = "dGhlIHNhbXBsZSBub25jZQ==";
-        let upgrade = "websocket";
-        let connection = "upgrade";
-        let version = "13";
-        let extra = "";
-        to switch_protocol { have(status) equal(101) }
-        to omit_body_transfer_encoding { have(transfer_encoding) be_false }
-        when key_is_malformed { let key = "x"; to reject_key { have(status) equal(400) } }
-        when key_is_repeated { let extra = "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"; to reject_duplicate_key { have(status) equal(400) } }
-        when upgrade_is_a_mixed_case_list { let upgrade = "h2c, WebSocket"; to select_websocket { have(status) equal(101) } }
-        when upgrade_names_another_protocol { let upgrade = "notwebsocket"; to reject_protocol { have(status) equal(400) } }
-        when connection_does_not_request_upgrade { let connection = "keep-alive"; to reject_connection { have(status) equal(400) } }
-        when version_is_legacy_seven { let version = "7"; to preserve_legacy_support { have(status) equal(101) } }
-        when version_is_legacy_eight { let version = "8"; to preserve_legacy_support { have(status) equal(101) } }
-        when version_is_unsupported {
-            let version = "99";
-            to reject_version { have(status) equal(400) }
-            to advertise_supported_versions { have(versions) equal(Some("13, 8, 7".to_owned())) }
+}
+
+/// Whether the body of `probed_websocket` ran: the route that serves the
+/// function provides one through its context.
+#[derive(Clone)]
+struct BodyRan(Arc<AtomicBool>);
+
+#[server(
+    name = ProbedWebsocket,
+    prefix = "/api",
+    endpoint = "probed_websocket",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+async fn probed_websocket(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    if let Some(BodyRan(ran)) = use_context::<BodyRan>() {
+        ran.store(true, Ordering::SeqCst);
+    }
+    Ok(input)
+}
+
+/// A handshake: the one of `support::ws::handshake`, or one that differs
+/// from it as its variant names.
+#[derive(Clone, Copy, Debug)]
+enum Handshake {
+    Valid,
+    WithVersion(&'static str),
+    WithoutVersion,
+    WithTwoVersionLines,
+    WithUpgrade(&'static str),
+    WithConnection(&'static str),
+    WithKey(&'static str),
+    WithTwoKeyLines,
+    WithSubprotocols(&'static str),
+    InHttp10,
+    /// `connection: keep-alive, Upgrade`, with `content-length: 0` after
+    /// the `upgrade` line.
+    ThatNtexDoesNotFlagAsAnUpgrade,
+}
+
+/// `call` with the values of its lines `name` replaced by `value`.
+fn replaced(mut call: Call, name: &str, value: &str) -> Call {
+    for (line, bytes) in &mut call.headers {
+        if line == name {
+            *bytes = value.as_bytes().to_vec();
         }
-        when offered_protocol_is_valid { let extra = "Sec-WebSocket-Protocol: json\r\n"; to accept_offer { have(status) equal(101) } }
-        when offered_protocol_contains_whitespace { let extra = "Sec-WebSocket-Protocol: invalid protocol\r\n"; to reject_offer { have(status) equal(400) } }
+    }
+    call
+}
+
+/// The call of `handshake` to `target` and the version it is sent in.
+fn sent(handshake: Handshake, target: &str) -> (Call, Version) {
+    let call = support::ws::handshake(target);
+    match handshake {
+        Handshake::Valid => (call, Version::Http11),
+        Handshake::WithVersion(version) => (
+            replaced(call, "sec-websocket-version", version),
+            Version::Http11,
+        ),
+        Handshake::WithoutVersion => {
+            let mut call = call;
+            call.headers
+                .retain(|(line, _)| line != "sec-websocket-version");
+            (call, Version::Http11)
+        }
+        Handshake::WithTwoVersionLines => {
+            (call.header("sec-websocket-version", "13"), Version::Http11)
+        }
+        Handshake::WithUpgrade(upgrade) => (replaced(call, "upgrade", upgrade), Version::Http11),
+        Handshake::WithConnection(connection) => {
+            (replaced(call, "connection", connection), Version::Http11)
+        }
+        Handshake::WithKey(key) => (replaced(call, "sec-websocket-key", key), Version::Http11),
+        Handshake::WithTwoKeyLines => (
+            call.header("sec-websocket-key", support::ws::KEY),
+            Version::Http11,
+        ),
+        Handshake::WithSubprotocols(list) => {
+            (call.header("sec-websocket-protocol", list), Version::Http11)
+        }
+        Handshake::InHttp10 => (call, Version::Http10),
+        Handshake::ThatNtexDoesNotFlagAsAnUpgrade => (
+            replaced(call, "connection", "keep-alive, Upgrade").body([Vec::<u8>::new()]),
+            Version::Http11,
+        ),
+    }
+}
+
+/// What a client sees of the answer to a handshake, and whether the body
+/// of the function had run when the head of the answer arrived.
+#[derive(Debug, PartialEq)]
+struct Answer {
+    status: u16,
+    reason: String,
+    /// The values of the `sec-websocket-version` lines.
+    versions: Vec<String>,
+    body_ran: bool,
+}
+
+/// The answer to `handshake`, sent to the probed function in memory.
+fn answered(handshake: Handshake) -> Answer {
+    support::runtime::run(move || async move {
+        register_explicit::<ProbedWebsocket>();
+        let ran = Arc::new(AtomicBool::new(false));
+        let probe = BodyRan(Arc::clone(&ran));
+        let mut peer = MemoryPeer::serve(App::new().route(
+            "/api/{tail}*",
+            crate::handle_server_fns_with_context(move || provide_context(probe.clone())),
+        ))
+        .await;
+        let (call, version) = sent(handshake, ProbedWebsocket::PATH);
+        peer.send(&wire::request(&call, version, Framing::ContentLength));
+        let head = peer.response(&call).await.head;
+        Answer {
+            status: head.status,
+            versions: head
+                .values("sec-websocket-version")
+                .into_iter()
+                .map(|value| String::from_utf8(value.to_vec()).unwrap())
+                .collect(),
+            reason: head.reason,
+            body_ran: ran.load(Ordering::SeqCst),
+        }
+    })
+}
+
+/// A `400` answer with `reason` and no `sec-websocket-version` line, whose
+/// head arrived while the body of the function had not run.
+fn refused(reason: &str) -> Answer {
+    Answer {
+        status: 400,
+        reason: reason.to_owned(),
+        versions: vec![],
+        body_ran: false,
+    }
+}
+
+/// A request that a handler receives from ntex.
+#[derive(Clone, Copy, Debug)]
+enum Received {
+    /// The HTTP/1 service of ntex decoded the call of the handshake.
+    Decoded(Handshake),
+    /// The HTTP/1 service of ntex decoded the call of a valid handshake
+    /// with the body `hello`.
+    DecodedWithABody,
+    /// The HTTP/1 service of ntex decoded `GET /` with `connection:
+    /// upgrade` and no `upgrade` line.
+    DecodedWithAConnectionUpgradeLineOnly,
+    /// The HTTP/1 service of ntex decoded `GET /` without `connection` and
+    /// `upgrade` lines.
+    DecodedPlain,
+    /// The test request builder of ntex built `GET /` with `connection:
+    /// upgrade`.
+    Built,
+}
+
+/// What a handler finds in a request: whether ntex flagged it as an
+/// upgrade, whether it has a connection, and whether `take_io` returned a
+/// connection.
+#[derive(Debug, PartialEq)]
+struct Handed {
+    upgrade: bool,
+    connection: bool,
+    taken: bool,
+}
+
+/// What a handler finds in `received`. A decoded request reaches the
+/// handler through the HTTP/1 service of ntex with the control service of
+/// ntex; a control service of an application is outside this table.
+fn handed(received: Received) -> Handed {
+    let call = match received {
+        Received::Decoded(handshake) => sent(handshake, "/").0,
+        Received::DecodedWithABody => support::ws::handshake("/").body([b"hello".to_vec()]),
+        Received::DecodedWithAConnectionUpgradeLineOnly => Call::get("/")
+            .header("host", "example.test")
+            .header("connection", "upgrade"),
+        Received::DecodedPlain => Call::get("/").header("host", "example.test"),
+        Received::Built => {
+            let request = test::TestRequest::default()
+                .header(ntex::http::header::CONNECTION, "upgrade")
+                .to_http_request();
+            return Handed {
+                upgrade: request.head().upgrade(),
+                connection: request.io().is_some(),
+                taken: request.head().take_io().is_some(),
+            };
+        }
+    };
+    support::runtime::run(move || async move {
+        let (record, mut recorded) = futures::channel::mpsc::unbounded();
+        let peer = MemoryPeer::serve(App::new().route(
+            "/{tail}*",
+            web::get().to(move |request: web::HttpRequest| {
+                let record = record.clone();
+                async move {
+                    let _ = record.unbounded_send(Handed {
+                        upgrade: request.head().upgrade(),
+                        connection: request.io().is_some(),
+                        taken: request.head().take_io().is_some(),
+                    });
+                    web::HttpResponse::Ok().finish()
+                }
+            }),
+        ))
+        .await;
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        support::runtime::within("the request reaching the handler", recorded.next())
+            .await
+            .expect("the handler records the request")
+    })
+}
+
+lets_expect! {
+    expect(answered(handshake)) as a_handshake_to_a_websocket_function {
+        let handshake = Handshake::Valid;
+        to switches_protocols { have(status) equal(101) }
+        when the_version_is_legacy_eight {
+            let handshake = Handshake::WithVersion("8");
+            to switches_protocols { have(status) equal(101) }
+        }
+        when the_version_is_legacy_seven {
+            let handshake = Handshake::WithVersion("7");
+            to switches_protocols { have(status) equal(101) }
+        }
+        when the_upgrade_line_lists_websocket_in_another_case_after_another_protocol {
+            let handshake = Handshake::WithUpgrade("h2c, WebSocket");
+            to switches_protocols { have(status) equal(101) }
+        }
+        when the_client_offers_a_valid_subprotocol {
+            let handshake = Handshake::WithSubprotocols("json");
+            to switches_protocols { have(status) equal(101) }
+        }
+        when the_request_is_http_1_0 {
+            let handshake = Handshake::InHttp10;
+            to is_refused_for_its_version_before_the_function_runs {
+                equal(refused("WebSocket requires HTTP/1.1"))
+            }
+        }
+        when the_upgrade_line_names_another_protocol {
+            let handshake = Handshake::WithUpgrade("notwebsocket");
+            to is_refused_for_its_upgrade_line_before_the_function_runs {
+                equal(refused("No WebSocket UPGRADE header found"))
+            }
+        }
+        when the_connection_line_does_not_ask_for_an_upgrade {
+            let handshake = Handshake::WithConnection("keep-alive");
+            to is_refused_for_its_connection_line_before_the_function_runs {
+                equal(refused("No CONNECTION upgrade"))
+            }
+        }
+        when the_version_line_is_missing {
+            let handshake = Handshake::WithoutVersion;
+            to is_refused_for_the_missing_version_before_the_function_runs {
+                equal(refused("Websocket version header is required"))
+            }
+        }
+        when the_version_is_unsupported {
+            let handshake = Handshake::WithVersion("99");
+            to is_refused_with_the_supported_versions_before_the_function_runs {
+                equal(Answer {
+                    status: 400,
+                    reason: "Unsupported version".to_owned(),
+                    versions: vec!["13, 8, 7".to_owned()],
+                    body_ran: false,
+                })
+            }
+        }
+        when the_version_line_is_repeated {
+            let handshake = Handshake::WithTwoVersionLines;
+            to is_refused_with_the_supported_versions_before_the_function_runs {
+                equal(Answer {
+                    status: 400,
+                    reason: "Unsupported version".to_owned(),
+                    versions: vec!["13, 8, 7".to_owned()],
+                    body_ran: false,
+                })
+            }
+        }
+        when the_key_is_malformed {
+            let handshake = Handshake::WithKey("x");
+            to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
+        }
+        when the_key_line_is_repeated {
+            let handshake = Handshake::WithTwoKeyLines;
+            to is_refused_for_its_key_before_the_function_runs { equal(refused("Handshake error")) }
+        }
+        when the_subprotocol_list_holds_an_invalid_token {
+            let handshake = Handshake::WithSubprotocols("invalid protocol");
+            to is_refused_for_its_subprotocol_list_before_the_function_runs {
+                equal(refused("Invalid Sec-WebSocket-Protocol"))
+            }
+        }
+        when ntex_does_not_flag_the_request_as_an_upgrade {
+            let handshake = Handshake::ThatNtexDoesNotFlagAsAnUpgrade;
+            to is_refused_for_its_connection_before_the_function_runs {
+                equal(refused("Connection upgrade is not available"))
+            }
+        }
+    }
+    expect(handed(received)) as a_request_that_a_handler_receives_from_ntex {
+        let received = Received::Decoded(Handshake::Valid);
+        to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
+            equal(Handed { upgrade: true, connection: true, taken: true })
+        }
+        when it_declares_a_body {
+            let received = Received::DecodedWithABody;
+            to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
+                equal(Handed { upgrade: true, connection: true, taken: true })
+            }
+        }
+        when it_asks_for_an_upgrade_in_its_connection_line_only {
+            let received = Received::DecodedWithAConnectionUpgradeLineOnly;
+            to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
+                equal(Handed { upgrade: true, connection: true, taken: true })
+            }
+        }
+        when ntex_does_not_flag_it_as_an_upgrade {
+            let received = Received::Decoded(Handshake::ThatNtexDoesNotFlagAsAnUpgrade);
+            to carries_a_connection_that_take_io_does_not_return {
+                equal(Handed { upgrade: false, connection: true, taken: false })
+            }
+        }
+        when it_does_not_ask_for_an_upgrade {
+            let received = Received::DecodedPlain;
+            to carries_a_connection_that_take_io_does_not_return {
+                equal(Handed { upgrade: false, connection: true, taken: false })
+            }
+        }
+        when the_test_request_builder_built_it {
+            let received = Received::Built;
+            to carries_the_upgrade_flag_without_a_connection {
+                equal(Handed { upgrade: true, connection: false, taken: false })
+            }
+        }
     }
 }
 

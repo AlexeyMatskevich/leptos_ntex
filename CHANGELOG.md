@@ -551,6 +551,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Without it they are stderr lines that start with `warning: `, and a failed
   write to stderr is ignored; 0.8.0 wrote them without a prefix through
   `eprintln!`, which panics when the write fails.
+- Name, in the reason phrase of the refusal of a server-function WebSocket
+  handshake, the requirement that the handshake missed. 0.8.0 refused three
+  kinds of handshake with the reason phrase `No WebSocket UPGRADE header
+  found`, which names another requirement; they are now refused with:
+  `WebSocket requires HTTP/1.1` for an HTTP/1.0 request,
+  `Invalid Sec-WebSocket-Protocol` for `Sec-WebSocket-Protocol` fields that
+  do not hold a list of unique tokens, and `Connection upgrade is not
+  available` for a request that ntex did not flag as an upgrade, such as one
+  with `Connection: keep-alive, Upgrade` and `Content-Length: 0` after its
+  `Upgrade` field. The status codes and the `Allow` and
+  `Sec-WebSocket-Version` fields of the refusals are as in 0.8.0. For a
+  refused handshake, `NtexRequest::try_into_websocket` returns the error
+  that the error type builds from `ServerFnErrorErr::Request` with the reason
+  phrase of the refusal, which is `ServerFnError::Request` for
+  `ServerFnError`; in 0.8.0 the message was the description of the
+  handshake error of ntex, such as `Websocket upgrade is expected`.
 
 ### Removed
 

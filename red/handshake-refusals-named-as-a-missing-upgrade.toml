@@ -1,0 +1,23 @@
+about = "the refusals of a handshake that is not HTTP/1.1, of a malformed Sec-WebSocket-Protocol list and of a request whose connection ntex did not hand over give the reason phrase of a missing Upgrade field"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_request_is_http_1_0::to_is_refused_for_its_version_before_the_function_runs",
+    "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_subprotocol_list_holds_an_invalid_token::to_is_refused_for_its_subprotocol_list_before_the_function_runs",
+    "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_ntex_does_not_flag_the_request_as_an_upgrade::to_is_refused_for_its_connection_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Self::Http11 => \"WebSocket requires HTTP/1.1\",\n"
+replace = "            Self::Http11 => \"No WebSocket UPGRADE header found\",\n"
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Self::Subprotocols => \"Invalid Sec-WebSocket-Protocol\",\n"
+replace = "            Self::Subprotocols => \"No WebSocket UPGRADE header found\",\n"
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            Self::ConnectionHandedOver => \"Connection upgrade is not available\",\n"
+replace = "            Self::ConnectionHandedOver => \"No WebSocket UPGRADE header found\",\n"

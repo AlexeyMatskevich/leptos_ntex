@@ -91,8 +91,8 @@ pub(crate) async fn dispatch_server_fn(
                 let failure = if handshake_request.extensions().get::<PayloadTooLarge>().is_some() {
                     Some(oversize_response(server_fn_config(&handshake_request).payload_limit))
                 } else {
-                    handshake_request.extensions().get::<super::websocket::HandshakeFailure>()
-                        .map(|error| super::websocket::failure_response(error.0))
+                    handshake_request.extensions().get::<super::websocket::Requirement>()
+                        .map(|requirement| requirement.refusal())
                 };
                 if let Some(response) = failure {
                     return finalize_error_response(response, &res_options);

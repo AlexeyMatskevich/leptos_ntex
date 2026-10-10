@@ -1,0 +1,12 @@
+about = "the requirements that a handshake is checked against leave out the Sec-WebSocket-Protocol list"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_requirements_of_a_handshake::to_are_checked_in_the_order_of_method_version_upgrade_fields_key_subprotocols_and_connection",
+    "server_fn::websocket::specs::expect_the_upgrade_of_a_handshake_that_misses_a_requirement::when_the_subprotocol_list_is_malformed::to_leaves_the_requirement_and_an_error_with_its_reason",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        Self::Subprotocols,\n        Self::ConnectionHandedOver,\n    ];\n"
+replace = "        Self::Key,\n        Self::ConnectionHandedOver,\n    ];\n"

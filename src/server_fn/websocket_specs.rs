@@ -1,6 +1,7 @@
 use super::*;
 use lets_expect::*;
 use ntex::web::test::TestRequest;
+use server_fn::error::ServerFnError;
 
 fn protocol_request(fields: &[&[u8]]) -> HttpRequest {
     let mut request = TestRequest::default()
@@ -18,68 +19,298 @@ fn protocol_request(fields: &[&[u8]]) -> HttpRequest {
 }
 
 lets_expect! {
-    expect(verify_handshake(&protocol_request(fields)).map(|offered| offered.len())) as offered_subprotocol_list {
+    expect(offered_subprotocols(&protocol_request(fields)).map(|offered| offered.len())) as offered_subprotocol_list {
         let fields: &[&[u8]] = &[b"chat"];
-        to accepts_unique_protocols { be_ok }
+        to accepts_unique_protocols { be_some }
         when offers_are_absent {
             let fields: &[&[u8]] = &[];
-            to accepts_without_a_subprotocol { be_ok }
+            to accepts_without_a_subprotocol { be_some }
         }
         when an_empty_item_precedes_the_protocol {
             let fields: &[&[u8]] = &[b",chat"];
-            to ignores_empty_items { be_ok }
+            to ignores_empty_items { be_some }
         }
         when an_empty_item_follows_the_protocol {
             let fields: &[&[u8]] = &[b"chat,"];
-            to ignores_empty_items { be_ok }
+            to ignores_empty_items { be_some }
         }
         when empty_items_separate_protocols {
             let fields: &[&[u8]] = &[b"chat, \t, superchat"];
-            to ignores_empty_items { be_ok }
+            to ignores_empty_items { be_some }
         }
         when only_empty_items_are_offered {
             let fields: &[&[u8]] = &[b", \t,"];
-            to rejects_a_list_without_protocols { be_err }
+            to rejects_a_list_without_protocols { be_none }
         }
         when the_field_value_is_empty {
             let fields: &[&[u8]] = &[b""];
-            to rejects_a_list_without_protocols { be_err }
+            to rejects_a_list_without_protocols { be_none }
         }
         when an_item_contains_whitespace {
             let fields: &[&[u8]] = &[b"chat, bad token"];
-            to rejects_an_invalid_token { be_err }
+            to rejects_an_invalid_token { be_none }
         }
         when an_item_contains_non_ascii_whitespace {
             let fields: &[&[u8]] = &["chat, \u{a0}superchat".as_bytes()];
-            to rejects_an_invalid_token { be_err }
+            to rejects_an_invalid_token { be_none }
         }
         when a_field_contains_opaque_bytes {
             let fields: &[&[u8]] = &[b"chat,\xff"];
-            to rejects_an_invalid_field { be_err }
+            to rejects_an_invalid_field { be_none }
         }
         when a_protocol_is_repeated {
             let fields: &[&[u8]] = &[b"chat, chat"];
-            to rejects_duplicate_protocols { be_err }
+            to rejects_duplicate_protocols { be_none }
         }
         when protocol_names_differ_only_in_case {
             let fields: &[&[u8]] = &[b"chat, Chat"];
-            to accepts_distinct_protocols { be_ok }
+            to accepts_distinct_protocols { be_some }
         }
         when fields_are_repeated {
             let fields: &[&[u8]] = &[b"chat", b"superchat"];
-            to accepts_combined_protocols { be_ok }
+            to accepts_combined_protocols { be_some }
             when an_empty_field_precedes_a_protocol {
                 let fields: &[&[u8]] = &[b", \t", b"superchat"];
-                to ignores_empty_items { be_ok }
+                to ignores_empty_items { be_some }
             }
             when a_protocol_is_repeated {
                 let fields: &[&[u8]] = &[b"chat", b"superchat, chat"];
-                to rejects_duplicate_protocols { be_err }
+                to rejects_duplicate_protocols { be_none }
             }
             when an_invalid_field_follows_a_protocol {
                 let fields: &[&[u8]] = &[b"chat", b"bad token"];
-                to rejects_an_invalid_token { be_err }
+                to rejects_an_invalid_token { be_none }
             }
+        }
+    }
+}
+
+/// The four header lines of a handshake of version 13 added to `request`.
+fn handshake(request: TestRequest) -> TestRequest {
+    request
+        .header(header::UPGRADE, "websocket")
+        .header(header::CONNECTION, "upgrade")
+        .header(header::SEC_WEBSOCKET_VERSION, "13")
+        .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+}
+
+/// A request of the test request builder of ntex that satisfies the
+/// requirements before `requirement` and does not satisfy `requirement`.
+/// The builder attaches no connection, so a request that satisfies the
+/// others misses `ConnectionHandedOver`.
+fn violating(requirement: Requirement) -> TestRequest {
+    let request = TestRequest::default();
+    match requirement {
+        Requirement::Get => handshake(request.method(http::Method::POST)),
+        Requirement::Http11 => handshake(request.version(http::Version::HTTP_10)),
+        Requirement::UpgradeWebsocket => request
+            .header(header::UPGRADE, "h2c")
+            .header(header::CONNECTION, "upgrade"),
+        Requirement::ConnectionUpgrade => request
+            .header(header::UPGRADE, "websocket")
+            .header(header::CONNECTION, "keep-alive"),
+        Requirement::VersionPresent => request
+            .header(header::UPGRADE, "websocket")
+            .header(header::CONNECTION, "upgrade"),
+        Requirement::VersionSupported => request
+            .header(header::UPGRADE, "websocket")
+            .header(header::CONNECTION, "upgrade")
+            .header(header::SEC_WEBSOCKET_VERSION, "99"),
+        Requirement::Key => request
+            .header(header::UPGRADE, "websocket")
+            .header(header::CONNECTION, "upgrade")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(header::SEC_WEBSOCKET_KEY, "x"),
+        Requirement::Subprotocols => {
+            handshake(request).header(header::SEC_WEBSOCKET_PROTOCOL, "bad token")
+        }
+        Requirement::ConnectionHandedOver => handshake(request),
+    }
+}
+
+/// What `try_into_websocket` of `violating(requirement)`, with
+/// `ServerFnError` as the error types, leaves: the requirement in the
+/// extensions of the request and the error it returns.
+#[derive(Debug, PartialEq)]
+struct RefusedUpgrade {
+    marker: Option<Requirement>,
+    error: Option<ServerFnError>,
+}
+
+fn refused_upgrade(requirement: Requirement) -> RefusedUpgrade {
+    let (request, payload) = violating(requirement).to_http_parts();
+    let upgrade = <crate::NtexRequest as server_fn::request::Req<
+        ServerFnError,
+        ServerFnError,
+        ServerFnError,
+    >>::try_into_websocket(crate::NtexRequest::from((request.clone(), payload)));
+    let error = futures::executor::block_on(upgrade).err();
+    let marker = request.extensions().get::<Requirement>().copied();
+    RefusedUpgrade { marker, error }
+}
+
+/// What `try_into_websocket` of a handshake that misses a requirement
+/// leaves: the requirement, and the error with `reason`.
+fn refused_for(requirement: Requirement, reason: &str) -> RefusedUpgrade {
+    RefusedUpgrade {
+        marker: Some(requirement),
+        error: Some(ServerFnError::Request(reason.to_owned())),
+    }
+}
+
+/// A refusal: its status, its reason phrase and its header lines, ordered
+/// by name.
+#[derive(Debug, PartialEq)]
+struct Refusal {
+    status: u16,
+    reason: String,
+    lines: Vec<(String, String)>,
+}
+
+fn refusal_of(requirement: Requirement) -> Refusal {
+    let response = requirement.refusal();
+    let mut lines: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value.to_str().unwrap().to_owned()))
+        .collect();
+    lines.sort();
+    Refusal {
+        status: response.status().as_u16(),
+        reason: response.head().reason().to_owned(),
+        lines,
+    }
+}
+
+/// A `400` refusal with `reason` and no header lines.
+fn bad_request(reason: &str) -> Refusal {
+    Refusal {
+        status: 400,
+        reason: reason.to_owned(),
+        lines: vec![],
+    }
+}
+
+lets_expect! {
+    expect(Requirement::ALL) as the_requirements_of_a_handshake {
+        to are_checked_in_the_order_of_method_version_upgrade_fields_key_subprotocols_and_connection {
+            equal([
+                Requirement::Get,
+                Requirement::Http11,
+                Requirement::UpgradeWebsocket,
+                Requirement::ConnectionUpgrade,
+                Requirement::VersionPresent,
+                Requirement::VersionSupported,
+                Requirement::Key,
+                Requirement::Subprotocols,
+                Requirement::ConnectionHandedOver,
+            ])
+        }
+    }
+    expect(refused_upgrade(requirement)) as the_upgrade_of_a_handshake_that_misses_a_requirement {
+        when the_method_is_not_get {
+            let requirement = Requirement::Get;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::Get, "Method Not Allowed"))
+            }
+        }
+        when the_request_is_not_http_1_1 {
+            let requirement = Requirement::Http11;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::Http11, "WebSocket requires HTTP/1.1"))
+            }
+        }
+        when no_upgrade_field_lists_websocket {
+            let requirement = Requirement::UpgradeWebsocket;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::UpgradeWebsocket, "No WebSocket UPGRADE header found"))
+            }
+        }
+        when no_connection_field_lists_upgrade {
+            let requirement = Requirement::ConnectionUpgrade;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::ConnectionUpgrade, "No CONNECTION upgrade"))
+            }
+        }
+        when the_version_field_is_missing {
+            let requirement = Requirement::VersionPresent;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::VersionPresent, "Websocket version header is required"))
+            }
+        }
+        when the_version_is_not_supported {
+            let requirement = Requirement::VersionSupported;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::VersionSupported, "Unsupported version"))
+            }
+        }
+        when the_key_is_not_16_bytes_in_base64 {
+            let requirement = Requirement::Key;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::Key, "Handshake error"))
+            }
+        }
+        when the_subprotocol_list_is_malformed {
+            let requirement = Requirement::Subprotocols;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::Subprotocols, "Invalid Sec-WebSocket-Protocol"))
+            }
+        }
+        when the_request_has_no_connection {
+            let requirement = Requirement::ConnectionHandedOver;
+            to leaves_the_requirement_and_an_error_with_its_reason {
+                equal(refused_for(Requirement::ConnectionHandedOver, "Connection upgrade is not available"))
+            }
+        }
+    }
+    expect(refusal_of(requirement)) as the_refusal_of_a_requirement {
+        when the_requirement_is_the_get_method {
+            let requirement = Requirement::Get;
+            to answers_405_with_the_allowed_method {
+                equal(Refusal {
+                    status: 405,
+                    reason: "Method Not Allowed".to_owned(),
+                    lines: vec![("allow".to_owned(), "GET".to_owned())],
+                })
+            }
+        }
+        when the_requirement_is_http_1_1 {
+            let requirement = Requirement::Http11;
+            to answers_400_with_its_reason { equal(bad_request("WebSocket requires HTTP/1.1")) }
+        }
+        when the_requirement_is_an_upgrade_field_with_websocket {
+            let requirement = Requirement::UpgradeWebsocket;
+            to answers_400_with_its_reason { equal(bad_request("No WebSocket UPGRADE header found")) }
+        }
+        when the_requirement_is_a_connection_field_with_upgrade {
+            let requirement = Requirement::ConnectionUpgrade;
+            to answers_400_with_its_reason { equal(bad_request("No CONNECTION upgrade")) }
+        }
+        when the_requirement_is_a_version_field {
+            let requirement = Requirement::VersionPresent;
+            to answers_400_with_its_reason { equal(bad_request("Websocket version header is required")) }
+        }
+        when the_requirement_is_a_supported_version {
+            let requirement = Requirement::VersionSupported;
+            to answers_400_with_the_supported_versions {
+                equal(Refusal {
+                    status: 400,
+                    reason: "Unsupported version".to_owned(),
+                    lines: vec![("sec-websocket-version".to_owned(), "13, 8, 7".to_owned())],
+                })
+            }
+        }
+        when the_requirement_is_the_key {
+            let requirement = Requirement::Key;
+            to answers_400_with_its_reason { equal(bad_request("Handshake error")) }
+        }
+        when the_requirement_is_the_subprotocol_list {
+            let requirement = Requirement::Subprotocols;
+            to answers_400_with_its_reason { equal(bad_request("Invalid Sec-WebSocket-Protocol")) }
+        }
+        when the_requirement_is_a_connection_handed_over {
+            let requirement = Requirement::ConnectionHandedOver;
+            to answers_400_with_its_reason { equal(bad_request("Connection upgrade is not available")) }
         }
     }
 }

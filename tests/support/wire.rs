@@ -325,6 +325,10 @@ fn ended(bytes: &[u8], write_stopped_at: Option<usize>, end: End) -> Ended {
 fn head_of(response: &httparse::Response<'_, '_>) -> Head {
     Head {
         status: response.code.expect("a complete head has a status"),
+        reason: response
+            .reason
+            .expect("a complete head has a reason phrase")
+            .to_owned(),
         headers: response
             .headers
             .iter()

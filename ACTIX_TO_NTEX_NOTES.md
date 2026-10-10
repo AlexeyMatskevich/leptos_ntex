@@ -299,11 +299,13 @@ until those futures are dropped, then clean it even if application code retained
 an Owner clone. Direct callers of `Req::try_into_websocket` own their own spawned
 application tasks and must manage them themselves.
 
-Handshake validation requires a valid nonce, exact protocol tokens and a valid
-offered-subprotocol list. The configured subprotocol is echoed only when
-offered. Legacy versions 7 and 8 remain accepted alongside 13. The upgrade
-explicitly disables HTTP chunking: removing `Transfer-Encoding` alone does not
-prevent ntex's HTTP/1 encoder from recreating it for a 101 response.
+What a handshake must satisfy, in the order it is checked, and the protocol
+versions it accepts are declared once, by `Requirement` and
+`SUPPORTED_VERSIONS` in `src/server_fn/websocket.rs`; the reason phrase of a
+refusal names the requirement that the handshake missed. The configured
+subprotocol is echoed only when offered. The upgrade explicitly disables HTTP
+chunking: removing `Transfer-Encoding` alone does not prevent ntex's HTTP/1
+encoder from recreating it for a 101 response.
 
 Origin policy, authentication and CSRF checks belong in middleware before
 upgrade. The WebSocket server-function body executes after the 101 response.

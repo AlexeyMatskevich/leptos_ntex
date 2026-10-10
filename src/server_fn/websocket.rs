@@ -58,8 +58,140 @@ impl ConnectionScope {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct HandshakeFailure(pub(crate) ws::error::HandshakeError);
+/// The protocol versions that a handshake may name in its
+/// `Sec-WebSocket-Version` field. The refusal of
+/// [`Requirement::VersionSupported`] lists them in this order.
+const SUPPORTED_VERSIONS: &[&str] = &["13", "8", "7"];
+
+/// What a WebSocket handshake must satisfy. [`Requirement::first_unmet`]
+/// checks the requirements in the order of [`Requirement::ALL`] with
+/// [`Requirement::holds`], and [`Requirement::refusal`] answers a handshake
+/// that misses one with a reason phrase, [`Requirement::reason`], that
+/// names it.
+///
+/// A refused upgrade leaves the requirement in the extensions of its
+/// request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Requirement {
+    /// The method is `GET`.
+    Get,
+    /// The request is HTTP/1.1.
+    Http11,
+    /// An `Upgrade` field lists the token `websocket`, in any case.
+    UpgradeWebsocket,
+    /// A `Connection` field lists the token `upgrade`, in any case.
+    ConnectionUpgrade,
+    /// The request has a `Sec-WebSocket-Version` field.
+    VersionPresent,
+    /// The request has one `Sec-WebSocket-Version` field, and it names one
+    /// of [`SUPPORTED_VERSIONS`].
+    VersionSupported,
+    /// The request has one `Sec-WebSocket-Key` field, and it is 16 bytes in
+    /// base64.
+    Key,
+    /// [`offered_subprotocols`] reads a list from the
+    /// `Sec-WebSocket-Protocol` fields of the request.
+    Subprotocols,
+    /// ntex flagged the request as an upgrade and attached a connection to
+    /// it.
+    ConnectionHandedOver,
+}
+
+impl Requirement {
+    /// The requirements in the order they are checked.
+    pub(crate) const ALL: [Self; 9] = [
+        Self::Get,
+        Self::Http11,
+        Self::UpgradeWebsocket,
+        Self::ConnectionUpgrade,
+        Self::VersionPresent,
+        Self::VersionSupported,
+        Self::Key,
+        Self::Subprotocols,
+        Self::ConnectionHandedOver,
+    ];
+
+    /// The first requirement that `request` does not satisfy, or `None`
+    /// when it satisfies them all.
+    pub(crate) fn first_unmet(request: &HttpRequest) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|requirement| !requirement.holds(request))
+    }
+
+    /// Whether `request` satisfies the requirement.
+    fn holds(self, request: &HttpRequest) -> bool {
+        let headers = request.headers();
+        match self {
+            Self::Get => request.method() == http::Method::GET,
+            Self::Http11 => request.version() == http::Version::HTTP_11,
+            Self::UpgradeWebsocket => has_token(request, header::UPGRADE, "websocket"),
+            Self::ConnectionUpgrade => has_token(request, header::CONNECTION, "upgrade"),
+            Self::VersionPresent => headers.contains_key(header::SEC_WEBSOCKET_VERSION),
+            Self::VersionSupported => {
+                let mut versions = headers.get_all(header::SEC_WEBSOCKET_VERSION);
+                match (versions.next(), versions.next()) {
+                    (Some(version), None) => SUPPORTED_VERSIONS
+                        .iter()
+                        .any(|supported| version.as_bytes() == supported.as_bytes()),
+                    _ => false,
+                }
+            }
+            Self::Key => {
+                let mut keys = headers.get_all(header::SEC_WEBSOCKET_KEY);
+                let mut nonce = [0; 16];
+                match (keys.next(), keys.next()) {
+                    (Some(key), None) => {
+                        STANDARD.decode_slice(key.as_bytes(), &mut nonce) == Ok(16)
+                    }
+                    _ => false,
+                }
+            }
+            Self::Subprotocols => offered_subprotocols(request).is_some(),
+            Self::ConnectionHandedOver => request.head().upgrade() && request.io().is_some(),
+        }
+    }
+
+    /// The reason phrase of the refusal.
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Get => "Method Not Allowed",
+            Self::Http11 => "WebSocket requires HTTP/1.1",
+            Self::UpgradeWebsocket => "No WebSocket UPGRADE header found",
+            Self::ConnectionUpgrade => "No CONNECTION upgrade",
+            Self::VersionPresent => "Websocket version header is required",
+            Self::VersionSupported => "Unsupported version",
+            Self::Key => "Handshake error",
+            Self::Subprotocols => "Invalid Sec-WebSocket-Protocol",
+            Self::ConnectionHandedOver => "Connection upgrade is not available",
+        }
+    }
+
+    /// The response that refuses a handshake that misses the requirement,
+    /// with [`Requirement::reason`] as its reason phrase.
+    pub(crate) fn refusal(self) -> HttpResponse {
+        let mut response = match self {
+            Self::Get => {
+                let mut response = HttpResponse::MethodNotAllowed();
+                response.header(header::ALLOW, "GET");
+                response
+            }
+            Self::VersionSupported => {
+                let mut response = HttpResponse::BadRequest();
+                response.header(header::SEC_WEBSOCKET_VERSION, SUPPORTED_VERSIONS.join(", "));
+                response
+            }
+            Self::Http11
+            | Self::UpgradeWebsocket
+            | Self::ConnectionUpgrade
+            | Self::VersionPresent
+            | Self::Key
+            | Self::Subprotocols
+            | Self::ConnectionHandedOver => HttpResponse::BadRequest(),
+        };
+        response.reason(self.reason()).finish()
+    }
+}
 
 fn has_token(req: &HttpRequest, name: header::HeaderName, token: &str) -> bool {
     req.headers().get_all(name).any(|value| {
@@ -78,29 +210,10 @@ fn is_token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
-/// Validates the RFC 6455 handshake and returns the client's subprotocol offers.
-fn verify_handshake(req: &HttpRequest) -> Result<HashSet<&str>, ws::error::HandshakeError> {
-    use ws::error::HandshakeError as E;
-    if req.method() != http::Method::GET {
-        return Err(E::GetMethodRequired);
-    }
-    if req.version() != http::Version::HTTP_11 || !has_token(req, header::UPGRADE, "websocket") {
-        return Err(E::NoWebsocketUpgrade);
-    }
-    if !has_token(req, header::CONNECTION, "upgrade") {
-        return Err(E::NoConnectionUpgrade);
-    }
-    let mut versions = req.headers().get_all(header::SEC_WEBSOCKET_VERSION);
-    let version = versions.next().ok_or(E::NoVersionHeader)?;
-    if versions.next().is_some() || !matches!(version.as_bytes(), b"13" | b"8" | b"7") {
-        return Err(E::UnsupportedVersion);
-    }
-    let mut keys = req.headers().get_all(header::SEC_WEBSOCKET_KEY);
-    let key = keys.next().ok_or(E::BadWebsocketKey)?;
-    let mut nonce = [0; 16];
-    if keys.next().is_some() || STANDARD.decode_slice(key.as_bytes(), &mut nonce) != Ok(16) {
-        return Err(E::BadWebsocketKey);
-    }
+/// The subprotocols that the `Sec-WebSocket-Protocol` fields of `req`
+/// offer, or `None` when the request has such fields and they do not hold a
+/// non-empty list of unique tokens.
+fn offered_subprotocols(req: &HttpRequest) -> Option<HashSet<&str>> {
     let mut fields = req
         .headers()
         .get_all(header::SEC_WEBSOCKET_PROTOCOL)
@@ -108,7 +221,7 @@ fn verify_handshake(req: &HttpRequest) -> Result<HashSet<&str>, ws::error::Hands
     let has_protocols = fields.peek().is_some();
     let mut protocols = HashSet::new();
     for value in fields {
-        let value = value.to_str().map_err(|_| E::NoWebsocketUpgrade)?;
+        let value = value.to_str().ok()?;
         for protocol in value.split(',') {
             let protocol = protocol.trim_matches([' ', '\t']);
             // RFC 9110 §5.6.1.2: empty list elements do not count as offers.
@@ -117,27 +230,15 @@ fn verify_handshake(req: &HttpRequest) -> Result<HashSet<&str>, ws::error::Hands
             }
             // RFC 6455 §4.1/§11.3.4: unique tokens across the combined list.
             if !is_token(protocol) || !protocols.insert(protocol) {
-                return Err(E::NoWebsocketUpgrade);
+                return None;
             }
         }
     }
     // RFC 6455 §4.3: a present offer is 1#token, including across fields.
     if has_protocols && protocols.is_empty() {
-        return Err(E::NoWebsocketUpgrade);
+        return None;
     }
-    Ok(protocols)
-}
-
-pub(crate) fn failure_response(error: ws::error::HandshakeError) -> HttpResponse {
-    use ntex::http::error::ResponseError;
-    let mut response = error.error_response();
-    if matches!(error, ws::error::HandshakeError::UnsupportedVersion) {
-        response.headers_mut().insert(
-            header::SEC_WEBSOCKET_VERSION,
-            header::HeaderValue::from_static("13, 8, 7"),
-        );
-    }
-    response
+    Some(protocols)
 }
 
 type UpgradedConnection = (
@@ -174,17 +275,21 @@ where
     I: FromServerFnError + 'static,
 {
     let result = start::<I>(&request);
-    result.map_err(|err| {
-        request.extensions_mut().insert(HandshakeFailure(err));
-        E::from_server_fn_error(ServerFnErrorErr::Request(err.to_string()))
+    result.map_err(|requirement| {
+        request.extensions_mut().insert(requirement);
+        E::from_server_fn_error(ServerFnErrorErr::Request(requirement.reason().to_owned()))
     })
 }
 
-fn start<I>(request: &HttpRequest) -> Result<UpgradedConnection, ws::error::HandshakeError>
+fn start<I>(request: &HttpRequest) -> Result<UpgradedConnection, Requirement>
 where
     I: FromServerFnError + 'static,
 {
-    let offered = verify_handshake(request)?;
+    if let Some(requirement) = Requirement::first_unmet(request) {
+        return Err(requirement);
+    }
+    // `Requirement::Subprotocols` holds, so the list is a valid one.
+    let offered = offered_subprotocols(request).unwrap_or_default();
     let config = server_fn_config(request);
     // ntex's HTTP/1 encoder treats 101 as a stream regardless of BodySize.
     // Disable chunking explicitly; removing the header alone is insufficient.
@@ -208,12 +313,12 @@ where
     let (io, http_codec) = request
         .head()
         .take_io()
-        .ok_or(ws::error::HandshakeError::NoWebsocketUpgrade)?;
+        .ok_or(Requirement::ConnectionHandedOver)?;
     io.encode(
         http::h1::Message::Item((response.into_parts().0, http::body::BodySize::Empty)),
         &http_codec,
     )
-    .map_err(|_| ws::error::HandshakeError::NoWebsocketUpgrade)?;
+    .map_err(|_| Requirement::ConnectionHandedOver)?;
     io.stop_timer();
     let cancel =
         leptos::context::use_context::<ConnectionScope>().and_then(|scope| scope.take_sender());
