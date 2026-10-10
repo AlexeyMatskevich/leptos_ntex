@@ -9,14 +9,18 @@ use futures::{
 };
 use ntex::{
     codec::Decoder,
-    http::{self, StatusCode, header},
-    io::{IoBoxed, RecvError},
+    http::{self, Payload, StatusCode, header},
+    io::{IoBoxed, IoRef, RecvError},
     util::{Bytes as NBytes, BytesMut as NBytesMut},
     web::{HttpRequest, HttpResponse},
     ws::{self, CloseCode, CloseReason, Frame, Item, Message},
 };
 use or_poisoned::OrPoisoned;
-use server_fn::error::{FromServerFnError, ServerFnErrorErr};
+use send_wrapper::SendWrapper;
+use server_fn::{
+    error::{FromServerFnError, ServerFnErrorErr},
+    middleware::{BoxedService, Service},
+};
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -29,7 +33,11 @@ use std::{
 use crate::{
     LeptosServerFnConfig,
     config::{server_fn_config, ws_channel_capacity},
-    server_fn::NtexServerResponse,
+    diag::{self, Level},
+    response::{
+        FAILED_REPRESENTATION_HEADERS, NtexResponse, REPRESENTATION_HEADERS, ResponseOptions,
+    },
+    server_fn::{NtexRequest, NtexServerResponse},
 };
 
 /// Shared only within one dispatch. An upgrade takes the sender into its
@@ -148,7 +156,7 @@ impl Requirement {
                 }
             }
             Self::Subprotocols => offered_subprotocols(request).is_some(),
-            Self::ConnectionHandedOver => request.head().upgrade() && request.io().is_some(),
+            Self::ConnectionHandedOver => carried_connection(request).is_some(),
         }
     }
 
@@ -191,6 +199,12 @@ impl Requirement {
         };
         response.reason(self.reason()).finish()
     }
+}
+
+/// The connection of `request` when ntex flagged `request` as an upgrade and
+/// attached its connection to it.
+fn carried_connection(request: &HttpRequest) -> Option<&IoRef> {
+    request.io().filter(|_| request.head().upgrade())
 }
 
 fn has_token(req: &HttpRequest, name: header::HeaderName, token: &str) -> bool {
@@ -269,66 +283,272 @@ impl Decoder for Drain {
     }
 }
 
-pub(crate) async fn upgrade<E, I>(request: HttpRequest) -> Result<UpgradedConnection, E>
+/// A handshake that satisfies the requirements, with the subprotocol selected
+/// for it and the [`Connection`] that its task will serve. Building it reads
+/// and writes nothing on the connection of the request.
+pub(crate) struct Upgrade {
+    protocol: Option<header::HeaderValue>,
+    connection: Connection,
+}
+
+/// Marks a request whose upgrade [`Upgrading`] finishes once the service of
+/// the function has returned its response.
+#[derive(Clone, Copy)]
+struct Deferred;
+
+impl Upgrade {
+    /// The upgrade of `request` for a function whose input error type is
+    /// `I`, and the ends of the channels of its connection that the function
+    /// holds; or the first requirement that `request` misses.
+    fn prepare<I>(request: &HttpRequest) -> Result<(Self, Channels), Requirement>
+    where
+        I: FromServerFnError,
+    {
+        if let Some(requirement) = Requirement::first_unmet(request) {
+            return Err(requirement);
+        }
+        // `Requirement::Subprotocols` holds, so the list is a valid one.
+        let offered = offered_subprotocols(request).unwrap_or_default();
+        let config = server_fn_config(request);
+        // Only validated offers can be selected; an invalid configured value
+        // never matches a token the client offered, and the configured value
+        // has already passed the token grammar.
+        let protocol = config
+            .ws_subprotocol
+            .filter(|protocol| offered.contains(protocol))
+            .and_then(|protocol| header::HeaderValue::from_str(protocol).ok());
+        let cancel =
+            leptos::context::use_context::<ConnectionScope>().and_then(|scope| scope.take_sender());
+        let (connection, channels) = Connection::new::<I>(&config, cancel);
+        Ok((
+            Self {
+                protocol,
+                connection,
+            },
+            channels,
+        ))
+    }
+
+    /// Takes the connection of `request` from ntex, writes on it the `101`
+    /// that [`switching_protocols`] builds with the fields that `application`
+    /// returns, and spawns the task of the connection. `application` is
+    /// called once the connection is taken. Returns
+    /// [`Requirement::ConnectionHandedOver`] when ntex does not hand the
+    /// connection over. When the `101` cannot be encoded, the connection is
+    /// dropped with one diagnostic instead of served, and `Ok` is returned,
+    /// since the request no longer has a connection to answer on.
+    fn commit(
+        self,
+        request: &HttpRequest,
+        application: impl FnOnce() -> header::HeaderMap,
+    ) -> Result<(), Requirement> {
+        let (io, http_codec) = request
+            .head()
+            .take_io()
+            .ok_or(Requirement::ConnectionHandedOver)?;
+        let response = switching_protocols(request, self.protocol, application());
+        if io
+            .encode(
+                http::h1::Message::Item((response.into_parts().0, http::body::BodySize::Empty)),
+                &http_codec,
+            )
+            .is_err()
+        {
+            diag::report(Level::Error, || {
+                "the 101 response of a WebSocket upgrade could not be encoded; the connection is closed"
+                    .to_owned()
+            });
+            return Ok(());
+        }
+        io.stop_timer();
+        serve(io, self.connection);
+        Ok(())
+    }
+}
+
+/// `NtexRequest::try_into_websocket` of `request`, whose payload is
+/// `connection`, for a function whose error type is `E` and whose input
+/// error type is `I`.
+///
+/// For a request that [`Upgrading`] marked [`Deferred`], the [`Upgrade`]
+/// goes into the extensions of the returned response, and [`settle`]
+/// finishes it. Otherwise, it is committed here, before this function
+/// returns.
+pub(crate) fn upgrade<E, I>(
+    request: HttpRequest,
+    connection: Payload,
+) -> Result<UpgradedConnection, E>
 where
     E: FromServerFnError,
     I: FromServerFnError + 'static,
 {
-    let result = start::<I>(&request);
-    result.map_err(|requirement| {
-        request.extensions_mut().insert(requirement);
-        E::from_server_fn_error(ServerFnErrorErr::Request(requirement.reason().to_owned()))
-    })
+    // The function reads its input from the channels of the connection, not
+    // from the payload of the request.
+    drop(connection);
+    let deferred = request.extensions().contains::<Deferred>();
+    let upgraded = match (Upgrade::prepare::<I>(&request), deferred) {
+        (Ok((upgrade, channels)), true) => {
+            let response = HttpResponse::new(StatusCode::OK);
+            response.extensions_mut().insert(upgrade);
+            Ok((channels, response))
+        }
+        (Ok((upgrade, channels)), false) => upgrade
+            .commit(&request, header::HeaderMap::new)
+            .map(|()| (channels, HttpResponse::new(StatusCode::OK))),
+        (Err(requirement), _) => Err(requirement),
+    };
+    match upgraded {
+        Ok(((input, output), response)) => Ok((input, output, NtexServerResponse::from(response))),
+        Err(requirement) => {
+            request.extensions_mut().insert(requirement);
+            Err(E::from_server_fn_error(ServerFnErrorErr::Request(
+                requirement.reason().to_owned(),
+            )))
+        }
+    }
 }
 
-fn start<I>(request: &HttpRequest) -> Result<UpgradedConnection, Requirement>
-where
-    I: FromServerFnError + 'static,
-{
-    if let Some(requirement) = Requirement::first_unmet(request) {
-        return Err(requirement);
+/// The outermost service of a server function, which
+/// [`chain`](super::registry::chain) puts around the function and its
+/// middleware.
+///
+/// A request that does not carry its connection runs through the inner
+/// service as it is. A request that carries it is marked [`Deferred`] and
+/// runs while its connection is watched: when ntex reports the connection
+/// disconnected before the inner service returns, the future of the inner
+/// service is dropped, with the [`Upgrade`] that its response may already
+/// carry. Otherwise the response of the inner service goes to [`settle`].
+pub(crate) struct Upgrading(BoxedService<NtexRequest, NtexServerResponse>);
+
+impl Upgrading {
+    /// `service` inside an [`Upgrading`].
+    pub(crate) fn around(
+        service: BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> BoxedService<NtexRequest, NtexServerResponse> {
+        BoxedService::new(service.ser, Self(service))
     }
-    // `Requirement::Subprotocols` holds, so the list is a valid one.
-    let offered = offered_subprotocols(request).unwrap_or_default();
-    let config = server_fn_config(request);
+}
+
+impl Service<NtexRequest, NtexServerResponse> for Upgrading {
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(ServerFnErrorErr) -> Bytes,
+    ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
+        let request = req.0.0.clone();
+        // ntex ends a connection after it answers a request that it flagged
+        // as an upgrade, also after the handler dropped the payload of the
+        // request, so this subscription is made once per connection.
+        let Some(gone) = carried_connection(&request).map(IoRef::on_disconnect) else {
+            return self.0.run(req);
+        };
+        request.extensions_mut().insert(Deferred);
+        let run = self.0.run(req);
+        Box::pin(SendWrapper::new(async move {
+            match futures::future::select(run, gone).await {
+                futures::future::Either::Left((response, _)) => settle(response, &request),
+                futures::future::Either::Right(((), run)) => {
+                    // The function, its middleware and the response they may
+                    // hold, with its upgrade, are dropped here, in the
+                    // context of the request.
+                    drop(run);
+                    NtexServerResponse::from(HttpResponse::new(StatusCode::OK))
+                }
+            }
+        }))
+    }
+}
+
+/// The answer to the handshake of `request`, whose service returned
+/// `response`, by the rule that the rustdoc of
+/// `NtexRequest::try_into_websocket` gives: the [`Upgrade`] that `response`
+/// carries is committed, and ntex discards `response`, or it is dropped and
+/// `response` is the answer. A response that carries no upgrade is
+/// returned as it is.
+fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResponse {
+    let upgrade = response.0.extensions_mut().remove::<Upgrade>();
+    let Some(upgrade) = upgrade else {
+        return response;
+    };
+    let options = leptos::context::use_context::<ResponseOptions>();
+    let answered = response.0.status() != StatusCode::OK
+        || options
+            .as_ref()
+            .is_some_and(|options| options.0.read().or_poisoned().status.is_some());
+    if answered {
+        return response;
+    }
+    match upgrade.commit(request, || application_fields(&response, options.as_ref())) {
+        Ok(()) => response,
+        Err(requirement) => {
+            request.extensions_mut().insert(requirement);
+            NtexServerResponse::from(requirement.refusal())
+        }
+    }
+}
+
+/// The header fields that the application gave the answer to a handshake:
+/// those of `response`, with the headers of `options`, which are taken from
+/// it, merged into them by `NtexResponse::extend_response_parts`.
+fn application_fields(
+    response: &NtexServerResponse,
+    options: Option<&ResponseOptions>,
+) -> header::HeaderMap {
+    let mut fields = NtexResponse(HttpResponse::new(StatusCode::OK));
+    *fields.0.headers_mut() = response.0.headers().clone();
+    if let Some(options) = options {
+        let mut parts = std::mem::take(&mut *options.0.write().or_poisoned());
+        parts.status = None;
+        fields.extend_response_parts(parts);
+    }
+    fields.take().headers().clone()
+}
+
+/// The `101` that answers the handshake of `request`, with `protocol` as
+/// its `Sec-WebSocket-Protocol` and the fields of `application` for which
+/// [`belongs_to_the_handshake`] does not hold.
+fn switching_protocols(
+    request: &HttpRequest,
+    protocol: Option<header::HeaderValue>,
+    application: header::HeaderMap,
+) -> HttpResponse {
     // ntex's HTTP/1 encoder treats 101 as a stream regardless of BodySize.
     // Disable chunking explicitly; removing the header alone is insufficient.
     let mut response = ws::handshake_response(request.head())
         .no_chunking()
         .finish();
-    response.headers_mut().remove(header::TRANSFER_ENCODING);
-    // Only validated offers can be selected; an invalid configured value never
-    // matches a token the client offered.
-    if let Some(protocol) = config
-        .ws_subprotocol
-        .filter(|protocol| offered.contains(protocol))
-    {
-        // The configured value has already passed the token grammar.
-        if let Ok(protocol) = header::HeaderValue::from_str(protocol) {
-            response
-                .headers_mut()
-                .insert(header::SEC_WEBSOCKET_PROTOCOL, protocol);
+    for (name, value) in application.iter() {
+        if !belongs_to_the_handshake(name) {
+            response.headers_mut().append(name.clone(), value.clone());
         }
     }
-    let (io, http_codec) = request
-        .head()
-        .take_io()
-        .ok_or(Requirement::ConnectionHandedOver)?;
-    io.encode(
-        http::h1::Message::Item((response.into_parts().0, http::body::BodySize::Empty)),
-        &http_codec,
-    )
-    .map_err(|_| Requirement::ConnectionHandedOver)?;
-    io.stop_timer();
-    let cancel =
-        leptos::context::use_context::<ConnectionScope>().and_then(|scope| scope.take_sender());
-    let (connection, (input, output)) = Connection::new::<I>(&config, cancel);
-    serve(io, connection);
-    Ok((
-        input,
-        output,
-        NtexServerResponse::from(HttpResponse::new(StatusCode::OK)),
-    ))
+    if let Some(protocol) = protocol {
+        response
+            .headers_mut()
+            .insert(header::SEC_WEBSOCKET_PROTOCOL, protocol);
+    }
+    response.headers_mut().remove(header::TRANSFER_ENCODING);
+    response
+}
+
+/// Whether a `101` takes the field `name` from its handshake and not from
+/// the application: a field that [`REPRESENTATION_HEADERS`] or
+/// [`FAILED_REPRESENTATION_HEADERS`] lists, `Connection`, `Keep-Alive`,
+/// `Proxy-Connection`, `TE`, `Trailer` and
+/// `Upgrade`, and a field whose name begins with `sec-websocket-`.
+fn belongs_to_the_handshake(name: &header::HeaderName) -> bool {
+    REPRESENTATION_HEADERS.contains(name)
+        || FAILED_REPRESENTATION_HEADERS.contains(name)
+        || [
+            header::CONNECTION,
+            header::HeaderName::from_static("keep-alive"),
+            header::HeaderName::from_static("proxy-connection"),
+            header::TE,
+            header::TRAILER,
+            header::UPGRADE,
+        ]
+        .contains(name)
+        || name.as_str().starts_with("sec-websocket-")
 }
 
 /// What the task of one upgraded connection needs besides the transport.
@@ -341,9 +561,11 @@ struct Connection {
     /// Serializes, in the error type of the function, the error that the
     /// connection sends to the input when it refuses a frame of the peer.
     terminal_error: fn(String) -> Bytes,
-    /// The sender of the [`ConnectionScope`] of the dispatch that upgraded
-    /// the connection, when it has one: dropping it cancels the work spawned
-    /// in that dispatch.
+    /// The sender of the [`ConnectionScope`] of the dispatch that prepared
+    /// the connection, when it has one. It is dropped with the [`Upgrade`]
+    /// that holds the connection or, once [`serve`] has the connection, when
+    /// its pump ends; the rustdoc of `NtexServerFnBackend` states what that
+    /// cancels.
     cancel: Option<oneshot::Sender<()>>,
     /// How long closing waits for the peer to finish its side.
     closing_wait: ntex::time::Millis,

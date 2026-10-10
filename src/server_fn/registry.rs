@@ -14,6 +14,7 @@ use std::{
 
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
+use crate::server_fn::websocket::Upgrading;
 
 /// Indexes server functions by their `&'static str` path, so per-request
 /// lookup doesn't need to allocate a `String` to build the map key.
@@ -139,6 +140,11 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// / [`register_leptos_routes`](crate::register_leptos_routes) the lookup
 /// is avoided — each path gets its own handler closing over the
 /// pre-resolved [`ServerFnTraitObj`].
+///
+/// For a WebSocket server function, the service applies the rule by which
+/// `try_into_websocket` of [`NtexRequest`] answers the handshake; when it
+/// upgrades the connection, it does so before its future completes. Return
+/// the response of the service from the handler.
 pub fn get_server_fn_service(
     path: &str,
     method: &HttpMethod,
@@ -151,12 +157,13 @@ pub fn get_server_fn_service(
 /// Builds the service that runs `server_fn` with `middleware`: the service of
 /// the function, with each layer of `middleware` wrapped around the service
 /// built so far, in the order of the list, so the first layer is the
-/// innermost.
+/// innermost, and `Upgrading` of `super::websocket` around all of them.
 pub(crate) fn chain(
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
     middleware: &[Arc<dyn Layer<NtexRequest, NtexServerResponse>>],
 ) -> BoxedService<NtexRequest, NtexServerResponse> {
-    middleware
+    let service = middleware
         .iter()
-        .fold(server_fn.boxed(), |service, layer| layer.layer(service))
+        .fold(server_fn.boxed(), |service, layer| layer.layer(service));
+    Upgrading::around(service)
 }

@@ -159,7 +159,31 @@ where
         Ok(SendWrapper::new(stream))
     }
 
-    /// Upgrades the request and returns the incoming stream, outgoing sink and response.
+    /// Checks the WebSocket handshake of the request and returns the incoming
+    /// stream, the outgoing sink and the response of the upgrade.
+    ///
+    /// In the service of a server function, which the handlers of this crate
+    /// and [`get_server_fn_service`](crate::get_server_fn_service) build, the
+    /// connection is upgraded after the function and its server-function
+    /// middleware have returned their response, so the function runs before
+    /// the `101`. The connection switches protocols when that response still
+    /// carries the upgrade, its status is `200` and no status was set through
+    /// the [`ResponseOptions`](crate::ResponseOptions) of the context. The
+    /// `101` then carries the header fields of that response and of
+    /// `ResponseOptions`, except fields of the handshake, of the connection and
+    /// of a representation. Otherwise the handshake is answered with that
+    /// response over HTTP: when the function returns an error, when a status
+    /// was set through `ResponseOptions`, and when a middleware sets another
+    /// status or answers with a response of its own.
+    /// [`redirect`](crate::redirect) sets no status for a request that does not
+    /// accept HTML, so its fields go with the `101`. Fields that an ntex
+    /// middleware adds to the response of the handler are not part of the
+    /// `101`. A function that waits for a message of its input stream before
+    /// it returns its output stream leaves the handshake unanswered while it
+    /// waits. When ntex reports the connection disconnected before the service
+    /// returns, the service drops the future of the function and its
+    /// middleware. Called outside that service, this method upgrades the
+    /// connection before it returns.
     ///
     /// One worker-local task owns the connection. Its single inbound sender and
     /// outbound receiver apply backpressure before reading another message or
@@ -172,8 +196,9 @@ where
     /// Invalid protocol, UTF-8 and size failures close with 1002, 1007 and 1009.
     /// Delivery of the terminal input error is best effort if the receiver is full.
     ///
-    /// Authentication and Origin checks must run in middleware before this call:
-    /// successful upgrade commits 101 before the server-function body executes.
+    /// Authentication and Origin checks can run in ntex middleware, in
+    /// server-function middleware or in the function, which can refuse the
+    /// handshake by returning an error.
     fn try_into_websocket(
         self,
     ) -> impl Future<
@@ -187,8 +212,8 @@ where
         >,
     > + Send {
         SendWrapper::new(async move {
-            let (request, _payload) = self.0.take();
-            super::websocket::upgrade::<Error, InputStreamError>(request).await
+            let (request, connection) = self.0.take();
+            super::websocket::upgrade::<Error, InputStreamError>(request, connection)
         })
     }
 }

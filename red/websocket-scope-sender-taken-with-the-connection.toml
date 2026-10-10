@@ -1,0 +1,31 @@
+about = "a prepared WebSocket upgrade leaves the sender of the connection scope of its dispatch in the scope and takes it only when it takes the connection, so dropping an upgrade that was not committed cancels nothing"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_cancellation_scope_of_a_handshake::to_gives_its_sender_to_the_upgrade_and_stays_uncancelled",
+    "server_fn::websocket::specs::expect_the_cancellation_scope_of_a_handshake::when_the_upgrade_is_dropped::to_is_cancelled",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        let cancel =
+            leptos::context::use_context::<ConnectionScope>().and_then(|scope| scope.take_sender());
+"""
+replace = """
+        let cancel = None;
+"""
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        io.stop_timer();
+        serve(io, self.connection);
+"""
+replace = """
+        io.stop_timer();
+        let mut connection = self.connection;
+        connection.cancel =
+            leptos::context::use_context::<ConnectionScope>().and_then(|scope| scope.take_sender());
+        serve(io, connection);
+"""

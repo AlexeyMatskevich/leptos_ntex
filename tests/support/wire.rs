@@ -27,7 +27,7 @@ use ntex::{
 
 use super::{
     http::{Call, Head},
-    runtime::{fail, no_progress, step_deadline, within},
+    runtime::{fail, no_progress, settle, step_deadline, within},
 };
 
 /// The HTTP version of a request.
@@ -585,6 +585,19 @@ impl MemoryPeer {
     /// the connection before the response does.
     pub async fn response(&mut self, call: &Call) -> Framed {
         self.next("the response", |bytes| framed(bytes, call)).await
+    }
+
+    /// The bytes that the server writes while the runtime settles, as
+    /// `super::runtime::settle` lets it, with the allowance of a read; they
+    /// stay for the next read of the peer. When it returns, the allowance is
+    /// zero.
+    pub async fn written_while_settling(&mut self) -> Vec<u8> {
+        self.client.remote_buffer_cap(READ_ALLOWANCE);
+        settle().await;
+        let bytes = self.client.read_any();
+        self.client.remote_buffer_cap(0);
+        self.unread.extend_from_slice(&bytes);
+        bytes.to_vec()
     }
 
     /// Reads from the transport, as the named step `unit_name` of

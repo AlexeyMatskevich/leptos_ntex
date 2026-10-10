@@ -1,0 +1,38 @@
+about = "the service of a server function is built without the step that finishes a WebSocket upgrade after the function and its middleware have returned"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake::when_the_body_suspends_before_returning::when_twice::to_switches_protocols_and_echoes",
+    "tests::websocket::expect_websocket_function_handshake::when_the_body_suspends_before_returning::when_five_times::to_switches_protocols_and_echoes",
+    "tests::websocket::expect_websocket_function_handshake::when_the_function_is_registered_by_its_path::to_switches_protocols_and_echoes",
+    "tests::websocket::expect_websocket_function_handshake::when_the_service_is_run_by_the_applications_own_handler::to_switches_protocols_and_echoes",
+    "tests::websocket::expect_websocket_function_handshake::when_the_body_fails::to_answers_the_handshake_with_the_function_error",
+    "tests::websocket::expect_websocket_function_handshake::when_the_body_fails::when_a_layer_turns_the_error_into_a_success::to_answers_over_http_without_upgrading",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_in_the_context_callback::to_sends_it_with_the_101",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_in_the_function_body::to_sends_it_with_the_101",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_in_a_server_function_middleware::to_sends_it_with_the_101",
+    "tests::websocket::expect_websocket_function_handshake::when_the_body_redirects::to_sends_the_redirect_fields_with_the_101",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_the_body_sets_a_status::to_answers_with_that_status_and_drops_the_output",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_a_middleware_sets_a_status_on_the_response::to_answers_with_that_status_and_drops_the_output",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_a_middleware_replaces_the_response::to_answers_with_that_response_and_drops_the_output",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_the_handshake_accepts_html::to_answers_with_a_redirect_to_the_form_and_drops_the_output",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_in_the_context_callback::when_the_function_is_registered_by_its_path::to_sends_it_with_the_101",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_in_a_server_function_middleware::when_the_service_is_run_by_the_applications_own_handler::to_sends_it_with_the_101",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_the_body_sets_a_status::when_the_function_is_registered_by_its_path::to_answers_with_that_status_and_drops_the_output",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_a_middleware_sets_a_status_on_the_response::when_the_service_is_run_by_the_applications_own_handler::to_answers_with_that_status",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_waits_after_the_function_returned::to_drops_the_output_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_after_it_resumed_once::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_at_its_first_suspension::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_at_its_first_suspension::when_the_function_is_registered_by_its_path::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_for_its_input::to_answers_nothing_drops_the_body_in_its_context_and_cleans_the_context_once",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = """
+    Upgrading::around(service)
+"""
+replace = """
+    let _ = Upgrading::around;
+    service
+"""

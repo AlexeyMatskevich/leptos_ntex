@@ -54,9 +54,16 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// dispatched through the ntex runtime.
 ///
 /// Explicit calls to the backend's `Server::spawn` retain the current request
-/// context until the task finishes, even after an HTTP response returns. Tasks
-/// spawned in a WebSocket dispatch are also cancelled when its connection pump
-/// ends. Detecting a transport disconnect can be delayed while input is paused.
+/// context until the task finishes, even after an HTTP response returns.
+///
+/// In a dispatch of a WebSocket server function by the handlers of this
+/// crate, the tasks spawned through `Server::spawn` are cancelled when the
+/// connection that `try_into_websocket` of [`NtexRequest`] prepared for the
+/// handshake of that dispatch is released: for example when the function or
+/// its middleware answers the handshake over HTTP, when the client leaves
+/// before the answer, and when an upgraded connection stops exchanging
+/// messages. Detecting a transport disconnect can be delayed while input is
+/// paused.
 pub struct NtexServerFnBackend;
 
 impl<Error, InputStreamError, OutputStreamError> Server<Error, InputStreamError, OutputStreamError>

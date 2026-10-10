@@ -1,9 +1,10 @@
 use super::*;
-use crate::{handle_server_fns, register_explicit};
+use crate::{NtexRequest, NtexServerResponse, handle_server_fns, register_explicit};
 use lets_expect::*;
 use ntex::web::{App as NtexApp, test, ws};
 use ntex::ws::Item;
 use server_fn::ServerFn;
+use std::sync::{Arc, Mutex};
 
 fn encoded(value: &str) -> Vec<u8> {
     let mut bytes = vec![0];
@@ -342,5 +343,763 @@ lets_expect! {
     }
     expect(run_ntex(finite_output())) as output_completion {
         to close_after_final_message { equal(vec![Observation::Data(Ok("one".into())),Observation::Data(Ok("two".into())),Observation::Close(None)]) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// When a WebSocket server function runs, and what answers its handshake.
+// ---------------------------------------------------------------------------
+
+/// What the body of `shaped_websocket` does.
+#[derive(Clone, Copy, Debug)]
+enum Body {
+    /// Returns the echo of its input after `n` suspensions, each a
+    /// [`Suspension`].
+    ReturnsAfter(usize),
+    /// Returns an error.
+    Fails,
+    /// Waits at the gate of the fixture, then sets the line `x-app: body`
+    /// through `ResponseOptions` and returns the echo of its input.
+    SetsAFieldAfterItsGate,
+    /// Sets the status `401` through `ResponseOptions` and returns a probed
+    /// output.
+    SetsAStatus,
+    /// Calls `redirect("/elsewhere")` and returns the echo of its input.
+    Redirects,
+    /// Returns a probed output.
+    ReturnsAProbedOutput,
+    /// Holds the probe, announces that it waits, and never returns; after
+    /// `resumed` suspensions.
+    Waits { resumed: usize },
+    /// Holds the probe, announces that it waits, and returns the echo of its
+    /// input once its input yields a message or ends.
+    WaitsForItsInput,
+}
+
+/// What the server-function middleware of `shaped_websocket` does with the
+/// response of the function.
+#[derive(Clone, Copy, Debug)]
+enum Layer {
+    Passes,
+    /// Appends the line `x-app: layer`.
+    SetsAField,
+    /// Sets the status `403` on the response it got.
+    SetsAStatus,
+    /// Answers a response with status `500` with `200` and the body
+    /// `recovered`.
+    Recovers,
+    /// Answers with a new response, `200` with the body `replaced`.
+    Replaces,
+    /// Announces that it waits, and never returns.
+    WaitsAfterTheFunction,
+}
+
+/// Who runs the service of the function.
+#[derive(Clone, Copy, Debug)]
+enum Runner {
+    /// The route of `handle_server_fns_with_context`.
+    CatchAll,
+    /// The route that `leptos_routes_with_context` registers for the path of
+    /// the function.
+    ByPath,
+    /// A handler of the application that runs the service of
+    /// `get_server_fn_service` and returns its response.
+    OwnHandler,
+}
+
+/// One handshake to `shaped_websocket`.
+#[derive(Clone, Copy, Debug)]
+struct Case {
+    body: Body,
+    layer: Layer,
+    runner: Runner,
+    /// A header line that the context callback of the route sets through
+    /// `ResponseOptions`.
+    callback_field: Option<(&'static str, &'static str)>,
+    /// Whether the application wraps its routes in an ntex middleware that
+    /// adds the line `x-app: ntex` to the responses that lack it.
+    ntex_middleware: bool,
+    /// Whether the handshake carries `accept: text/html` and a `referer` of
+    /// its own origin, as a form of a page would.
+    accepts_html: bool,
+}
+
+fn case(
+    body: Body,
+    layer: Layer,
+    runner: Runner,
+    callback_field: Option<(&'static str, &'static str)>,
+    ntex_middleware: bool,
+    accepts_html: bool,
+) -> Case {
+    Case {
+        body,
+        layer,
+        runner,
+        callback_field,
+        ntex_middleware,
+        accepts_html,
+    }
+}
+
+/// What the route gives the function and its middleware through the
+/// context: the case, the gate of [`Body::SetsAFieldAfterItsGate`], the
+/// acknowledgment of the probe and the announcement of a wait.
+#[derive(Clone)]
+struct Fixture {
+    case: Case,
+    pass: Arc<Mutex<Option<support::gate::Pass>>>,
+    dropped: Arc<Mutex<Option<futures::channel::oneshot::Sender<bool>>>>,
+    waits: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
+}
+
+impl Fixture {
+    /// A value that acknowledges its drop, with whether a value of the
+    /// context of the request was still readable then.
+    fn probe(&self) -> ContextProbe {
+        ContextProbe {
+            sender: self.dropped.lock().unwrap().take(),
+            value: StoredValue::new(7),
+        }
+    }
+
+    /// An output that yields nothing and holds a [`ContextProbe`].
+    fn probed_output(&self) -> server_fn::BoxedStream<String, ServerFnError> {
+        use futures::StreamExt;
+        let probe = self.probe();
+        futures::stream::pending::<Result<String, ServerFnError>>()
+            .map(move |item| {
+                let _ = &probe;
+                item
+            })
+            .into()
+    }
+
+    fn announce_the_wait(&self) {
+        if let Some(waits) = self.waits.lock().unwrap().take() {
+            let _ = waits.send(());
+        }
+    }
+}
+
+struct ContextProbe {
+    sender: Option<futures::channel::oneshot::Sender<bool>>,
+    value: StoredValue<usize>,
+}
+
+impl Drop for ContextProbe {
+    fn drop(&mut self) {
+        let readable = self.value.try_get_value() == Some(7);
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(readable);
+        }
+    }
+}
+
+/// One suspension: pending once, after it wakes its task, then ready.
+#[derive(Default)]
+struct Suspension(bool);
+
+impl std::future::Future for Suspension {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            std::task::Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    }
+}
+
+const APPLICATION_FIELD: &str = "x-app";
+
+struct Step;
+struct Stepped(server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>);
+
+impl server_fn::middleware::Layer<NtexRequest, NtexServerResponse> for Step {
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(inner.ser, Stepped(inner))
+    }
+}
+
+impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped {
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+        let answer = self.0.run(req);
+        Box::pin(async move {
+            let mut response = answer.await;
+            let fixture = use_context::<Fixture>().expect("the route provides the fixture");
+            match fixture.case.layer {
+                Layer::Passes => {}
+                Layer::SetsAField => {
+                    response.0.headers_mut().append(
+                        ntex::http::header::HeaderName::from_static(APPLICATION_FIELD),
+                        ntex::http::header::HeaderValue::from_static("layer"),
+                    );
+                }
+                Layer::SetsAStatus => *response.0.status_mut() = ntex::http::StatusCode::FORBIDDEN,
+                Layer::Recovers => {
+                    if response.0.status() == ntex::http::StatusCode::INTERNAL_SERVER_ERROR {
+                        response = NtexServerResponse::from(
+                            ntex::web::HttpResponse::Ok().body("recovered"),
+                        );
+                    }
+                }
+                Layer::Replaces => {
+                    response =
+                        NtexServerResponse::from(ntex::web::HttpResponse::Ok().body("replaced"));
+                }
+                Layer::WaitsAfterTheFunction => {
+                    fixture.announce_the_wait();
+                    futures::future::pending::<()>().await;
+                }
+            }
+            response
+        })
+    }
+}
+
+#[server(
+    name = ShapedWebsocket,
+    prefix = "/api",
+    endpoint = "shaped_websocket",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(Step)]
+async fn shaped_websocket(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    let fixture = use_context::<Fixture>().expect("the route provides the fixture");
+    let options =
+        || use_context::<crate::ResponseOptions>().expect("the route provides ResponseOptions");
+    match fixture.case.body {
+        Body::ReturnsAfter(suspensions) => {
+            for _ in 0..suspensions {
+                Suspension::default().await;
+            }
+            Ok(input)
+        }
+        Body::Fails => Err(ServerFnError::new("the body failed")),
+        Body::SetsAFieldAfterItsGate => {
+            let pass = fixture.pass.lock().unwrap().take();
+            if let Some(pass) = pass {
+                pass.through().await;
+            }
+            options().insert_header(
+                ntex::http::header::HeaderName::from_static(APPLICATION_FIELD),
+                ntex::http::header::HeaderValue::from_static("body"),
+            );
+            Ok(input)
+        }
+        Body::SetsAStatus => {
+            options().set_status(ntex::http::StatusCode::UNAUTHORIZED);
+            Ok(fixture.probed_output())
+        }
+        Body::Redirects => {
+            crate::redirect("/elsewhere");
+            Ok(input)
+        }
+        Body::ReturnsAProbedOutput => Ok(fixture.probed_output()),
+        Body::Waits { resumed } => {
+            for _ in 0..resumed {
+                Suspension::default().await;
+            }
+            let _probe = fixture.probe();
+            fixture.announce_the_wait();
+            futures::future::pending::<()>().await;
+            Ok(input)
+        }
+        Body::WaitsForItsInput => {
+            use futures::StreamExt;
+            let mut input = input;
+            let _probe = fixture.probe();
+            fixture.announce_the_wait();
+            let _ = input.next().await;
+            Ok(input)
+        }
+    }
+}
+
+/// The handler of an application that runs the service of a server function
+/// itself, with the fixture in the context of an Owner of its own.
+async fn own_handler(
+    fixture: Fixture,
+    req: ntex::web::HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> ntex::web::HttpResponse {
+    let mut service =
+        crate::get_server_fn_service(req.path(), req.method()).expect("the function is registered");
+    let owner = Owner::new();
+    owner.with(|| provide_context(fixture));
+    let answer = owner.with(|| {
+        leptos::reactive::computed::ScopedFuture::new(
+            service.run(NtexRequest::from((req, payload.into_inner()))),
+        )
+    });
+    answer.await.take()
+}
+
+/// A peer of the application that serves `shaped_websocket` for `case`
+/// with `fixture`, whose context callback sends to `cleanups` when the
+/// context of its request is cleaned up.
+async fn shaped_peer(
+    case: Case,
+    fixture: Fixture,
+    cleanups: futures::channel::mpsc::UnboundedSender<()>,
+) -> support::wire::MemoryPeer {
+    use crate::LeptosRoutes;
+    use support::wire::MemoryPeer;
+    register_explicit::<ShapedWebsocket>();
+    let context = {
+        let fixture = fixture.clone();
+        move || {
+            provide_context(fixture.clone());
+            if let Some((name, value)) = case.callback_field {
+                use_context::<crate::ResponseOptions>()
+                    .expect("the route provides ResponseOptions")
+                    .insert_header(
+                        ntex::http::header::HeaderName::from_static(name),
+                        ntex::http::header::HeaderValue::from_static(value),
+                    );
+            }
+            let cleanups = cleanups.clone();
+            on_cleanup(move || {
+                let _ = cleanups.unbounded_send(());
+            });
+        }
+    };
+    let mut middleware = ntex::web::middleware::DefaultHeaders::new();
+    if case.ntex_middleware {
+        middleware = middleware.header(APPLICATION_FIELD, "ntex");
+    }
+    let app = NtexApp::new().middleware(middleware);
+    match case.runner {
+        Runner::CatchAll => {
+            MemoryPeer::serve(app.route(
+                "/api/{tail}*",
+                crate::handle_server_fns_with_context(context),
+            ))
+            .await
+        }
+        Runner::ByPath => {
+            MemoryPeer::serve(app.leptos_routes_with_context(Vec::new(), context, || ())).await
+        }
+        Runner::OwnHandler => {
+            MemoryPeer::serve(app.route(
+                "/api/{tail}*",
+                ntex::web::get().to(
+                    move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                        own_handler(fixture.clone(), req, payload)
+                    },
+                ),
+            ))
+            .await
+        }
+    }
+}
+
+/// What a client sees of the answer to a handshake to `shaped_websocket`.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    status: u16,
+    /// The header lines of the head other than `date`, ordered.
+    lines: Vec<(String, String)>,
+    /// The body of an answer that is not `101`.
+    body: Vec<u8>,
+    /// The frames that answer one message of the client after a `101`
+    /// whose function returned an echo.
+    frames: Vec<support::ws::Frame>,
+    /// For a function that returned a probed output and an answer that is
+    /// not `101`: whether the output was dropped while the context of its
+    /// request was readable.
+    output_dropped_in_its_context: Option<bool>,
+}
+
+/// A message of a client of the echo: the success marker and a JSON string.
+const ECHOED: &[u8] = b"\0\"hello\"";
+
+/// The handshake of `case`, with the fixture that `case` needs.
+fn handshake(case: Case) -> Seen {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, Version};
+        let (mut gate, pass) = support::gate::gate();
+        let (dropped, dropped_rx) = futures::channel::oneshot::channel();
+        let (waits, _waits_rx) = futures::channel::oneshot::channel();
+        let (cleanups, _cleanups_rx) = futures::channel::mpsc::unbounded();
+        let fixture = Fixture {
+            case,
+            pass: Arc::new(Mutex::new(Some(pass))),
+            dropped: Arc::new(Mutex::new(Some(dropped))),
+            waits: Arc::new(Mutex::new(Some(waits))),
+        };
+        let mut peer = shaped_peer(case, fixture, cleanups).await;
+        let mut call = support::ws::handshake(ShapedWebsocket::PATH);
+        if case.accepts_html {
+            call = call
+                .header("accept", "text/html")
+                .header("referer", "http://example.test/form");
+        }
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        if matches!(case.body, Body::SetsAFieldAfterItsGate) {
+            gate.reached("the body at its gate").await;
+            gate.open();
+        }
+        let framed = peer.response(&call).await;
+        let probed = matches!(case.body, Body::SetsAStatus | Body::ReturnsAProbedOutput);
+        let mut lines: Vec<(String, String)> = framed
+            .head
+            .headers
+            .iter()
+            .filter(|(name, _)| name != "date")
+            .map(|(name, value)| (name.clone(), String::from_utf8_lossy(value).into_owned()))
+            .collect();
+        lines.sort();
+        let status = framed.head.status;
+        let (body, frames, output_dropped_in_its_context) = match (status, probed) {
+            (101, true) => (Vec::new(), Vec::new(), None),
+            (101, false) => {
+                peer.send(&support::ws::client_frame(0x82, ECHOED));
+                (Vec::new(), peer.frames(1).await, None)
+            }
+            (_, probed) => {
+                let body = match framed.body {
+                    support::wire::Body::Complete(body) => body,
+                    support::wire::Body::Forbidden => Vec::new(),
+                };
+                let dropped = if probed {
+                    Some(
+                        support::runtime::within("the drop of the output", dropped_rx)
+                            .await
+                            .expect("the probe acknowledges its drop"),
+                    )
+                } else {
+                    None
+                };
+                (body, Vec::new(), dropped)
+            }
+        };
+        Seen {
+            status,
+            lines,
+            body,
+            frames,
+            output_dropped_in_its_context,
+        }
+    })
+}
+
+/// What a function whose client left before its handshake was answered
+/// leaves behind.
+#[derive(Debug, PartialEq)]
+struct Left {
+    /// Whether the probe was dropped while the context of its request was
+    /// readable, once the runtime settled after the client left; `None`
+    /// when the probe was not dropped by then.
+    dropped_in_its_context: Option<bool>,
+    /// How many times the context of the request was cleaned up by then.
+    cleanups: usize,
+    /// Whether the client received bytes of an answer between the
+    /// announcement of the wait and its leaving.
+    answered: bool,
+}
+
+/// The handshake of `case`, whose client leaves once the function or its
+/// middleware announces that it waits and the runtime has settled with the
+/// allowance of a read; what is left is read once the runtime settled
+/// again, so that a probe that is never dropped is seen as not dropped.
+fn left(case: Case) -> Left {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, Version};
+        let (_gate, pass) = support::gate::gate();
+        let (dropped, dropped_rx) = futures::channel::oneshot::channel();
+        let (waits, waits_rx) = futures::channel::oneshot::channel();
+        let (cleanups, mut cleaned) = futures::channel::mpsc::unbounded();
+        let fixture = Fixture {
+            case,
+            pass: Arc::new(Mutex::new(Some(pass))),
+            dropped: Arc::new(Mutex::new(Some(dropped))),
+            waits: Arc::new(Mutex::new(Some(waits))),
+        };
+        let mut peer = shaped_peer(case, fixture, cleanups).await;
+        let call = support::ws::handshake(ShapedWebsocket::PATH);
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        support::runtime::within("the announcement of the wait", waits_rx)
+            .await
+            .expect("the function announces its wait");
+        let answered = !peer.written_while_settling().await.is_empty();
+        drop(peer);
+        support::runtime::settle().await;
+        let mut dropped_rx = dropped_rx;
+        let dropped_in_its_context = dropped_rx.try_recv().ok().flatten();
+        let mut cleanups = 0;
+        while cleaned.try_recv().is_ok() {
+            cleanups += 1;
+        }
+        Left {
+            dropped_in_its_context,
+            cleanups,
+            answered,
+        }
+    })
+}
+
+/// The header lines of the `101` to `support::ws::handshake`, ordered.
+fn handshake_lines() -> Vec<(String, String)> {
+    vec![
+        ("connection".to_owned(), "upgrade".to_owned()),
+        (
+            "sec-websocket-accept".to_owned(),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".to_owned(),
+        ),
+        ("upgrade".to_owned(), "websocket".to_owned()),
+    ]
+}
+
+/// [`handshake_lines`] with `extra`, ordered.
+fn handshake_lines_with(extra: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut lines = handshake_lines();
+    lines.extend(
+        extra
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    );
+    lines.sort();
+    lines
+}
+
+/// The echo of [`ECHOED`] in one binary frame.
+fn the_echo() -> Vec<support::ws::Frame> {
+    vec![support::ws::Frame {
+        fin: true,
+        opcode: ntex::ws::OpCode::Binary,
+        payload: ECHOED.to_vec(),
+    }]
+}
+
+/// The body of the answer of [`Layer::Recovers`].
+fn recovered() -> Vec<u8> {
+    b"recovered".to_vec()
+}
+
+/// The body of the answer of [`Layer::Replaces`].
+fn replaced() -> Vec<u8> {
+    b"replaced".to_vec()
+}
+
+/// Whether `seen` has the line `name: value`.
+fn have_line(name: &'static str, value: &'static str) -> impl Fn(&Seen) -> AssertionResult {
+    move |seen| {
+        if seen
+            .lines
+            .iter()
+            .any(|(line, found)| line == name && found == value)
+        {
+            Ok(())
+        } else {
+            Err(AssertionError::new(vec![format!(
+                "expected the line {name}: {value}, got {:?}",
+                seen.lines
+            )]))
+        }
+    }
+}
+
+lets_expect! {
+    expect(handshake(case(body, layer, runner, callback_field, ntex_middleware, accepts_html))) as websocket_function_handshake {
+        let body = Body::ReturnsAfter(0);
+        let layer = Layer::Passes;
+        let runner = Runner::CatchAll;
+        let callback_field: Option<(&'static str, &'static str)> = None;
+        let ntex_middleware = false;
+        let accepts_html = false;
+        to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+        when the_body_suspends_before_returning {
+            when once {
+                let body = Body::ReturnsAfter(1);
+                to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+            }
+            when twice {
+                let body = Body::ReturnsAfter(2);
+                to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+            }
+            when five_times {
+                let body = Body::ReturnsAfter(5);
+                to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+            }
+        }
+        when the_function_is_registered_by_its_path {
+            let runner = Runner::ByPath;
+            let body = Body::ReturnsAfter(2);
+            to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+        }
+        when the_service_is_run_by_the_applications_own_handler {
+            let runner = Runner::OwnHandler;
+            let body = Body::ReturnsAfter(2);
+            to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+        }
+        when the_body_fails {
+            let body = Body::Fails;
+            to answers_the_handshake_with_the_function_error {
+                have(status) equal(500),
+                have_line("serverfnerror", "/api/shaped_websocket"),
+                have(frames) equal(Vec::new()),
+            }
+            when a_layer_turns_the_error_into_a_success {
+                let layer = Layer::Recovers;
+                to answers_over_http_without_upgrading {
+                    have(status) equal(200),
+                    have(body) equal(recovered()),
+                }
+            }
+        }
+        when the_application_sets_a_response_field {
+            when in_the_context_callback {
+                let callback_field = Some((APPLICATION_FIELD, "callback"));
+                to sends_it_with_the_101 { have(status) equal(101), have(lines) equal(handshake_lines_with(&[(APPLICATION_FIELD, "callback")])) }
+                when the_function_is_registered_by_its_path {
+                    let runner = Runner::ByPath;
+                    to sends_it_with_the_101 { have(status) equal(101), have(lines) equal(handshake_lines_with(&[(APPLICATION_FIELD, "callback")])) }
+                }
+            }
+            when in_the_function_body {
+                let body = Body::SetsAFieldAfterItsGate;
+                to sends_it_with_the_101 { have(status) equal(101), have(lines) equal(handshake_lines_with(&[(APPLICATION_FIELD, "body")])) }
+            }
+            when in_a_server_function_middleware {
+                let layer = Layer::SetsAField;
+                to sends_it_with_the_101 { have(status) equal(101), have(lines) equal(handshake_lines_with(&[(APPLICATION_FIELD, "layer")])) }
+                when the_service_is_run_by_the_applications_own_handler {
+                    let runner = Runner::OwnHandler;
+                    to sends_it_with_the_101 { have(status) equal(101), have(lines) equal(handshake_lines_with(&[(APPLICATION_FIELD, "layer")])) }
+                }
+            }
+            when in_an_ntex_middleware {
+                let ntex_middleware = true;
+                to is_not_sent_with_the_101 { have(status) equal(101), have(lines) equal(handshake_lines()) }
+            }
+            when the_field_belongs_to_the_handshake {
+                when it_is_upgrade {
+                    let callback_field = Some(("upgrade", "h2c"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_connection {
+                    let callback_field = Some(("connection", "close"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_sec_websocket_accept {
+                    let callback_field = Some(("sec-websocket-accept", "forged"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_sec_websocket_protocol {
+                    let callback_field = Some(("sec-websocket-protocol", "chat"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_sec_websocket_extensions {
+                    let callback_field = Some(("sec-websocket-extensions", "permessage-deflate"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_an_unknown_sec_websocket_field {
+                    let callback_field = Some(("sec-websocket-x", "1"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_content_length {
+                    let callback_field = Some(("content-length", "5"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_transfer_encoding {
+                    let callback_field = Some(("transfer-encoding", "chunked"));
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+            }
+        }
+        when the_body_redirects {
+            let body = Body::Redirects;
+            to sends_the_redirect_fields_with_the_101 {
+                have(status) equal(101),
+                have(lines) equal(handshake_lines_with(&[("location", "/elsewhere"), ("serverfnredirect", "")])),
+            }
+        }
+        when the_application_answers_instead_of_upgrading {
+            let body = Body::ReturnsAProbedOutput;
+            when the_body_sets_a_status {
+                let body = Body::SetsAStatus;
+                to answers_with_that_status_and_drops_the_output { have(status) equal(401), have(output_dropped_in_its_context) equal(Some(true)) }
+                when the_function_is_registered_by_its_path {
+                    let runner = Runner::ByPath;
+                    to answers_with_that_status_and_drops_the_output { have(status) equal(401), have(output_dropped_in_its_context) equal(Some(true)) }
+                }
+            }
+            when a_middleware_sets_a_status_on_the_response {
+                let layer = Layer::SetsAStatus;
+                to answers_with_that_status_and_drops_the_output { have(status) equal(403), have(output_dropped_in_its_context) equal(Some(true)) }
+                when the_service_is_run_by_the_applications_own_handler {
+                    let runner = Runner::OwnHandler;
+                    let body = Body::ReturnsAfter(0);
+                    to answers_with_that_status { have(status) equal(403), have(frames) equal(Vec::new()) }
+                }
+            }
+            when a_middleware_replaces_the_response {
+                let layer = Layer::Replaces;
+                to answers_with_that_response_and_drops_the_output {
+                    have(status) equal(200),
+                    have(body) equal(replaced()),
+                    have(output_dropped_in_its_context) equal(Some(true)),
+                }
+            }
+            when the_handshake_accepts_html {
+                let accepts_html = true;
+                to answers_with_a_redirect_to_the_form_and_drops_the_output {
+                    have(status) equal(302),
+                    have_line("location", "/form"),
+                    have(output_dropped_in_its_context) equal(Some(true)),
+                }
+            }
+        }
+    }
+    expect(left(case(body, layer, runner, None, false, false))) as a_websocket_function_whose_client_leaves_before_the_answer {
+        let layer = Layer::Passes;
+        let runner = Runner::CatchAll;
+        when the_body_waits_at_its_first_suspension {
+            let body = Body::Waits { resumed: 0 };
+            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            when the_function_is_registered_by_its_path {
+                let runner = Runner::ByPath;
+                to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+            }
+        }
+        when the_body_waits_after_it_resumed_once {
+            let body = Body::Waits { resumed: 1 };
+            to drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+        }
+        when the_body_waits_for_its_input {
+            let body = Body::WaitsForItsInput;
+            to answers_nothing_drops_the_body_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+        }
+        when a_middleware_waits_after_the_function_returned {
+            let body = Body::ReturnsAProbedOutput;
+            let layer = Layer::WaitsAfterTheFunction;
+            to drops_the_output_in_its_context_and_cleans_the_context_once { equal(Left { dropped_in_its_context: Some(true), cleanups: 1, answered: false }) }
+        }
     }
 }

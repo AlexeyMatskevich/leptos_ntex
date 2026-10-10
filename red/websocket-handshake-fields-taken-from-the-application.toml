@@ -1,0 +1,20 @@
+about = "the 101 of a WebSocket upgrade takes each header field of the application, also the fields of the handshake, of the connection and of a representation"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_upgrade::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_sec_websocket_accept::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_sec_websocket_protocol::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_sec_websocket_extensions::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_an_unknown_sec_websocket_field::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_length::to_keeps_the_handshake_fields",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        if !belongs_to_the_handshake(name) {
+"""
+replace = """
+        if !belongs_to_the_handshake(name) || name.as_str() != "" {
+"""

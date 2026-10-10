@@ -1171,6 +1171,61 @@ fn served(calls: Vec<Call>, step_ms: u64) -> Ended<Vec<Seen>> {
     })
 }
 
+/// What a peer in memory finds with `written_while_settling` after it sent
+/// one call: the status line of the bytes written, and the status of the
+/// response that the peer reads afterwards.
+#[derive(Debug, PartialEq)]
+struct SettledWrite {
+    status_line: Option<String>,
+    read_after: Option<u16>,
+}
+
+/// What `written_while_settling` of a peer in memory finds after it sent
+/// `call` to an application that answers `/text` with a body of a length and
+/// `/silent` never; the response is read afterwards only when bytes were
+/// written.
+fn settled_write(call: Call) -> Ended<SettledWrite> {
+    ended(|| {
+        run(move || async move {
+            let mut peer = MemoryPeer::serve(
+                App::new()
+                    .route(
+                        "/text",
+                        ntex::web::get().to(async || HttpResponse::Ok().body("hello")),
+                    )
+                    .route(
+                        "/silent",
+                        ntex::web::get().to(async || {
+                            futures::future::pending::<()>().await;
+                            HttpResponse::Ok().finish()
+                        }),
+                    ),
+            )
+            .await;
+            peer.send(&wire::request(
+                &call,
+                Version::Http11,
+                Framing::ContentLength,
+            ));
+            let written = peer.written_while_settling().await;
+            if written.is_empty() {
+                return SettledWrite {
+                    status_line: None,
+                    read_after: None,
+                };
+            }
+            let status_line = String::from_utf8_lossy(&written)
+                .lines()
+                .next()
+                .map(str::to_owned);
+            SettledWrite {
+                status_line,
+                read_after: Some(peer.response(&call).await.head.status),
+            }
+        })
+    })
+}
+
 /// What a service in process received.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Delivered {
@@ -1736,6 +1791,22 @@ lets_expect! {
     expect(served(vec![get_on("/silent")], 25)) as a_response_in_memory_that_never_comes {
         to fails_with_the_name_of_the_step {
             equal(Ended::Failed("the response: no progress within 25ms".to_owned()))
+        }
+    }
+
+    expect(settled_write(call)) as the_bytes_written_while_a_peer_in_memory_settles {
+        let call = get_on("/text");
+        to are_the_answer_and_stay_for_the_next_read {
+            equal(Ended::Returned(SettledWrite {
+                status_line: Some("HTTP/1.1 200 OK".to_owned()),
+                read_after: Some(200),
+            }))
+        }
+        when the_application_does_not_answer {
+            let call = get_on("/silent");
+            to are_none {
+                equal(Ended::Returned(SettledWrite { status_line: None, read_after: None }))
+            }
         }
     }
 

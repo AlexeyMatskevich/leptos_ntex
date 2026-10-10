@@ -1,0 +1,19 @@
+about = "the service of a WebSocket server function does not watch the connection while the function and its middleware run, so a client that leaves before the answer leaves the future of the function alive"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_a_middleware_waits_after_the_function_returned::to_drops_the_output_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_at_its_first_suspension::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_at_its_first_suspension::when_the_function_is_registered_by_its_path::to_drops_the_body_in_its_context_and_cleans_the_context_once",
+    "tests::websocket::expect_a_websocket_function_whose_client_leaves_before_the_answer::when_the_body_waits_for_its_input::to_answers_nothing_drops_the_body_in_its_context_and_cleans_the_context_once",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            match futures::future::select(run, gone).await {
+"""
+replace = """
+            let _ = gone;
+            match futures::future::select(run, futures::future::pending::<()>()).await {
+"""

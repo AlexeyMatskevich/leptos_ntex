@@ -1,0 +1,19 @@
+about = "a WebSocket upgrade switches protocols although ResponseOptions has a status set"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_the_body_sets_a_status::to_answers_with_that_status_and_drops_the_output",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_the_body_sets_a_status::when_the_function_is_registered_by_its_path::to_answers_with_that_status_and_drops_the_output",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    let answered = response.0.status() != StatusCode::OK
+        || options
+            .as_ref()
+            .is_some_and(|options| options.0.read().or_poisoned().status.is_some());
+"""
+replace = """
+    let answered = response.0.status() != StatusCode::OK;
+"""

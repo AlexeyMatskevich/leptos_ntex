@@ -156,22 +156,10 @@ lets_expect! {
         to drops_pending_output_before_cleaning_its_context {
             equal(LifetimeObservation { resource_dropped_with_context: true, cleanups: 1 })
         }
-        when the_function_body_is_pending {
-            let body_pending = true;
-            to drops_the_function_future_before_cleaning_its_context {
-                equal(LifetimeObservation { resource_dropped_with_context: true, cleanups: 1 })
-            }
-        }
         when the_transport_disconnects {
             let transport_disconnect = true;
             to drops_pending_output_before_cleaning_its_context {
                 equal(LifetimeObservation { resource_dropped_with_context: true, cleanups: 1 })
-            }
-            when the_function_body_is_pending {
-                let body_pending = true;
-                to drops_the_function_future_before_cleaning_its_context {
-                    equal(LifetimeObservation { resource_dropped_with_context: true, cleanups: 1 })
-                }
             }
         }
     }

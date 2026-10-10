@@ -141,6 +141,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that hold no user input, such as numeric ids. Migration: implement
   `serde::Serialize` for the key type of each `<For>`, for example by deriving
   it.
+- Run a WebSocket server function before the `101` response. In the service
+  of a server function, which the handlers of this crate and
+  `get_server_fn_service` build, `NtexRequest::try_into_websocket` now checks
+  the handshake without taking the connection, and the service takes the
+  connection and writes the `101` once the function and its server-function
+  middleware have returned. An error of the function, a status set through
+  `ResponseOptions`, and a server-function middleware that sets another status
+  or answers with a response of its own now answer the handshake over HTTP,
+  and the `101` carries the header fields that the application sets through
+  `ResponseOptions` and on the response of the function, except fields of the
+  handshake, of the connection and of a representation; the rustdoc of
+  `try_into_websocket` gives the rule. Fields that an ntex middleware adds to
+  the response of the handler are not part of the `101`. A function that waits
+  for a message of its input stream before it returns its output stream now
+  leaves the handshake unanswered while it waits. Tasks spawned through
+  `Server::spawn` of `NtexServerFnBackend` while the handlers of this crate
+  dispatch a WebSocket server function are now also cancelled when the
+  function or its server-function middleware answers the handshake over HTTP;
+  the rustdoc of `NtexServerFnBackend` gives the rule. 0.8.0 took the connection and wrote the `101` in
+  `try_into_websocket`, before the function ran and without the fields of the
+  application. With 0.8.0, the client of a function that returned an error
+  received the `101` and a Close frame without a status code, and so did the
+  client of a function that suspended twice before it returned its output
+  stream, in place of the messages of the function.
 
 ### Fixed
 

@@ -266,10 +266,15 @@ crate-specific path:
 
 ## WebSocket bridge
 
-`NtexRequest::try_into_websocket` uses ntex's public handshake builder and
-`take_io`, then gives `server_fn` its incoming stream, outgoing sink and
-response. A private codec validates fields that ntex's decoded `Frame` loses:
-reserved bits, control-frame completeness, minimal lengths and Close payloads.
+`NtexRequest::try_into_websocket` checks the handshake and gives `server_fn`
+its incoming stream, outgoing sink and a response that carries the prepared
+upgrade. The service of the function takes the connection with `take_io` and
+writes the `101`, built with ntex's public handshake builder, once the function
+and its middleware have returned. The axum and actix requests of `server_fn`
+0.8.13 return their upgrade as the response of the handler as well, so the
+function runs before the `101` there too. A private codec validates fields
+that ntex's decoded `Frame` loses: reserved bits, control-frame completeness,
+minimal lengths and Close payloads.
 The normal codec still handles masking, framing and encoding. Its frame limit
 is configured from `payload_limit`, with space for valid control frames.
 
@@ -290,14 +295,17 @@ an application that has stopped reading. A blocked input or transport can delay
 a control frame behind queued data; the adapter does not create another
 unbounded control queue to bypass backpressure.
 
-After ntex detects disconnect, an adapter-dispatch connection scope cancels both
-a pending function body and independent pending output. If input remains full
-and the application keeps its receiver without reading, paused transport reads
-can delay even FIN/RST detection until input resumes. The adapter currently has
-no inactivity deadline that resolves that case. Owner leases keep user context alive
-until those futures are dropped, then clean it even if application code retained
-an Owner clone. Direct callers of `Req::try_into_websocket` own their own spawned
-application tasks and must manage them themselves.
+When ntex reports the connection disconnected before the handshake is
+answered, the service of the function drops the future of the function and
+its middleware. The rustdoc of `NtexServerFnBackend` states when tasks
+spawned through `Server::spawn` in an adapter dispatch are cancelled. If input
+remains full and the application keeps its receiver without reading, paused
+transport reads can delay even FIN/RST detection until input resumes. The
+adapter currently has no inactivity deadline that resolves that case. Owner
+leases keep user context alive until those tasks are dropped, then clean it
+even if application code retained an Owner clone. Direct callers of
+`Req::try_into_websocket` own their own spawned application tasks and must
+manage them themselves.
 
 What a handshake must satisfy, in the order it is checked, and the protocol
 versions it accepts are declared once, by `Requirement` and
@@ -307,8 +315,12 @@ subprotocol is echoed only when offered. The upgrade explicitly disables HTTP
 chunking: removing `Transfer-Encoding` alone does not prevent ntex's HTTP/1
 encoder from recreating it for a 101 response.
 
-Origin policy, authentication and CSRF checks belong in middleware before
-upgrade. The WebSocket server-function body executes after the 101 response.
+Origin policy, authentication and CSRF checks can run in middleware or in the
+function: the WebSocket server-function body executes before the 101 response.
+The rustdoc of `NtexRequest::try_into_websocket` states when the handshake is
+answered over HTTP instead and which header fields go with the 101. Headers
+that an ntex middleware adds to the returned response are not part of the 101:
+ntex discards that response once the connection is taken.
 
 ## File serving and static publication
 

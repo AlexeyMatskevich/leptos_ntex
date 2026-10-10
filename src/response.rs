@@ -69,6 +69,10 @@ impl ResponseParts {
 /// own status, representation metadata and supported-version advertisement.
 /// Other supplied headers (including repeated cookies) survive when context
 /// setup preceded the rejection. Preflight rejection does not set up context.
+///
+/// In the handshake of a WebSocket server function, the status and the
+/// headers set here are inputs of the rule by which `try_into_websocket` of
+/// [`NtexRequest`](crate::NtexRequest) answers the handshake.
 #[derive(Debug, Clone, Default)]
 pub struct ResponseOptions(pub Arc<RwLock<ResponseParts>>);
 

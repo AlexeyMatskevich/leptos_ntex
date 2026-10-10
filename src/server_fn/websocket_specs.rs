@@ -583,3 +583,164 @@ lets_expect! {
         }
     }
 }
+
+/// How a response that holds a value in its extensions is held.
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    /// The response is dropped.
+    Dropped,
+    /// The response is dropped inside an `NtexServerResponse`.
+    DroppedInsideAServerResponse,
+    /// The response lives.
+    Alive,
+}
+
+/// Whether a value in the extensions of a response, held as `held`, has
+/// been dropped.
+fn the_extension_dropped(held: Held) -> bool {
+    struct Flag(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let response = HttpResponse::Ok().finish();
+    response.extensions_mut().insert(Flag(Arc::clone(&dropped)));
+    let alive = match held {
+        Held::Dropped => {
+            drop(response);
+            None
+        }
+        Held::DroppedInsideAServerResponse => {
+            drop(NtexServerResponse::from(response));
+            None
+        }
+        Held::Alive => Some(response),
+    };
+    let seen = dropped.load(std::sync::atomic::Ordering::SeqCst);
+    drop(alive);
+    seen
+}
+
+lets_expect! {
+    expect(the_extension_dropped(held)) as a_value_in_the_extensions_of_a_response {
+        let held = Held::Dropped;
+        to is_dropped_with_the_response { be_true }
+        when the_response_is_inside_a_server_response {
+            let held = Held::DroppedInsideAServerResponse;
+            to is_dropped_with_the_response { be_true }
+        }
+        when the_response_lives {
+            let held = Held::Alive;
+            to lives_with_it { be_false }
+        }
+    }
+}
+
+/// The handshake that [`Upgrade::prepare`] gets.
+#[derive(Clone, Copy, Debug)]
+enum Offered {
+    /// A handshake that satisfies the requirements, on a connection that
+    /// ntex flagged as an upgrade.
+    Satisfying,
+    /// The same handshake without its `Sec-WebSocket-Key` field.
+    WithoutItsKey,
+}
+
+/// What becomes of the upgrade that [`Upgrade::prepare`] returns.
+#[derive(Clone, Copy, Debug)]
+enum Afterwards {
+    /// The upgrade lives.
+    Kept,
+    /// The upgrade is dropped.
+    Dropped,
+}
+
+/// The [`ConnectionScope`] of a dispatch after [`Upgrade::prepare`] ran for
+/// its handshake.
+#[derive(Debug, PartialEq)]
+struct ScopeAfterPrepare {
+    /// Whether the scope still holds its sender.
+    holds_its_sender: bool,
+    /// Whether `cancelled` of the scope is ready.
+    cancelled: bool,
+}
+
+/// The scope of a handler, served over a memory transport, that runs
+/// [`Upgrade::prepare`] for `offered` with a [`ConnectionScope`] in its
+/// context and then treats the upgrade as `afterwards` says.
+fn the_scope_after_prepare(offered: Offered, afterwards: Afterwards) -> ScopeAfterPrepare {
+    use crate::tests::support::{
+        runtime,
+        wire::{self, Framing, MemoryPeer, Version},
+        ws,
+    };
+    runtime::run(move || async move {
+        let (observed, observation) = oneshot::channel();
+        let observed = Arc::new(Mutex::new(Some(observed)));
+        let handler = move |request: HttpRequest| {
+            let observed = Arc::clone(&observed);
+            async move {
+                let owner = leptos::reactive::owner::Owner::new();
+                let seen = owner.with(|| {
+                    let scope = ConnectionScope::new();
+                    leptos::context::provide_context(scope.clone());
+                    let mut upgrade = Upgrade::prepare::<ServerFnError>(&request).ok();
+                    if matches!(afterwards, Afterwards::Dropped) {
+                        drop(upgrade.take());
+                    }
+                    let seen = ScopeAfterPrepare {
+                        holds_its_sender: scope.sender.lock().or_poisoned().is_some(),
+                        cancelled: scope.cancelled.clone().now_or_never().is_some(),
+                    };
+                    drop(upgrade);
+                    seen
+                });
+                if let Some(observed) = observed.lock().or_poisoned().take() {
+                    let _ = observed.send(seen);
+                }
+                HttpResponse::Ok().finish()
+            }
+        };
+        let peer =
+            MemoryPeer::serve(ntex::web::App::new().route("/", ntex::web::get().to(handler))).await;
+        let mut call = ws::handshake("/");
+        if matches!(offered, Offered::WithoutItsKey) {
+            call.headers.retain(|(name, _)| name != "sec-websocket-key");
+        }
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        let seen = runtime::within("the observation of the scope", observation)
+            .await
+            .expect("the handler observes the scope");
+        drop(peer);
+        seen
+    })
+}
+
+lets_expect! {
+    expect(the_scope_after_prepare(offered, afterwards)) as the_cancellation_scope_of_a_handshake {
+        let offered = Offered::Satisfying;
+        let afterwards = Afterwards::Kept;
+        to gives_its_sender_to_the_upgrade_and_stays_uncancelled {
+            equal(ScopeAfterPrepare { holds_its_sender: false, cancelled: false })
+        }
+        when the_upgrade_is_dropped {
+            let afterwards = Afterwards::Dropped;
+            to is_cancelled { equal(ScopeAfterPrepare { holds_its_sender: false, cancelled: true }) }
+        }
+        // A handshake that misses a requirement gets no upgrade, so what
+        // becomes of the upgrade does not vary under it. A dispatch without a
+        // scope in its context has no sender to give.
+        when the_handshake_misses_a_requirement {
+            let offered = Offered::WithoutItsKey;
+            to keeps_its_sender_and_stays_uncancelled {
+                equal(ScopeAfterPrepare { holds_its_sender: true, cancelled: false })
+            }
+        }
+    }
+}

@@ -467,6 +467,117 @@ lets_expect! {
     }
 }
 
+/// A request that a handler of ntex answers without taking its connection,
+/// and how the handler answers it.
+#[derive(Clone, Copy, Debug)]
+enum Answered {
+    /// The call of `support::ws::handshake`, which ntex flags as an upgrade,
+    /// answered with `200`.
+    Handshake,
+    /// The same call, answered with `500`.
+    HandshakeWithAnError,
+    /// The same call, answered with `200` by a handler that drops the
+    /// payload of the request and suspends once before it answers.
+    HandshakeAfterTheHandlerDroppedItsPayload,
+    /// `GET /` without `connection` and `upgrade` lines, answered with
+    /// `200`.
+    PlainRequest,
+}
+
+/// One suspension of a handler: pending once, after it wakes its task.
+#[derive(Default)]
+struct Yield(bool);
+
+impl std::future::Future for Yield {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.0 {
+            std::task::Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    }
+}
+
+/// The status of the answer to a second request on the connection whose
+/// first request a handler answered as `answered` says, or `None` when the
+/// connection ended without it. The second request, `GET /` with
+/// `connection: close`, is sent after the first answer is read.
+fn the_next_answer(answered: Answered) -> Option<u16> {
+    support::runtime::run(move || async move {
+        let server = test::server(async || {
+            App::new()
+                .route(
+                    "/error",
+                    web::get().to(|| async { web::HttpResponse::InternalServerError().finish() }),
+                )
+                .route(
+                    "/dropping",
+                    web::get().to(|payload: web::types::Payload| async move {
+                        drop(payload);
+                        Yield::default().await;
+                        web::HttpResponse::Ok().finish()
+                    }),
+                )
+                .route(
+                    "/{tail}*",
+                    web::get().to(|| async { web::HttpResponse::Ok().finish() }),
+                )
+        })
+        .await;
+        let first = match answered {
+            Answered::Handshake => support::ws::handshake("/"),
+            Answered::HandshakeWithAnError => support::ws::handshake("/error"),
+            Answered::HandshakeAfterTheHandlerDroppedItsPayload => {
+                support::ws::handshake("/dropping")
+            }
+            Answered::PlainRequest => Call::get("/").header("host", "example.test"),
+        };
+        let mut peer = TcpPeer::connect(server.addr());
+        peer.send(&wire::request(
+            &first,
+            Version::Http11,
+            Framing::ContentLength,
+        ))
+        .expect("the server takes the first request");
+        peer.response(&first);
+        let second = Call::get("/")
+            .header("host", "example.test")
+            .header("connection", "close");
+        let sent = peer.send(&wire::request(
+            &second,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        peer.read_to_end(sent).head.map(|head| head.status)
+    })
+}
+
+lets_expect! {
+    expect(the_next_answer(answered)) as a_connection_whose_first_request_a_handler_answered {
+        let answered = Answered::Handshake;
+        to ends_before_a_next_request_when_ntex_flagged_the_first_as_an_upgrade { equal(None) }
+        when the_handler_answers_with_an_error {
+            let answered = Answered::HandshakeWithAnError;
+            to ends_before_a_next_request_when_ntex_flagged_the_first_as_an_upgrade { equal(None) }
+        }
+        when the_handler_dropped_the_payload_and_suspended_before_it_answered {
+            let answered = Answered::HandshakeAfterTheHandlerDroppedItsPayload;
+            to ends_before_a_next_request_when_ntex_flagged_the_first_as_an_upgrade { equal(None) }
+        }
+        when the_first_request_does_not_ask_for_an_upgrade {
+            let answered = Answered::PlainRequest;
+            to serves_the_next_request { equal(Some(200)) }
+        }
+    }
+}
+
 /// How a client reaches the echo function: over a connection to a test
 /// server, or over the in-memory transport of `MemoryPeer`.
 #[derive(Clone, Copy, Debug)]
