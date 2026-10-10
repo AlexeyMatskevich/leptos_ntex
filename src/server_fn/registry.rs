@@ -3,10 +3,13 @@
 
 use ntex::http::Method as HttpMethod;
 use or_poisoned::OrPoisoned;
-use server_fn::{Protocol, ServerFn, ServerFnTraitObj, middleware::BoxedService};
+use server_fn::{
+    Protocol, ServerFn, ServerFnTraitObj,
+    middleware::{BoxedService, Layer},
+};
 use std::{
     collections::HashMap,
-    sync::{LazyLock, RwLock},
+    sync::{Arc, LazyLock, RwLock},
 };
 
 use crate::server_fn::request::NtexRequest;
@@ -142,9 +145,18 @@ pub fn get_server_fn_service(
 ) -> Option<BoxedService<NtexRequest, NtexServerResponse>> {
     let server_fn = lookup_server_fn(path, method)?;
     let middleware = server_fn.middleware();
-    let mut service = server_fn.boxed();
-    for m in middleware {
-        service = m.layer(service);
-    }
-    Some(service)
+    Some(chain(server_fn, &middleware))
+}
+
+/// Builds the service that runs `server_fn` with `middleware`: the service of
+/// the function, with each layer of `middleware` wrapped around the service
+/// built so far, in the order of the list, so the first layer is the
+/// innermost.
+pub(crate) fn chain(
+    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
+    middleware: &[Arc<dyn Layer<NtexRequest, NtexServerResponse>>],
+) -> BoxedService<NtexRequest, NtexServerResponse> {
+    middleware
+        .iter()
+        .fold(server_fn.boxed(), |service, layer| layer.layer(service))
 }

@@ -1,0 +1,12 @@
+about = "the middleware layers of a server function are wrapped in the reverse order of their list, so the last layer is the innermost"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_middleware_layers::when_registration_is_per_path::when_the_function_lists_two_middleware::to_answer_through_the_second_around_the_first",
+    "tests::server_fn_http::expect_middleware_layers::when_the_function_lists_two_middleware::to_answer_through_the_second_around_the_first",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "        .iter()\n        .fold(server_fn.boxed()"
+replace = "        .iter()\n        .rev()\n        .fold(server_fn.boxed()"

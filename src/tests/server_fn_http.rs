@@ -1,4 +1,5 @@
 use super::*;
+use crate::server_fn::{request::NtexRequest, response::NtexServerResponse};
 use crate::{handle_server_fns, register_explicit, register_leptos_routes};
 use lets_expect::*;
 use ntex::http::{
@@ -11,6 +12,89 @@ use server_fn::{ServerFn, redirect::REDIRECT_HEADER};
 #[server(name = EchoNameGet, prefix = "/api", endpoint = "echo_name_get", input = server_fn::codec::GetUrl, server = crate::NtexServerFnBackend)]
 async fn echo_name_get(name: String) -> Result<String, ServerFnError> {
     Ok(format!("Hello, {name}"))
+}
+
+// A server-function middleware that appends its name to the `x-layer` field
+// of the response once the service it wraps has answered, so the field lists
+// the layers from the innermost outwards.
+struct Mark(&'static str);
+struct Marked {
+    name: &'static str,
+    inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+}
+
+impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Marked {
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+        let name = self.name;
+        let answer = self.inner.run(req);
+        Box::pin(async move {
+            let mut response = answer.await;
+            response.0.headers_mut().append(
+                header::HeaderName::from_static("x-layer"),
+                header::HeaderValue::from_static(name),
+            );
+            response
+        })
+    }
+}
+
+impl server_fn::middleware::Layer<NtexRequest, NtexServerResponse> for Mark {
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(
+            inner.ser,
+            Marked {
+                name: self.0,
+                inner,
+            },
+        )
+    }
+}
+
+#[server(name = NoLayers, prefix = "/api", endpoint = "no_layers", server = crate::NtexServerFnBackend)]
+async fn no_layers() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+#[server(name = OneLayer, prefix = "/api", endpoint = "one_layer", server = crate::NtexServerFnBackend)]
+#[middleware(Mark("first"))]
+async fn one_layer() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+#[server(name = TwoLayers, prefix = "/api", endpoint = "two_layers", server = crate::NtexServerFnBackend)]
+#[middleware(Mark("first"))]
+#[middleware(Mark("second"))]
+async fn two_layers() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+/// The server functions of the `middleware_layers` specification, by the
+/// number of `#[middleware]` attributes they carry.
+#[derive(Clone, Copy)]
+enum Layers {
+    None,
+    One,
+    Two,
+}
+
+fn layered_spec(layers: Layers) -> RequestSpec {
+    let uri = match layers {
+        Layers::None => NoLayers::PATH,
+        Layers::One => OneLayer::PATH,
+        Layers::Two => TwoLayers::PATH,
+    };
+    RequestSpec {
+        uri: uri.into(),
+        body: String::new(),
+        ..Default::default()
+    }
 }
 
 #[derive(Clone)]
@@ -55,6 +139,9 @@ async fn response(spec: RequestSpec, config_registration: bool) -> ResponseSnaps
     register_explicit::<GuardedByNotModified>();
     register_explicit::<MultiLocation>();
     register_explicit::<ProbePath>();
+    register_explicit::<NoLayers>();
+    register_explicit::<OneLayer>();
+    register_explicit::<TwoLayers>();
     let mut app =
         NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(spec.limit));
     if config_registration {
@@ -129,6 +216,18 @@ fn have_body(expected: impl Into<String>) -> impl Fn(&ResponseSnapshot) -> Asser
                 String::from_utf8_lossy(&response.body)
             )]))
         }
+    }
+}
+fn have_layer_marks(
+    expected: &'static [&'static str],
+) -> impl Fn(&ResponseSnapshot) -> AssertionResult {
+    move |response| {
+        let marks = response
+            .headers
+            .get_all("x-layer")
+            .map(|value| value.to_str().unwrap())
+            .collect::<Vec<_>>();
+        equal(expected.to_vec())(&marks)
     }
 }
 fn have_client_redirect(response: &ResponseSnapshot) -> AssertionResult {
@@ -409,18 +508,53 @@ lets_expect! {
             when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
         }
     }
-    expect(run_ntex(response(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: Some(accept), referer, ..Default::default() }, false))) as middleware_redirect {
+    expect(run_ntex(response(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: Some(accept), referer, ..Default::default() }, per_path))) as middleware_redirect {
         let accept = "application/json";
         let referer = None;
+        let per_path = false;
         to preserve_middleware_response { have_status(StatusCode::FOUND), have_header("location", Some("/login")) }
+        when registration_is_per_path {
+            let per_path = true;
+            to preserve_middleware_response { have_status(StatusCode::FOUND), have_header("location", Some("/login")) }
+        }
         when client_is_html_q_zero_form {
             let accept = "text/html;q=0";
             let referer = Some("http://example.test:8080/dashboard");
             to preserve_middleware_response { have_status(StatusCode::FOUND), have_header("location", Some("/login")) }
         }
     }
-    expect(run_ntex(response(RequestSpec { uri: GuardedByNotModified::PATH.into(), body: String::new(), ..Default::default() }, false))) as middleware_not_modified {
+    expect(run_ntex(response(RequestSpec { uri: GuardedByNotModified::PATH.into(), body: String::new(), ..Default::default() }, per_path))) as middleware_not_modified {
+        let per_path = false;
         to preserve_middleware_response { have_status(StatusCode::NOT_MODIFIED), have_header("location", None) }
+        when registration_is_per_path {
+            let per_path = true;
+            to preserve_middleware_response { have_status(StatusCode::NOT_MODIFIED), have_header("location", None) }
+        }
+    }
+    expect(run_ntex(response(layered_spec(layers), per_path))) as middleware_layers {
+        let layers = Layers::None;
+        let per_path = false;
+        to answer_from_the_function_alone { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&[]) }
+        when the_function_lists_one_middleware {
+            let layers = Layers::One;
+            to answer_through_that_middleware { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first"]) }
+        }
+        when the_function_lists_two_middleware {
+            let layers = Layers::Two;
+            to answer_through_the_second_around_the_first { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first", "second"]) }
+        }
+        when registration_is_per_path {
+            let per_path = true;
+            to answer_from_the_function_alone { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&[]) }
+            when the_function_lists_one_middleware {
+                let layers = Layers::One;
+                to answer_through_that_middleware { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first"]) }
+            }
+            when the_function_lists_two_middleware {
+                let layers = Layers::Two;
+                to answer_through_the_second_around_the_first { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first", "second"]) }
+            }
+        }
     }
     expect(run_ntex(response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: None, ..Default::default() }, false))) as raw_function_error {
         to report_error_encoding { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("content-type", Some("text/plain")) }

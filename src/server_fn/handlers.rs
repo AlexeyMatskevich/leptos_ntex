@@ -20,7 +20,7 @@ use std::sync::Arc;
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::response::{NtexResponse, ResponseOptions, accept_header_includes_html};
 use crate::routes::ensure_executor_initialized;
-use crate::server_fn::registry::{get_server_fn_service, server_fn_methods};
+use crate::server_fn::registry::{chain, get_server_fn_service, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
 
@@ -293,10 +293,7 @@ where
                 if content_length_exceeds(&req, limit) {
                     return oversize_response(limit);
                 }
-                let mut service = (*server_fn).clone().boxed();
-                for m in middleware.iter() {
-                    service = m.layer(service);
-                }
+                let service = chain((*server_fn).clone(), &middleware);
                 dispatch_server_fn(service, req, payload.into_inner(), additional_context).await
             }
         })
