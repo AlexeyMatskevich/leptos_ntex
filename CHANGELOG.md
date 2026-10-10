@@ -278,6 +278,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cannot remove .leptos-<digest>.tmp beside <page file>, a temporary file
   that an earlier publication of the page left: <error>`, and publications
   of the page fail while the file stays.
+- Upgrade a server-function WebSocket when
+  `LeptosServerFnConfig::ws_channel_buffer` is larger than the largest buffer
+  that a `futures` channel accepts, `(usize::MAX >> 2) - 1`: such a value is
+  now taken as that largest buffer. 0.8.0 passed the value to
+  `futures::channel::mpsc::channel` as it was, which panics for a buffer of
+  `usize::MAX >> 2` or more in futures-channel 0.3.34, and the upgrade
+  panicked after it had taken the connection from ntex.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on

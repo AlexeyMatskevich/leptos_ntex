@@ -71,6 +71,9 @@ pub struct LeptosServerFnConfig {
     /// one reservation per sender (including application-created clones).
     /// Fragment assembly, the current output message and ntex/socket buffers
     /// use additional memory. `payload_limit` bounds incoming messages only.
+    ///
+    /// A value larger than the largest buffer that a futures channel accepts,
+    /// `(usize::MAX >> 2) - 1`, is taken as that largest buffer.
     pub ws_channel_buffer: usize,
     /// Subprotocol echoed in the `Sec-WebSocket-Protocol` response
     /// header during WebSocket upgrade. `None` negotiates no
@@ -135,6 +138,16 @@ impl Default for LeptosServerFnConfig {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The largest buffer that `futures::channel::mpsc::channel` accepts.
+const MAX_WS_CHANNEL_BUFFER: usize = (usize::MAX >> 2) - 1;
+
+/// The buffer of the channels of one WebSocket connection for `configured`,
+/// a value of [`LeptosServerFnConfig::ws_channel_buffer`], as that field
+/// describes.
+pub(crate) fn ws_channel_capacity(configured: usize) -> usize {
+    configured.min(MAX_WS_CHANNEL_BUFFER)
 }
 
 pub(crate) fn server_fn_config(req: &HttpRequest) -> LeptosServerFnConfig {

@@ -1,0 +1,12 @@
+about = "the channels of a WebSocket connection are asked for the configured ws_channel_buffer as it is, so a value beyond the largest buffer of a futures channel reaches the channel"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = [
+    "tests::unit_specs::expect_the_capacity_of_a_websocket_channel::when_the_configured_buffer_is_one_more_than_a_futures_channel_accepts::to_is_the_largest_buffer_that_a_futures_channel_accepts",
+    "tests::unit_specs::expect_the_capacity_of_a_websocket_channel::when_the_configured_buffer_is_the_largest_usize::to_is_the_largest_buffer_that_a_futures_channel_accepts",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "    configured.min(MAX_WS_CHANNEL_BUFFER)\n"
+replace = "    let _ = MAX_WS_CHANNEL_BUFFER;\n    configured\n"

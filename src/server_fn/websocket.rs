@@ -26,9 +26,14 @@ use std::{
     task::Poll,
 };
 
-use crate::{config::server_fn_config, server_fn::NtexServerResponse};
+use crate::{
+    LeptosServerFnConfig,
+    config::{server_fn_config, ws_channel_capacity},
+    server_fn::NtexServerResponse,
+};
 
-/// Shared only within one dispatch. The pump takes the sender after upgrade.
+/// Shared only within one dispatch. An upgrade takes the sender into its
+/// [`Connection`].
 #[derive(Clone)]
 pub(crate) struct ConnectionScope {
     sender: Arc<Mutex<Option<oneshot::Sender<()>>>>,
@@ -210,14 +215,86 @@ where
     )
     .map_err(|_| ws::error::HandshakeError::NoWebsocketUpgrade)?;
     io.stop_timer();
-    let (input_tx, input_rx) = mpsc::channel(config.ws_channel_buffer);
-    let (output_tx, output_rx) = mpsc::channel(config.ws_channel_buffer);
     let cancel =
         leptos::context::use_context::<ConnectionScope>().and_then(|scope| scope.take_sender());
+    let (connection, (input, output)) = Connection::new::<I>(&config, cancel);
+    serve(io, connection);
+    Ok((
+        input,
+        output,
+        NtexServerResponse::from(HttpResponse::new(StatusCode::OK)),
+    ))
+}
+
+/// What the task of one upgraded connection needs besides the transport.
+struct Connection {
+    /// `payload_limit` of the configuration: the largest message that the
+    /// connection takes from the peer.
+    limit: usize,
+    input: mpsc::Sender<Result<Bytes, Bytes>>,
+    output: mpsc::Receiver<Bytes>,
+    /// Serializes, in the error type of the function, the error that the
+    /// connection sends to the input when it refuses a frame of the peer.
+    terminal_error: fn(String) -> Bytes,
+    /// The sender of the [`ConnectionScope`] of the dispatch that upgraded
+    /// the connection, when it has one: dropping it cancels the work spawned
+    /// in that dispatch.
+    cancel: Option<oneshot::Sender<()>>,
+    /// How long closing waits for the peer to finish its side.
+    closing_wait: ntex::time::Millis,
+}
+
+/// The ends of the channels of a connection that the function holds: its
+/// input and its output.
+type Channels = (mpsc::Receiver<Result<Bytes, Bytes>>, mpsc::Sender<Bytes>);
+
+impl Connection {
+    /// The connection that `config` describes for a function whose error
+    /// type is `I`, with `cancel`, and the ends of its channels that the
+    /// function holds.
+    fn new<I>(
+        config: &LeptosServerFnConfig,
+        cancel: Option<oneshot::Sender<()>>,
+    ) -> (Self, Channels)
+    where
+        I: FromServerFnError,
+    {
+        let capacity = ws_channel_capacity(config.ws_channel_buffer);
+        let (input, input_rx) = mpsc::channel(capacity);
+        let (output_tx, output) = mpsc::channel(capacity);
+        let connection = Self {
+            limit: config.payload_limit,
+            input,
+            output,
+            terminal_error: terminal_error::<I>,
+            cancel,
+            closing_wait: CLOSE_DRAIN_TIMEOUT,
+        };
+        (connection, (input_rx, output_tx))
+    }
+}
+
+/// The error with `message` in `I`, the error type of a function, serialized
+/// as the connection sends it to the input of the function when it refuses a
+/// frame of the peer.
+fn terminal_error<I: FromServerFnError>(message: String) -> Bytes {
+    I::from_server_fn_error(ServerFnErrorErr::Args(message)).ser()
+}
+
+/// Spawns the task of `connection` over `io`.
+fn serve(io: IoBoxed, connection: Connection) {
+    let Connection {
+        limit,
+        input,
+        output,
+        terminal_error,
+        cancel,
+        closing_wait,
+    } = connection;
     ntex::rt::spawn(async move {
         // Dropping a oneshot sender also signals cancellation on panic/unwind.
         let cancel = cancel;
-        let reason = pump::<I>(&io, config.payload_limit, input_tx, output_rx).await;
+        let reason = pump(&io, limit, terminal_error, input, output).await;
         drop(cancel);
         if let Some(reason) = reason {
             let _ = io.encode(Message::Close(reason), &ws::Codec::new());
@@ -226,7 +303,7 @@ where
             // an oversized frame) would otherwise remain unread in the socket,
             // and closing then answers with a reset that can overtake the Close
             // frame. The wait is bounded like ntex's own disconnect timeout.
-            let _ = ntex::time::timeout(CLOSE_DRAIN_TIMEOUT, async {
+            let _ = ntex::time::timeout(closing_wait, async {
                 while io.recv(&Drain).await.is_ok_and(|item| item.is_some()) {}
             })
             .await;
@@ -234,11 +311,6 @@ where
             io.on_disconnect().await;
         }
     });
-    Ok((
-        input_rx,
-        output_tx,
-        NtexServerResponse::from(HttpResponse::new(StatusCode::OK)),
-    ))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -428,15 +500,13 @@ impl Assembly {
     }
 }
 
-async fn pump<I>(
+async fn pump(
     io: &IoBoxed,
     limit: usize,
+    terminal_error: fn(String) -> Bytes,
     mut input: mpsc::Sender<Result<Bytes, Bytes>>,
     mut output: mpsc::Receiver<Bytes>,
-) -> Option<Option<CloseReason>>
-where
-    I: FromServerFnError,
-{
+) -> Option<Option<CloseReason>> {
     let codec = CheckedCodec::new(limit);
     let mut assembly = Assembly::default();
     let mut disconnected = io.on_disconnect();
@@ -503,15 +573,21 @@ where
                                 }
                                 Ok(None) => {}
                                 Err(error) => {
-                                    return Poll::Ready(Some(Some(report_error::<I>(
-                                        &mut input, error, limit,
+                                    return Poll::Ready(Some(Some(report_error(
+                                        &mut input,
+                                        error,
+                                        limit,
+                                        terminal_error,
                                     ))));
                                 }
                             }
                         }
                         Poll::Ready(Err(RecvError::Decoder(error))) => {
-                            return Poll::Ready(Some(Some(report_error::<I>(
-                                &mut input, error, limit,
+                            return Poll::Ready(Some(Some(report_error(
+                                &mut input,
+                                error,
+                                limit,
+                                terminal_error,
                             ))));
                         }
                         Poll::Ready(Err(RecvError::WriteBackpressure)) | Poll::Pending => {}
@@ -533,20 +609,17 @@ where
     .await
 }
 
-fn report_error<I>(
+fn report_error(
     input: &mut mpsc::Sender<Result<Bytes, Bytes>>,
     error: FrameError,
     limit: usize,
-) -> CloseReason
-where
-    I: FromServerFnError,
-{
+    terminal_error: fn(String) -> Bytes,
+) -> CloseReason {
     let reason = error.reason(limit);
     // Teardown must never wait for an application that stopped reading input.
-    let _ = input.try_send(Err(I::from_server_fn_error(ServerFnErrorErr::Args(
+    let _ = input.try_send(Err(terminal_error(
         reason.description.clone().unwrap_or_default(),
-    ))
-    .ser()));
+    )));
     reason
 }
 
@@ -580,7 +653,13 @@ mod flow_tests {
         let io = Io::new(server, ntex::SharedCfg::default()).boxed();
         let (input_tx, mut input_rx) = mpsc::channel(1);
         let (_output_tx, output_rx) = mpsc::channel(1);
-        let mut connection = Box::pin(pump::<ServerFnError>(&io, 1024, input_tx, output_rx));
+        let mut connection = Box::pin(pump(
+            &io,
+            1024,
+            terminal_error::<ServerFnError>,
+            input_tx,
+            output_rx,
+        ));
         let codec = ws::Codec::new().client_mode();
         let mut frames = ntex::util::BytePages::default();
         for index in 0..32u32 {
@@ -654,7 +733,13 @@ mod flow_tests {
         let io = Io::new(server, ntex::SharedCfg::default()).boxed();
         let (input_tx, _input_rx) = mpsc::channel(1);
         let (mut output_tx, output_rx) = mpsc::channel(1);
-        let mut connection = Box::pin(pump::<ServerFnError>(&io, 1024, input_tx, output_rx));
+        let mut connection = Box::pin(pump(
+            &io,
+            1024,
+            terminal_error::<ServerFnError>,
+            input_tx,
+            output_rx,
+        ));
         let sent = std::cell::Cell::new(0);
         let producer = async {
             for index in 0..512u32 {

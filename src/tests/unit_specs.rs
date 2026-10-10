@@ -98,6 +98,46 @@ lets_expect! {
     }
 }
 
+lets_expect! {
+    expect(crate::config::ws_channel_capacity(configured)) as the_capacity_of_a_websocket_channel {
+        let configured = 2048;
+        to is_the_configured_buffer { equal(2048) }
+        when the_configured_buffer_is_zero {
+            let configured = 0;
+            to is_the_configured_buffer { equal(0) }
+        }
+        when the_configured_buffer_is_one_less_than_the_largest_that_a_futures_channel_accepts {
+            let configured = (usize::MAX >> 2) - 2;
+            to is_the_configured_buffer { equal((usize::MAX >> 2) - 2) }
+        }
+        when the_configured_buffer_is_the_largest_that_a_futures_channel_accepts {
+            let configured = (usize::MAX >> 2) - 1;
+            to is_the_configured_buffer { equal((usize::MAX >> 2) - 1) }
+        }
+        when the_configured_buffer_is_one_more_than_a_futures_channel_accepts {
+            let configured = usize::MAX >> 2;
+            to is_the_largest_buffer_that_a_futures_channel_accepts { equal((usize::MAX >> 2) - 1) }
+        }
+        when the_configured_buffer_is_the_largest_usize {
+            let configured = usize::MAX;
+            to is_the_largest_buffer_that_a_futures_channel_accepts { equal((usize::MAX >> 2) - 1) }
+        }
+    }
+}
+
+lets_expect! {
+    expect(futures::channel::mpsc::channel::<()>(buffer)) as a_futures_channel {
+        when its_buffer_is_the_largest_that_a_websocket_channel_is_given {
+            let buffer = (usize::MAX >> 2) - 1;
+            to not_panic
+        }
+        when its_buffer_is_one_more {
+            let buffer = usize::MAX >> 2;
+            to panic
+        }
+    }
+}
+
 // Header field replacement is separate from the cardinality of either set.
 // Every spec invokes the merge anew and compares the complete ordered field set.
 fn reconcile_header(key: header::HeaderName, existing: &[&str], incoming: &[&str]) -> Vec<String> {

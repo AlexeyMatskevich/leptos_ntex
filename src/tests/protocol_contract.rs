@@ -213,16 +213,24 @@ fn on_the_wire(head: Head, frames: Vec<Frame>) -> OnTheWire {
     }
 }
 
-async fn echo_server() -> test::TestServer {
+async fn echo_server(config: LeptosServerFnConfig) -> test::TestServer {
     register_explicit::<EchoWebsocket>();
-    test::server(async || App::new().route("/api/{tail}*", handle_server_fns())).await
+    test::server(move || async move {
+        App::new()
+            .state(config)
+            .route("/api/{tail}*", handle_server_fns())
+    })
+    .await
 }
 
-/// Exchanges `exchange` with the echo function over a connection to a test
-/// server, and returns the server, which serves while it lives, and the
-/// client.
-async fn exchanged_over_tcp(exchange: Exchange) -> (test::TestServer, TcpPeer, OnTheWire) {
-    let server = echo_server().await;
+/// Exchanges `exchange` with the echo function, served with `config`, over a
+/// connection to a test server, and returns the server, which serves while it
+/// lives, and the client.
+async fn exchanged_over_tcp(
+    config: LeptosServerFnConfig,
+    exchange: Exchange,
+) -> (test::TestServer, TcpPeer, OnTheWire) {
+    let server = echo_server(config).await;
     let call = support::ws::handshake(EchoWebsocket::PATH);
     let mut peer = TcpPeer::connect(server.addr());
     peer.send(&wire::request(
@@ -243,7 +251,11 @@ async fn exchanged_over_tcp(exchange: Exchange) -> (test::TestServer, TcpPeer, O
 fn exchanged(transport: Transport, exchange: Exchange) -> OnTheWire {
     support::runtime::run(move || async move {
         match transport {
-            Transport::Tcp => exchanged_over_tcp(exchange).await.2,
+            Transport::Tcp => {
+                exchanged_over_tcp(LeptosServerFnConfig::new(), exchange)
+                    .await
+                    .2
+            }
             Transport::Memory => {
                 register_explicit::<EchoWebsocket>();
                 let call = support::ws::handshake(EchoWebsocket::PATH);
@@ -269,9 +281,41 @@ fn exchanged(transport: Transport, exchange: Exchange) -> OnTheWire {
 /// normal closure and finishes writing.
 fn the_end_after_a_close() -> End {
     support::runtime::run(|| async {
-        let (_server, mut peer, _) = exchanged_over_tcp(Exchange::ANormalClose).await;
+        let (_server, mut peer, _) =
+            exchanged_over_tcp(LeptosServerFnConfig::new(), Exchange::ANormalClose).await;
         peer.finish_writing();
         peer.read_to_end(Ok(())).end
+    })
+}
+
+/// What a client of the echo function, served with `buffer` as
+/// `ws_channel_buffer`, sees on the wire when it sends a message over a
+/// connection to a test server, or the message with which the stand failed
+/// the run, such as for a connection that ended before the answer.
+fn a_message_under_a_channel_buffer(buffer: usize) -> Result<OnTheWire, String> {
+    std::panic::catch_unwind(move || {
+        support::runtime::run(move || async move {
+            let config = LeptosServerFnConfig::new().with_ws_channel_buffer(buffer);
+            exchanged_over_tcp(config, Exchange::AMessage).await.2
+        })
+    })
+    .map_err(|payload| match payload.downcast::<String>() {
+        Ok(message) => *message,
+        Err(_) => "a failure whose payload is not a message".to_owned(),
+    })
+}
+
+/// What a client sees when the echo function answers the handshake and
+/// returns the message of [`Exchange::AMessage`].
+fn the_echo_of_a_message() -> Result<OnTheWire, String> {
+    Ok(OnTheWire {
+        status: 101,
+        lines: handshake_lines(),
+        frames: vec![Frame {
+            fin: true,
+            opcode: ws::OpCode::Binary,
+            payload: MESSAGE.to_vec(),
+        }],
     })
 }
 
@@ -324,6 +368,26 @@ lets_expect! {
     }
     expect(the_end_after_a_close()) as a_connection_whose_client_closed_the_exchange {
         to is_ended_in_order_by_the_server { equal(End::Eof) }
+    }
+    expect(a_message_under_a_channel_buffer(buffer)) as the_echo_function_under_a_configured_channel_buffer {
+        let buffer = crate::DEFAULT_WS_CHANNEL_BUFFER;
+        to answers_the_handshake_and_returns_the_message { equal(the_echo_of_a_message()) }
+        when the_buffer_is_zero {
+            let buffer = 0;
+            to answers_the_handshake_and_returns_the_message { equal(the_echo_of_a_message()) }
+        }
+        when the_buffer_is_the_largest_that_a_futures_channel_accepts {
+            let buffer = (usize::MAX >> 2) - 1;
+            to answers_the_handshake_and_returns_the_message { equal(the_echo_of_a_message()) }
+        }
+        when the_buffer_is_one_more_than_a_futures_channel_accepts {
+            let buffer = usize::MAX >> 2;
+            to answers_the_handshake_and_returns_the_message { equal(the_echo_of_a_message()) }
+        }
+        when the_buffer_is_the_largest_usize {
+            let buffer = usize::MAX;
+            to answers_the_handshake_and_returns_the_message { equal(the_echo_of_a_message()) }
+        }
     }
 }
 
