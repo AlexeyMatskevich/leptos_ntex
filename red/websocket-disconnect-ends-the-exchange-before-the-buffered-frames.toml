@@ -1,0 +1,21 @@
+about = "each pass of a WebSocket exchange first ends the exchange when the transport reports a disconnect, before it decodes the frames that the transport already read, so the frames that the peer sent right before its stream ended, a Close among them, are dropped"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::to_delivers_the_message",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_a_frame_is_invalid_after_a_valid_message::to_delivers_the_message_then_the_error",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::to_delivers_what_the_queue_held",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_two_messages_and_a_close_precede_the_end::to_delivers_both_messages",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange::when_the_peer_closes_before_its_stream_ends::to_ends_with_the_close_of_the_peer",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            let _ = Pin::new(&mut disconnected).poll(cx);
+"""
+replace = """
+            if Pin::new(&mut disconnected).poll(cx).is_ready() {
+                return Poll::Ready(End::Gone);
+            }
+"""

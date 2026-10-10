@@ -1,0 +1,15 @@
+about = "a WebSocket exchange whose transport takes no writes goes on while the input of the function has no room for the next message, so a connection whose function does not read its input does not end when its peer is gone"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_end_of_a_dead_transport::when_the_transport_is_dead::when_the_input_had_no_room::to_ends_the_exchange",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    write == Write::Dead && read != Read::Advanced
+"""
+replace = """
+    write == Write::Dead && read == Read::Idle
+"""

@@ -309,6 +309,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `futures::channel::mpsc::channel` as it was, which panics for a buffer of
   `usize::MAX >> 2` or more in futures-channel 0.3.34, and the upgrade
   panicked after it had taken the connection from ntex.
+- Deliver to the input of a server-function WebSocket the messages that the
+  client sent right before its stream ended, and the error for an invalid
+  frame among them, while the input has room for them. 0.8.0 ended the
+  connection as soon as ntex reported the disconnect, before it decoded the
+  frames that the transport had already read, so they were lost.
+- Keep a server-function WebSocket connection open when a read of it reports
+  a timeout that was flagged on its transport; the connection arms no timer
+  on its transport. 0.8.0 ended the connection on such a report.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on

@@ -1,0 +1,19 @@
+about = "a read of a WebSocket connection returns Pending when the transport presses back on writes without waiting for the flush, so no waker of the connection is registered and nothing wakes it once the transport takes the writes"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_read_while_writes_are_pressed_back::to_is_woken_once_the_transport_takes_the_writes",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        Poll::Ready(Err(RecvError::WriteBackpressure)) => match io.poll_flush(cx, false) {
+            Poll::Ready(Ok(())) => Poll::Ready(Recv::Again),
+            Poll::Ready(Err(_)) => Poll::Ready(Recv::Gone),
+            Poll::Pending => Poll::Pending,
+        },
+"""
+replace = """
+        Poll::Ready(Err(RecvError::WriteBackpressure)) => Poll::Pending,
+"""

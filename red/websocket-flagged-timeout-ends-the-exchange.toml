@@ -1,0 +1,17 @@
+about = "a read of a WebSocket connection takes a timeout flagged on its transport for the peer gone, so a timeout flagged before the upgrade ends the exchange"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_timeout_flagged_before_its_timer_stopped::to_outlives_the_timer",
+    "server_fn::websocket::flow_specs::expect_a_timeout_that_the_connection_did_not_arm::to_keeps_the_exchange_going",
+    "server_fn::websocket::flow_specs::expect_the_read_of_one_frame::when_a_timeout_was_flagged::to_asks_for_another_read",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        Poll::Ready(Err(RecvError::KeepAlive)) => Poll::Ready(Recv::Again),
+"""
+replace = """
+        Poll::Ready(Err(RecvError::KeepAlive)) => Poll::Ready(Recv::Gone),
+"""

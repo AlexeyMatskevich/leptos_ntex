@@ -744,3 +744,45 @@ lets_expect! {
         }
     }
 }
+
+lets_expect! {
+    expect(exhausted(write, read)) as end_of_a_dead_transport {
+        let write = Write::Open;
+        let read = Read::Advanced;
+        when the_transport_takes_writes {
+            when a_frame_was_read { to goes_on { be_false } }
+            when no_frame_was_read {
+                let read = Read::Idle;
+                to goes_on { be_false }
+            }
+            when the_input_had_no_room {
+                let read = Read::Blocked;
+                to goes_on { be_false }
+            }
+        }
+        when the_transport_presses_back_on_writes {
+            let write = Write::Full;
+            when a_frame_was_read { to goes_on { be_false } }
+            when no_frame_was_read {
+                let read = Read::Idle;
+                to goes_on { be_false }
+            }
+            when the_input_had_no_room {
+                let read = Read::Blocked;
+                to goes_on { be_false }
+            }
+        }
+        when the_transport_is_dead {
+            let write = Write::Dead;
+            when a_frame_was_read { to goes_on { be_false } }
+            when no_frame_was_read {
+                let read = Read::Idle;
+                to ends_the_exchange { be_true }
+            }
+            when the_input_had_no_room {
+                let read = Read::Blocked;
+                to ends_the_exchange { be_true }
+            }
+        }
+    }
+}

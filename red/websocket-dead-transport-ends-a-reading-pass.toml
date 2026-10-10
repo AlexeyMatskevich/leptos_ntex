@@ -1,0 +1,15 @@
+about = "a pass of a WebSocket exchange whose transport takes no writes ends the exchange even when it read a frame, so the frames that the peer sent before its transport ended are dropped after the first"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_end_of_a_dead_transport::when_the_transport_is_dead::when_a_frame_was_read::to_goes_on",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    write == Write::Dead && read != Read::Advanced
+"""
+replace = """
+    write == Write::Dead
+"""

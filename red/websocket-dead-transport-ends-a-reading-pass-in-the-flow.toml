@@ -1,0 +1,17 @@
+about = "a pass of a WebSocket exchange whose transport takes no writes ends the exchange even when it read a frame, so the frames that the peer sent before its transport ended are dropped after the first"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_a_frame_is_invalid_after_a_valid_message::to_delivers_the_message_then_the_error",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::to_delivers_what_the_queue_held",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_two_messages_and_a_close_precede_the_end::to_delivers_both_messages",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    write == Write::Dead && read != Read::Advanced
+"""
+replace = """
+    write == Write::Dead
+"""

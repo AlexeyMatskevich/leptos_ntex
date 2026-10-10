@@ -27,7 +27,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    task::Poll,
+    task::{Context, Poll},
 };
 
 use crate::{
@@ -621,8 +621,14 @@ fn serve(io: IoBoxed, connection: Connection) {
     ntex::rt::spawn(async move {
         // Dropping a oneshot sender also signals cancellation on panic/unwind.
         let cancel = cancel;
-        let reason = pump(&io, limit, terminal_error, input, output).await;
+        let end = pump(&io, limit, terminal_error, input, output).await;
         drop(cancel);
+        let reason = match end {
+            End::Gone => None,
+            End::PeerClosed(reason) => Some(reason),
+            End::Violation(error) => Some(Some(error.reason(limit))),
+            End::OutputFinished => Some(None),
+        };
         if let Some(reason) = reason {
             let _ = io.encode(Message::Close(reason), &ws::Codec::new());
             // RFC 6455 §7.1.1: after sending Close, keep reading until the peer
@@ -827,13 +833,107 @@ impl Assembly {
     }
 }
 
+/// What reading one item from a connection produced.
+enum Recv<T, E> {
+    /// The item.
+    Item(T),
+    /// The error of the decoder.
+    Invalid(E),
+    /// The peer is gone, or a flush failed, and the read buffer holds no
+    /// complete item.
+    Gone,
+    /// Nothing was read, but the next call may read at once.
+    Again,
+}
+
+/// Reads one item of `codec` from `io`. Each outcome of `poll_recv` has its
+/// own arm; `Pending` is returned only after a call that registered the
+/// waker of `cx`.
+fn poll_frame<U: Decoder>(
+    io: &IoBoxed,
+    codec: &U,
+    cx: &mut Context<'_>,
+) -> Poll<Recv<U::Item, U::Error>> {
+    match io.poll_recv(codec, cx) {
+        Poll::Ready(Ok(item)) => Poll::Ready(Recv::Item(item)),
+        Poll::Ready(Err(RecvError::Decoder(error))) => Poll::Ready(Recv::Invalid(error)),
+        Poll::Ready(Err(RecvError::PeerGone(_))) => Poll::Ready(Recv::Gone),
+        // The connection arms no timer on its transport, so the timeout is
+        // not its own; this read cleared the flag.
+        Poll::Ready(Err(RecvError::KeepAlive)) => Poll::Ready(Recv::Again),
+        // `poll_recv` registers no waker when it reports backpressure;
+        // waiting for the flush does.
+        Poll::Ready(Err(RecvError::WriteBackpressure)) => match io.poll_flush(cx, false) {
+            Poll::Ready(Ok(())) => Poll::Ready(Recv::Again),
+            Poll::Ready(Err(_)) => Poll::Ready(Recv::Gone),
+            Poll::Pending => Poll::Pending,
+        },
+        Poll::Pending => Poll::Pending,
+    }
+}
+
+/// What the transport of a connection does with writes, as `poll_flush`
+/// tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Write {
+    /// `poll_flush` is ready: the transport takes writes.
+    Open,
+    /// `poll_flush` is pending: the transport presses back on writes.
+    Full,
+    /// `poll_flush` returned an error.
+    Dead,
+}
+
+impl Write {
+    fn of(flushed: Poll<std::io::Result<()>>) -> Self {
+        match flushed {
+            Poll::Ready(Ok(())) => Self::Open,
+            Poll::Pending => Self::Full,
+            Poll::Ready(Err(_)) => Self::Dead,
+        }
+    }
+}
+
+/// What the reading step of one pass of an exchange did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    /// The input of the function had no room, so no frame was read.
+    Blocked,
+    /// No frame was read from the transport.
+    Idle,
+    /// A frame was read.
+    Advanced,
+}
+
+/// Whether a pass ends the exchange because its transport is dead: flushing
+/// it failed, and the pass read nothing from it.
+fn exhausted(write: Write, read: Read) -> bool {
+    write == Write::Dead && read != Read::Advanced
+}
+
+/// Why the exchange of a connection ended.
+#[derive(Debug)]
+enum End {
+    /// The peer is gone or its transport failed.
+    Gone,
+    /// The peer sent Close, with this reason.
+    PeerClosed(Option<CloseReason>),
+    /// A frame of the peer broke the protocol.
+    Violation(FrameError),
+    /// The output of the function ended.
+    OutputFinished,
+}
+
+/// Exchanges messages between the peer over `io` and the function, through
+/// `input` and `output`, until a pass ends the exchange, and returns why it
+/// ended.
 async fn pump(
     io: &IoBoxed,
     limit: usize,
     terminal_error: fn(String) -> Bytes,
     mut input: mpsc::Sender<Result<Bytes, Bytes>>,
     mut output: mpsc::Receiver<Bytes>,
-) -> Option<Option<CloseReason>> {
+) -> End {
     let codec = CheckedCodec::new(limit);
     let mut assembly = Assembly::default();
     let mut disconnected = io.on_disconnect();
@@ -841,13 +941,12 @@ async fn pump(
     poll_fn(|cx| {
         // One task owns all IO polling: Io uses one dispatch waker for read/flush.
         for _ in 0..32 {
-            if Pin::new(&mut disconnected).poll(cx).is_ready() {
-                return Poll::Ready(None);
-            }
+            // Polled only for its wake: the flush and the read of the pass
+            // tell whether the peer is gone.
+            let _ = Pin::new(&mut disconnected).poll(cx);
             let mut progress = false;
-            match io.poll_flush(cx, false) {
-                Poll::Ready(Err(_)) => return Poll::Ready(None),
-                Poll::Ready(Ok(())) => match Pin::new(&mut output).poll_next(cx) {
+            if Write::of(io.poll_flush(cx, false)) == Write::Open {
+                match Pin::new(&mut output).poll_next(cx) {
                     Poll::Ready(Some(bytes)) => {
                         if io
                             .encode(
@@ -856,17 +955,20 @@ async fn pump(
                             )
                             .is_err()
                         {
-                            return Poll::Ready(None);
+                            return Poll::Ready(End::Gone);
                         }
                         progress = true;
                     }
-                    Poll::Ready(None) => return Poll::Ready(Some(None)),
+                    Poll::Ready(None) => return Poll::Ready(End::OutputFinished),
                     Poll::Pending => {}
-                },
-                Poll::Pending => {}
+                }
             }
-            // A Pong also writes bytes, so decode only while output can progress.
-            if matches!(io.poll_flush(cx, false), Poll::Ready(Ok(()))) {
+            // A Pong also writes bytes, so no frame is read while the
+            // transport presses back on writes.
+            let write = Write::of(io.poll_flush(cx, false));
+            let read = if write == Write::Full {
+                Read::Idle
+            } else {
                 let ready = if input_open {
                     match Pin::new(&mut input).poll_ready(cx) {
                         Poll::Ready(Err(_)) => {
@@ -879,52 +981,64 @@ async fn pump(
                     Poll::Ready(Ok(()))
                 };
                 match ready {
-                    Poll::Ready(Ok(())) => match io.poll_recv(&codec, cx) {
-                        Poll::Ready(Ok(Frame::Close(reason))) => return Poll::Ready(Some(reason)),
-                        Poll::Ready(Ok(Frame::Ping(bytes))) => {
-                            let _ = io.encode(Message::Pong(bytes), &codec.codec);
+                    Poll::Ready(Ok(())) => match poll_frame(io, &codec, cx) {
+                        Poll::Ready(Recv::Item(frame)) => {
                             progress = true;
-                        }
-                        Poll::Ready(Ok(Frame::Pong(_))) => {
-                            progress = true;
-                        }
-                        Poll::Ready(Ok(frame)) => {
-                            progress = true;
-                            match assembly.accept(frame, limit) {
-                                Ok(Some(bytes)) => {
-                                    if input_open
-                                        && Pin::new(&mut input).start_send(Ok(bytes)).is_err()
-                                    {
-                                        input_open = false;
+                            match frame {
+                                Frame::Close(reason) => {
+                                    return Poll::Ready(End::PeerClosed(reason));
+                                }
+                                Frame::Ping(bytes) => {
+                                    if write == Write::Open {
+                                        let _ = io.encode(Message::Pong(bytes), &codec.codec);
                                     }
                                 }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    return Poll::Ready(Some(Some(report_error(
-                                        &mut input,
-                                        error,
-                                        limit,
-                                        terminal_error,
-                                    ))));
-                                }
+                                Frame::Pong(_) => {}
+                                frame => match assembly.accept(frame, limit) {
+                                    Ok(Some(bytes)) => {
+                                        if input_open
+                                            && Pin::new(&mut input).start_send(Ok(bytes)).is_err()
+                                        {
+                                            input_open = false;
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        return Poll::Ready(violation(
+                                            &mut input,
+                                            error,
+                                            limit,
+                                            terminal_error,
+                                        ));
+                                    }
+                                },
                             }
+                            Read::Advanced
                         }
-                        Poll::Ready(Err(RecvError::Decoder(error))) => {
-                            return Poll::Ready(Some(Some(report_error(
+                        Poll::Ready(Recv::Invalid(error)) => {
+                            return Poll::Ready(violation(
                                 &mut input,
                                 error,
                                 limit,
                                 terminal_error,
-                            ))));
+                            ));
                         }
-                        Poll::Ready(Err(RecvError::WriteBackpressure)) | Poll::Pending => {}
-                        Poll::Ready(Err(_)) => return Poll::Ready(None),
+                        Poll::Ready(Recv::Gone) => return Poll::Ready(End::Gone),
+                        Poll::Ready(Recv::Again) => {
+                            progress = true;
+                            Read::Idle
+                        }
+                        Poll::Pending => Read::Idle,
                     },
                     Poll::Ready(Err(_)) => unreachable!("sender failure handled above"),
                     Poll::Pending => {
                         io.pause();
+                        Read::Blocked
                     }
                 }
+            };
+            if exhausted(write, read) {
+                return Poll::Ready(End::Gone);
             }
             if !progress {
                 return Poll::Pending;
@@ -936,18 +1050,18 @@ async fn pump(
     .await
 }
 
-fn report_error(
+/// Ends an exchange with `error`: offers `input` the terminal error that
+/// describes it, without waiting for room.
+fn violation(
     input: &mut mpsc::Sender<Result<Bytes, Bytes>>,
     error: FrameError,
     limit: usize,
     terminal_error: fn(String) -> Bytes,
-) -> CloseReason {
+) -> End {
     let reason = error.reason(limit);
     // Teardown must never wait for an application that stopped reading input.
-    let _ = input.try_send(Err(terminal_error(
-        reason.description.clone().unwrap_or_default(),
-    )));
-    reason
+    let _ = input.try_send(Err(terminal_error(reason.description.unwrap_or_default())));
+    End::Violation(error)
 }
 
 #[cfg(test)]

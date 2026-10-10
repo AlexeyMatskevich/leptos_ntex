@@ -1,0 +1,15 @@
+about = "a WebSocket exchange whose peer is gone ends as if the output of the function had finished, so the connection then encodes a Close frame for a peer that is gone"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange::to_ends_without_a_close_frame",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                        Poll::Ready(Recv::Gone) => return Poll::Ready(End::Gone),
+"""
+replace = """
+                        Poll::Ready(Recv::Gone) => return Poll::Ready(End::OutputFinished),
+"""
