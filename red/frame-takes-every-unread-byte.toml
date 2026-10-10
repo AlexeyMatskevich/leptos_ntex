@@ -1,0 +1,9 @@
+about = "a frame read from a peer takes every byte that the peer has not handed out, not only its own"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_frames_read_after_a_switching_protocols_head::when_a_message_comes_in_two_fragments::to_returns_each_fragment_as_a_frame", "expect_frames_read_in_memory::when_a_message_comes_in_two_fragments::to_returns_each_fragment_as_a_frame"]
+
+[[edit]]
+file = "tests/support/ws.rs"
+find = "    let length = bytes.len() - buffer.len();\n"
+replace = "    let length = bytes.len();\n"

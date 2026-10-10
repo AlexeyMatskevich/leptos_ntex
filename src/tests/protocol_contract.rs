@@ -9,6 +9,11 @@ use ntex::{
 };
 use server_fn::{ServerFn, error::ServerFnError};
 use std::io::{Read, Write};
+use support::{
+    http::Head,
+    wire::{self, End, Framing, MemoryPeer, TcpPeer, Version},
+    ws::{Frame, client_frame},
+};
 
 #[derive(Debug, PartialEq)]
 struct HandshakeObservation {
@@ -149,6 +154,176 @@ lets_expect! {
         }
         when offered_protocol_is_valid { let extra = "Sec-WebSocket-Protocol: json\r\n"; to accept_offer { have(status) equal(101) } }
         when offered_protocol_contains_whitespace { let extra = "Sec-WebSocket-Protocol: invalid protocol\r\n"; to reject_offer { have(status) equal(400) } }
+    }
+}
+
+/// How a client reaches the echo function: over a connection to a test
+/// server, or over the in-memory transport of `MemoryPeer`.
+#[derive(Clone, Copy, Debug)]
+enum Transport {
+    Tcp,
+    Memory,
+}
+
+/// What a client sends after the handshake.
+#[derive(Clone, Copy, Debug)]
+enum Exchange {
+    Nothing,
+    AMessage,
+    ANormalClose,
+}
+
+/// A message of the echo function: the success marker and a JSON string.
+const MESSAGE: &[u8] = b"\0\"hello\"";
+
+impl Exchange {
+    /// The frames that the client sends and the number of frames it reads
+    /// back.
+    fn frames(self) -> (Vec<Vec<u8>>, usize) {
+        match self {
+            Self::Nothing => (vec![], 0),
+            Self::AMessage => (vec![client_frame(0x82, MESSAGE)], 1),
+            Self::ANormalClose => (vec![client_frame(0x88, &[0x03, 0xe8])], 1),
+        }
+    }
+}
+
+/// What a client of the echo function sees on the wire.
+#[derive(Debug, PartialEq)]
+struct OnTheWire {
+    status: u16,
+    /// The header lines of the response head other than `date`, ordered by
+    /// name.
+    lines: Vec<(String, String)>,
+    frames: Vec<Frame>,
+}
+
+fn on_the_wire(head: Head, frames: Vec<Frame>) -> OnTheWire {
+    let mut lines: Vec<(String, String)> = head
+        .headers
+        .into_iter()
+        .filter(|(name, _)| name != "date")
+        .map(|(name, value)| (name, String::from_utf8(value).unwrap()))
+        .collect();
+    lines.sort();
+    OnTheWire {
+        status: head.status,
+        lines,
+        frames,
+    }
+}
+
+async fn echo_server() -> test::TestServer {
+    register_explicit::<EchoWebsocket>();
+    test::server(async || App::new().route("/api/{tail}*", handle_server_fns())).await
+}
+
+/// Exchanges `exchange` with the echo function over a connection to a test
+/// server, and returns the server, which serves while it lives, and the
+/// client.
+async fn exchanged_over_tcp(exchange: Exchange) -> (test::TestServer, TcpPeer, OnTheWire) {
+    let server = echo_server().await;
+    let call = support::ws::handshake(EchoWebsocket::PATH);
+    let mut peer = TcpPeer::connect(server.addr());
+    peer.send(&wire::request(
+        &call,
+        Version::Http11,
+        Framing::ContentLength,
+    ))
+    .expect("the server takes the handshake");
+    let head = peer.response(&call).head;
+    let (sent, answers) = exchange.frames();
+    for frame in sent {
+        peer.send(&frame).expect("the server takes the frame");
+    }
+    let frames = peer.frames(answers);
+    (server, peer, on_the_wire(head, frames))
+}
+
+fn exchanged(transport: Transport, exchange: Exchange) -> OnTheWire {
+    support::runtime::run(move || async move {
+        match transport {
+            Transport::Tcp => exchanged_over_tcp(exchange).await.2,
+            Transport::Memory => {
+                register_explicit::<EchoWebsocket>();
+                let call = support::ws::handshake(EchoWebsocket::PATH);
+                let mut peer =
+                    MemoryPeer::serve(App::new().route("/api/{tail}*", handle_server_fns())).await;
+                peer.send(&wire::request(
+                    &call,
+                    Version::Http11,
+                    Framing::ContentLength,
+                ));
+                let head = peer.response(&call).await.head;
+                let (sent, answers) = exchange.frames();
+                for frame in sent {
+                    peer.send(&frame);
+                }
+                on_the_wire(head, peer.frames(answers).await)
+            }
+        }
+    })
+}
+
+/// How the connection ends when the client closes the exchange with a
+/// normal closure and finishes writing.
+fn the_end_after_a_close() -> End {
+    support::runtime::run(|| async {
+        let (_server, mut peer, _) = exchanged_over_tcp(Exchange::ANormalClose).await;
+        peer.finish_writing();
+        peer.read_to_end(Ok(())).end
+    })
+}
+
+fn handshake_lines() -> Vec<(String, String)> {
+    vec![
+        ("connection".to_owned(), "upgrade".to_owned()),
+        (
+            "sec-websocket-accept".to_owned(),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=".to_owned(),
+        ),
+        ("upgrade".to_owned(), "websocket".to_owned()),
+    ]
+}
+
+lets_expect! {
+    expect(exchanged(transport, exchange)) as the_echo_function_on_the_wire {
+        let transport = Transport::Tcp;
+        let exchange = Exchange::Nothing;
+        to switches_protocols { have(status) equal(101) }
+        to answers_with_the_upgrade_lines_and_the_accept_value_of_the_key { have(lines) equal(handshake_lines()) }
+        when the_client_sends_a_message {
+            let exchange = Exchange::AMessage;
+            to receives_it_back_in_one_binary_frame {
+                have(frames) equal(vec![Frame { fin: true, opcode: ws::OpCode::Binary, payload: MESSAGE.to_vec() }])
+            }
+        }
+        when the_client_closes_with_a_normal_closure {
+            let exchange = Exchange::ANormalClose;
+            to receives_a_close_with_the_same_code {
+                have(frames) equal(vec![Frame { fin: true, opcode: ws::OpCode::Close, payload: vec![0x03, 0xe8] }])
+            }
+        }
+        when in_memory {
+            let transport = Transport::Memory;
+            to switches_protocols { have(status) equal(101) }
+            to answers_with_the_upgrade_lines_and_the_accept_value_of_the_key { have(lines) equal(handshake_lines()) }
+            when the_client_sends_a_message {
+                let exchange = Exchange::AMessage;
+                to receives_it_back_in_one_binary_frame {
+                    have(frames) equal(vec![Frame { fin: true, opcode: ws::OpCode::Binary, payload: MESSAGE.to_vec() }])
+                }
+            }
+            when the_client_closes_with_a_normal_closure {
+                let exchange = Exchange::ANormalClose;
+                to receives_a_close_with_the_same_code {
+                    have(frames) equal(vec![Frame { fin: true, opcode: ws::OpCode::Close, payload: vec![0x03, 0xe8] }])
+                }
+            }
+        }
+    }
+    expect(the_end_after_a_close()) as a_connection_whose_client_closed_the_exchange {
+        to is_ended_in_order_by_the_server { equal(End::Eof) }
     }
 }
 

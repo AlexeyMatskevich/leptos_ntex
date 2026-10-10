@@ -1,7 +1,7 @@
 //! Specifications of the test support module: the temporary directories of
 //! `support::root`, the runs and named steps of `support::runtime`, the
-//! gates of `support::gate`, the requests and snapshots of `support::http`
-//! and the peers of `support::wire`.
+//! gates of `support::gate`, the requests and snapshots of `support::http`,
+//! the peers of `support::wire` and the WebSocket frames of `support::ws`.
 
 mod support;
 
@@ -11,9 +11,11 @@ use futures::{FutureExt, channel::oneshot};
 use leptos_ntex_unofficial::{Request, RequestAccessError, RequestRuntime};
 use lets_expect::*;
 use ntex::{
+    io::testing::IoTest,
     rt::DefaultRuntime,
-    util::Bytes,
+    util::{Bytes, BytesMut},
     web::{App, HttpRequest, HttpResponse, test::TestRequest},
+    ws::{OpCode, Parser},
 };
 use std::{
     any::Any,
@@ -41,6 +43,7 @@ use support::{
         run_with_deadline_ms, settle, within, worker,
     },
     wire::{self, Body, End, Framing, MemoryPeer, TcpPeer, Version},
+    ws::{self, Frame},
 };
 
 /// What a leaf finds at a path.
@@ -1843,6 +1846,253 @@ lets_expect! {
                     equal(Ended::Returned(Err(vec!["expected the body to omit \"world\", got \"hello world\"".to_owned()])))
                 }
             }
+        }
+    }
+}
+
+/// The bytes of a payload of `length` bytes whose bytes differ from their
+/// neighbours, so that a masking key that is applied at the wrong offset
+/// shows.
+fn pattern(length: usize) -> Vec<u8> {
+    (0..length).map(|at| (at % 251) as u8).collect()
+}
+
+/// What the bytes of a client frame of `length` bytes of payload hold.
+#[derive(Debug, PartialEq)]
+struct AClientFrame {
+    /// The bytes between the first byte and the masking key.
+    length_bytes: Vec<u8>,
+    /// What the parser of ntex reads from the bytes as a server: the FIN
+    /// bit, the opcode and the payload.
+    read_by_a_server: (bool, OpCode, Vec<u8>),
+    /// The bytes that the parser left.
+    left: usize,
+}
+
+fn a_client_frame_of(length: usize) -> AClientFrame {
+    let payload = pattern(length);
+    let bytes = ws::client_frame(0x82, &payload);
+    let length_bytes = bytes[1..bytes.len() - payload.len() - 4].to_vec();
+    let mut buffer = BytesMut::copy_from_slice(&bytes);
+    let (fin, opcode, payload) = Parser::parse(&mut buffer, true, usize::MAX)
+        .expect("a server reads the frame")
+        .expect("the frame is whole");
+    AClientFrame {
+        length_bytes,
+        read_by_a_server: (fin, opcode, payload.map(|p| p.to_vec()).unwrap_or_default()),
+        left: buffer.len(),
+    }
+}
+
+/// The head of the `101` answer of a scripted peer, which the frames of the
+/// peer follow.
+const SWITCHING: &[u8] =
+    b"HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n";
+
+/// The `count` frames that a client reads, and how the connection ends
+/// after them, from a peer that answers a handshake with [`SWITCHING`]
+/// followed by `frames`.
+fn frames_from_a_peer(frames: &[u8], count: usize) -> Ended<(Vec<Frame>, End)> {
+    let answer: &'static [u8] = Box::leak([SWITCHING, frames].concat().into_boxed_slice());
+    let (address, _hold) = scripted(Script::Answers(answer));
+    ended(|| {
+        let mut peer = TcpPeer::connect(address);
+        let call = ws::handshake("/");
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ))
+        .expect("the peer takes the handshake");
+        peer.finish_writing();
+        assert_eq!(peer.response(&call).head.status, 101, "the peer switched");
+        let frames = peer.frames(count);
+        (frames, peer.read_to_end(Ok(())).end)
+    })
+}
+
+/// The refusal of the WebSocket stand for `what` in `bytes`.
+fn refused(what: &str, bytes: &[u8]) -> String {
+    format!(
+        "the WebSocket stand reads frames that ntex::ws::Parser reads as a client and takes whole; revisit it for {what}: {bytes:?}"
+    )
+}
+
+/// The `count` frames that a peer in memory reads from `frames`, which the
+/// server half of its transport wrote, with a step deadline of `step_ms`.
+fn frames_in_memory(frames: &[u8], count: usize, step_ms: u64) -> Ended<Vec<Frame>> {
+    let frames = frames.to_vec();
+    ended(|| {
+        run_with_deadline_ms(step_ms, move || async move {
+            let (client, server) = IoTest::create();
+            let mut peer = MemoryPeer::over(client);
+            server.write(&frames);
+            let read = peer.frames(count).await;
+            drop(server);
+            read
+        })
+    })
+}
+
+fn frame(fin: bool, opcode: OpCode, payload: &[u8]) -> Frame {
+    Frame {
+        fin,
+        opcode,
+        payload: payload.to_vec(),
+    }
+}
+
+lets_expect! {
+    expect(ws::client_frame(first, payload)) as the_bytes_of_a_client_frame {
+        let first = 0x81;
+        let payload: &[u8] = b"Hello";
+        to are_the_masked_text_frame_of_rfc_6455 {
+            equal(vec![0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
+        }
+        when the_first_byte_has_reserved_bits_and_a_reserved_opcode {
+            let first = 0xf3;
+            let payload: &[u8] = b"";
+            to keeps_it_as_given { equal(vec![0xf3, 0x80, 0x37, 0xfa, 0x21, 0x3d]) }
+        }
+    }
+
+    expect(a_client_frame_of(length)) as a_client_frame_of_a_payload {
+        let length = 0;
+        to has_its_length_in_the_second_byte { have(length_bytes) equal(vec![0x80]) }
+        to is_read_whole_by_a_server {
+            have(read_by_a_server) equal((true, OpCode::Binary, vec![])),
+            have(left) equal(0)
+        }
+        when it_has_125_bytes {
+            let length = 125;
+            to has_its_length_in_the_second_byte { have(length_bytes) equal(vec![0xfd]) }
+            to is_read_whole_by_a_server {
+                have(read_by_a_server) equal((true, OpCode::Binary, pattern(125))),
+                have(left) equal(0)
+            }
+        }
+        when it_has_126_bytes {
+            let length = 126;
+            to has_its_length_in_two_bytes { have(length_bytes) equal(vec![0xfe, 0x00, 0x7e]) }
+            to is_read_whole_by_a_server {
+                have(read_by_a_server) equal((true, OpCode::Binary, pattern(126))),
+                have(left) equal(0)
+            }
+        }
+        when it_has_65535_bytes {
+            let length = 65535;
+            to has_its_length_in_two_bytes { have(length_bytes) equal(vec![0xfe, 0xff, 0xff]) }
+            to is_read_whole_by_a_server {
+                have(read_by_a_server) equal((true, OpCode::Binary, pattern(65535))),
+                have(left) equal(0)
+            }
+        }
+        when it_has_65536_bytes {
+            let length = 65536;
+            to has_its_length_in_eight_bytes {
+                have(length_bytes) equal(vec![0xff, 0, 0, 0, 0, 0, 1, 0, 0])
+            }
+            to is_read_whole_by_a_server {
+                have(read_by_a_server) equal((true, OpCode::Binary, pattern(65536))),
+                have(left) equal(0)
+            }
+        }
+    }
+
+    expect(frames_from_a_peer(&frames, count)) as frames_read_after_a_switching_protocols_head {
+        let frames = b"\x81\x05Hello".to_vec();
+        let count = 1;
+        to returns_the_frame_and_the_end_of_the_connection {
+            equal(Ended::Returned((vec![frame(true, OpCode::Text, b"Hello")], End::Eof)))
+        }
+        when a_message_comes_in_two_fragments {
+            let frames = b"\x01\x03Hel\x80\x02lo".to_vec();
+            let count = 2;
+            to returns_each_fragment_as_a_frame {
+                equal(Ended::Returned((
+                    vec![frame(false, OpCode::Text, b"Hel"), frame(true, OpCode::Continue, b"lo")],
+                    End::Eof,
+                )))
+            }
+        }
+        when the_frame_has_no_payload {
+            let frames = vec![0x88, 0x00];
+            to returns_it_with_an_empty_payload {
+                equal(Ended::Returned((vec![frame(true, OpCode::Close, b"")], End::Eof)))
+            }
+        }
+        when its_payload_length_takes_two_bytes {
+            let frames = [&[0x82, 0x7e, 0x00, 0x7e][..], &pattern(126)].concat();
+            to returns_the_whole_payload {
+                equal(Ended::Returned((vec![frame(true, OpCode::Binary, &pattern(126))], End::Eof)))
+            }
+        }
+        when its_payload_length_takes_eight_bytes {
+            let frames = [&[0x82, 0x7f, 0, 0, 0, 0, 0, 1, 0, 0][..], &pattern(65536)].concat();
+            to returns_the_whole_payload {
+                equal(Ended::Returned((vec![frame(true, OpCode::Binary, &pattern(65536))], End::Eof)))
+            }
+        }
+        when a_close_has_125_bytes_of_payload {
+            let frames = [&[0x88, 0x7d][..], &pattern(125)].concat();
+            to returns_the_whole_payload {
+                equal(Ended::Returned((vec![frame(true, OpCode::Close, &pattern(125))], End::Eof)))
+            }
+        }
+        when a_close_has_126_bytes_of_payload {
+            let frames = [&[0x88, 0x7e, 0x00, 0x7e][..], &pattern(126)].concat();
+            to is_refused_by_the_stand {
+                equal(Ended::Failed(refused("a Close without a payload after a header longer than two bytes", &frames)))
+            }
+        }
+        when a_ping_has_126_bytes_of_payload {
+            let frames = [&[0x89, 0x7e, 0x00, 0x7e][..], &pattern(126)].concat();
+            to is_refused_by_the_stand {
+                equal(Ended::Failed(refused("Invalid control frame length: 126", &frames)))
+            }
+        }
+        when a_pong_has_126_bytes_of_payload {
+            let frames = [&[0x8a, 0x7e, 0x00, 0x7e][..], &pattern(126)].concat();
+            to is_refused_by_the_stand {
+                equal(Ended::Failed(refused("Invalid control frame length: 126", &frames)))
+            }
+        }
+        when the_frame_is_masked {
+            let frames = vec![0x82, 0x80];
+            to is_refused_by_the_stand {
+                equal(Ended::Failed(refused("Received a masked frame from server", &frames)))
+            }
+        }
+        when the_opcode_is_reserved {
+            let frames = vec![0x83, 0x00];
+            to is_refused_by_the_stand {
+                equal(Ended::Failed(refused("Invalid opcode: 3", &frames)))
+            }
+        }
+        when the_connection_ends_inside_a_frame {
+            let frames = b"\x81\x05H".to_vec();
+            to is_refused_by_the_stand {
+                equal(Ended::Failed("the connection ended before the frame was complete: \"\u{fffd}\\u{5}H\"".to_owned()))
+            }
+        }
+    }
+
+    expect(frames_in_memory(&frames, count, 30_000)) as frames_read_in_memory {
+        let frames = b"\x81\x05Hello".to_vec();
+        let count = 1;
+        to returns_the_frame { equal(Ended::Returned(vec![frame(true, OpCode::Text, b"Hello")])) }
+        when a_message_comes_in_two_fragments {
+            let frames = b"\x01\x03Hel\x80\x02lo".to_vec();
+            let count = 2;
+            to returns_each_fragment_as_a_frame {
+                equal(Ended::Returned(vec![frame(false, OpCode::Text, b"Hel"), frame(true, OpCode::Continue, b"lo")]))
+            }
+        }
+    }
+
+    expect(frames_in_memory(&[], 1, 25)) as a_frame_in_memory_that_never_comes {
+        to fails_with_the_name_of_the_step {
+            equal(Ended::Failed("the frame: no progress within 25ms".to_owned()))
         }
     }
 }

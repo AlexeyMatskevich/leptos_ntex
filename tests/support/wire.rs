@@ -5,6 +5,9 @@
 //! A peer reads a response with [`framed`], the one reader of HTTP/1
 //! responses of this module, and the bytes of a whole connection with
 //! [`ended`]. `httparse` reads the response heads and the chunk sizes.
+//! A peer reads a unit, a response or a WebSocket frame, through its
+//! `next`, which takes a reader of a unit at the start of the bytes it has
+//! not handed out: [`framed`] here, and the reader of frames of `super::ws`.
 //!
 //! A stand refuses what it cannot deliver or read: it fails the leaf through
 //! `super::runtime::fail` with a message that names the area it is written
@@ -428,21 +431,40 @@ impl TcpPeer {
         }
     }
 
-    /// Reads the response to `call`, which was sent, with [`framed`]. The
-    /// bytes after it stay for the next response or for [`TcpPeer::read_to_end`].
+    /// Reads the response to `call`, which was sent, with [`framed`], as the
+    /// named step `the response`. The bytes after it stay for the next read
+    /// of the peer, such as the next response or [`TcpPeer::read_to_end`].
     ///
     /// # Panics
     ///
     /// Fails the leaf through `super::runtime::fail` when the connection
     /// ends before the response does.
     pub fn response(&mut self, call: &Call) -> Framed {
+        self.next("the response", |bytes| framed(bytes, call))
+    }
+
+    /// Reads from the socket, as the named step `unit_name`, until `unit`
+    /// reads a unit at the start of the bytes that no unit has taken yet,
+    /// and returns that unit. `unit` returns the unit and the number of
+    /// bytes it takes, which leave the unread bytes, or `None` when the
+    /// bytes end before the unit does.
+    ///
+    /// # Panics
+    ///
+    /// Fails the leaf through `super::runtime::fail` when the connection
+    /// ends before the unit does.
+    pub(super) fn next<T>(
+        &mut self,
+        unit_name: &'static str,
+        unit: impl Fn(&[u8]) -> Option<(T, usize)>,
+    ) -> T {
         loop {
-            if let Some((framed, length)) = framed(&self.unread, call) {
+            if let Some((value, length)) = unit(&self.unread) {
                 self.unread.drain(..length);
-                return framed;
+                return value;
             }
-            if self.read("the response").is_some() {
-                incomplete(&self.unread);
+            if self.read(unit_name).is_some() {
+                incomplete(unit_name, &self.unread);
             }
         }
     }
@@ -483,9 +505,9 @@ impl TcpPeer {
     }
 }
 
-fn incomplete(bytes: &[u8]) -> ! {
+fn incomplete(unit_name: &str, bytes: &[u8]) -> ! {
     fail(format!(
-        "the connection ended before the response was complete: {:?}",
+        "the connection ended before {unit_name} was complete: {:?}",
         String::from_utf8_lossy(bytes)
     ))
 }
@@ -494,16 +516,16 @@ fn incomplete(bytes: &[u8]) -> ! {
 /// kernel; a server drives the other half on the current runtime.
 ///
 /// The server may write to it only as much as its allowance, which starts
-/// at zero; [`MemoryPeer::response`] raises it while it reads and sets it
-/// back to zero when it returns.
+/// at zero; a read of the peer raises it while it reads and sets it back to
+/// zero when it returns.
 pub struct MemoryPeer {
     client: IoTest,
     /// Bytes read from the transport that no response has taken yet.
     unread: Vec<u8>,
 }
 
-/// The allowance that [`MemoryPeer::response`] gives the server while it
-/// reads, in bytes.
+/// The allowance that a read of a [`MemoryPeer`] gives the server, in
+/// bytes.
 const READ_ALLOWANCE: usize = 64 * 1024;
 
 impl MemoryPeer {
@@ -551,18 +573,36 @@ impl MemoryPeer {
 
     /// Reads the response to `call`, which was sent, with [`framed`], as the
     /// named step `the response` of `super::runtime::within`. The bytes
-    /// after it stay for the next response.
+    /// after it stay for the next read of the peer.
     ///
     /// # Panics
     ///
     /// Fails the leaf through `super::runtime::fail` when the server ends
     /// the connection before the response does.
     pub async fn response(&mut self, call: &Call) -> Framed {
-        let framed = within("the response", async {
+        self.next("the response", |bytes| framed(bytes, call)).await
+    }
+
+    /// Reads from the transport, as the named step `unit_name` of
+    /// `super::runtime::within`, until `unit` reads a unit at the start of
+    /// the bytes that no unit has taken yet, and returns that unit, as
+    /// [`TcpPeer`] does. While it reads, the server may write up to
+    /// `READ_ALLOWANCE` bytes; when it returns, the allowance is zero.
+    ///
+    /// # Panics
+    ///
+    /// Fails the leaf through `super::runtime::fail` when the server ends
+    /// the connection before the unit does.
+    pub(super) async fn next<T>(
+        &mut self,
+        unit_name: &'static str,
+        unit: impl Fn(&[u8]) -> Option<(T, usize)>,
+    ) -> T {
+        let value = within(unit_name, async {
             loop {
-                if let Some((framed, length)) = framed(&self.unread, call) {
+                if let Some((value, length)) = unit(&self.unread) {
                     self.unread.drain(..length);
-                    return framed;
+                    return value;
                 }
                 self.client.remote_buffer_cap(READ_ALLOWANCE);
                 let bytes = self
@@ -571,13 +611,13 @@ impl MemoryPeer {
                     .await
                     .expect("the transport of ntex::io::testing reads without errors");
                 if bytes.is_empty() {
-                    incomplete(&self.unread);
+                    incomplete(unit_name, &self.unread);
                 }
                 self.unread.extend_from_slice(&bytes);
             }
         })
         .await;
         self.client.remote_buffer_cap(0);
-        framed
+        value
     }
 }

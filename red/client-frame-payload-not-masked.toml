@@ -1,0 +1,9 @@
+about = "the payload of a client frame is written as given instead of masked with the key that the frame carries"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_the_bytes_of_a_client_frame::to_are_the_masked_text_frame_of_rfc_6455", "expect_a_client_frame_of_a_payload::when_it_has_125_bytes::to_is_read_whole_by_a_server", "expect_a_client_frame_of_a_payload::when_it_has_126_bytes::to_is_read_whole_by_a_server", "expect_a_client_frame_of_a_payload::when_it_has_65535_bytes::to_is_read_whole_by_a_server", "expect_a_client_frame_of_a_payload::when_it_has_65536_bytes::to_is_read_whole_by_a_server"]
+
+[[edit]]
+file = "tests/support/ws.rs"
+find = "            .map(|(byte, key)| byte ^ key),\n"
+replace = "            .map(|(byte, _)| *byte),\n"

@@ -1,0 +1,14 @@
+about = "the payload length of a client frame at the top of the one-byte and the two-byte range is written in the next longer form"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_client_frame_of_a_payload::when_it_has_125_bytes::to_has_its_length_in_the_second_byte", "expect_a_client_frame_of_a_payload::when_it_has_65535_bytes::to_has_its_length_in_two_bytes"]
+
+[[edit]]
+file = "tests/support/ws.rs"
+find = "        length @ 0..=125 =>"
+replace = "        length @ 0..=124 =>"
+
+[[edit]]
+file = "tests/support/ws.rs"
+find = "        length @ 126..=0xffff =>"
+replace = "        length @ 125..=0xfffe =>"
