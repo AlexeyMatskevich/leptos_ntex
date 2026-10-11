@@ -1,9 +1,13 @@
 //! What the adapter does before it runs application code: the installation
-//! of `NtexExecutor` on `any_spawner`, and the start of application work that
-//! does not arrive through a route.
+//! of `NtexExecutor` on `any_spawner`, the start of application work that
+//! does not arrive through a route, and the binding of the handlers of its
+//! routes.
 
 use crate::owner::OwnerContextFuture;
 use crate::server_fn::NtexExecutor;
+use leptos::config::LeptosOptions;
+use ntex::http::Payload;
+use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::future::Future;
 use std::sync::OnceLock;
 
@@ -66,4 +70,69 @@ pub(crate) fn process() {
 pub(crate) fn start<F: Future>(work: F) -> impl Future<Output = F::Output> {
     process();
     OwnerContextFuture::new(work)
+}
+
+/// An answer that the adapter gives in place of the answer of a handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The state of the application holds no `LeptosOptions`.
+    MissingOptions,
+}
+
+impl Refusal {
+    /// The response of this refusal: `500` with an empty body.
+    pub(crate) fn response(self) -> HttpResponse {
+        match self {
+            Self::MissingOptions => HttpResponse::InternalServerError().finish(),
+        }
+    }
+}
+
+/// The `LeptosOptions` that the application registered with `App::state`,
+/// read from the state that ntex resolves for `req`.
+///
+/// Without them the result is [`Refusal::MissingOptions`], and the first
+/// such result in a process writes an error about it.
+pub(crate) fn options(req: &HttpRequest) -> Result<LeptosOptions, Refusal> {
+    static MISSING: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
+    req.app_state::<LeptosOptions>().cloned().ok_or_else(|| {
+        MISSING.report(crate::diag::Level::Error, || {
+            "leptos_ntex_unofficial: no `LeptosOptions` in the application state, so \
+             the routes of this adapter that read them answer 500; register them with \
+             `App::state(options)`"
+                .to_owned()
+        });
+        Refusal::MissingOptions
+    })
+}
+
+/// Builds a route of the adapter that answers each request with `handler`.
+///
+/// The handler receives the request and its body. A handler that does not
+/// read the body holds it until its response is ready.
+pub(crate) fn route<Err, H, Fut>(handler: H) -> Route<Err>
+where
+    Err: ErrorRenderer,
+    H: Fn(HttpRequest, Payload) -> Fut + 'static,
+    Fut: Future<Output = HttpResponse> + 'static,
+{
+    bind(handler)
+}
+
+/// Hands `handler` to ntex.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the routes of the adapter hand their handlers to ntex here"
+)]
+fn bind<Err, H, Fut>(handler: H) -> Route<Err>
+where
+    Err: ErrorRenderer,
+    H: Fn(HttpRequest, Payload) -> Fut + 'static,
+    Fut: Future<Output = HttpResponse> + 'static,
+{
+    Route::<Err>::new().to(
+        move |req: HttpRequest, payload: ntex::web::types::Payload| {
+            handler(req, payload.into_inner())
+        },
+    )
 }

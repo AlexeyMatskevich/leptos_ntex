@@ -8,7 +8,7 @@ use ntex::http::{
     Payload, StatusCode, Uri,
     header::{self, HeaderValue},
 };
-use ntex::web::{self, ErrorRenderer, HttpRequest, HttpResponse, Route};
+use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
 use server_fn::{
     ServerFnTraitObj,
@@ -279,23 +279,22 @@ where
         server_fn.middleware().into();
     let server_fn = Arc::new(server_fn);
 
-    Route::<Err>::new()
-        .method(method)
-        .to(move |req: HttpRequest, payload: web::types::Payload| {
-            let server_fn = server_fn.clone();
-            let middleware = middleware.clone();
-            let additional_context = additional_context.clone();
-            async move {
-                let limit = server_fn_config(&req).payload_limit;
-                // Preflight: reject oversize bodies declared up-front
-                // via Content-Length without reading any of the body.
-                if content_length_exceeds(&req, limit) {
-                    return oversize_response(limit);
-                }
-                let service = chain((*server_fn).clone(), &middleware);
-                dispatch_server_fn(service, req, payload.into_inner(), additional_context).await
+    crate::entry::route::<Err, _, _>(move |req: HttpRequest, payload| {
+        let server_fn = server_fn.clone();
+        let middleware = middleware.clone();
+        let additional_context = additional_context.clone();
+        async move {
+            let limit = server_fn_config(&req).payload_limit;
+            // Preflight: reject oversize bodies declared up-front
+            // via Content-Length without reading any of the body.
+            if content_length_exceeds(&req, limit) {
+                return oversize_response(limit);
             }
-        })
+            let service = chain((*server_fn).clone(), &middleware);
+            dispatch_server_fn(service, req, payload, additional_context).await
+        }
+    })
+    .method(method)
 }
 
 /// Consumes a request body that no server function will read, bounded by the
@@ -418,7 +417,7 @@ where
     Err: ErrorRenderer,
 {
     crate::entry::process();
-    Route::<Err>::new().to(move |req: HttpRequest, payload: web::types::Payload| {
+    crate::entry::route(move |req: HttpRequest, payload| {
         let additional_context = additional_context.clone();
         async move {
             let limit = server_fn_config(&req).payload_limit;
@@ -426,9 +425,9 @@ where
                 return oversize_response(limit);
             }
             if let Some(service) = get_server_fn_service(req.path(), req.method()) {
-                dispatch_server_fn(service, req, payload.into_inner(), additional_context).await
+                dispatch_server_fn(service, req, payload, additional_context).await
             } else {
-                drain_payload(payload.into_inner(), limit).await;
+                drain_payload(payload, limit).await;
                 let allowed = server_fn_methods(req.path());
                 if allowed.is_empty() {
                     HttpResponse::BadRequest().body(format!(

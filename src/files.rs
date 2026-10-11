@@ -8,8 +8,7 @@ use ntex::http::{
     StatusCode,
     header::{self, ContentEncoding, HeaderValue},
 };
-use ntex::web::error::StateExtractorError;
-use ntex::web::{self, ErrorRenderer, HttpRequest, HttpResponse, Route};
+use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -59,13 +58,12 @@ where
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
     ntex::web::scope(prefix.clone()).route(
         "/{tail}*",
-        Route::<Err>::new()
-            .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
-            .to(move |req: HttpRequest| {
-                let dir = dir.clone();
-                let prefix = prefix.clone();
-                let canon_root = canon_root.clone();
-                async move {
+        crate::entry::route::<Err, _, _>(move |req: HttpRequest, payload| {
+            let dir = dir.clone();
+            let prefix = prefix.clone();
+            let canon_root = canon_root.clone();
+            async move {
+                let response = async {
                     let raw_path = req
                         .uri()
                         .path()
@@ -103,7 +101,12 @@ where
                         HttpResponse::NotFound().finish()
                     }
                 }
-            }),
+                .await;
+                drop(payload);
+                response
+            }
+        })
+        .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head())),
     )
 }
 
@@ -135,13 +138,19 @@ where
 /// `/.well-known/acme-challenge/<token>`, a client-side-routed deep link —
 /// before this handler ever runs. `{tail}*` is ntex's cross-segment tail match
 /// and is required for this catch-all to see nested paths.
+///
+/// # Application state
+///
+/// The route reads `LeptosOptions` from the state that the application
+/// registers with [`App::state`](ntex::web::App::state). When they are not
+/// there, it answers `500` with an empty body, and an error about the
+/// missing options is written to stderr once per process.
 pub fn file_and_error_handler<IV, Err>(
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
 ) -> Route<Err>
 where
     IV: IntoView + 'static,
     Err: ErrorRenderer,
-    Err::Container: From<StateExtractorError>,
 {
     file_and_error_handler_with_context(|| {}, shell)
 }
@@ -623,18 +632,20 @@ pub fn file_and_error_handler_with_context<IV, Err>(
 where
     IV: IntoView + 'static,
     Err: ErrorRenderer,
-    Err::Container: From<StateExtractorError>,
 {
     crate::entry::process();
     crate::request::check_registration_scope();
     // Cache the opened site root across requests (see `cached_site_root`).
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
-    let handler = move |req: HttpRequest, state: web::types::State<LeptosOptions>| {
+    let handler = move |req: HttpRequest, payload| {
         let shell = shell.clone();
         let additional_context = additional_context.clone();
-        let options = state.get_ref().clone();
         let canon_root = canon_root.clone();
-        async move {
+        let response = async move {
+            let options = match crate::entry::options(&req) {
+                Ok(options) => options,
+                Err(refusal) => return refusal.response(),
+            };
             let site_root = PathBuf::from(&*options.site_root);
             let uri_path = req.uri().path().to_owned();
 
@@ -710,15 +721,19 @@ where
             }
 
             res.take()
+        };
+        async move {
+            let response = response.await;
+            drop(payload);
+            response
         }
     };
     // HEAD mirrors GET: same handler, ntex's h1 writer strips the body.
     // Using a union guard instead of `.method()` because `take_guards`
     // turns `.method()` into AND-combined guards — incompatible with
     // multi-method routes.
-    Route::<Err>::new()
+    crate::entry::route::<Err, _, _>(handler)
         .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
-        .to(handler)
 }
 
 #[cfg(test)]

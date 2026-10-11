@@ -1,0 +1,12 @@
+about = "a route that finds no LeptosOptions in the state of the application answers without reporting it"
+spec = "tests/leptos_options_state.rs"
+target = "leptos_options_state"
+fails = [
+    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_state::to_reports_the_missing_options_once",
+    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_state::when_its_error_renderer_converts_no_error_of_ntex::to_reports_the_missing_options_once",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        MISSING.report(crate::diag::Level::Error, || {"
+replace = "        let _ = (&MISSING, crate::diag::Level::Error);\n        drop(|| {"

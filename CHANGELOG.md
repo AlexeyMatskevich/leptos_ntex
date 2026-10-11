@@ -350,6 +350,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   executor was installed first, `try_generate` and `get_server_fn_service`
   now also write the warning about an executor installed outside the
   adapter, at most once per process.
+- Answer a request to `file_and_error_handler`, to
+  `file_and_error_handler_with_context` or to a static route that
+  `leptos_routes*` or `register_leptos_routes` registered with an empty `500`
+  when the application state holds no `LeptosOptions`, and write an error
+  about the missing options to stderr once per process. 0.8.0 took the
+  options with the `State` extractor of ntex, so the error renderer of the
+  application answered: with `DefaultError` of `ntex` 3.12.3, `500` with the
+  body `App state is not configured, to configure use App::state()`, and the
+  adapter reported nothing. These functions and `LeptosRoutes` no longer
+  require `Err::Container: From<StateExtractorError>`, so an application
+  whose error renderer has a container without that conversion can mount
+  them.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on

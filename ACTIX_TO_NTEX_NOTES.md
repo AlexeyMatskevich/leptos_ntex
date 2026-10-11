@@ -119,15 +119,12 @@ not stylistic:
 - **Verbose bounds on `LeptosRoutes for App<...>`.** Actix has a
   tighter `App<T>` type; ntex parametrises it on
   `App<M, T: ServiceFactory<..., ntex::service::cfg::SharedCfg>,
-  Err: ErrorRenderer>` with an additional
-  `Err::Container: From<StateExtractorError>` bound. The
+  Err: ErrorRenderer>`. The
   `register_leptos_routes(cfg, ...)` shortcut exists precisely
   because repeating those bounds at every call site is noisy.
-- **Generic error renderer.** We construct routes via explicit
-  `Route::<Err>::new().method(...).to(...)` because the
-  `web::get()/post()/head()` shortcuts force the type parameter to
-  `Route<DefaultError>`, which doesn't compose with a user's custom
-  `Err: ErrorRenderer`.
+- **Generic error renderer.** ntex parametrises routes on
+  `Err: ErrorRenderer`, so the route builders of the adapter take `Err`
+  as a type parameter and build each route with `Route::<Err>::new()`.
 - **`HeaderMap` is not `IntoIterator`.** ntex's `http::HeaderMap`
   doesn't implement an owned `IntoIterator`, so `extend_response`
   drains `ResponseParts` via `std::mem::take` and iterates over

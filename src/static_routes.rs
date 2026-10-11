@@ -26,8 +26,7 @@ use leptos_integration_utils::{PinnedFuture, build_response};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{RouteList, static_routes::RegenerationFn};
 use ntex::http::{StatusCode, header};
-use ntex::web::error::StateExtractorError;
-use ntex::web::{self, ErrorRenderer, HttpRequest, HttpResponse, Route};
+use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -1416,18 +1415,20 @@ pub(crate) fn handle_static_route<IV, Err>(
 ) -> Route<Err>
 where
     Err: ErrorRenderer,
-    Err::Container: From<StateExtractorError>,
     IV: IntoView + 'static,
 {
     crate::entry::process();
     crate::request::check_registration_scope();
-    let handler = move |req: HttpRequest, state: web::types::State<LeptosOptions>| {
+    let handler = move |req: HttpRequest, payload| {
         let app_fn = app_fn.clone();
         let additional_context = additional_context.clone();
         let regenerate = regenerate.clone();
         let runtime = runtime.clone();
-        async move {
-            let options = state.get_ref().clone();
+        let response = async move {
+            let options = match crate::entry::options(&req) {
+                Ok(options) => options,
+                Err(refusal) => return refusal.response(),
+            };
             let requested = req.uri().path();
             let Ok(artifact) = ArtifactPath::parse(requested) else {
                 return HttpResponse::NotFound().finish();
@@ -1551,9 +1552,14 @@ where
                 response.extend_response_parts(parts);
             }
             crate::stream::terminate_on_body_error(&req, response.take())
+        };
+        async move {
+            let response = response.await;
+            drop(payload);
+            response
         }
     };
-    let route = Route::<Err>::new().to(handler);
+    let route = crate::entry::route::<Err, _, _>(handler);
     match method {
         leptos_router::Method::Get => {
             route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))

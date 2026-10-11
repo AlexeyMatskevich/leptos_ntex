@@ -95,15 +95,17 @@ where
     #[cfg(not(feature = "tracing"))]
     eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
 
-    let route = Route::<Err>::new();
-    let route = if matches!(method, Method::Get) {
+    let route = crate::entry::route(|_, payload| async move {
+        let response =
+            HttpResponse::InternalServerError().body("This rendering mode is not supported.");
+        drop(payload);
+        response
+    });
+    if matches!(method, Method::Get) {
         route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
     } else {
         route.method(ntex_method(method))
-    };
-    route.to(|| async {
-        HttpResponse::InternalServerError().body("This rendering mode is not supported.")
-    })
+    }
 }
 
 #[allow(clippy::type_complexity)]
@@ -122,12 +124,17 @@ where
     IV: IntoView + 'static,
 {
     crate::request::check_registration_scope();
-    let handler = move |req: HttpRequest| {
+    let handler = move |req: HttpRequest, payload| {
         let add_context = additional_context.clone();
         let app_fn = app_fn.clone();
-        handle_response_inner(add_context, app_fn, req, stream_builder)
+        let response = handle_response_inner(add_context, app_fn, req, stream_builder);
+        async move {
+            let response = response.await;
+            drop(payload);
+            response
+        }
     };
-    let route = Route::<Err>::new();
+    let route = crate::entry::route::<Err, _, _>(handler);
     // RFC 9110 §9.3.2: HEAD == GET without body. ntex's h1 encoder
     // unconditionally strips the body when the request method is HEAD
     // (ntex-3.12.3/src/http/h1/encoder.rs forces
@@ -136,12 +143,11 @@ where
     // body on the wire. In ntex 3.12.3, `Route::method()` adds a guard
     // that ntex combines with AND on the owning resource, so two methods
     // on one route need `Any(..).or(..)`.
-    let route = if matches!(method, Method::Get) {
+    if matches!(method, Method::Get) {
         route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
     } else {
         route.method(ntex_method(method))
-    };
-    route.to(handler)
+    }
 }
 
 /// Low-level building block: runs the SSR pipeline for a single request
