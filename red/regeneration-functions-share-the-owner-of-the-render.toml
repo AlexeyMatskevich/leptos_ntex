@@ -1,0 +1,14 @@
+about = "each regeneration function of a static page is called under the Owner of the render that installs it instead of under an Owner of its own, so a context that one function provides is visible to the functions called after it, and a cleanup hook that the function registers waits for the other regeneration streams of the page"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::to_read_the_contexts_of_the_render_but_not_the_context_of_an_earlier_function",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::when_a_cache_miss_renders_the_page::to_read_the_contexts_of_the_render_but_not_the_context_of_an_earlier_function",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::to_run_the_cleanup_hooks_of_a_function_once_its_own_stream_is_dropped",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::when_a_cache_miss_renders_the_page::to_run_the_cleanup_hooks_of_a_function_once_its_own_stream_is_dropped",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "            let stream = child.enter(|| regenerate(params)).ok()?;\n"
+replace = "            let stream = life.enter(|| regenerate(params)).ok()?;\n"

@@ -36,6 +36,12 @@ trait NtexPath {
     fn to_ntex_path(&self) -> String;
 }
 
+/// The ntex path of the route whose path is `segments`, which names the
+/// route in the failures of static generation.
+pub(crate) fn route_template(segments: Vec<PathSegment>) -> String {
+    segments.to_ntex_path()
+}
+
 impl NtexPath for Vec<PathSegment> {
     fn to_ntex_path(&self) -> String {
         let mut path = String::new();

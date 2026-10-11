@@ -4,19 +4,21 @@ use futures::{
     StreamExt,
     future::{Either, select},
 };
-use leptos::context::use_context;
+use leptos::prelude::expect_context;
 use leptos_router::static_routes::RegenerationFn;
 use or_poisoned::OrPoisoned;
 
 use super::work::{Begin, Closed, Rendered, StreamEnd, TaskSeat};
 use super::{
     Permit, RenderTemplate, RenderedRoute, StaticOutcome, StaticResult, StaticRoutePolicy, Stored,
-    read_stored, was_error_status, write_static_route_managed,
+    read_stored, render_stopped, was_error_status, write_static_route_managed,
 };
-use crate::owner::{OwnerCleanup, ScopedWork};
+use crate::owner::{InLife, Life};
 use crate::response::ResponseOptions;
 
-type Subscriptions = futures::stream::SelectAll<ScopedWork<dyn futures::Stream<Item = ()>>>;
+/// The regeneration streams of a generation, each held in a life nested in
+/// the life of the render that installed it.
+type Subscriptions = futures::stream::SelectAll<InLife<dyn futures::Stream<Item = ()>>>;
 
 /// The generation task behind one static work: it renders while the work
 /// wants a render, publishes the render or returns it inline, and installs
@@ -24,10 +26,9 @@ type Subscriptions = futures::stream::SelectAll<ScopedWork<dyn futures::Stream<I
 /// [`Generation::install_regeneration`] decides. The work decides when a
 /// render begins and when the work ends.
 pub(super) struct Generation {
-    // Fields drop in declaration order: subscription streams may read their
-    // Owner in Drop, and the seat ends the work after everything else.
+    // Fields drop in declaration order: the seat ends the work after
+    // everything else.
     streams: Subscriptions,
-    subscription_owner: Option<OwnerCleanup>,
     template: RenderTemplate,
     regeneration: Regeneration,
     policy: Option<StaticRoutePolicy>,
@@ -72,7 +73,6 @@ impl Generation {
         };
         Self {
             streams: Subscriptions::new(),
-            subscription_owner: None,
             template,
             regeneration,
             policy,
@@ -111,13 +111,19 @@ impl Generation {
     }
 
     /// Waits until the work wants a render, passing subscription events to
-    /// the work. A stream that ends tells the work through its [`StreamEnd`].
+    /// the work. A stream that ends tells the work through its [`StreamEnd`];
+    /// a stream whose life stopped ends after it yields the cause.
     async fn wanted(&mut self) -> Result<(), Closed> {
-        let wanted = std::future::poll_fn(|cx| self.seat.poll_wanted(cx));
-        match select(std::pin::pin!(wanted), self.streams.next()).await {
-            Either::Left((wanted, _)) => wanted,
-            Either::Right((Some(()), _)) => self.seat.subscription_fired(),
-            Either::Right((None, _)) => std::future::poll_fn(|cx| self.seat.poll_wanted(cx)).await,
+        loop {
+            let wanted = std::future::poll_fn(|cx| self.seat.poll_wanted(cx));
+            return match select(std::pin::pin!(wanted), self.streams.next()).await {
+                Either::Left((wanted, _)) => wanted,
+                Either::Right((Some(Ok(())), _)) => self.seat.subscription_fired(),
+                Either::Right((Some(Err(_stopped)), _)) => continue,
+                Either::Right((None, _)) => {
+                    std::future::poll_fn(|cx| self.seat.poll_wanted(cx)).await
+                }
+            };
         }
     }
 
@@ -146,23 +152,22 @@ impl Generation {
         rendered: RenderedRoute,
         for_startup: bool,
     ) -> Result<Rendered, Closed> {
-        let (owner, result) = match rendered {
-            Ok((owner, html)) => {
-                let owner = OwnerCleanup::new(owner);
+        let (life, result) = match rendered {
+            Ok((life, html)) => {
                 let render_slot = self.seat.take_render_slot()?;
                 let result = Self::write(
                     &self.template,
-                    &owner,
+                    &life,
                     html,
                     self.policy.clone(),
                     render_slot,
                 )
                 .await;
-                (Some(owner), result)
+                (Some(life), result)
             }
             Err(error) => (None, Err(error)),
         };
-        let installing = owner.is_some()
+        let installing = life.is_some()
             && self.policy.is_some()
             && matches!(self.regeneration, Regeneration::Pending(_));
         let (page_published, page_unread) =
@@ -174,8 +179,8 @@ impl Generation {
                 },
             };
         self.page_published = page_published;
-        let regeneration_unavailable = match owner {
-            Some(owner) => self.install_regeneration(owner, &result, page_published)?,
+        let regeneration_unavailable = match life {
+            Some(life) => self.install_regeneration(&life, &result, page_published)?,
             None => false,
         };
         Ok(Rendered {
@@ -187,14 +192,16 @@ impl Generation {
     }
 
     /// Installs the regeneration streams of the route once, at the first
-    /// render with a reactive scope `owner` whose publication, ended as
-    /// `result`, [`installs`] accepts; `page_published` says whether the page
-    /// is on disk after it. True when the streams could not be installed:
-    /// the render provided no route parameters, and the stream units of the
-    /// work return.
+    /// render whose publication, ended as `result`, [`installs`] accepts;
+    /// `life` is the life of that render, and `page_published` says whether
+    /// the page is on disk after it. True when the streams could not be
+    /// installed: the render provided no route parameters, and the stream
+    /// units of the work return. A render whose `life` is stopped installs
+    /// nothing and leaves the streams to a later render, as a publication
+    /// that [`installs`] does not accept does.
     fn install_regeneration(
         &mut self,
-        owner: OwnerCleanup,
+        life: &Life,
         result: &StaticResult,
         page_published: bool,
     ) -> Result<bool, Closed> {
@@ -214,20 +221,25 @@ impl Generation {
         // Leptos 0.8.13 RawParamsMap is an alias of this public ArcMemo type.
         // Keep this integration lookup aligned with ResolvedStaticPath::build
         // when updating Leptos.
-        let Some(params) = owner
-            .owner()
-            .use_context_bidirectional::<leptos::prelude::ArcMemo<leptos_router::params::ParamsMap>>()
-        else {
+        let params = life.enter(|| {
+            leptos::prelude::Owner::current().and_then(|owner| {
+                owner.use_context_bidirectional::<leptos::prelude::ArcMemo<leptos_router::params::ParamsMap>>()
+            })
+        });
+        let params = match params {
+            Ok(params) => params,
+            Err(_stopped) => {
+                self.regeneration = Regeneration::Pending(regenerate);
+                return Ok(false);
+            }
+        };
+        let Some(params) = params else {
             self.regeneration = Regeneration::Unavailable;
             self.seat.no_streams_installed()?;
             return Ok(true);
         };
-        // Transfer cleanup authority before invoking factories: if one
-        // panics, previously created streams must still drop before their
-        // reactive scope is cleaned up.
-        let owner = self.subscription_owner.insert(owner);
         Self::subscribe(
-            owner,
+            life,
             &params.get_untracked(),
             &regenerate,
             &self.seat,
@@ -239,21 +251,23 @@ impl Generation {
     /// Writes a successful render, or returns an error render inline.
     async fn write(
         template: &RenderTemplate,
-        owner: &OwnerCleanup,
+        life: &Life,
         html: String,
         policy: Option<StaticRoutePolicy>,
         render_permit: Option<Permit>,
     ) -> StaticResult {
-        let parts = owner.owner().with(use_context::<ResponseOptions>);
-        if was_error_status(owner.owner()) {
+        let parts = life
+            .enter(expect_context::<ResponseOptions>)
+            .map_err(|cause| render_stopped(template.artifact.route(), cause))?;
+        if was_error_status(&parts) {
             return Ok(StaticOutcome::Inline {
                 html,
-                parts: parts.map(|parts| parts.0.read().or_poisoned().clone()),
+                parts: Some(parts.0.read().or_poisoned().clone()),
             });
         }
         write_static_route_managed(
             &template.options,
-            parts,
+            Some(parts),
             template.artifact.clone(),
             html,
             policy,
@@ -263,28 +277,31 @@ impl Generation {
         .map(|()| StaticOutcome::Published)
     }
 
-    /// Installs the regeneration streams in the generation's reactive scope,
-    /// each with the marker that ends its share of the work.
+    /// Installs the regeneration streams of the render of `life`, each with
+    /// the marker that ends its share of the work. Each factory and its
+    /// stream run in a life of their own, nested in `life`, so they read the
+    /// contexts on the root Owner of the render but not those that an earlier
+    /// factory provides, and the render ends after its last stream. The Owner
+    /// of the life of a factory is cleaned up after its stream is dropped, as
+    /// when the stream ends, without waiting for the other streams of the
+    /// render, and its `on_cleanup` hooks then run without a current Owner.
     fn subscribe(
-        owner: &OwnerCleanup,
+        life: &Life,
         params: &leptos_router::params::ParamsMap,
         regenerate: &[RegenerationFn],
         seat: &TaskSeat,
         streams: &mut Subscriptions,
     ) -> Result<(), Closed> {
         let ends = seat.streams_installed()?;
-        streams.extend(regenerate.iter().zip(ends).map(|(regenerate, end)| {
-            // The factory itself runs in the generation's scope: it may read
-            // context provided during the render.
-            owner.owner().with(|| {
-                let stream = Ending {
-                    stream: regenerate(params),
-                    _end: end,
-                };
-                ScopedWork::from_pin(
+        streams.extend(regenerate.iter().zip(ends).filter_map(|(regenerate, end)| {
+            let child = life.child().ok()?;
+            let stream = child.enter(|| regenerate(params)).ok()?;
+            let stream = Ending { stream, _end: end };
+            Some(
+                child.work_pinned(
                     Box::pin(stream) as std::pin::Pin<Box<dyn futures::Stream<Item = ()>>>
-                )
-            })
+                ),
+            )
         }));
         Ok(())
     }

@@ -437,7 +437,7 @@ async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
         move || refreshed_shell(signals.clone(), hold.clone())
     };
     let (_, generator) = crate::tests::gen_route_list_with_ssg(app_fn);
-    let runtime = generator.2.clone();
+    let runtime = generator.1.clone();
     let options = options(&root);
     let mut generate = std::pin::pin!(
         generator

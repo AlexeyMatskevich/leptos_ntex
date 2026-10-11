@@ -1,0 +1,18 @@
+about = "the end of a life cleans up its root Owner while that Owner is current, so the on_cleanup hooks of a regeneration function of a static page and of the calls of try_generate into the application outside the render of a page run under the Owner they were registered on"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::to_run_the_cleanup_hooks_of_a_function_without_an_owner",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::when_a_cache_miss_renders_the_page::to_run_the_cleanup_hooks_of_a_function_without_an_owner",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_is_created_under_an_owner_with_a_context::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_is_created_under_an_owner_with_a_shared_context::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::when_the_route_list_is_generated_under_an_owner_with_a_context::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::when_the_route_list_is_generated_under_an_owner_with_a_shared_context::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        finish_all([|| owner.unset_with_forced_cleanup()]);\n"
+replace = "        finish_all([|| owner.cleanup()]);\n"

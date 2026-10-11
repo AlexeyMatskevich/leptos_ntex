@@ -21,8 +21,8 @@ pub use policy::{
 };
 
 use futures::StreamExt;
-use leptos::{IntoView, config::LeptosOptions, prelude::expect_context, reactive::owner::Owner};
-use leptos_integration_utils::{PinnedFuture, build_response};
+use futures::future::LocalBoxFuture;
+use leptos::{IntoView, config::LeptosOptions, reactive::owner::Owner};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{RouteList, static_routes::RegenerationFn};
 use ntex::http::{StatusCode, header};
@@ -36,7 +36,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::owner::ScopedWork;
+use crate::owner::{Life, OwnerContextFuture, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::request::Request;
@@ -88,11 +88,24 @@ enum StaticOutcome {
 }
 
 type StaticResult = Result<StaticOutcome, StaticPolicyError>;
-type RenderedRoute = Result<(Owner, String), StaticPolicyError>;
+type RenderedRoute = Result<(Life, String), StaticPolicyError>;
+
+/// The error of a render whose life stopped before the page of `route` was
+/// rendered and read.
+fn render_stopped(route: &RoutePath, cause: Stopped) -> StaticPolicyError {
+    StaticPolicyError::Render(format!("{cause} while rendering {}", route.as_str()))
+}
+
+/// The error of the static generation of `path` by `try_generate` when the
+/// life of its calls into the application stopped before that generation
+/// ended.
+fn generation_stopped(path: &str, cause: Stopped) -> StaticPolicyError {
+    StaticPolicyError::Render(format!("{cause} while generating {path}"))
+}
 
 // A render request is distinct from the subscription that may trigger later
 // generations. Its factory can move to the worker that owns that subscription;
-// the future it creates is polled locally with its own rendering Owner. The
+// the future it creates is polled locally in the life of its render. The
 // factory is given the request scope that owns the generation, and the
 // request of the render is registered there.
 struct RenderTemplate {
@@ -465,10 +478,18 @@ impl StaticRuntime {
                 seat,
                 callbacks,
             } => {
-                // The task and its reactive scope are held on this thread and
-                // end as `WhileOpen` says, under its destructor policy.
+                // The task and the lives it holds are held on this thread and
+                // end as `WhileOpen` says, under its destructor policy. The
+                // task keeps the life in which it starts, such as the life of
+                // the calls of `try_generate` into the application.
                 ntex::rt::spawn(WhileOpen::new(seat, |seat| {
-                    ScopedWork::new(Generation::new(seat, policy, regenerate, callbacks).run())
+                    let started_in = Life::current();
+                    OwnerContextFuture::new(async move {
+                        let _started_in = started_in;
+                        Generation::new(seat, policy, regenerate, callbacks)
+                            .run()
+                            .await
+                    })
                 }));
                 caller.await
             }
@@ -510,14 +531,11 @@ impl StaticRuntime {
 /// or inconsistent; enforce filesystem policy separately.
 #[allow(clippy::type_complexity)]
 pub struct StaticRouteGenerator(
-    // Kept alive so that any context values provided during generation stay
-    // valid for the duration of the static rendering pipeline.
-    #[allow(dead_code)] Owner,
     Box<
         dyn FnOnce(
                 &LeptosOptions,
             )
-                -> PinnedFuture<Result<StaticGenerationReport, StaticGenerationError>>
+                -> LocalBoxFuture<'static, Result<StaticGenerationReport, StaticGenerationError>>
             + Send,
     >,
     Arc<StaticRuntime>,
@@ -592,32 +610,30 @@ impl StaticRouteGenerator {
             }
         };
 
-        let (owner, stream) = {
-            let _restore = crate::owner::RestoreOwner::capture();
-            build_response(
-                app_fn.clone(),
-                additional_context,
-                async_stream_builder,
-                false,
-            )
-        };
-        let owner = crate::owner::OwnerCleanup::new(owner);
-        ScopedWork::with_owner(owner.owner().clone(), async move {
-            let (owner, stream) = (owner, stream);
-            let sc = owner.owner().shared_context().unwrap();
-            let stream = stream.await;
-            while let Some(pending) = sc.await_deferred() {
-                pending.await;
-            }
-
-            let html = meta_output
-                .inject_meta_context(stream)
-                .await
-                .collect::<String>()
-                .await;
-            Ok((owner.into_owner(), html))
-        })
-        .await
+        let (life, stream) = Life::rendering(
+            app_fn.clone(),
+            additional_context,
+            async_stream_builder,
+            false,
+        );
+        let shared = life
+            .shared_context()
+            .expect("build_response creates its root Owner with a shared context");
+        let html = life
+            .work(async move {
+                let stream = stream.await;
+                while let Some(pending) = shared.await_deferred() {
+                    pending.await;
+                }
+                meta_output
+                    .inject_meta_context(stream)
+                    .await
+                    .collect::<String>()
+                    .await
+            })
+            .await
+            .map_err(|cause| render_stopped(&route, cause))?;
+        Ok((life, html))
     }
 
     /// Creates a new static route generator from the given list of route
@@ -639,78 +655,100 @@ impl StaticRouteGenerator {
         additional_context: impl Fn() + Clone + Send + 'static,
         runtime: Arc<StaticRuntime>,
     ) -> Self {
+        // The Owner of the calls of `try_generate` into the application
+        // outside the render of a page, a child of the Owner current here
+        // when there is one.
         let owner = Owner::new();
         Self(
-            owner.clone(),
             {
                 let runtime = runtime.clone();
                 let routes = routes.clone();
                 Box::new(move |options| {
                     let options = options.clone();
-                    let _restore = crate::owner::RestoreOwner::capture();
                     let managed = runtime
                         .policy
                         .lock()
                         .or_poisoned()
                         .start(Path::new(&*options.site_root))
                         .is_some();
-                    owner.with(|| {
-                        additional_context();
-                        Box::pin(ScopedWork::new(async move {
-                            let mut initial = Vec::new();
-                            let mut report = StaticGenerationReport::default();
-                            let mut failures = Vec::new();
-                            for route in routes.into_inner() {
-                                let regenerate = route.regenerate().to_vec();
-                                let paths = match route.into_static_paths().await {
-                                    Some(paths) => paths,
-                                    None => continue,
-                                };
-                                for path in paths {
-                                    let path = path.to_string();
-                                    let render = match ArtifactPath::parse(&path) {
-                                        Ok(artifact) => {
-                                            futures::future::Either::Left(runtime.render(
-                                                Demand::Startup,
-                                                options.clone(),
-                                                artifact,
-                                                app_fn.clone(),
-                                                additional_context.clone(),
-                                                regenerate.clone(),
-                                            ))
-                                        }
-                                        Err(_) => futures::future::Either::Right(
-                                            futures::future::ready(Err(runtime.not_admitted(
-                                                &path.as_str().into(),
-                                                NotAdmitted::InvalidPath,
-                                            ))),
-                                        ),
-                                    };
-                                    if managed {
-                                        match render.await {
-                                            Ok(_) => report.completed += 1,
-                                            Err(error) => failures.push((path, error)),
-                                        }
-                                    } else {
-                                        initial.push(async move { (path, render.await) });
+                    Box::pin(async move {
+                        let life = Life::over(owner);
+                        // A stopped life returns its cause here and from each
+                        // work below, so each static route reports it.
+                        let _ = life.enter(additional_context.clone());
+                        let mut initial = Vec::new();
+                        let mut report = StaticGenerationReport::default();
+                        let mut failures = Vec::new();
+                        for route in routes.into_inner() {
+                            if route.static_route().is_none() {
+                                continue;
+                            }
+                            let regenerate = route.regenerate().to_vec();
+                            let template = route.path().to_vec();
+                            let paths = match life.work(route.into_static_paths()).await {
+                                Ok(Some(paths)) => paths,
+                                Ok(None) => continue,
+                                Err(cause) => {
+                                    failures.push((
+                                        crate::routes::route_template(template),
+                                        StaticPolicyError::Render(format!(
+                                            "{cause} while resolving the paths of the route"
+                                        )),
+                                    ));
+                                    continue;
+                                }
+                            };
+                            for path in paths {
+                                let path = path.to_string();
+                                let render = match ArtifactPath::parse(&path) {
+                                    Ok(artifact) => {
+                                        // Its generation starts in the life.
+                                        let render = life.work(runtime.render(
+                                            Demand::Startup,
+                                            options.clone(),
+                                            artifact,
+                                            app_fn.clone(),
+                                            additional_context.clone(),
+                                            regenerate.clone(),
+                                        ));
+                                        let path = path.clone();
+                                        futures::future::Either::Left(async move {
+                                            render.await.unwrap_or_else(|cause| {
+                                                Err(generation_stopped(&path, cause))
+                                            })
+                                        })
                                     }
+                                    Err(_) => futures::future::Either::Right(
+                                        futures::future::ready(Err(runtime.not_admitted(
+                                            &path.as_str().into(),
+                                            NotAdmitted::InvalidPath,
+                                        ))),
+                                    ),
+                                };
+                                if managed {
+                                    match render.await {
+                                        Ok(_) => report.completed += 1,
+                                        Err(error) => failures.push((path, error)),
+                                    }
+                                } else {
+                                    initial.push(async move { (path, render.await) });
                                 }
                             }
-                            for (path, result) in futures::future::join_all(initial).await {
-                                match result {
-                                    Ok(_) => report.completed += 1,
-                                    Err(error) => failures.push((path, error)),
-                                }
+                        }
+                        for (path, result) in futures::future::join_all(initial).await {
+                            match result {
+                                Ok(_) => report.completed += 1,
+                                Err(error) => failures.push((path, error)),
                             }
-                            if failures.is_empty() {
-                                Ok(report)
-                            } else {
-                                Err(StaticGenerationError {
-                                    completed: report.completed,
-                                    failures,
-                                })
-                            }
-                        }))
+                        }
+                        if failures.is_empty() {
+                            Ok(report)
+                        } else {
+                            Err(StaticGenerationError {
+                                completed: report.completed,
+                                failures,
+                            })
+                        }
                     })
                 })
             },
@@ -720,7 +758,7 @@ impl StaticRouteGenerator {
 
     /// Binds this generator to a shared policy before its runtime starts.
     pub fn with_static_policy(self, policy: StaticRoutePolicy) -> Result<Self, StaticPolicyError> {
-        policy.bind(&self.2)?;
+        policy.bind(&self.1)?;
         Ok(self)
     }
 
@@ -737,6 +775,9 @@ impl StaticRouteGenerator {
     /// [`RequestRuntime`](crate::RequestRuntime), or open a
     /// [`RequestScope`](crate::RequestScope) on this thread before calling this
     /// method, in a serving process and in a separate pre-build process alike.
+    ///
+    /// The returned future is not `Send`: it holds the reactive scope in which
+    /// it calls the application, which belongs to the thread that polls it.
     ///
     /// With an opt-in policy, paths are rendered one at a time. The static
     /// generation of a path waits for a render slot while every slot of the
@@ -762,7 +803,7 @@ impl StaticRouteGenerator {
         self,
         options: &LeptosOptions,
     ) -> Result<StaticGenerationReport, StaticGenerationError> {
-        crate::entry::start(async move { (self.1)(options).await }).await
+        crate::entry::start(async move { (self.0)(options).await }).await
     }
 }
 
@@ -784,6 +825,27 @@ impl StaticRouteGenerator {
 #[cfg(doctest)]
 pub struct GenerationOutcome;
 
+/// The future of [`StaticRouteGenerator::try_generate`] can be held where it
+/// was made:
+///
+/// ```no_run
+/// # fn keep<T>(_: T) {}
+/// # fn prebuild(generator: leptos_ntex_unofficial::StaticRouteGenerator, options: leptos::prelude::LeptosOptions) {
+/// keep(generator.try_generate(&options));
+/// # }
+/// ```
+///
+/// and it is not `Send`:
+///
+/// ```compile_fail
+/// # fn send<T: Send>(_: T) {}
+/// # fn prebuild(generator: leptos_ntex_unofficial::StaticRouteGenerator, options: leptos::prelude::LeptosOptions) {
+/// send(generator.try_generate(&options));
+/// # }
+/// ```
+#[cfg(doctest)]
+pub struct GenerationFuture;
+
 /// Whether a static render produced an ERROR status that must NOT be cached
 /// to disk. leptos takes this as its `was_404` / `was_error` hook: when it
 /// returns true, leptos sends the rendered HTML back instead of invoking the
@@ -795,9 +857,8 @@ pub struct GenerationOutcome;
 /// would otherwise be served from disk indefinitely, even after the cause
 /// cleared. This is a deliberate divergence from `leptos_axum` /
 /// `leptos_actix`, whose `was_404` callbacks check only `== NOT_FOUND`.
-fn was_error_status(owner: &Owner) -> bool {
-    let resp = owner.with(|| expect_context::<ResponseOptions>());
-    let status = resp.0.read().or_poisoned().status;
+fn was_error_status(response: &ResponseOptions) -> bool {
+    let status = response.0.read().or_poisoned().status;
     status.is_some_and(|status| status.is_client_error() || status.is_server_error())
 }
 
@@ -1620,6 +1681,7 @@ async fn open_static_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use leptos::prelude::Owner;
     use lets_expect::lets_expect;
 
     /// Whether `name` is a hidden entry of static publication other than its
@@ -2203,172 +2265,6 @@ mod tests {
     lets_expect! {
         expect(run_ntex(legacy_transition())) as the_legacy_to_generated_transition {
             to keeps_the_opened_legacy_generation { equal(("legacy-body".to_owned(), None)) }
-        }
-    }
-}
-
-#[cfg(test)]
-mod scoped_work_specs {
-    use super::ScopedWork;
-    use leptos::prelude::*;
-    use lets_expect::*;
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Clone)]
-    struct Scope(u8);
-    struct PendingChildStream {
-        value: StoredValue<usize>,
-        panic_poll: bool,
-        events: Arc<Mutex<Vec<String>>>,
-    }
-    impl futures::Stream for PendingChildStream {
-        type Item = ();
-        fn poll_next(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<()>> {
-            self.events.lock().unwrap().push(format!(
-                "poll:{:?}",
-                use_context::<Scope>().map(|value| value.0)
-            ));
-            if self.panic_poll {
-                panic!("controlled scoped task panic");
-            }
-            std::task::Poll::Pending
-        }
-    }
-    impl Drop for PendingChildStream {
-        fn drop(&mut self) {
-            self.events.lock().unwrap().push(format!(
-                "drop:{:?}:{:?}",
-                use_context::<Scope>().map(|value| value.0),
-                self.value.try_get_value(),
-            ));
-        }
-    }
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum TaskPollResult {
-        Pending,
-        Panicked,
-        UnexpectedReady,
-    }
-    #[derive(Debug, PartialEq)]
-    struct CancellationObservation {
-        events: Vec<String>,
-        caller_after_poll: Option<u8>,
-        caller_after_drop: Option<u8>,
-        result: TaskPollResult,
-    }
-    fn cancelled_task(caller_context: Option<u8>, panic_poll: bool) -> CancellationObservation {
-        use futures::{Future, StreamExt};
-        let _restore = crate::owner::RestoreOwner::capture();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let parent = Owner::new_root(None);
-        parent.with(|| {
-            provide_context(Scope(53));
-            let events = events.clone();
-            on_cleanup(move || events.lock().unwrap().push("parent_cleanup".into()));
-        });
-        let observed = events.clone();
-        let mut task = parent.with(|| {
-            ScopedWork::new(async move {
-                observed.lock().unwrap().push(format!(
-                    "task:{:?}",
-                    use_context::<Scope>().map(|value| value.0)
-                ));
-                let child = Owner::new();
-                let mut stream = child.with(|| {
-                    provide_context(Scope(79));
-                    ScopedWork::new(PendingChildStream {
-                        value: StoredValue::new(7),
-                        panic_poll,
-                        events: observed,
-                    })
-                });
-                stream.next().await;
-            })
-        });
-        // Only the task's captured scope retains the parent now. Its Drop must
-        // follow the nested stream's Drop, including when poll unwinds.
-        drop(parent);
-        let caller = caller_context.map(|value| {
-            let owner = Owner::new_root(None);
-            owner.with(|| provide_context(Scope(value)));
-            owner.set();
-            owner
-        });
-        if caller.is_none()
-            && let Some(current) = Owner::current()
-        {
-            current.unset();
-        }
-        let waker = futures::task::noop_waker();
-        let mut cx = std::task::Context::from_waker(&waker);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            std::pin::Pin::new(&mut task).poll(&mut cx)
-        }));
-        let result = match result {
-            Ok(std::task::Poll::Pending) => TaskPollResult::Pending,
-            Ok(std::task::Poll::Ready(())) => TaskPollResult::UnexpectedReady,
-            Err(payload) => {
-                assert_eq!(
-                    payload.downcast_ref::<&str>().copied(),
-                    Some("controlled scoped task panic"),
-                    "only the fixture stream may produce the expected panic"
-                );
-                TaskPollResult::Panicked
-            }
-        };
-        let caller_after_poll = use_context::<Scope>().map(|value| value.0);
-        drop(task);
-        let caller_after_drop = use_context::<Scope>().map(|value| value.0);
-        drop(caller);
-        let events = events.lock().unwrap().clone();
-        CancellationObservation {
-            events,
-            caller_after_poll,
-            caller_after_drop,
-            result,
-        }
-    }
-    fn preserve_scope_on_drop(
-        caller: Option<u8>,
-        result: TaskPollResult,
-    ) -> impl Fn(&CancellationObservation) -> AssertionResult {
-        move |actual| {
-            equal(CancellationObservation {
-                events: vec![
-                    "task:Some(53)".into(),
-                    "poll:Some(79)".into(),
-                    "drop:Some(79):Some(7)".into(),
-                    "parent_cleanup".into(),
-                ],
-                caller_after_poll: caller,
-                caller_after_drop: caller,
-                result,
-            })(actual)
-        }
-    }
-    lets_expect! {
-        expect(cancelled_task(caller_context, panic_poll)) as scoped_static_task_cancellation {
-            let caller_context = Some(99);
-            let panic_poll = false;
-            let result = TaskPollResult::Pending;
-            to preserves_child_scope_until_drop_and_restores_caller { preserve_scope_on_drop(caller_context, result) }
-            when polling_panics {
-                let panic_poll = true;
-                let result = TaskPollResult::Panicked;
-                to preserves_child_scope_during_unwind_and_restores_caller { preserve_scope_on_drop(caller_context, result) }
-            }
-            when caller_has_no_owner {
-                let caller_context = None;
-                to preserves_child_scope_until_drop_and_restores_caller { preserve_scope_on_drop(caller_context, result) }
-                when polling_panics {
-                    let panic_poll = true;
-                    let result = TaskPollResult::Panicked;
-                    to preserves_child_scope_during_unwind_and_restores_caller { preserve_scope_on_drop(caller_context, result) }
-                }
-            }
         }
     }
 }

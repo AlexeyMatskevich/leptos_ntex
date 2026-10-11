@@ -1,0 +1,16 @@
+about = "the task of a static generation does not keep the life in which it starts, so the scope of the calls of try_generate into the application ends when the future of try_generate ends, before the generation of a page that it started"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_is_created_under_an_owner_with_a_context::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_is_created_under_an_owner_with_a_shared_context::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::when_the_route_list_is_generated_under_an_owner_with_a_context::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::when_the_route_list_is_generated_under_an_owner_with_a_shared_context::to_run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                    let started_in = Life::current();\n"
+replace = "                    let started_in = None::<Life>;\n"

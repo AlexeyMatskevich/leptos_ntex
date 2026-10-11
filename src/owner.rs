@@ -21,7 +21,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll},
-    thread::ThreadId,
 };
 
 /// The `stream_builder` of a render: it turns the view into a stream of HTML
@@ -48,15 +47,20 @@ impl Error for Stopped {}
 
 /// The reactive scope of one unit of application work: the render of a page
 /// or of the shell of the file fallback, the context of a file that the
-/// fallback serves, or the dispatch of a server function.
+/// fallback serves, the dispatch of a server function, the render of a
+/// static page, a regeneration stream of a static page, or the calls of
+/// `StaticRouteGenerator::try_generate` into the application outside the
+/// render of a page.
 ///
-/// Its root Owner is created by its constructor and is kept in a private
-/// field of this module. The adapter runs application code under that Owner,
+/// Its root Owner is kept in a private field of this module. [`Life::over`]
+/// takes it from its caller, and the other constructors create it. The
+/// adapter runs application code under that Owner,
 /// or under an Owner nested in it, through [`Life::enter`], [`Life::work`],
 /// [`Life::hold`] and the body that [`Life::attach`] wraps, and its
 /// `on_cleanup` hooks when the life ends. The life ends when its last handle
 /// drops, on the thread that created it, since it is not `Send`; its cleanup
-/// is `LifeInner::end`.
+/// is `LifeInner::end`. A life made by [`Life::child`] holds a handle on its
+/// parent, so the parent ends after it.
 ///
 /// A panic in [`Life::enter`] or in a poll of an [`InLife`] stops the life,
 /// and the panic continues to unwind from that call or poll. After that,
@@ -71,6 +75,9 @@ struct LifeInner {
     owner: Option<Owner>,
     /// `Some` once the life no longer runs application code.
     stopped: Cell<Option<Stopped>>,
+    /// The life that [`Life::child`] nested this one in. Fields drop after
+    /// `Drop::drop`, which ends this life, so the parent ends after it.
+    _parent: Option<Life>,
 }
 
 /// The context value by which [`Life::current`] finds the life of the
@@ -105,7 +112,7 @@ impl Life {
             let _restore = RestoreOwner::capture();
             build_response(app_fn, additional_context, stream_builder, supports_ooo)
         };
-        (Life::install(owner), stream)
+        (Life::install(owner, None), stream)
     }
 
     /// A life over a new root Owner without a shared context.
@@ -114,12 +121,34 @@ impl Life {
             let _restore = RestoreOwner::capture();
             Owner::new_root(None)
         };
-        Life::install(owner)
+        Life::install(owner, None)
     }
 
-    /// Registers a life over `owner` in `LIVES` and provides its key on
-    /// `owner`.
-    fn install(owner: Owner) -> Life {
+    /// A life over `owner`, which the caller created and no other life
+    /// holds. `owner` keeps its parent and its shared context.
+    pub(crate) fn over(owner: Owner) -> Life {
+        Life::install(owner, None)
+    }
+
+    /// A life nested in this one, over a child of its root Owner, whose
+    /// contexts it reads. It holds a handle on this life.
+    ///
+    /// # Errors
+    ///
+    /// The cause when this life is stopped.
+    pub(crate) fn child(&self) -> Result<Life, Stopped> {
+        if let Some(cause) = self.0.stopped.get() {
+            return Err(cause);
+        }
+        Ok(Life::install(
+            self.owner().child(),
+            Some(Life(self.0.clone())),
+        ))
+    }
+
+    /// Registers a life over `owner`, nested in `parent`, in `LIVES` and
+    /// provides its key on `owner`.
+    fn install(owner: Owner, parent: Option<Life>) -> Life {
         let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
         {
             let _restore = RestoreOwner::capture();
@@ -130,6 +159,7 @@ impl Life {
             id,
             owner: Some(owner),
             stopped: Cell::new(None),
+            _parent: parent,
         });
         LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));
         Life(inner)
@@ -172,8 +202,14 @@ impl Life {
 
     /// `future`, polled and destroyed under the root Owner of the life.
     pub(crate) fn work<F: Future>(&self, future: F) -> InLife<F> {
+        self.work_pinned(Box::pin(future))
+    }
+
+    /// `inner`, a future or a stream, polled and destroyed under the root
+    /// Owner of the life.
+    pub(crate) fn work_pinned<T: ?Sized>(&self, inner: Pin<Box<T>>) -> InLife<T> {
         InLife {
-            inner: Some(Box::pin(future)),
+            inner: Some(inner),
             scope: None,
             observer: None,
             life: Life(self.0.clone()),
@@ -236,10 +272,10 @@ impl Drop for LifeInner {
     }
 }
 
-/// A future or a response body that runs inside a [`Life`]: each poll runs
-/// under its scope, and the value is destroyed under it before this handle
-/// of the life drops. The scope is the root Owner of the life, or the Owner
-/// and the observer that [`Life::hold`] found.
+/// A future, a stream or a response body that runs inside a [`Life`]: each
+/// poll runs under its scope, and the value is destroyed under it before this
+/// handle of the life drops. The scope is the root Owner of the life, or the
+/// Owner and the observer that [`Life::hold`] found.
 pub(crate) struct InLife<T: ?Sized> {
     inner: Option<Pin<Box<T>>>,
     /// The Owner of the scope; `None` for the root Owner of the life.
@@ -286,6 +322,31 @@ impl<F: Future + ?Sized> Future for InLife<F> {
         let inner = this.inner.as_mut().expect("present while the life runs");
         match run_app(owner, observer, || inner.as_mut().poll(cx)) {
             Ok(poll) => poll.map(Ok),
+            Err(payload) => this.life.0.stop(payload),
+        }
+    }
+}
+
+/// A stream of a stopped life yields the cause once, after the stream was
+/// destroyed, and then ends.
+impl<S: futures::Stream + ?Sized> futures::Stream for InLife<S> {
+    type Item = Result<S::Item, Stopped>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.inner.is_none() {
+            return Poll::Ready(None);
+        }
+        if let Some(cause) = this.stopped() {
+            return Poll::Ready(Some(Err(cause)));
+        }
+        let (owner, observer) = (
+            this.scope.as_ref().unwrap_or_else(|| this.life.owner()),
+            this.observer.as_ref(),
+        );
+        let inner = this.inner.as_mut().expect("present while the life runs");
+        match run_app(owner, observer, || inner.as_mut().poll_next(cx)) {
+            Ok(poll) => poll.map(|item| item.map(Ok)),
             Err(payload) => this.life.0.stop(payload),
         }
     }
@@ -351,50 +412,6 @@ fn run_app<R>(
             Poll::Pending => unreachable!("the scoped poll completes immediately"),
         }
     }))
-}
-
-pub(crate) struct OwnerCleanup {
-    owner: Option<Owner>,
-    origin_thread: ThreadId,
-}
-
-impl OwnerCleanup {
-    pub(crate) fn new(owner: Owner) -> Self {
-        Self {
-            owner: Some(owner),
-            origin_thread: std::thread::current().id(),
-        }
-    }
-
-    pub(crate) fn owner(&self) -> &Owner {
-        self.owner
-            .as_ref()
-            .expect("armed cleanup always owns its reactive Owner")
-    }
-
-    pub(crate) fn into_owner(mut self) -> Owner {
-        self.owner
-            .take()
-            .expect("armed cleanup always owns its reactive Owner")
-    }
-}
-
-impl Drop for OwnerCleanup {
-    fn drop(&mut self) {
-        if let Some(owner) = self.owner.take() {
-            if std::thread::current().id() == self.origin_thread {
-                let _restore = RestoreOwner::capture();
-                finish_all([|| owner.unset_with_forced_cleanup()]);
-            } else {
-                let msg = "reactive response owner dropped off its origin thread; leaking the Owner to avoid thread-affine cleanup";
-                #[cfg(feature = "tracing")]
-                tracing::warn!("{msg}");
-                #[cfg(not(feature = "tracing"))]
-                eprintln!("{msg}");
-                std::mem::forget(owner);
-            }
-        }
-    }
 }
 
 /// Runs a batch of destructor steps that application code can make panic.
@@ -485,147 +502,6 @@ impl<F: ?Sized> Drop for OwnerContextFuture<F> {
     }
 }
 
-/// Keeps a task or subscription in its creation scope. The scope outlives the
-/// inner value: dropping a parent Owner can clean child arenas even while child
-/// Owner handles remain alive, so ScopedFuture's field Drop order is insufficient.
-pub(crate) struct ScopedWork<T: ?Sized> {
-    inner: Option<std::pin::Pin<Box<T>>>,
-    owner: Option<Owner>,
-    observer: Option<leptos::reactive::graph::AnySubscriber>,
-}
-
-impl<T> ScopedWork<T> {
-    pub(crate) fn new(inner: T) -> Self {
-        Self::from_pin(Box::pin(inner))
-    }
-
-    pub(crate) fn with_owner(owner: Owner, inner: T) -> Self {
-        Self::from_pin_with_owner(owner, Box::pin(inner))
-    }
-}
-
-impl<T: ?Sized> ScopedWork<T> {
-    pub(crate) fn from_pin(inner: std::pin::Pin<Box<T>>) -> Self {
-        Self::from_pin_with_owner(Owner::current().unwrap_or_default(), inner)
-    }
-
-    fn from_pin_with_owner(owner: Owner, inner: std::pin::Pin<Box<T>>) -> Self {
-        Self {
-            inner: Some(inner),
-            owner: Some(owner),
-            observer: leptos::reactive::graph::Observer::get(),
-        }
-    }
-
-    // One poll of the inner value inside reactive_graph's own scoping wrapper,
-    // so Owner, Observer and diagnostics behave exactly as for ScopedFuture.
-    fn poll_in_scope<R>(&mut self, poll: impl FnOnce(std::pin::Pin<&mut T>) -> R) -> R {
-        let _restore = crate::owner::RestoreOwner::capture();
-        let owner = self.owner.as_ref().expect("scope present until Drop");
-        let inner = self.inner.as_mut().expect("inner present until Drop");
-        let mut poll = Some(poll);
-        let scoped = leptos::reactive::computed::ScopedFuture {
-            owner: owner.clone(),
-            observer: self.observer.clone(),
-            fut: std::future::poll_fn(|_| {
-                let poll = poll.take().expect("the scoped poll runs once");
-                Poll::Ready(poll(inner.as_mut()))
-            }),
-        };
-        let noop = std::task::Waker::noop();
-        match std::pin::pin!(scoped).poll(&mut Context::from_waker(noop)) {
-            Poll::Ready(result) => result,
-            Poll::Pending => unreachable!("the scoped poll completes immediately"),
-        }
-    }
-}
-
-impl<T: Future + ?Sized> Future for ScopedWork<T> {
-    type Output = T::Output;
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
-        self.get_mut().poll_in_scope(|inner| inner.poll(cx))
-    }
-}
-
-impl<T: futures::Stream + ?Sized> futures::Stream for ScopedWork<T> {
-    type Item = T::Item;
-    fn poll_next(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        self.get_mut().poll_in_scope(|inner| inner.poll_next(cx))
-    }
-}
-
-impl<T: ?Sized> Drop for ScopedWork<T> {
-    fn drop(&mut self) {
-        use leptos::reactive::graph::WithObserver;
-        let _restore = crate::owner::RestoreOwner::capture();
-        let owner = self.owner.take().expect("scope present until Drop");
-        let inner = self.inner.take();
-        owner.with(|| self.observer.with_observer(|| drop(inner)));
-        drop(owner);
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use leptos::prelude::on_cleanup;
-    use lets_expect::lets_expect;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn tracked_owner() -> (Owner, Arc<AtomicUsize>) {
-        let count = Arc::new(AtomicUsize::new(0));
-        let counter = count.clone();
-        let owner = Owner::new();
-        owner.with(|| {
-            on_cleanup(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-            })
-        });
-        (owner, count)
-    }
-
-    fn integration_leases() -> (usize, usize) {
-        let (owner, count) = tracked_owner();
-        let retained = owner.clone();
-        let first = Arc::new(OwnerCleanup::new(owner));
-        let second = first.clone();
-        drop(first);
-        let before = count.load(Ordering::SeqCst);
-        drop(second);
-        let after = count.load(Ordering::SeqCst);
-        retained.unset_with_forced_cleanup();
-        (before, after)
-    }
-
-    fn transfer_owner() -> (usize, usize) {
-        let (owner, count) = tracked_owner();
-        let owner = OwnerCleanup::new(owner).into_owner();
-        let before = count.load(Ordering::SeqCst);
-        owner.unset_with_forced_cleanup();
-        (before, count.load(Ordering::SeqCst))
-    }
-
-    fn cleanup_hook_panics() {
-        let owner = Owner::new();
-        owner.with(|| on_cleanup(|| panic!("cleanup hook probe")));
-        drop(OwnerCleanup::new(owner));
-    }
-
-    lets_expect! {
-        expect(integration_leases()) as shared_integration_lifetime {
-            to cleans_only_after_the_final_lease { equal((0_usize, 1_usize)) }
-        }
-        expect(transfer_owner()) as successful_owner_handoff {
-            to leaves_cleanup_to_the_recipient { equal((0_usize, 1_usize)) }
-        }
-        expect(cleanup_hook_panics()) as cleanup_hook_failure {
-            to panic
-        }
-    }
-}
+#[path = "owner_specs.rs"]
+mod specs;

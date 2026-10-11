@@ -56,10 +56,15 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// A task that the backend's `Server::spawn` starts while
 /// [`handle_response_inner`](crate::handle_response_inner) renders a page,
 /// while [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-/// renders its shell or serves a file, or in a dispatch of a server function
-/// by the handlers of this crate runs inside the reactive scope of that
-/// request. It keeps that scope, with its contexts and `on_cleanup` hooks,
-/// until the task ends, also after the response was completed or dropped.
+/// renders its shell or serves a file, in a dispatch of a server function by
+/// the handlers of this crate, while a static route renders a page, while
+/// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
+/// calls the `additional_context` callback outside the render of a page, or
+/// while a regeneration function of a static page is called runs inside the
+/// reactive scope of that request, render or call. It keeps that scope, with
+/// its contexts and `on_cleanup` hooks, until the task ends, also after the
+/// response was completed or dropped, `try_generate` returned or the stream
+/// of the regeneration function was dropped.
 ///
 /// In a dispatch of a WebSocket server function by the handlers of this
 /// crate, the tasks spawned through `Server::spawn` are cancelled when the

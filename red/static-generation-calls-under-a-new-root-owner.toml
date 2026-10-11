@@ -1,0 +1,15 @@
+about = "try_generate calls the additional_context callback and the prerender_params of each static route under a new root Owner without a shared context instead of the Owner that the generator created under the Owner current where it was created, so these calls read neither the contexts nor the shared context of that Owner"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_is_created_under_an_owner_with_a_context::to_call_the_callback_and_the_parameters_under_a_child_of_the_creators_owner",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_is_created_under_an_owner_with_a_shared_context::to_call_the_callback_and_the_parameters_under_a_child_of_the_creators_owner",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::to_call_the_callback_and_the_parameters_under_a_child_of_the_owner_of_the_route_walk",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::when_the_route_list_is_generated_under_an_owner_with_a_context::to_call_the_callback_and_the_parameters_under_a_child_of_the_owner_of_the_route_walk",
+    "tests::static_routes::expect_the_reactive_scope_of_the_calls_of_try_generate::when_the_generator_comes_with_the_route_list::when_the_route_list_is_generated_under_an_owner_with_a_shared_context::to_call_the_callback_and_the_parameters_under_a_child_of_the_owner_of_the_route_walk",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        let life = Life::over(owner);\n"
+replace = "                        let _ = owner;\n                        let life = Life::root();\n"

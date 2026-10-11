@@ -1,0 +1,18 @@
+about = "try_generate calls the additional_context callback once for each static route, before its prerender_params, instead of once before it walks the routes, and not for an app without a static route"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_calls_of_try_generate_into_the_application::to_run_the_context_callback_once_before_the_parameters_and_in_each_render",
+    "tests::static_routes::expect_the_calls_of_try_generate_into_the_application::when_the_generator_is_bound_to_a_policy::to_run_the_context_callback_once_before_the_parameters_and_in_each_render",
+    "tests::static_routes::expect_the_calls_of_try_generate_into_the_application::when_the_app_has_no_static_route::to_run_the_context_callback_once",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        let _ = life.enter(additional_context.clone());\n"
+replace = ""
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                            let paths = match life.work(route.into_static_paths()).await {\n"
+replace = "                            let _ = life.enter(additional_context.clone());\n                            let paths = match life.work(route.into_static_paths()).await {\n"

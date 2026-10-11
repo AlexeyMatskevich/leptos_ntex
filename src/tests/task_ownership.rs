@@ -1,18 +1,25 @@
 //! Which reactive scope a task that application code spawns runs in, and how
 //! long that scope lives.
 //!
-//! The rows are places where the adapter runs application code inside the
-//! reactive scope of a request: the render of a page by
-//! `handle_response_inner`, the render of the shell of
+//! The rows are places where the adapter runs application code inside a
+//! reactive scope of a request or of static generation: the render of a page
+//! by `handle_response_inner`, the render of the shell of
 //! `file_and_error_handler_with_context` on a miss, the context of a file
-//! that it serves, and the dispatch of a server function. In each of them the
-//! `additional_context` callback spawns the task, so every row spawns it from
-//! the same call site.
+//! that it serves, the dispatch of a server function, the render of a page by
+//! a static route for a cache miss, the calls of `try_generate` into the
+//! application outside the render of a page, and a regeneration function of
+//! a static page.
+//! The `additional_context` callback spawns the task in the first six rows,
+//! and the regeneration function itself in the last one.
 //!
 //! How the rest of the scope ends is a second characteristic. Pruned
 //! combinations:
 //! - A served file has no body that holds its scope: the scope of its
 //!   context ends when the handler returns, so one row covers it.
+//! - The calls of `try_generate` and a regeneration function have no
+//!   response: the work of their scope ends with `try_generate` and the
+//!   static generation of the pages that it started, or when the stream of
+//!   the function is dropped, so one row covers each.
 //! - The shell is rendered by the same function as a page, and the fixture
 //!   has no point after the shell's application code ran and before its
 //!   headers exist, since that code does not wait. The cancellation before
@@ -23,6 +30,9 @@
 //!   returns; the other rows go through an ntex service.
 //! - A `HEAD` request ends a body without polling it, as the row of a body
 //!   dropped before its end does.
+//! - The response of a static route does not hold the scope of the render
+//!   of its page: the static generation of the page, not the response, holds
+//!   that scope, so one row covers the ends of the response.
 
 use super::run_ntex;
 use crate::handle_response_inner;
@@ -59,9 +69,17 @@ enum LifeKind {
     FileHit,
     /// The dispatch of a server function by `handle_server_fns_with_context`.
     ServerFn,
+    /// The render of a page by a static route for a cache miss.
+    StaticRender,
+    /// The call of the `additional_context` callback by `try_generate`
+    /// outside the render of a page.
+    GeneratorContext,
+    /// A regeneration function of a static page that `try_generate`
+    /// renders.
+    Regeneration,
 }
 
-/// How the work of the request, other than the task, ends.
+/// How the work of the scope, other than the task, ends.
 #[derive(Clone, Copy)]
 enum End {
     /// The response body is read to its end.
@@ -73,19 +91,23 @@ enum End {
     /// The future of the response is dropped in the poll in which the
     /// task was spawned, before the task was first polled.
     EndedBeforeFirstPoll,
+    /// The work of a scope without a response is done: `try_generate` has
+    /// returned, or the stream of the regeneration function was dropped after
+    /// it ended.
+    WorkDone,
 }
 
-/// What the task saw and when the scope of the request was cleaned up.
+/// What the task saw and when the scope it was spawned in was cleaned up.
 #[derive(Debug, PartialEq)]
 struct TaskFate {
-    /// The marker of the request that the first poll of the task read.
+    /// The marker of the scope that the first poll of the task read.
     first_poll: Option<u8>,
     /// The marker that the task read when it ran again after the work of
-    /// the request ended.
+    /// the scope ended.
     resumed_after_end: Option<u8>,
     /// The marker that a value the task owns read in its destructor.
     destroyed_in_context: Option<u8>,
-    /// Runs of the `on_cleanup` hook of the request after its work ended
+    /// Runs of the `on_cleanup` hook of the scope after its work ended
     /// and before the task was let finish.
     cleanups_while_task_runs: usize,
     /// Runs of that hook once the task finished.
@@ -213,6 +235,73 @@ async fn task_ownership_probe() -> Result<(), ServerFnError> {
     Ok(())
 }
 
+/// An empty stream that says when it is dropped.
+struct EmptyUntilDropped(Option<futures::channel::oneshot::Sender<()>>);
+
+impl futures::Stream for EmptyUntilDropped {
+    type Item = ();
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<()>> {
+        std::task::Poll::Ready(None)
+    }
+}
+
+impl Drop for EmptyUntilDropped {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.0.take() {
+            let _ = dropped.send(());
+        }
+    }
+}
+
+/// An app whose page `/static/1` is rendered by a static route whose
+/// regeneration function is `regenerate`.
+fn regenerating_app(
+    regenerate: impl Fn() -> EmptyUntilDropped + Send + Sync + 'static,
+) -> impl IntoView {
+    use leptos_router::{
+        SsrMode,
+        components::{Route, Router, Routes},
+        path,
+        static_routes::{StaticParamsMap, StaticRoute},
+    };
+    let regenerate = Arc::new(regenerate);
+    let route = StaticRoute::new()
+        .prerender_params(|| async {
+            let mut params = StaticParamsMap::new();
+            params.insert("id", vec!["1".to_owned()]);
+            params
+        })
+        .regenerate(move |_| regenerate());
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=path!("/static/:id") ssr=SsrMode::Static(route) view=|| "static page"/>
+            </Routes>
+        </Router>
+    }
+}
+
+/// An app whose page `/static` is rendered by a static route.
+fn static_app() -> impl IntoView {
+    use leptos_router::{
+        SsrMode,
+        components::{Route, Router, Routes},
+        path,
+        static_routes::StaticRoute,
+    };
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=path!("/static") ssr=SsrMode::Static(StaticRoute::new()) view=|| "static page"/>
+            </Routes>
+        </Router>
+    }
+}
+
 fn pending_builder(
     _: &'static str,
     _: BoxedFnOnce<PinnedStream<String>>,
@@ -236,7 +325,7 @@ fn ready_body(
 async fn started(events: &mut Events) {
     timeout(WAIT, &mut events.started)
         .await
-        .expect("the task must be polled while the request runs")
+        .expect("the task must be polled while its scope runs")
         .expect("the task reports its first poll");
 }
 
@@ -273,6 +362,7 @@ async fn end_response(
                 }
             }
         }
+        End::WorkDone => unreachable!("a scope without a response has no response to end"),
         End::EndedBeforeFirstPoll => {
             assert!(
                 futures::poll!(response.as_mut()).is_pending(),
@@ -282,8 +372,8 @@ async fn end_response(
     }
 }
 
-/// Drives a request of `kind` to `end` while the task it spawned waits,
-/// then lets the task finish.
+/// Drives the work of a scope of `kind` to `end` while the task spawned in
+/// it waits, then lets the task finish.
 fn task_fate(kind: LifeKind, end: End) -> TaskFate {
     run_ntex(async move {
         let (probe, mut events) = TaskProbe::new(matches!(end, End::CancelledBeforeHeaders));
@@ -297,6 +387,7 @@ fn task_fate(kind: LifeKind, end: End) -> TaskFate {
                     match end {
                         End::CancelledBeforeHeaders | End::EndedBeforeFirstPoll => pending_builder,
                         End::BodyCompleted | End::BodyDroppedEarly => ready_body,
+                        End::WorkDone => unreachable!("a page has a response to end"),
                     },
                 );
                 end_response(end, &mut events, response).await;
@@ -324,6 +415,81 @@ fn task_fate(kind: LifeKind, end: End) -> TaskFate {
                 let request = test::TestRequest::with_uri(uri).to_request();
                 let response = async { test::call_service(&app, request).await.into_parts().0 };
                 end_response(end, &mut events, response).await;
+            }
+            LifeKind::StaticRender => {
+                use crate::LeptosRoutes;
+                let root = super::support::root::TempRoot::new("task_ownership_static");
+                let options = LeptosOptions::builder()
+                    .output_name("task_ownership_static")
+                    .site_root(root.path().to_string_lossy().into_owned())
+                    .site_pkg_dir("")
+                    .build();
+                let (routes, generator) = super::gen_route_list_with_exclusions_and_ssg_and_context(
+                    static_app,
+                    None,
+                    || {},
+                );
+                drop(generator);
+                let app = test::init_service(
+                    ntex::web::App::new()
+                        .state(options)
+                        .leptos_routes_with_context(routes, move || context.context(), static_app),
+                )
+                .await;
+                let request = test::TestRequest::with_uri("/static").to_request();
+                let response = async { test::call_service(&app, request).await.into_parts().0 };
+                end_response(end, &mut events, response).await;
+            }
+            LifeKind::GeneratorContext => {
+                let root = super::support::root::TempRoot::new("task_ownership_generator");
+                let options = LeptosOptions::builder()
+                    .output_name("task_ownership_generator")
+                    .site_root(root.path().to_string_lossy().into_owned())
+                    .site_pkg_dir("")
+                    .build();
+                let (_, generator) = super::gen_route_list_with_exclusions_and_ssg_and_context(
+                    static_app,
+                    None,
+                    move || {
+                        if use_context::<crate::ResponseOptions>().is_none() {
+                            context.context();
+                        }
+                    },
+                );
+                generator
+                    .try_generate(&options)
+                    .await
+                    .expect("static generation");
+                started(&mut events).await;
+            }
+            LifeKind::Regeneration => {
+                let root = super::support::root::TempRoot::new("task_ownership_regeneration");
+                let options = LeptosOptions::builder()
+                    .output_name("task_ownership_regeneration")
+                    .site_root(root.path().to_string_lossy().into_owned())
+                    .site_pkg_dir("")
+                    .build();
+                let (dropped_signal, dropped) = futures::channel::oneshot::channel();
+                let dropped_signal = slot(dropped_signal);
+                let app_fn = move || {
+                    let context = context.clone();
+                    let dropped_signal = dropped_signal.clone();
+                    regenerating_app(move || {
+                        context.context();
+                        EmptyUntilDropped(dropped_signal.lock().unwrap().take())
+                    })
+                };
+                let (_, generator) =
+                    super::gen_route_list_with_exclusions_and_ssg_and_context(app_fn, None, || {});
+                generator
+                    .try_generate(&options)
+                    .await
+                    .expect("static generation");
+                timeout(WAIT, dropped)
+                    .await
+                    .expect("the stream of the function must be dropped once it ends")
+                    .expect("the stream reports its drop");
+                started(&mut events).await;
             }
             LifeKind::ServerFn => {
                 let app = test::init_service(ntex::web::App::new().service(
@@ -364,36 +530,36 @@ lets_expect! {
         let kind = LifeKind::Page;
         let end = End::BodyCompleted;
 
-        to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+        to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
             equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
         }
         when the_page_body_is_dropped_before_its_end {
             let end = End::BodyDroppedEarly;
-            to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                 equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
             }
         }
         when the_page_is_cancelled_before_its_headers {
             let end = End::CancelledBeforeHeaders;
-            to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                 equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
             }
         }
         when the_page_is_cancelled_before_the_task_is_first_polled {
             let end = End::EndedBeforeFirstPoll;
-            to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                 equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
             }
         }
 
         when it_is_spawned_while_the_fallback_renders_its_shell {
             let kind = LifeKind::FallbackShell;
-            to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                 equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
             }
             when the_shell_body_is_dropped_before_its_end {
                 let end = End::BodyDroppedEarly;
-                to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+                to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                     equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
                 }
             }
@@ -401,27 +567,50 @@ lets_expect! {
 
         when it_is_spawned_by_the_context_of_a_file_that_the_fallback_serves {
             let kind = LifeKind::FileHit;
-            to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                 equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
             }
         }
 
         when it_is_spawned_while_a_server_function_is_dispatched {
             let kind = LifeKind::ServerFn;
-            to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                 equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
             }
             when the_response_body_is_dropped_before_its_end {
                 let end = End::BodyDroppedEarly;
-                to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+                to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                     equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
                 }
             }
             when the_dispatch_is_cancelled_before_its_headers {
                 let end = End::CancelledBeforeHeaders;
-                to runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends {
+                to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                     equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
                 }
+            }
+        }
+
+        when it_is_spawned_while_a_static_route_renders_its_page {
+            let kind = LifeKind::StaticRender;
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
+                equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
+            }
+        }
+
+        when it_is_spawned_while_try_generate_calls_the_context_callback {
+            let kind = LifeKind::GeneratorContext;
+            let end = End::WorkDone;
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
+                equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
+            }
+        }
+
+        when it_is_spawned_by_a_regeneration_function_of_a_static_page {
+            let kind = LifeKind::Regeneration;
+            let end = End::WorkDone;
+            to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
+                equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
             }
         }
     }

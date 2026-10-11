@@ -2617,3 +2617,903 @@ lets_expect::lets_expect! {
         }
     }
 }
+
+/// A call of `try_generate` into the application.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StartupCall {
+    /// The `additional_context` callback, outside the render of a page.
+    GeneratorContext,
+    /// The `prerender_params` of the static route whose first segment this
+    /// names.
+    Params(&'static str),
+    /// The `additional_context` callback, in the render of a page.
+    RenderContext,
+}
+
+/// The routes of the app that [`startup_calls`] generates.
+#[derive(Clone, Copy)]
+enum StartupRoutes {
+    /// Static routes `/a/:id` and `/b/:id`, with one parameter value each.
+    TwoStaticWithOnePathEach,
+    /// One static route `/one/:id`, with two parameter values.
+    OneStaticWithTwoPaths,
+    /// One route that is not static.
+    NoStatic,
+}
+
+/// The static route `/<name>/:id` of [`startup_app`], whose parameter values
+/// are `ids`; it records the calls of its `prerender_params` in `calls`.
+fn startup_route(
+    name: &'static str,
+    ids: &'static [&'static str],
+    calls: std::sync::Arc<std::sync::Mutex<Vec<StartupCall>>>,
+) -> StaticRoute {
+    StaticRoute::new().prerender_params(move || {
+        calls.lock().unwrap().push(StartupCall::Params(name));
+        async move {
+            let mut params = leptos_router::static_routes::StaticParamsMap::new();
+            params.insert("id", ids.iter().map(|id| (*id).to_owned()).collect());
+            params
+        }
+    })
+}
+
+fn startup_app(
+    routes: StartupRoutes,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<StartupCall>>>,
+) -> AnyView {
+    match routes {
+        StartupRoutes::TwoStaticWithOnePathEach => view! {
+            <Router><Routes fallback=|| "missing">
+                <Route path=path!("/a/:id") ssr=SsrMode::Static(startup_route("a", &["1"], calls.clone())) view=|| "a"/>
+                <Route path=path!("/b/:id") ssr=SsrMode::Static(startup_route("b", &["1"], calls)) view=|| "b"/>
+            </Routes></Router>
+        }
+        .into_any(),
+        StartupRoutes::OneStaticWithTwoPaths => view! {
+            <Router><Routes fallback=|| "missing">
+                <Route path=path!("/one/:id") ssr=SsrMode::Static(startup_route("one", &["1", "2"], calls)) view=|| "one"/>
+            </Routes></Router>
+        }
+        .into_any(),
+        StartupRoutes::NoStatic => view! {
+            <Router><Routes fallback=|| "missing">
+                <Route path=path!("/dynamic") view=|| "dynamic"/>
+            </Routes></Router>
+        }
+        .into_any(),
+    }
+}
+
+/// The calls that `try_generate` makes into an app with `routes`, in order,
+/// with the generator bound to a policy when `bounded`.
+fn startup_calls(routes: StartupRoutes, bounded: bool) -> Vec<StartupCall> {
+    run_ntex(async move {
+        let root = temp_site_root("startup_calls");
+        let options = static_options(&root);
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app_fn = {
+            let calls = calls.clone();
+            move || startup_app(routes, calls.clone())
+        };
+        let context = {
+            let calls = calls.clone();
+            move || {
+                calls
+                    .lock()
+                    .unwrap()
+                    .push(if use_context::<crate::ResponseOptions>().is_some() {
+                        StartupCall::RenderContext
+                    } else {
+                        StartupCall::GeneratorContext
+                    });
+            }
+        };
+        let (_routes, generator) =
+            gen_route_list_with_exclusions_and_ssg_and_context(app_fn, None, context);
+        let generator = if bounded {
+            let policy = crate::StaticRoutePolicy::open(
+                &*root,
+                crate::StaticStorageLimits::new(),
+                crate::StaticWorkLimits::new(),
+            )
+            .await
+            .expect("the policy opens");
+            generator
+                .with_static_policy(policy)
+                .expect("the policy binds")
+        } else {
+            generator
+        };
+        // The walk of the routes calls the callback too.
+        calls.lock().unwrap().clear();
+        generator
+            .try_generate(&options)
+            .await
+            .expect("static generation");
+        calls.lock().unwrap().clone()
+    })
+}
+
+lets_expect::lets_expect! {
+    expect(startup_calls(routes, bounded)) as the_calls_of_try_generate_into_the_application {
+        let routes = StartupRoutes::TwoStaticWithOnePathEach;
+        let bounded = false;
+
+        to run_the_context_callback_once_before_the_parameters_and_in_each_render {
+            equal(vec![
+                StartupCall::GeneratorContext,
+                StartupCall::Params("a"),
+                StartupCall::Params("b"),
+                StartupCall::RenderContext,
+                StartupCall::RenderContext,
+            ])
+        }
+        when the_generator_is_bound_to_a_policy {
+            let bounded = true;
+            to run_the_context_callback_once_before_the_parameters_and_in_each_render {
+                equal(vec![
+                    StartupCall::GeneratorContext,
+                    StartupCall::Params("a"),
+                    StartupCall::RenderContext,
+                    StartupCall::Params("b"),
+                    StartupCall::RenderContext,
+                ])
+            }
+        }
+        when the_app_has_one_static_route_with_two_paths {
+            let routes = StartupRoutes::OneStaticWithTwoPaths;
+            to run_the_context_callback_once_before_the_parameters_and_in_each_render {
+                equal(vec![
+                    StartupCall::GeneratorContext,
+                    StartupCall::Params("one"),
+                    StartupCall::RenderContext,
+                    StartupCall::RenderContext,
+                ])
+            }
+        }
+        when the_app_has_no_static_route {
+            let routes = StartupRoutes::NoStatic;
+            to run_the_context_callback_once {
+                equal(vec![StartupCall::GeneratorContext])
+            }
+        }
+    }
+}
+
+/// How the application creates the `StaticRouteGenerator` that
+/// [`generator_scope`] runs.
+#[derive(Clone, Copy)]
+enum GeneratorEntry {
+    /// `StaticRouteGenerator::new` over the route list that
+    /// `RouteList::generate` makes of the app.
+    New,
+    /// `generate_route_list_with_exclusions_and_ssg_and_context`, through
+    /// which the other `generate_route_list*` functions go.
+    GeneratedWithTheRouteList,
+}
+
+/// The reactive Owner current where the application creates the generator.
+#[derive(Clone, Copy)]
+enum CreatorScope {
+    /// No Owner.
+    NoOwner,
+    /// An Owner without a shared context that provides a `CreatorMarker`.
+    OwnerWithAContext,
+    /// A root Owner with a shared context.
+    OwnerWithASharedContext,
+}
+
+/// The context of the Owner current where the generator is created.
+#[derive(Clone, Copy)]
+struct CreatorMarker(u8);
+
+/// The context that the `additional_context` callback provides.
+#[derive(Clone, Copy)]
+struct RouteMarker(u8);
+
+/// A call that `try_generate` makes into the application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum GeneratorCall {
+    /// The `additional_context` callback, outside the render of a page,
+    /// before it provides its `RouteMarker`.
+    ContextCallback,
+    /// The `prerender_params` of the route.
+    Params,
+    /// The `additional_context` callback, in the render of the page, before
+    /// it provides its `RouteMarker`.
+    RenderContextCallback,
+    /// The regeneration function of the route, which the render of the page
+    /// installs.
+    Regeneration,
+}
+
+/// What a call into the application can read of its reactive Owner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CallScope {
+    /// The `CreatorMarker` it reads.
+    creator_context: Option<u8>,
+    /// Whether its Owner has a shared context.
+    shared_context: bool,
+    /// The `RouteMarker` it reads.
+    route_context: Option<u8>,
+}
+
+fn call_scope() -> CallScope {
+    CallScope {
+        creator_context: use_context::<CreatorMarker>().map(|marker| marker.0),
+        shared_context: Owner::current_shared_context().is_some(),
+        route_context: use_context::<RouteMarker>().map(|marker| marker.0),
+    }
+}
+
+/// What `try_generate` and the generation of the page of its route had done
+/// when a cleanup hook ran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    /// No page of the route was rendered.
+    ResolvingPaths,
+    /// A page of the route was rendered, and `try_generate` had not returned.
+    Rendering,
+    /// `try_generate` had returned, and the regeneration stream of the page
+    /// had not been told to end.
+    Returned,
+    /// The regeneration stream of the page was told to end.
+    StreamToldToEnd,
+}
+
+impl Phase {
+    const ALL: [Phase; 4] = [
+        Phase::ResolvingPaths,
+        Phase::Rendering,
+        Phase::Returned,
+        Phase::StreamToldToEnd,
+    ];
+}
+
+/// An app with the static route `/env/:id`.
+fn generator_scope_app(route: StaticRoute) -> impl IntoView {
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <Route path=path!("/env/:id") ssr=SsrMode::Static(route) view=|| "env"/>
+        </Routes></Router>
+    }
+}
+
+/// The calls that `try_generate` makes into an app, and the cleanup hooks
+/// that the calls outside the render of a page register.
+#[derive(Debug)]
+struct GeneratorScope {
+    /// The `additional_context` callback outside the render of a page and
+    /// the `prerender_params` of the route, in their order, with what each
+    /// read of its Owner.
+    generator_calls: Vec<(GeneratorCall, CallScope)>,
+    /// The `additional_context` callback in the render of the page and the
+    /// regeneration function, in their order, with what each read of its
+    /// Owner.
+    page_calls: Vec<(GeneratorCall, CallScope)>,
+    /// For the hook of each call outside the render of a page that ran, in
+    /// the order of the calls, the phase in which it ran.
+    hook_phases: Vec<(GeneratorCall, Phase)>,
+    /// For the hook of each call outside the render of a page that ran, in
+    /// the order of the calls, whether an Owner was current in it.
+    owner_in_hooks: Vec<(GeneratorCall, bool)>,
+}
+
+/// Runs `try_generate` for an app with one static route `/env/:id`, with one
+/// parameter value and a regeneration function whose stream ends when the
+/// fixture tells it to, with the generator from `entry` under `creator`.
+/// Each call into the application records what it reads of its Owner, and
+/// the calls outside the render of a page register an `on_cleanup` hook.
+/// After `try_generate` has returned, the fixture tells the stream to end and
+/// waits for the hooks that have not run until [`HOOK_WAIT`] has passed. The
+/// creator's Owner lives until then.
+fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorScope {
+    use futures::channel::{mpsc, oneshot};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    run_ntex(async move {
+        let root = temp_site_root("generator_scope");
+        let options = static_options(&root);
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let phase = std::sync::Arc::new(AtomicUsize::new(0));
+        let (hook_events, mut hooks) = mpsc::unbounded();
+        let report_cleanup = {
+            let phase = phase.clone();
+            move |call: GeneratorCall| {
+                let phase = phase.clone();
+                let hook_events = hook_events.clone();
+                on_cleanup(move || {
+                    let _ = hook_events.unbounded_send((
+                        call,
+                        Phase::ALL[phase.load(Ordering::SeqCst)],
+                        Owner::current().is_some(),
+                    ));
+                });
+            }
+        };
+        let (end_stream, stream_end) = oneshot::channel::<()>();
+        let stream_end = std::sync::Arc::new(std::sync::Mutex::new(Some(stream_end)));
+        let route = {
+            let params_calls = calls.clone();
+            let regeneration_calls = calls.clone();
+            let report_cleanup = report_cleanup.clone();
+            StaticRoute::new()
+                .prerender_params(move || {
+                    params_calls
+                        .lock()
+                        .unwrap()
+                        .push((GeneratorCall::Params, call_scope()));
+                    report_cleanup(GeneratorCall::Params);
+                    async move {
+                        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+                        params.insert("id", vec!["1".to_owned()]);
+                        params
+                    }
+                })
+                .regenerate(move |_| {
+                    regeneration_calls
+                        .lock()
+                        .unwrap()
+                        .push((GeneratorCall::Regeneration, call_scope()));
+                    let end = stream_end
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("the page installs its regeneration once");
+                    futures::StreamExt::filter_map(futures::stream::once(end), |_| {
+                        std::future::ready(None::<()>)
+                    })
+                })
+        };
+        let app_fn = {
+            let route = route.clone();
+            move || generator_scope_app(route.clone())
+        };
+        let context = {
+            let calls = calls.clone();
+            let phase = phase.clone();
+            move || {
+                if use_context::<crate::ResponseOptions>().is_some() {
+                    phase.store(Phase::Rendering as usize, Ordering::SeqCst);
+                    calls
+                        .lock()
+                        .unwrap()
+                        .push((GeneratorCall::RenderContextCallback, call_scope()));
+                } else {
+                    calls
+                        .lock()
+                        .unwrap()
+                        .push((GeneratorCall::ContextCallback, call_scope()));
+                    report_cleanup(GeneratorCall::ContextCallback);
+                }
+                provide_context(RouteMarker(3));
+            }
+        };
+        let creator_owner = match creator {
+            CreatorScope::NoOwner => None,
+            CreatorScope::OwnerWithAContext => {
+                let owner = Owner::new();
+                owner.with(|| provide_context(CreatorMarker(7)));
+                Some(owner)
+            }
+            CreatorScope::OwnerWithASharedContext => {
+                let _restore = crate::owner::RestoreOwner::capture();
+                Some(Owner::new_root(Some(std::sync::Arc::new(
+                    hydration_context::SsrSharedContext::new(),
+                ))))
+            }
+        };
+        let create = move || match entry {
+            GeneratorEntry::New => {
+                let routes = {
+                    let _guard = super::gen_write_guard();
+                    let _restore = crate::owner::RestoreOwner::capture();
+                    Owner::new_root(None)
+                        .with(|| {
+                            provide_context(leptos_router::location::RequestUrl::new(""));
+                            provide_context(crate::ResponseOptions::default());
+                            provide_context(leptos_meta::ServerMetaContext::new().0);
+                            leptos_router::RouteList::generate(&app_fn)
+                        })
+                        .expect("the app has a route")
+                };
+                crate::StaticRouteGenerator::new(&routes, app_fn, context)
+            }
+            GeneratorEntry::GeneratedWithTheRouteList => {
+                gen_route_list_with_exclusions_and_ssg_and_context(app_fn, None, context).1
+            }
+        };
+        let generator = {
+            let _restore = crate::owner::RestoreOwner::capture();
+            match &creator_owner {
+                Some(owner) => owner.with(create),
+                None => create(),
+            }
+        };
+        // The walk of the routes calls the callback too, in a render of the
+        // app that is not a render of a page.
+        calls.lock().unwrap().clear();
+        phase.store(Phase::ResolvingPaths as usize, Ordering::SeqCst);
+        generator
+            .try_generate(&options)
+            .await
+            .expect("static generation");
+        phase.store(Phase::Returned as usize, Ordering::SeqCst);
+        let mut ran: Vec<(GeneratorCall, Phase, bool)> =
+            std::iter::from_fn(|| hooks.try_recv().ok()).collect();
+        phase.store(Phase::StreamToldToEnd as usize, Ordering::SeqCst);
+        end_stream
+            .send(())
+            .expect("the regeneration stream waits for its end");
+        while ran.len() < 2 {
+            match ntex::time::timeout(HOOK_WAIT, futures::StreamExt::next(&mut hooks)).await {
+                Ok(Some(hook)) => ran.push(hook),
+                _ => break,
+            }
+        }
+        drop(creator_owner);
+        ran.sort_by_key(|(call, _, _)| *call);
+        let (generator_calls, page_calls) =
+            calls.lock().unwrap().drain(..).partition(|(call, _)| {
+                matches!(call, GeneratorCall::ContextCallback | GeneratorCall::Params)
+            });
+        GeneratorScope {
+            generator_calls,
+            page_calls,
+            hook_phases: ran.iter().map(|(call, phase, _)| (*call, *phase)).collect(),
+            owner_in_hooks: ran.iter().map(|(call, _, owner)| (*call, *owner)).collect(),
+        }
+    })
+}
+
+/// The calls outside the render of a page, under an Owner where the
+/// `CreatorMarker` reads `creator_context` and the shared context is
+/// `shared_context`; `prerender_params` also reads the context that the
+/// callback provided.
+fn generator_calls_under(
+    creator_context: Option<u8>,
+    shared_context: bool,
+) -> Vec<(GeneratorCall, CallScope)> {
+    vec![
+        (
+            GeneratorCall::ContextCallback,
+            CallScope {
+                creator_context,
+                shared_context,
+                route_context: None,
+            },
+        ),
+        (
+            GeneratorCall::Params,
+            CallScope {
+                creator_context,
+                shared_context,
+                route_context: Some(3),
+            },
+        ),
+    ]
+}
+
+lets_expect::lets_expect! {
+    expect(generator_scope(entry, creator)) as the_reactive_scope_of_the_calls_of_try_generate {
+        let entry = GeneratorEntry::New;
+        let creator = CreatorScope::NoOwner;
+        let under_the_owner_of_the_render = vec![
+            (
+                GeneratorCall::RenderContextCallback,
+                CallScope { creator_context: None, shared_context: true, route_context: None },
+            ),
+            (
+                GeneratorCall::Regeneration,
+                CallScope { creator_context: None, shared_context: true, route_context: Some(3) },
+            ),
+        ];
+        let once_the_generation_of_the_page_ends = vec![
+            (GeneratorCall::ContextCallback, Phase::StreamToldToEnd),
+            (GeneratorCall::Params, Phase::StreamToldToEnd),
+        ];
+        let without_an_owner = vec![
+            (GeneratorCall::ContextCallback, false),
+            (GeneratorCall::Params, false),
+        ];
+
+        to call_the_callback_and_the_parameters_under_an_owner_of_the_generator {
+            have(generator_calls) equal(generator_calls_under(None, false))
+        }
+        to render_the_page_and_call_its_regeneration_function_under_the_owner_of_the_render {
+            have(page_calls) equal(under_the_owner_of_the_render)
+        }
+        to run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends {
+            have(hook_phases) equal(once_the_generation_of_the_page_ends)
+        }
+        to run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner {
+            have(owner_in_hooks) equal(without_an_owner)
+        }
+        when the_generator_is_created_under_an_owner_with_a_context {
+            let creator = CreatorScope::OwnerWithAContext;
+            to call_the_callback_and_the_parameters_under_a_child_of_the_creators_owner {
+                have(generator_calls) equal(generator_calls_under(Some(7), false))
+            }
+            to render_the_page_and_call_its_regeneration_function_under_the_owner_of_the_render {
+                have(page_calls) equal(under_the_owner_of_the_render)
+            }
+            to run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends {
+                have(hook_phases) equal(once_the_generation_of_the_page_ends)
+            }
+            to run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner {
+                have(owner_in_hooks) equal(without_an_owner)
+            }
+        }
+        when the_generator_is_created_under_an_owner_with_a_shared_context {
+            let creator = CreatorScope::OwnerWithASharedContext;
+            to call_the_callback_and_the_parameters_under_a_child_of_the_creators_owner {
+                have(generator_calls) equal(generator_calls_under(None, true))
+            }
+            to render_the_page_and_call_its_regeneration_function_under_the_owner_of_the_render {
+                have(page_calls) equal(under_the_owner_of_the_render)
+            }
+            to run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends {
+                have(hook_phases) equal(once_the_generation_of_the_page_ends)
+            }
+            to run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner {
+                have(owner_in_hooks) equal(without_an_owner)
+            }
+        }
+        when the_generator_comes_with_the_route_list {
+            let entry = GeneratorEntry::GeneratedWithTheRouteList;
+            to call_the_callback_and_the_parameters_under_a_child_of_the_owner_of_the_route_walk {
+                have(generator_calls) equal(generator_calls_under(None, true))
+            }
+            to render_the_page_and_call_its_regeneration_function_under_the_owner_of_the_render {
+                have(page_calls) equal(under_the_owner_of_the_render)
+            }
+            to run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends {
+                have(hook_phases) equal(once_the_generation_of_the_page_ends)
+            }
+            to run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner {
+                have(owner_in_hooks) equal(without_an_owner)
+            }
+            when the_route_list_is_generated_under_an_owner_with_a_context {
+                let creator = CreatorScope::OwnerWithAContext;
+                to call_the_callback_and_the_parameters_under_a_child_of_the_owner_of_the_route_walk {
+                    have(generator_calls) equal(generator_calls_under(None, true))
+                }
+                to render_the_page_and_call_its_regeneration_function_under_the_owner_of_the_render {
+                    have(page_calls) equal(under_the_owner_of_the_render)
+                }
+                to run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends {
+                    have(hook_phases) equal(once_the_generation_of_the_page_ends)
+                }
+                to run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner {
+                    have(owner_in_hooks) equal(without_an_owner)
+                }
+            }
+            when the_route_list_is_generated_under_an_owner_with_a_shared_context {
+                let creator = CreatorScope::OwnerWithASharedContext;
+                to call_the_callback_and_the_parameters_under_a_child_of_the_owner_of_the_route_walk {
+                    have(generator_calls) equal(generator_calls_under(None, true))
+                }
+                to render_the_page_and_call_its_regeneration_function_under_the_owner_of_the_render {
+                    have(page_calls) equal(under_the_owner_of_the_render)
+                }
+                to run_the_cleanup_hooks_of_the_callback_and_the_parameters_once_the_generation_of_the_page_ends {
+                    have(hook_phases) equal(once_the_generation_of_the_page_ends)
+                }
+                to run_the_cleanup_hooks_of_the_callback_and_the_parameters_without_an_owner {
+                    have(owner_in_hooks) equal(without_an_owner)
+                }
+            }
+        }
+    }
+}
+
+/// The context that a regeneration function provides.
+#[derive(Clone, Copy)]
+struct FunctionMarker(u8);
+
+/// What a regeneration function reads of its reactive Owner.
+#[derive(Debug, PartialEq)]
+struct FunctionScope {
+    /// The `RouteMarker` that the `additional_context` callback provided in
+    /// the render of the page.
+    render_context: Option<u8>,
+    /// The `FunctionMarker` that the regeneration function called before it
+    /// provided.
+    earlier_function_context: Option<u8>,
+}
+
+fn function_scope() -> FunctionScope {
+    FunctionScope {
+        render_context: use_context::<RouteMarker>().map(|marker| marker.0),
+        earlier_function_context: use_context::<FunctionMarker>().map(|marker| marker.0),
+    }
+}
+
+/// An app with the static page `/regen/:id`, a child route `/:id` that
+/// declares `child` in a parent route `/regen` that declares `parent`.
+fn regeneration_app(parent: StaticRoute, child: StaticRoute) -> impl IntoView {
+    use leptos_router::components::{Outlet, ParentRoute};
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <ParentRoute path=path!("/regen") ssr=SsrMode::Static(parent) view=Outlet>
+                <Route path=path!("/:id") ssr=SsrMode::Static(child) view=|| "regen"/>
+            </ParentRoute>
+        </Routes></Router>
+    }
+}
+
+/// The render of a static page that installs its regeneration.
+#[derive(Clone, Copy)]
+enum InstallingRender {
+    /// `try_generate` renders the page.
+    Startup,
+    /// A request for the page that is not on disk renders it.
+    CacheMiss,
+}
+
+/// Where the first regeneration function of the page registers an
+/// `on_cleanup` hook.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HookSite {
+    /// The call of the function.
+    Function,
+    /// The first poll of its stream.
+    StreamPoll,
+}
+
+/// When a cleanup hook of the first regeneration function ran.
+#[derive(Debug, PartialEq)]
+struct HookTiming {
+    /// It ran after the first poll of the function's stream and before that
+    /// stream was told to end.
+    ran_while_its_stream_ran: bool,
+    /// It ran by the time that the stream of the function was dropped, while
+    /// the stream of the second function still waited.
+    ran_while_the_other_stream_ran: bool,
+}
+
+/// The cleanup hooks that ran, with whether an Owner was current in each.
+type HookEvents = futures::channel::mpsc::UnboundedSender<(HookSite, bool)>;
+
+/// Registers an `on_cleanup` hook that reports `site` and whether an Owner
+/// is current where it runs.
+fn report_cleanup(site: HookSite, events: HookEvents) {
+    on_cleanup(move || {
+        let _ = events.unbounded_send((site, Owner::current().is_some()));
+    });
+}
+
+/// The stream of the first regeneration function: it registers a cleanup
+/// hook at its first poll and says that it was polled, ends once `end`
+/// resolves, and says when it is dropped.
+struct SignalledStream {
+    first_poll: Option<(futures::channel::oneshot::Sender<()>, HookEvents)>,
+    end: futures::channel::oneshot::Receiver<()>,
+    dropped: Option<futures::channel::oneshot::Sender<()>>,
+}
+
+impl futures::Stream for SignalledStream {
+    type Item = ();
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<()>> {
+        use std::future::Future;
+        let this = self.get_mut();
+        if let Some((polled, events)) = this.first_poll.take() {
+            report_cleanup(HookSite::StreamPoll, events);
+            let _ = polled.send(());
+        }
+        std::pin::Pin::new(&mut this.end).poll(cx).map(|_| None)
+    }
+}
+
+impl Drop for SignalledStream {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.dropped.take() {
+            let _ = dropped.send(());
+        }
+    }
+}
+
+/// What the regeneration functions of a page read of their Owners, and when
+/// and under which Owner the cleanup hooks of the first function ran.
+#[derive(Debug)]
+struct RegenerationRun {
+    /// What each function read of its Owner, in the order of their calls.
+    scopes: Vec<FunctionScope>,
+    /// When each hook of the first function ran.
+    hook_timings: Vec<(HookSite, HookTiming)>,
+    /// Whether an Owner was current in each hook of the first function;
+    /// `None` for a hook that did not run.
+    owner_in_hooks: Vec<(HookSite, Option<bool>)>,
+}
+
+/// Runs the regeneration functions of the static page `/regen/1`, installed
+/// by `render`. The parent route `/regen` declares the first function,
+/// which provides a `FunctionMarker` and registers a cleanup hook, as its
+/// stream does at its first poll; the child route `/:id` declares the
+/// second, whose stream waits without an event. The fixture tells the first
+/// stream to end, waits until it is dropped, and then lets the second stream
+/// end; it waits for a hook that has not run by then until [`HOOK_WAIT`]
+/// has passed.
+fn regeneration_run(render: InstallingRender) -> RegenerationRun {
+    use futures::channel::{mpsc, oneshot};
+    run_ntex(async move {
+        let root = temp_site_root("regeneration_run");
+        let options = static_options(&root);
+        let scopes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (hook_events, mut hooks) = mpsc::unbounded();
+        let (polled_signal, polled) = oneshot::channel();
+        let (end_first, first_ends) = oneshot::channel();
+        let (dropped_signal, dropped) = oneshot::channel();
+        let (release_second, second_released) = oneshot::channel();
+        let first_stream = std::sync::Arc::new(std::sync::Mutex::new(Some(SignalledStream {
+            first_poll: Some((polled_signal, hook_events.clone())),
+            end: first_ends,
+            dropped: Some(dropped_signal),
+        })));
+        let second_released = std::sync::Arc::new(std::sync::Mutex::new(Some(second_released)));
+        let parent = {
+            let scopes = scopes.clone();
+            let hook_events = hook_events.clone();
+            StaticRoute::new()
+                .prerender_params(|| async {
+                    let mut params = leptos_router::static_routes::StaticParamsMap::new();
+                    params.insert("id", vec!["1".to_owned()]);
+                    params
+                })
+                .regenerate(move |_| {
+                    scopes.lock().unwrap().push(function_scope());
+                    provide_context(FunctionMarker(1));
+                    report_cleanup(HookSite::Function, hook_events.clone());
+                    first_stream
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .expect("the page installs its regeneration once")
+                })
+        };
+        let child = {
+            let scopes = scopes.clone();
+            StaticRoute::new().regenerate(move |_| {
+                scopes.lock().unwrap().push(function_scope());
+                let released = second_released
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("the page installs its regeneration once");
+                futures::StreamExt::filter_map(futures::stream::once(released), |_| {
+                    std::future::ready(None::<()>)
+                })
+            })
+        };
+        let app_fn = move || regeneration_app(parent.clone(), child.clone());
+        let context = || provide_context(RouteMarker(3));
+        let (routes, generator) =
+            gen_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, context);
+        match render {
+            InstallingRender::Startup => {
+                generator
+                    .try_generate(&options)
+                    .await
+                    .expect("static generation");
+            }
+            InstallingRender::CacheMiss => {
+                use crate::LeptosRoutes;
+                drop(generator);
+                let app = test::init_service(
+                    NtexApp::new()
+                        .state(options)
+                        .leptos_routes_with_context(routes, context, app_fn),
+                )
+                .await;
+                let response =
+                    test::call_service(&app, test::TestRequest::with_uri("/regen/1").to_request())
+                        .await;
+                assert!(
+                    response.status().is_success(),
+                    "the static page must answer"
+                );
+            }
+        }
+        ntex::time::timeout(HOOK_WAIT, polled)
+            .await
+            .expect("the stream of the first function must be polled once installed")
+            .expect("the stream reports its first poll");
+        let mut ran = Vec::new();
+        ran.extend(std::iter::from_fn(|| hooks.try_recv().ok()));
+        let ran_while_its_stream_ran = ran.len();
+        let _ = end_first.send(());
+        ntex::time::timeout(HOOK_WAIT, dropped)
+            .await
+            .expect("the stream of the first function must be dropped once it ends")
+            .expect("the stream reports its drop");
+        ran.extend(std::iter::from_fn(|| hooks.try_recv().ok()));
+        let ran_while_the_other_stream_ran = ran.len();
+        let _ = release_second.send(());
+        while ran.len() < 2 {
+            match ntex::time::timeout(HOOK_WAIT, futures::StreamExt::next(&mut hooks)).await {
+                Ok(Some(hook)) => ran.push(hook),
+                _ => break,
+            }
+        }
+        let ran_by =
+            |count: usize, site: HookSite| ran[..count].iter().any(|(hook, _)| *hook == site);
+        let sites = [HookSite::Function, HookSite::StreamPoll];
+        RegenerationRun {
+            scopes: scopes.lock().unwrap().drain(..).collect(),
+            hook_timings: sites
+                .into_iter()
+                .map(|site| {
+                    (
+                        site,
+                        HookTiming {
+                            ran_while_its_stream_ran: ran_by(ran_while_its_stream_ran, site),
+                            ran_while_the_other_stream_ran: ran_by(
+                                ran_while_the_other_stream_ran,
+                                site,
+                            ),
+                        },
+                    )
+                })
+                .collect(),
+            owner_in_hooks: sites
+                .into_iter()
+                .map(|site| {
+                    (
+                        site,
+                        ran.iter()
+                            .find(|(hook, _)| *hook == site)
+                            .map(|(_, owner)| *owner),
+                    )
+                })
+                .collect(),
+        }
+    })
+}
+
+/// How long [`regeneration_run`] waits for one event of a stream or of a
+/// hook.
+const HOOK_WAIT: ntex::time::Millis = ntex::time::Millis(5_000);
+
+lets_expect::lets_expect! {
+    expect(regeneration_run(render)) as the_reactive_scopes_of_the_regeneration_functions_of_a_page {
+        let render = InstallingRender::Startup;
+        let scopes_of_their_own_in_the_render = vec![
+            FunctionScope { render_context: Some(3), earlier_function_context: None },
+            FunctionScope { render_context: Some(3), earlier_function_context: None },
+        ];
+        let after_its_own_stream_while_the_other_runs = vec![
+            (HookSite::Function, HookTiming { ran_while_its_stream_ran: false, ran_while_the_other_stream_ran: true }),
+            (HookSite::StreamPoll, HookTiming { ran_while_its_stream_ran: false, ran_while_the_other_stream_ran: true }),
+        ];
+        let without_an_owner = vec![
+            (HookSite::Function, Some(false)),
+            (HookSite::StreamPoll, Some(false)),
+        ];
+
+        to read_the_contexts_of_the_render_but_not_the_context_of_an_earlier_function {
+            have(scopes) equal(scopes_of_their_own_in_the_render)
+        }
+        to run_the_cleanup_hooks_of_a_function_once_its_own_stream_is_dropped {
+            have(hook_timings) equal(after_its_own_stream_while_the_other_runs)
+        }
+        to run_the_cleanup_hooks_of_a_function_without_an_owner {
+            have(owner_in_hooks) equal(without_an_owner)
+        }
+        when a_cache_miss_renders_the_page {
+            let render = InstallingRender::CacheMiss;
+            to read_the_contexts_of_the_render_but_not_the_context_of_an_earlier_function {
+                have(scopes) equal(scopes_of_their_own_in_the_render)
+            }
+            to run_the_cleanup_hooks_of_a_function_once_its_own_stream_is_dropped {
+                have(hook_timings) equal(after_its_own_stream_while_the_other_runs)
+            }
+            to run_the_cleanup_hooks_of_a_function_without_an_owner {
+                have(owner_in_hooks) equal(without_an_owner)
+            }
+        }
+    }
+}

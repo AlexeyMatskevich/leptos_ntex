@@ -540,6 +540,12 @@ enum Stage {
     /// The response of a server function that `handle_server_fns_with_context`
     /// dispatched is dropped before its body was read.
     ServerFnResponseDropped,
+    /// A static route renders a page that declares no regeneration for a
+    /// cache miss, and the page is published.
+    StaticRenderEnded,
+    /// The regeneration stream that the first render of a static page
+    /// installed ends.
+    RegenerationEnded,
 }
 
 #[server(name = CleanupHookProbe, prefix = "/cleanup_hook_scope", endpoint = "probe", server = crate::NtexServerFnBackend)]
@@ -574,6 +580,8 @@ struct HookRun {
 struct HookProbe {
     runs: Arc<Mutex<Vec<HookRun>>>,
     context_marker: Arc<Mutex<Option<u8>>>,
+    /// Told when the hook runs.
+    ran: Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
 }
 
 impl HookProbe {
@@ -581,12 +589,48 @@ impl HookProbe {
     fn context(&self) {
         *self.context_marker.lock().unwrap() = use_context::<CallerMarker>().map(|marker| marker.0);
         let runs = self.runs.clone();
+        let ran = self.ran.clone();
         on_cleanup(move || {
             runs.lock().unwrap().push(HookRun {
                 current_owner: Owner::current().is_some(),
                 caller_marker: use_context::<CallerMarker>().map(|marker| marker.0),
             });
+            if let Some(ran) = ran.lock().unwrap().take() {
+                let _ = ran.send(());
+            }
         });
+    }
+}
+
+/// An app with two static pages: `/static` declares no regeneration, and
+/// `/subscribed` declares a regeneration stream that ends, without an event,
+/// when `subscription_end` is told.
+fn static_hook_app(
+    subscription_end: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
+) -> impl IntoView {
+    use leptos_router::{
+        SsrMode,
+        components::{Route, Router, Routes},
+        path,
+        static_routes::StaticRoute,
+    };
+    let subscribed = StaticRoute::new().regenerate(move |_| {
+        let end = subscription_end
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one regeneration stream per run");
+        futures::StreamExt::filter_map(futures::stream::once(end), |_| {
+            futures::future::ready(None::<()>)
+        })
+    });
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=path!("/static") ssr=SsrMode::Static(StaticRoute::new()) view=|| "static page"/>
+                <Route path=path!("/subscribed") ssr=SsrMode::Static(subscribed) view=|| "subscribed page"/>
+            </Routes>
+        </Router>
     }
 }
 
@@ -674,6 +718,54 @@ async fn end_request(stage: Stage, probe: HookProbe, caller: Option<Owner>) -> b
             );
             drop(response);
         }
+        Stage::StaticRenderEnded | Stage::RegenerationEnded => {
+            use crate::LeptosRoutes;
+            let root = super::support::root::TempRoot::new("cleanup_hook_scope_static");
+            let options = LeptosOptions::builder()
+                .output_name("cleanup_hook_scope_static")
+                .site_root(root.path().to_string_lossy().into_owned())
+                .site_pkg_dir("")
+                .build();
+            let (end_subscription, subscription_end) = futures::channel::oneshot::channel();
+            let subscription_end = Arc::new(Mutex::new(Some(subscription_end)));
+            let app_fn = move || static_hook_app(subscription_end.clone());
+            let (routes, generator) = super::gen_route_list_with_exclusions_and_ssg_and_context(
+                app_fn.clone(),
+                None,
+                || {},
+            );
+            drop(generator);
+            let context = probe.clone();
+            let app = test::init_service(
+                ntex::web::App::new()
+                    .state(options)
+                    .leptos_routes_with_context(routes, move || context.context(), app_fn),
+            )
+            .await;
+            let uri = match stage {
+                Stage::StaticRenderEnded => "/static",
+                _ => "/subscribed",
+            };
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+            assert!(
+                response.status().is_success(),
+                "the static route must answer"
+            );
+            let body = test::read_body(response).await;
+            assert!(!body.is_empty(), "the static page must have a body");
+            if matches!(stage, Stage::RegenerationEnded) {
+                let (ran, hook_ran) = futures::channel::oneshot::channel();
+                *probe.ran.lock().unwrap() = Some(ran);
+                end_subscription
+                    .send(())
+                    .expect("the regeneration stream waits for its end");
+                ntex::time::timeout(ntex::time::Millis(5_000), hook_ran)
+                    .await
+                    .expect("the hook must run once the regeneration stream ends")
+                    .expect("the hook reports its run");
+            }
+        }
     }
     Owner::current() == caller
 }
@@ -749,6 +841,18 @@ lets_expect! {
                 equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
             }
         }
+        when the_static_render_of_a_page_ends {
+            let stage = Stage::StaticRenderEnded;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+        when the_regeneration_stream_of_a_static_page_ends {
+            let stage = Stage::RegenerationEnded;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
 
         when there_is_no_caller_owner {
             let caller = Caller::Absent;
@@ -792,45 +896,18 @@ lets_expect! {
                     equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
                 }
             }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum DropSite {
-    OriginThread,
-    OffOriginThread,
-}
-
-/// How often the `on_cleanup` hook of an Owner that another handle retains
-/// runs when an `OwnerCleanup` that holds it is dropped at `site`.
-fn reactive_cleanup_runs_when_dropped_at(site: DropSite) -> usize {
-    let cleaned = Arc::new(AtomicUsize::new(0));
-    let owner = Owner::new();
-    let retained = owner.clone();
-    let counter = cleaned.clone();
-    owner.with(|| {
-        on_cleanup(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })
-    });
-    let guard = crate::owner::OwnerCleanup::new(owner);
-    match site {
-        DropSite::OriginThread => drop(guard),
-        DropSite::OffOriginThread => std::thread::spawn(move || drop(guard)).join().unwrap(),
-    }
-    let observed = cleaned.load(Ordering::SeqCst);
-    retained.unset_with_forced_cleanup();
-    observed
-}
-
-lets_expect! {
-    expect(reactive_cleanup_runs_when_dropped_at(drop_site)) as cleanup_guard_thread_affinity {
-        let drop_site = DropSite::OriginThread;
-        to forces_cleanup_despite_a_retained_owner { equal(1_usize) }
-        when the_guard_is_dropped_off_its_origin_thread {
-            let drop_site = DropSite::OffOriginThread;
-            to preserves_the_documented_off_thread_fallback { equal(0_usize) }
+            when the_static_render_of_a_page_ends {
+                let stage = Stage::StaticRenderEnded;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_regeneration_stream_of_a_static_page_ends {
+                let stage = Stage::RegenerationEnded;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
         }
     }
 }
