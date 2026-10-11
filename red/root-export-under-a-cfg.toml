@@ -1,0 +1,12 @@
+about = "src/lib.rs exports extract and extract_with_err under a cfg predicate, which the walk of the public surface does not read, so it finds neither name at the crate root"
+spec = "tests/public_surface.rs"
+target = "public_surface"
+fails = [
+    "expect_the_public_items_of_this_crate::to_are_read_by_the_walk",
+    "expect_the_surface_table::to_classifies_only_public_names_of_this_crate",
+]
+
+[[edit]]
+file = "src/lib.rs"
+find = "pub use extract::{extract, extract_with_err};\n"
+replace = "#[cfg(all())]\npub use extract::{extract, extract_with_err};\n"

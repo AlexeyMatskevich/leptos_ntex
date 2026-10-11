@@ -14,5 +14,6 @@ pub mod http;
 pub mod ntex_family;
 pub mod root;
 pub mod runtime;
+pub mod surface;
 pub mod wire;
 pub mod ws;

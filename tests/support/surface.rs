@@ -1,0 +1,110 @@
+//! The public surface of the adapter: each name of the crate root with a
+//! class that says what of the application runs through it.
+//!
+//! The table [`SURFACE`] imports each of its names from the crate root, so a
+//! name that the root stops exporting fails to compile; the specification
+//! `tests/public_surface.rs` compares the table with the public names that
+//! it reads in the sources. A type is classified as a whole, with its
+//! methods.
+
+use super::adapter;
+
+/// What of the application runs through a public name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runs {
+    /// Builds a route or a request handler that answers a request by running
+    /// the application, or runs the application itself inside a request
+    /// handler of the application.
+    ApplicationRoute,
+    /// Builds a route or a service that answers requests without running
+    /// the application.
+    PlainRoute,
+    /// Runs the application, or a server function of it, outside a route or
+    /// a request handler that the adapter builds, or installs the executor
+    /// that the application runs on.
+    Start,
+    /// Runs nothing of the application and answers no request: settings,
+    /// types, and functions that the application calls while it runs.
+    No,
+}
+
+/// Declares [`SURFACE`] and imports each of its names from the crate root.
+macro_rules! surface {
+    ($($name:ident: $runs:ident,)*) => {
+        /// Each name of the crate root, with its class.
+        pub const SURFACE: &[(&str, Runs)] = &[$((stringify!($name), Runs::$runs)),*];
+
+        #[allow(
+            unused_imports,
+            reason = "each import is the check that its name is public at the crate root"
+        )]
+        mod reached {
+            $(pub use super::adapter::$name;)*
+        }
+    };
+}
+
+surface! {
+    DEFAULT_PAYLOAD_LIMIT: No,
+    DEFAULT_WS_CHANNEL_BUFFER: No,
+    LeptosServerFnConfig: No,
+    extract: No,
+    extract_with_err: No,
+    file_and_error_handler: ApplicationRoute,
+    file_and_error_handler_with_context: ApplicationRoute,
+    site_pkg_dir_service: PlainRoute,
+    LeptosRoutes: ApplicationRoute,
+    register_leptos_routes: ApplicationRoute,
+    handle_response_inner: ApplicationRoute,
+    render_app_async: ApplicationRoute,
+    render_app_async_with_context: ApplicationRoute,
+    render_app_to_stream: ApplicationRoute,
+    render_app_to_stream_in_order: ApplicationRoute,
+    render_app_to_stream_in_order_with_context: ApplicationRoute,
+    render_app_to_stream_with_context: ApplicationRoute,
+    render_app_to_stream_with_context_and_replace_blocks: ApplicationRoute,
+    Request: No,
+    RequestAccessError: No,
+    RequestRuntime: No,
+    RequestScope: No,
+    PinnedHtmlStream: No,
+    ResponseOptions: No,
+    ResponseParts: No,
+    redirect: No,
+    NtexRouteListing: No,
+    generate_route_list: Start,
+    generate_route_list_with_exclusions: Start,
+    generate_route_list_with_exclusions_and_ssg: Start,
+    generate_route_list_with_exclusions_and_ssg_and_context: Start,
+    generate_route_list_with_ssg: Start,
+    try_init_executor: Start,
+    NtexExecutor: No,
+    NtexRequest: No,
+    NtexServerFnBackend: No,
+    NtexServerResponse: No,
+    generate_request_and_parts: No,
+    get_server_fn_service: Start,
+    handle_server_fns: ApplicationRoute,
+    handle_server_fns_with_context: ApplicationRoute,
+    register_explicit: No,
+    server_fn_paths: No,
+    StaticGenerationError: No,
+    StaticGenerationReport: No,
+    StaticPolicyError: No,
+    StaticRouteGenerator: Start,
+    StaticRoutePolicy: No,
+    StaticStorageError: No,
+    StaticStorageLimits: No,
+    StaticWorkLimits: No,
+}
+
+/// Moves out the public field `.0` of [`adapter::ResponseOptions`],
+/// [`adapter::NtexRequest`] and [`adapter::NtexServerResponse`], so that this
+/// module compiles only while these fields are public.
+fn public_fields(
+    options: adapter::ResponseOptions,
+    request: adapter::NtexRequest,
+    response: adapter::NtexServerResponse,
+) {
+    let _ = (options.0, request.0, response.0);
+}

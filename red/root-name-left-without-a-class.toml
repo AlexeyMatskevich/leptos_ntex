@@ -1,0 +1,14 @@
+about = "src/render.rs gains a public function that the crate root exports and the surface table does not classify"
+spec = "tests/public_surface.rs"
+target = "public_surface"
+fails = ["expect_the_public_names_of_this_crate::to_have_each_a_class_in_the_surface_table"]
+
+[[edit]]
+file = "src/render.rs"
+find = "pub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {\n"
+replace = "/// A probe.\npub fn probe() {}\n\npub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {\n"
+
+[[edit]]
+file = "src/lib.rs"
+find = "    handle_response_inner, render_app_async, render_app_async_with_context, render_app_to_stream,\n"
+replace = "    handle_response_inner, probe, render_app_async, render_app_async_with_context, render_app_to_stream,\n"

@@ -1,0 +1,411 @@
+//! The public names of the crate root, read from the sources by [`walk`],
+//! against the classes of the surface table of `support::surface`.
+//!
+//! `syn` reads the sources.
+
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
+use lets_expect::*;
+use proc_macro2::{TokenStream, TokenTree};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
+    path::Path,
+};
+use support::surface::SURFACE;
+use syn::{Attribute, Item, Meta, UseTree, Visibility};
+
+/// What [`walk`] reads in the sources of a crate.
+#[derive(Debug, Default, PartialEq)]
+struct Walk {
+    /// The public names of the crate root.
+    names: BTreeSet<String>,
+    /// What [`walk`] does not read, one line each.
+    outside: Vec<String>,
+}
+
+/// Whether an item is built for an application, by its `cfg` attributes.
+enum Built {
+    Yes,
+    /// Under `#[cfg(test)]` or `#[cfg(doctest)]`.
+    No,
+    /// Under another `cfg`, written as the tokens of its predicate.
+    Under(String),
+}
+
+/// Reads the public names of the crate root from the sources that `read`
+/// gives by their path in the package, or `None` for a missing file: the file
+/// `src/lib.rs` and the file of each module that it declares with `pub mod`,
+/// `<name>.rs` or else `<name>/mod.rs` in the directory `src`.
+///
+/// A public item is one declared `pub` without a restriction. In these files
+/// the walk reads, at the top level, the fn, struct, enum, union, trait,
+/// trait alias, type, const and static items and the names that a `pub use`
+/// imports, also through groups; the names of `src/lib.rs` are the public
+/// names of the crate root. It leaves out private items, items under
+/// `#[cfg(test)]` or `#[cfg(doctest)]`, which an application does not build,
+/// `impl` blocks, and with them the methods of types, the modules themselves,
+/// and item macros without the token `pub`.
+///
+/// It lists in `outside` what it does not read: a public item under another
+/// `cfg`; a glob, `self` or renamed `pub use`; a `pub mod` written inline,
+/// with `#[path]`, or in a module file; an exported macro; an item macro with
+/// the token `pub`; an item of another kind, public or not, which includes
+/// what `syn` does not parse into a kind; and a public name of a module file
+/// that `src/lib.rs` does not export, since the surface table names items at
+/// the crate root.
+///
+/// Panics when `read` gives no file for `src/lib.rs` or for a module that it
+/// declares with `pub mod`, or when `syn` cannot parse a file.
+fn walk(read: impl Fn(&str) -> Option<String>) -> Walk {
+    let mut walk = Walk::default();
+    let mut modules = Vec::new();
+    let root = "src/lib.rs";
+    let text = read(root).unwrap_or_else(|| panic!("no file {root}"));
+    walk.names = public_names(
+        root,
+        &items(root, &text),
+        Some(&mut modules),
+        &mut walk.outside,
+    );
+    for module in modules {
+        let (path, text) = [format!("src/{module}.rs"), format!("src/{module}/mod.rs")]
+            .into_iter()
+            .find_map(|path| read(&path).map(|text| (path, text)))
+            .unwrap_or_else(|| panic!("no file for the module `{module}` of {root}"));
+        for name in public_names(&path, &items(&path, &text), None, &mut walk.outside) {
+            if !walk.names.contains(&name) {
+                walk.outside.push(format!(
+                    "{path}: `{name}` is public only through module `{module}`"
+                ));
+            }
+        }
+    }
+    walk
+}
+
+fn items(path: &str, text: &str) -> Vec<Item> {
+    syn::parse_file(text)
+        .unwrap_or_else(|error| panic!("syn cannot parse {path}: {error}"))
+        .items
+}
+
+/// The public names that the top level of the file `path` declares, by the
+/// rule of [`walk`]. `modules` takes the names of the modules that the file
+/// declares with `pub mod`, and is `None` for a module file.
+fn public_names(
+    path: &str,
+    items: &[Item],
+    mut modules: Option<&mut Vec<String>>,
+    outside: &mut Vec<String>,
+) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for item in items {
+        let (attrs, vis, name) = match item {
+            Item::Const(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::Enum(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::Fn(item) => (&item.attrs, &item.vis, item.sig.ident.to_string()),
+            Item::Static(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::Struct(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::Trait(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::TraitAlias(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::Type(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::Union(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::Use(item) => (&item.attrs, &item.vis, "pub use".to_string()),
+            Item::Mod(item) => (&item.attrs, &item.vis, item.ident.to_string()),
+            Item::Impl(_) => continue,
+            Item::Macro(item) => {
+                if has(&item.attrs, "macro_export") {
+                    let name = item
+                        .ident
+                        .as_ref()
+                        .map_or_else(String::new, ToString::to_string);
+                    outside.push(format!("{path}: exported macro `{name}`"));
+                } else if holds_pub(&item.mac.tokens) {
+                    let segments: Vec<String> = item
+                        .mac
+                        .path
+                        .segments
+                        .iter()
+                        .map(|segment| segment.ident.to_string())
+                        .collect();
+                    outside.push(format!(
+                        "{path}: item macro `{}!` with the token `pub`",
+                        segments.join("::")
+                    ));
+                }
+                continue;
+            }
+            _ => {
+                outside.push(format!(
+                    "{path}: an item of a kind that the walk does not read"
+                ));
+                continue;
+            }
+        };
+        if !matches!(vis, Visibility::Public(_)) {
+            continue;
+        }
+        match built(attrs) {
+            Built::Yes => {}
+            Built::No => continue,
+            Built::Under(predicate) => {
+                outside.push(format!("{path}: `{name}` under #[cfg({predicate})]"));
+                continue;
+            }
+        }
+        match item {
+            Item::Use(item) => imported(path, &item.tree, &mut names, outside),
+            Item::Mod(item) => match modules.as_deref_mut() {
+                Some(modules) if item.content.is_none() && !has(&item.attrs, "path") => {
+                    modules.push(name);
+                }
+                _ => outside.push(format!(
+                    "{path}: public module `{name}` written inline, with #[path] or in a module file"
+                )),
+            },
+            _ => {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
+/// Adds to `names` the names that the tree of a `pub use` imports, by the
+/// rule of [`walk`].
+fn imported(path: &str, tree: &UseTree, names: &mut BTreeSet<String>, outside: &mut Vec<String>) {
+    match tree {
+        UseTree::Path(tree) => imported(path, &tree.tree, names, outside),
+        UseTree::Name(tree) if tree.ident == "self" => {
+            outside.push(format!("{path}: a public `self` import"));
+        }
+        UseTree::Name(tree) => {
+            names.insert(tree.ident.to_string());
+        }
+        UseTree::Rename(tree) => outside.push(format!(
+            "{path}: `{}` imported publicly as `{}`",
+            tree.ident, tree.rename
+        )),
+        UseTree::Glob(_) => outside.push(format!("{path}: a public glob import")),
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                imported(path, tree, names, outside);
+            }
+        }
+    }
+}
+
+fn has(attrs: &[Attribute], name: &str) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident(name))
+}
+
+fn built(attrs: &[Attribute]) -> Built {
+    let mut built = Built::Yes;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("cfg")) {
+        let predicate = match &attr.meta {
+            Meta::List(list) => list.tokens.to_string(),
+            meta => panic!("a cfg attribute without a list: {meta:?}"),
+        };
+        if predicate == "test" || predicate == "doctest" {
+            return Built::No;
+        }
+        built = Built::Under(predicate);
+    }
+    built
+}
+
+fn holds_pub(tokens: &TokenStream) -> bool {
+    tokens.clone().into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == "pub",
+        TokenTree::Group(group) => holds_pub(&group.stream()),
+        TokenTree::Punct(_) | TokenTree::Literal(_) => false,
+    })
+}
+
+/// The files of this package, read from the working tree.
+fn this_package(path: &str) -> Option<String> {
+    match std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => panic!("{path}: {error}"),
+    }
+}
+
+/// The names of `names` that the surface table does not classify.
+fn without_a_class(names: &BTreeSet<String>) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| !SURFACE.iter().any(|(classified, _)| classified == name))
+        .cloned()
+        .collect()
+}
+
+/// The names of the surface table that are not in `names`.
+fn without_an_item(names: &BTreeSet<String>) -> Vec<String> {
+    SURFACE
+        .iter()
+        .filter(|(classified, _)| !names.contains(*classified))
+        .map(|(classified, _)| classified.to_string())
+        .collect()
+}
+
+/// The walk of a crate whose files are `files`, pairs of a path and a text.
+fn walk_of(files: &[(&str, &str)]) -> Walk {
+    let files: BTreeMap<String, String> = files
+        .iter()
+        .map(|(path, text)| (path.to_string(), text.to_string()))
+        .collect();
+    walk(|path| files.get(path).cloned())
+}
+
+fn found(names: &[&str], outside: &[&str]) -> Walk {
+    Walk {
+        names: names.iter().map(ToString::to_string).collect(),
+        outside: outside.iter().map(ToString::to_string).collect(),
+    }
+}
+
+lets_expect! {
+    expect(walk(this_package).outside) as the_public_items_of_this_crate {
+        to are_read_by_the_walk { equal(Vec::<String>::new()) }
+    }
+
+    expect(without_a_class(&walk(this_package).names)) as the_public_names_of_this_crate {
+        to have_each_a_class_in_the_surface_table { equal(Vec::<String>::new()) }
+    }
+
+    expect(without_an_item(&walk(this_package).names)) as the_surface_table {
+        to classifies_only_public_names_of_this_crate { equal(Vec::<String>::new()) }
+    }
+
+    expect(walk_of(&[("src/lib.rs", lib), (module_path, module)])) as the_walk_of_a_crate {
+        let lib = "pub mod m;\npub use m::{Alpha, beta};\n";
+        let module_path = "src/m.rs";
+        let module = "pub struct Alpha;\npub fn beta() {}\n";
+
+        to reads_the_names_that_the_root_exports_from_a_public_module {
+            equal(found(&["Alpha", "beta"], &[]))
+        }
+
+        when the_module_is_a_directory {
+            let module_path = "src/m/mod.rs";
+            to reads_its_file_in_the_directory { equal(found(&["Alpha", "beta"], &[])) }
+        }
+        when the_file_of_a_public_module_is_missing {
+            let module_path = "src/n.rs";
+            to panic
+        }
+        when the_root_declares_items_of_each_read_kind {
+            let lib = "pub fn a() {}\npub struct B;\npub enum C {}\npub union D { e: u8 }\npub trait F {}\npub trait G = F;\npub type H = u8;\npub const I: u8 = 0;\npub static J: u8 = 0;\n";
+            to reads_each_name { equal(found(&["B", "C", "D", "F", "G", "H", "I", "J", "a"], &[])) }
+        }
+
+        when a_module_item_is_not_public {
+            let module = "pub struct Alpha;\npub fn beta() {}\npub(crate) fn gamma() {}\nfn delta() {}\n";
+            to leaves_it_out { equal(found(&["Alpha", "beta"], &[])) }
+        }
+        when a_public_module_item_is_under_cfg {
+            when the_predicate_is_test {
+                let module = "pub struct Alpha;\npub fn beta() {}\n#[cfg(test)]\npub fn gamma() {}\n";
+                to leaves_it_out { equal(found(&["Alpha", "beta"], &[])) }
+            }
+            when the_predicate_is_doctest {
+                let module = "pub struct Alpha;\npub fn beta() {}\n#[cfg(doctest)]\npub struct Gamma;\n";
+                to leaves_it_out { equal(found(&["Alpha", "beta"], &[])) }
+            }
+            when the_predicate_is_another {
+                let module = "pub struct Alpha;\npub fn beta() {}\n#[cfg(unix)]\npub fn gamma() {}\n";
+                to lists_it_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m.rs: `gamma` under #[cfg(unix)]"]))
+                }
+            }
+        }
+        when a_public_module_item_is_not_exported_by_the_root {
+            let module = "pub struct Alpha;\npub fn beta() {}\npub fn gamma() {}\n";
+            to lists_it_outside_the_walk {
+                equal(found(&["Alpha", "beta"], &["src/m.rs: `gamma` is public only through module `m`"]))
+            }
+        }
+
+        when the_root_imports_with_a_glob {
+            let lib = "pub mod m;\npub use m::*;\n";
+            to lists_the_import_and_the_names_it_hides {
+                equal(found(&[], &[
+                    "src/lib.rs: a public glob import",
+                    "src/m.rs: `Alpha` is public only through module `m`",
+                    "src/m.rs: `beta` is public only through module `m`",
+                ]))
+            }
+        }
+        when the_root_imports_under_another_name {
+            let lib = "pub mod m;\npub use m::{Alpha, beta as gamma};\n";
+            to lists_the_import_and_the_name_it_hides {
+                equal(found(&["Alpha"], &[
+                    "src/lib.rs: `beta` imported publicly as `gamma`",
+                    "src/m.rs: `beta` is public only through module `m`",
+                ]))
+            }
+        }
+        when the_root_imports_a_module_with_self {
+            let lib = "pub mod m;\npub use m::{self, Alpha, beta};\n";
+            to lists_the_import { equal(found(&["Alpha", "beta"], &["src/lib.rs: a public `self` import"])) }
+        }
+        when the_root_exports_from_a_private_module {
+            let lib = "mod m;\npub use m::{Alpha, beta};\n";
+            to reads_the_names_of_the_root { equal(found(&["Alpha", "beta"], &[])) }
+        }
+
+        when a_public_module_is_written_inline {
+            let lib = "pub mod m;\npub use m::{Alpha, beta};\npub mod n {}\n";
+            to lists_it_outside_the_walk {
+                equal(found(&["Alpha", "beta"], &["src/lib.rs: public module `n` written inline, with #[path] or in a module file"]))
+            }
+        }
+        when a_public_module_is_declared_with_a_path {
+            let lib = "#[path = \"m.rs\"]\npub mod m;\npub use m::{Alpha, beta};\n";
+            to lists_it_outside_the_walk {
+                equal(found(&["Alpha", "beta"], &["src/lib.rs: public module `m` written inline, with #[path] or in a module file"]))
+            }
+        }
+        when a_module_file_declares_a_public_module {
+            let module = "pub struct Alpha;\npub fn beta() {}\npub mod inner;\n";
+            to lists_it_outside_the_walk {
+                equal(found(&["Alpha", "beta"], &["src/m.rs: public module `inner` written inline, with #[path] or in a module file"]))
+            }
+        }
+
+        when a_module_declares_a_macro {
+            when the_macro_is_exported {
+                let module = "pub struct Alpha;\npub fn beta() {}\n#[macro_export]\nmacro_rules! gamma { () => {} }\n";
+                to lists_it_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m.rs: exported macro `gamma`"]))
+                }
+            }
+            when the_macro_is_local {
+                let module = "pub struct Alpha;\npub fn beta() {}\nmacro_rules! gamma { () => {} }\n";
+                to leaves_it_out { equal(found(&["Alpha", "beta"], &[])) }
+            }
+        }
+        when a_module_invokes_an_item_macro {
+            when its_tokens_hold_pub {
+                let module = "pub struct Alpha;\npub fn beta() {}\nstd::thread_local! { pub static GAMMA: u8 = 0; }\n";
+                to lists_it_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m.rs: item macro `std::thread_local!` with the token `pub`"]))
+                }
+            }
+            when its_tokens_hold_no_pub {
+                let module = "pub struct Alpha;\npub fn beta() {}\nthread_local! { static GAMMA: u8 = 0; }\n";
+                to leaves_it_out { equal(found(&["Alpha", "beta"], &[])) }
+            }
+        }
+        when a_module_declares_an_item_of_another_kind {
+            let module = "pub struct Alpha;\npub fn beta() {}\npub extern crate core;\n";
+            to lists_it_outside_the_walk {
+                equal(found(&["Alpha", "beta"], &["src/m.rs: an item of a kind that the walk does not read"]))
+            }
+        }
+    }
+}
