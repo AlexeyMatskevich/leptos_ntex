@@ -1,0 +1,13 @@
+about = "the end of the reactive scope of a page drops its Owner instead of forcing its cleanup, so a page whose Owner another handle retains never runs its `on_cleanup` hooks"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_ssr_owner_lifetime::to_cleans_once_after_body_completion",
+    "tests::owner_lifecycle::expect_ssr_owner_lifetime::when_the_body_is_dropped_early::to_cleans_once_on_cancellation",
+    "tests::owner_lifecycle::expect_ssr_owner_lifetime::when_the_stream_builder_is_pending::to_cleans_once_on_cancellation",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        owner.set();\n        finish_all([|| owner.unset_with_forced_cleanup()]);\n"
+replace = "        owner.set();\n        finish_all([|| drop(owner)]);\n"

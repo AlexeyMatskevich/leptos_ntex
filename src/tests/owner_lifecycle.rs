@@ -509,3 +509,290 @@ lets_expect! {
         }
     }
 }
+
+/// The Owner that is current where a request is driven: the caller of the
+/// handler or of `handle_response_inner`.
+#[derive(Clone, Copy)]
+enum Caller {
+    /// An Owner that provides `CallerMarker(7)`.
+    Marked,
+    /// No Owner.
+    Absent,
+}
+
+/// How the reactive scope of a request ends.
+#[derive(Clone, Copy)]
+enum Stage {
+    /// `handle_response_inner` is dropped while its stream builder is pending.
+    CancelledBeforeHeaders,
+    /// The body of a page from `handle_response_inner` is dropped before its end.
+    BodyDroppedEarly,
+    /// The body of a page from `handle_response_inner` is read to its end.
+    BodyCompleted,
+    /// The body of the shell that the file fallback renders on a miss is
+    /// dropped before its end.
+    ShellBodyDroppedEarly,
+    /// The body of the shell that the file fallback renders on a miss is read
+    /// to its end.
+    ShellBodyCompleted,
+    /// The file fallback serves a file.
+    FileHit,
+}
+
+/// What the `on_cleanup` hook that the context callback registers saw, and
+/// what the caller sees after the scope ended.
+#[derive(Debug, PartialEq)]
+struct HookScope {
+    /// How often the hook ran.
+    runs: usize,
+    /// Whether an Owner was current in a run of the hook.
+    current_owner: bool,
+    /// The `CallerMarker` that the first run of the hook could read.
+    caller_marker: Option<u8>,
+    /// The `CallerMarker` that the context callback could read.
+    context_marker: Option<u8>,
+    /// Whether the Owner current after the end is the caller's.
+    caller_restored_after: bool,
+}
+
+/// One run of the hook: whether an Owner was current and the
+/// `CallerMarker` it could read.
+struct HookRun {
+    current_owner: bool,
+    caller_marker: Option<u8>,
+}
+
+#[derive(Clone, Default)]
+struct HookProbe {
+    runs: Arc<Mutex<Vec<HookRun>>>,
+    context_marker: Arc<Mutex<Option<u8>>>,
+}
+
+impl HookProbe {
+    /// The context callback: records what it reads and registers the hook.
+    fn context(&self) {
+        *self.context_marker.lock().unwrap() = use_context::<CallerMarker>().map(|marker| marker.0);
+        let runs = self.runs.clone();
+        on_cleanup(move || {
+            runs.lock().unwrap().push(HookRun {
+                current_owner: Owner::current().is_some(),
+                caller_marker: use_context::<CallerMarker>().map(|marker| marker.0),
+            });
+        });
+    }
+}
+
+/// Drives the request of `stage` to its end and returns whether the Owner
+/// current afterwards is `caller`.
+async fn end_request(stage: Stage, probe: HookProbe, caller: Option<Owner>) -> bool {
+    match stage {
+        Stage::CancelledBeforeHeaders | Stage::BodyDroppedEarly | Stage::BodyCompleted => {
+            let context = probe.clone();
+            let mut response = handle_response_inner(
+                move || context.context(),
+                || "page",
+                test::TestRequest::get().uri("/").to_http_request(),
+                match stage {
+                    Stage::CancelledBeforeHeaders => pending_builder,
+                    _ => ready_body,
+                },
+            );
+            match stage {
+                Stage::CancelledBeforeHeaders => {
+                    assert!(
+                        futures::poll!(response.as_mut()).is_pending(),
+                        "the fixture must stop before a response exists"
+                    );
+                    drop(response);
+                }
+                Stage::BodyDroppedEarly => drop(response.await),
+                _ => {
+                    let mut response = response.await;
+                    let body = test::load_stream(response.take_body()).await.unwrap();
+                    assert!(!body.is_empty(), "the page must have a body");
+                    drop(response);
+                }
+            }
+        }
+        Stage::ShellBodyDroppedEarly | Stage::ShellBodyCompleted | Stage::FileHit => {
+            let root = super::support::root::TempRoot::new("cleanup_hook_scope");
+            std::fs::write(root.path().join("hello.txt"), "world").unwrap();
+            let options = LeptosOptions::builder()
+                .output_name("cleanup_hook_scope")
+                .site_root(root.path().to_string_lossy().into_owned())
+                .site_pkg_dir("")
+                .build();
+            let context = probe.clone();
+            let app = test::init_service(ntex::web::App::new().state(options).route(
+                "/{tail}*",
+                crate::file_and_error_handler_with_context::<_, ntex::web::DefaultError>(
+                    move || context.context(),
+                    |_| view! { <p>"missing"</p> },
+                ),
+            ))
+            .await;
+            let uri = match stage {
+                Stage::FileHit => "/hello.txt",
+                _ => "/missing.txt",
+            };
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+            match stage {
+                Stage::ShellBodyDroppedEarly => drop(response),
+                _ => {
+                    let body = test::read_body(response).await;
+                    assert!(!body.is_empty(), "the response must have a body");
+                }
+            }
+        }
+    }
+    Owner::current() == caller
+}
+
+fn hook_scope(caller: Caller, stage: Stage) -> HookScope {
+    run_ntex(async move {
+        let probe = HookProbe::default();
+        let restored = match caller {
+            Caller::Marked => {
+                let owner = Owner::new();
+                owner.with(|| provide_context(CallerMarker(7)));
+                leptos::reactive::computed::ScopedFuture {
+                    owner: owner.clone(),
+                    observer: None,
+                    fut: end_request(stage, probe.clone(), Some(owner)),
+                }
+                .await
+            }
+            Caller::Absent => end_request(stage, probe.clone(), None).await,
+        };
+        let runs = probe.runs.lock().unwrap();
+        HookScope {
+            runs: runs.len(),
+            current_owner: runs.iter().any(|run| run.current_owner),
+            caller_marker: runs.first().and_then(|run| run.caller_marker),
+            context_marker: *probe.context_marker.lock().unwrap(),
+            caller_restored_after: restored,
+        }
+    })
+}
+
+lets_expect! {
+    expect(hook_scope(caller, stage)) as cleanup_hook_scope {
+        let caller = Caller::Marked;
+        let stage = Stage::BodyCompleted;
+
+        to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+            equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+        }
+        when the_page_body_is_dropped_before_its_end {
+            let stage = Stage::BodyDroppedEarly;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+        when the_page_is_cancelled_before_its_headers {
+            let stage = Stage::CancelledBeforeHeaders;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+        when the_fallback_shell_body_is_read_to_its_end {
+            let stage = Stage::ShellBodyCompleted;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+        when the_fallback_shell_body_is_dropped_before_its_end {
+            let stage = Stage::ShellBodyDroppedEarly;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+        when the_fallback_serves_a_file {
+            let stage = Stage::FileHit;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+
+        when there_is_no_caller_owner {
+            let caller = Caller::Absent;
+
+            to runs_the_hook_once_without_an_owner_and_leaves_none {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+            when the_page_body_is_dropped_before_its_end {
+                let stage = Stage::BodyDroppedEarly;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_page_is_cancelled_before_its_headers {
+                let stage = Stage::CancelledBeforeHeaders;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_fallback_shell_body_is_read_to_its_end {
+                let stage = Stage::ShellBodyCompleted;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_fallback_shell_body_is_dropped_before_its_end {
+                let stage = Stage::ShellBodyDroppedEarly;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_fallback_serves_a_file {
+                let stage = Stage::FileHit;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DropSite {
+    OriginThread,
+    OffOriginThread,
+}
+
+/// How often the `on_cleanup` hook of an Owner that another handle retains
+/// runs when an `OwnerLease` that holds it is dropped at `site`.
+fn reactive_cleanup_runs_when_dropped_at(site: DropSite) -> usize {
+    let cleaned = Arc::new(AtomicUsize::new(0));
+    let owner = Owner::new();
+    let retained = owner.clone();
+    let counter = cleaned.clone();
+    owner.with(|| {
+        on_cleanup(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+    let lease = crate::owner::OwnerLease::new(
+        futures::stream::iter(vec!["partial".to_string()]),
+        Arc::new(crate::owner::OwnerCleanup::new(owner)),
+    );
+    match site {
+        DropSite::OriginThread => drop(lease),
+        DropSite::OffOriginThread => std::thread::spawn(move || drop(lease)).join().unwrap(),
+    }
+    let observed = cleaned.load(Ordering::SeqCst);
+    retained.unset_with_forced_cleanup();
+    observed
+}
+
+lets_expect! {
+    expect(reactive_cleanup_runs_when_dropped_at(drop_site)) as body_cleanup_thread_affinity {
+        let drop_site = DropSite::OriginThread;
+        to forces_cleanup_despite_a_retained_owner { equal(1_usize) }
+        when the_body_is_dropped_off_its_origin_thread {
+            let drop_site = DropSite::OffOriginThread;
+            to preserves_the_documented_off_thread_fallback { equal(0_usize) }
+        }
+    }
+}

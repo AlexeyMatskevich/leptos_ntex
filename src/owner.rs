@@ -1,17 +1,280 @@
 //! Reactive cleanup tied to an integration lifetime rather than Owner handles.
 
+use hydration_context::SharedContext;
+use leptos::IntoView;
 use leptos::reactive::owner::Owner;
+use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream, build_response};
 use ntex::http::body::{Body, BodySize, MessageBody, ResponseBody};
 use ntex::util::Bytes;
 use ntex::web::HttpResponse;
 use std::{
+    any::Any,
+    cell::Cell,
     error::Error,
     future::Future,
+    pin::Pin,
     rc::Rc,
     sync::Arc,
     task::{Context, Poll},
     thread::ThreadId,
 };
+
+/// The `stream_builder` of a render: it turns the view into a stream of HTML
+/// chunks, as `build_response` of `leptos_integration_utils` takes it.
+pub(crate) type StreamBuilder<IV> =
+    fn(IV, BoxedFnOnce<PinnedStream<String>>, bool) -> PinnedFuture<PinnedStream<String>>;
+
+/// Why a [`Life`] no longer runs application code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stopped {
+    /// Application code panicked inside the life.
+    Panicked,
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Panicked => f.write_str("application code panicked"),
+        }
+    }
+}
+
+impl Error for Stopped {}
+
+/// The reactive scope of one unit of application work: the render of a page
+/// or of the shell of the file fallback, or the context of a file that the
+/// fallback serves.
+///
+/// Its root Owner is created by its constructor, and no method of the life
+/// returns it. The adapter runs application code under it through
+/// [`Life::enter`], [`Life::work`] and the body that [`Life::attach`] wraps,
+/// and its `on_cleanup` hooks when the life ends. The life ends when its last
+/// handle drops, on the thread that created it, since it is not `Send`; its
+/// cleanup is `LifeInner::end`.
+///
+/// A panic in [`Life::enter`] or in a poll of the work or of the body stops
+/// the life, and the panic continues to unwind from that call or poll. After
+/// that, [`Life::enter`] does not run its work, and a poll of the work or of
+/// the body destroys it under the root Owner instead of polling it; each
+/// returns [`Stopped`].
+pub(crate) struct Life(Rc<LifeInner>);
+
+struct LifeInner {
+    /// The root Owner, `Some` until `end`.
+    owner: Option<Owner>,
+    /// `Some` once the life no longer runs application code.
+    stopped: Cell<Option<Stopped>>,
+}
+
+impl Life {
+    /// The life of a render, over the root Owner that `build_response`
+    /// creates. `build_response` of `leptos_integration_utils` 0.8.8 and
+    /// 0.8.9 runs `additional_context` and `app_fn` in the first poll of the
+    /// future that it returns, not when it is called; the caller polls that
+    /// future in [`Life::work`].
+    pub(crate) fn rendering<IV: IntoView + 'static>(
+        app_fn: impl FnOnce() -> IV + Send + 'static,
+        additional_context: impl FnOnce() + Send + 'static,
+        stream_builder: StreamBuilder<IV>,
+        supports_ooo: bool,
+    ) -> (Life, PinnedFuture<PinnedStream<String>>) {
+        let (owner, stream) = {
+            let _restore = RestoreOwner::capture();
+            build_response(app_fn, additional_context, stream_builder, supports_ooo)
+        };
+        (Life::install(owner), stream)
+    }
+
+    /// A life over a new root Owner without a shared context.
+    pub(crate) fn root() -> Life {
+        let owner = {
+            let _restore = RestoreOwner::capture();
+            Owner::new_root(None)
+        };
+        Life::install(owner)
+    }
+
+    fn install(owner: Owner) -> Life {
+        Life(Rc::new(LifeInner {
+            owner: Some(owner),
+            stopped: Cell::new(None),
+        }))
+    }
+
+    fn owner(&self) -> &Owner {
+        self.0
+            .owner
+            .as_ref()
+            .expect("a life keeps its Owner until its last handle drops")
+    }
+
+    /// Runs `work` under the root Owner of the life.
+    ///
+    /// # Errors
+    ///
+    /// The cause when the life is stopped; `work` does not run then.
+    pub(crate) fn enter<R>(&self, work: impl FnOnce() -> R) -> Result<R, Stopped> {
+        if let Some(cause) = self.0.stopped.get() {
+            return Err(cause);
+        }
+        match run_app(self.owner(), work) {
+            Ok(value) => Ok(value),
+            Err(payload) => self.0.stop(payload),
+        }
+    }
+
+    /// The shared context of the root Owner.
+    pub(crate) fn shared_context(&self) -> Option<Arc<dyn SharedContext + Send + Sync>> {
+        self.owner().shared_context()
+    }
+
+    /// `future`, polled and destroyed under the root Owner of the life.
+    pub(crate) fn work<F: Future>(&self, future: F) -> InLife<F> {
+        InLife {
+            inner: Some(Box::pin(future)),
+            life: Life(self.0.clone()),
+        }
+    }
+
+    /// Moves the life into the body of `response`, which is then polled and
+    /// destroyed under the root Owner of the life.
+    pub(crate) fn attach(self, response: HttpResponse) -> HttpResponse {
+        response.map_body(|_, body| {
+            ResponseBody::Body(Body::from_message(InLife {
+                inner: Some(Box::pin(body)),
+                life: self,
+            }))
+        })
+    }
+}
+
+impl LifeInner {
+    /// Stops the life for the panic of `payload`, then continues that panic.
+    fn stop(&self, payload: Box<dyn Any + Send>) -> ! {
+        self.stopped.set(Some(Stopped::Panicked));
+        std::panic::resume_unwind(payload)
+    }
+
+    /// The cleanup of the life. Its root Owner is made current and cleaned
+    /// up with `unset_with_forced_cleanup`, which removes it as the current
+    /// Owner first, so `on_cleanup` hooks run without a current Owner. The
+    /// Owner that was current before is current again afterwards, also when
+    /// a hook panics; the panic policy is [`finish_all`]'s.
+    fn end(&mut self) {
+        let Some(owner) = self.owner.take() else {
+            return;
+        };
+        let _restore = RestoreOwner::capture();
+        owner.set();
+        finish_all([|| owner.unset_with_forced_cleanup()]);
+    }
+}
+
+impl Drop for LifeInner {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// A future or a response body that runs inside a [`Life`]: each poll runs
+/// under its root Owner, and the value is destroyed under it before this
+/// handle of the life drops.
+pub(crate) struct InLife<T: ?Sized> {
+    inner: Option<Pin<Box<T>>>,
+    life: Life,
+}
+
+impl<T: ?Sized> InLife<T> {
+    /// The cause when the life is stopped, after the value was destroyed.
+    fn stopped(&mut self) -> Option<Stopped> {
+        let cause = self.life.0.stopped.get()?;
+        self.destroy();
+        Some(cause)
+    }
+
+    /// Destroys the value under the root Owner of the life, under the panic
+    /// policy of [`finish_all`].
+    fn destroy(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            let owner = self.life.owner();
+            finish_all([|| {
+                if let Err(payload) = run_app(owner, || drop(inner)) {
+                    std::panic::resume_unwind(payload);
+                }
+            }]);
+        }
+    }
+}
+
+impl<F: Future + ?Sized> Future for InLife<F> {
+    type Output = Result<F::Output, Stopped>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if let Some(cause) = this.stopped() {
+            return Poll::Ready(Err(cause));
+        }
+        let inner = this.inner.as_mut().expect("present while the life runs");
+        match run_app(this.life.owner(), || inner.as_mut().poll(cx)) {
+            Ok(poll) => poll.map(Ok),
+            Err(payload) => this.life.0.stop(payload),
+        }
+    }
+}
+
+impl<B: MessageBody + Unpin + ?Sized> MessageBody for InLife<B> {
+    fn size(&self) -> BodySize {
+        self.inner
+            .as_ref()
+            .map_or(BodySize::None, |body| body.size())
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        if let Some(cause) = self.stopped() {
+            return Poll::Ready(Some(Err(Rc::new(cause))));
+        }
+        let body = self.inner.as_mut().expect("present while the life runs");
+        match run_app(self.life.owner(), || {
+            body.as_mut().get_mut().poll_next_chunk(cx)
+        }) {
+            Ok(poll) => poll,
+            Err(payload) => self.life.0.stop(payload),
+        }
+    }
+}
+
+impl<T: ?Sized> Drop for InLife<T> {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
+/// Runs `work` under `owner`, the root Owner of a [`Life`], as one poll of
+/// reactive_graph's `ScopedFuture` without an observer, and returns its panic
+/// instead of unwinding. The Owner that was current before is current again
+/// afterwards. [`Life::enter`], the polls of an [`InLife`] and the
+/// destruction of its value run through it; the `on_cleanup` hooks of the
+/// life run in `LifeInner::end`.
+fn run_app<R>(owner: &Owner, work: impl FnOnce() -> R) -> std::thread::Result<R> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _restore = RestoreOwner::capture();
+        let mut work = Some(work);
+        let scoped = leptos::reactive::computed::ScopedFuture {
+            owner: owner.clone(),
+            observer: None,
+            fut: std::future::poll_fn(|_| {
+                Poll::Ready(work.take().expect("the scoped poll runs once")())
+            }),
+        };
+        match std::pin::pin!(scoped).poll(&mut Context::from_waker(std::task::Waker::noop())) {
+            Poll::Ready(value) => value,
+            Poll::Pending => unreachable!("the scoped poll completes immediately"),
+        }
+    }))
+}
 
 pub(crate) struct OwnerCleanup {
     owner: Option<Owner>,
@@ -98,8 +361,8 @@ pub(crate) fn with_owner_cleanup(response: HttpResponse, owner: Arc<OwnerCleanup
         .map_body(|_, inner| ResponseBody::Body(Body::from_message(OwnerLease::new(inner, owner))))
 }
 
-/// Keeps reactive values alive until the wrapped producer (an HTML chunk
-/// stream or a response body) and its destructor finish. Every poll runs in
+/// Keeps reactive values alive until the wrapped response body and its
+/// destructor finish. Every poll runs in
 /// the retained Owner; Drop destroys the producer before forcing reactive
 /// cleanup, then restores the caller's Owner (and its arena when present) even
 /// if either destructor unwinds. An ownerless caller remains without an Owner.
@@ -124,14 +387,6 @@ impl<T: ?Sized> OwnerLease<T> {
             .as_ref()
             .expect("owner present until drop")
             .with_context(|| work(inner.as_mut()))
-    }
-}
-
-impl<T: futures::Stream + ?Sized> futures::Stream for OwnerLease<T> {
-    type Item = T::Item;
-
-    fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.get_mut().in_owner(|inner| inner.poll_next(cx))
     }
 }
 

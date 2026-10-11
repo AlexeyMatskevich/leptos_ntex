@@ -2,8 +2,8 @@
 //!
 //! Hosts the response side of the integration: the [`ResponseOptions`]
 //! override used from inside components/server-fns, the boxed streaming
-//! HTML body type, the `ExtendResponse` adapter for ntex, and the
-//! public [`redirect`] helper.
+//! HTML body type, the pipeline that renders a page into a response, and
+//! the public [`redirect`] helper.
 
 use futures::{Stream, StreamExt, stream::once};
 use ntex::http::{
@@ -15,7 +15,6 @@ use ntex::web::HttpResponse;
 use or_poisoned::OrPoisoned;
 use server_fn::redirect::REDIRECT_HEADER;
 use std::{
-    future::Future,
     io,
     sync::{Arc, RwLock},
 };
@@ -23,12 +22,9 @@ use std::{
 use leptos::context::{provide_context, use_context};
 use leptos::prelude::ReadValue;
 use leptos::{IntoView, PrefetchLazyFn, WasmSplitManifest};
-use leptos_integration_utils::{
-    BoxedFnOnce, ExtendResponse, PinnedFuture, PinnedStream, build_response,
-};
 use leptos_meta::{Link, ServerMetaContextOutput};
 
-use crate::owner::{OwnerCleanup, OwnerLease, RestoreOwner, ScopedWork};
+use crate::owner::{Life, Stopped, StreamBuilder};
 use crate::request::Request;
 
 /// A boxed stream of HTML chunks, as used for progressive streaming of SSR
@@ -215,10 +211,8 @@ pub(crate) fn header_merge(key: &HeaderName) -> HeaderMerge {
     }
 }
 
-impl ExtendResponse for NtexResponse {
-    type ResponseOptions = ResponseOptions;
-
-    fn from_stream(stream: impl Stream<Item = String> + Send + 'static) -> Self {
+impl NtexResponse {
+    fn from_stream(stream: impl Stream<Item = String> + 'static) -> Self {
         let pinned = Box::pin(stream.map(|chunk| Ok::<NBytes, io::Error>(NBytes::from(chunk))));
         NtexResponse(
             HttpResponse::Ok()
@@ -227,7 +221,7 @@ impl ExtendResponse for NtexResponse {
         )
     }
 
-    fn extend_response(&mut self, res_options: &Self::ResponseOptions) {
+    pub(crate) fn extend_response(&mut self, res_options: &ResponseOptions) {
         let taken = std::mem::take(&mut *res_options.0.write().or_poisoned());
         self.extend_response_parts(taken);
     }
@@ -255,128 +249,107 @@ impl ExtendResponse for NtexResponse {
             }
         }
     }
+}
 
-    // Local override of `ExtendResponse::from_app` from
-    // `leptos_integration_utils`. In 0.8.8 and 0.8.9, its cleanup is a
-    // trailing item of the body stream, which misses cancellation. An
-    // integration guard is armed before the first await, survives response
-    // construction, and outlives the body's destructor.
-    //
-    // Remove this copy only when a released upstream implementation provides
-    // cleanup on cancellation before headers and during the body, also while
-    // Owner handles are retained, destructor ordering including thread-affine
-    // destruction, and restoration of the caller's context.
-    //
-    // The explicit `-> impl Future + Send` form (rather than `async fn`)
-    // mirrors the upstream trait method's signature verbatim and keeps the
-    // `Send` bound visible; clippy's `manual_async_fn` would rewrite it.
-    #[allow(clippy::manual_async_fn)]
-    fn from_app<IV>(
-        app_fn: impl FnOnce() -> IV + Send + 'static,
-        meta_context: ServerMetaContextOutput,
-        additional_context: impl FnOnce() + Send + 'static,
-        res_options: Self::ResponseOptions,
-        stream_builder: fn(
-            IV,
-            BoxedFnOnce<PinnedStream<String>>,
-            bool,
-        ) -> PinnedFuture<PinnedStream<String>>,
-        supports_ooo: bool,
-    ) -> impl Future<Output = Self> + Send
-    where
-        IV: IntoView + 'static,
-    {
-        async move {
+/// Renders a page of `app_fn` into a response whose body streams its HTML.
+///
+/// It takes the steps of `ExtendResponse::from_app` of
+/// `leptos_integration_utils` 0.8.9 in a [`Life`]: the response is built in
+/// [`Life::work`] and its body is attached to the life, so the Owner of the
+/// page is cleaned up when the last of the two is dropped, also before the
+/// response exists. `from_app` of 0.8.8 and 0.8.9 cleans it up after the
+/// last item of the body stream.
+pub(crate) async fn render_page<IV>(
+    app_fn: impl FnOnce() -> IV + Send + 'static,
+    meta_context: ServerMetaContextOutput,
+    additional_context: impl FnOnce() + Send + 'static,
+    res_options: ResponseOptions,
+    stream_builder: StreamBuilder<IV>,
+    supports_ooo: bool,
+) -> HttpResponse
+where
+    IV: IntoView + 'static,
+{
+    let (life, stream) = Life::rendering(app_fn, additional_context, stream_builder, supports_ooo);
+    let sc = life
+        .shared_context()
+        .expect("build_response gives the root Owner a shared context");
+    let built = life
+        .work(async move {
             let prefetches = PrefetchLazyFn::default();
+            provide_context(prefetches.clone());
 
-            let (owner, stream) = {
-                let _restore = RestoreOwner::capture();
-                build_response(app_fn, additional_context, stream_builder, supports_ooo)
-            };
-            // Arm cleanup before constructing the scoped future. Its scope
-            // restores the request Owner for setup, deferred work and metadata,
-            // and keeps its arena active through cancellation destructors.
-            let owner = OwnerCleanup::new(owner);
-            ScopedWork::with_owner(owner.owner().clone(), async move {
-                let (owner, stream) = (owner, stream);
+            let stream = stream.await.ready_chunks(32).map(|n| n.join(""));
 
-                provide_context(prefetches.clone());
+            while let Some(pending) = sc.await_deferred() {
+                pending.await;
+            }
 
-                let sc = owner.owner().shared_context().unwrap();
+            if let Some(prefetches) = prefetches.0.try_read_value().filter(|p| !p.is_empty()) {
+                use leptos::prelude::*;
 
-                let stream = stream.await.ready_chunks(32).map(|n| n.join(""));
+                let nonce = use_nonce().map(|n| n.to_string()).unwrap_or_default();
+                if let Some(manifest) =
+                    use_context::<WasmSplitManifest>().and_then(|m| m.0.try_read_value())
+                {
+                    let (pkg_path, manifest, wasm_split_file) = &*manifest;
 
-                while let Some(pending) = sc.await_deferred() {
-                    pending.await;
-                }
+                    let all_prefetches = prefetches
+                        .iter()
+                        .flat_map(|key| manifest.get(*key).into_iter().flatten());
 
-                if let Some(prefetches) = prefetches.0.try_read_value().filter(|p| !p.is_empty()) {
-                    use leptos::prelude::*;
-
-                    let nonce = use_nonce().map(|n| n.to_string()).unwrap_or_default();
-                    if let Some(manifest) =
-                        use_context::<WasmSplitManifest>().and_then(|m| m.0.try_read_value())
-                    {
-                        let (pkg_path, manifest, wasm_split_file) = &*manifest;
-
-                        let all_prefetches = prefetches
-                            .iter()
-                            .flat_map(|key| manifest.get(*key).into_iter().flatten());
-
-                        for module in all_prefetches {
-                            // to_html() on leptos_meta components registers them with the meta
-                            // context, rather than returning HTML directly
-                            _ = view! {
-                                <Link
-                                    rel="preload"
-                                    href=format!("{pkg_path}/{module}.wasm")
-                                    as_="fetch"
-                                    type_="application/wasm"
-                                    crossorigin=nonce.clone()
-                                />
-                            }
-                            .to_html();
-                        }
+                    for module in all_prefetches {
+                        // to_html() on leptos_meta components registers them with the meta
+                        // context, rather than returning HTML directly
                         _ = view! {
-                            <Link rel="modulepreload" href=format!("{pkg_path}/{wasm_split_file}") crossorigin=nonce/>
+                            <Link
+                                rel="preload"
+                                href=format!("{pkg_path}/{module}.wasm")
+                                as_="fetch"
+                                type_="application/wasm"
+                                crossorigin=nonce.clone()
+                            />
                         }
                         .to_html();
                     }
-                }
-
-                let mut stream = Box::pin(meta_context.inject_meta_context(stream).await.then({
-                    let sc = Arc::clone(&sc);
-                    move |chunk| {
-                        let sc = Arc::clone(&sc);
-                        async move {
-                            while let Some(pending) = sc.await_deferred() {
-                                pending.await;
-                            }
-                            chunk
-                        }
+                    _ = view! {
+                        <Link rel="modulepreload" href=format!("{pkg_path}/{wasm_split_file}") crossorigin=nonce/>
                     }
-                }));
+                    .to_html();
+                }
+            }
 
-                // wait for the first chunk of the stream, then set the status and headers
-                let first_chunk = stream.next().await.unwrap_or_default();
+            let mut stream = Box::pin(meta_context.inject_meta_context(stream).await.then({
+                let sc = Arc::clone(&sc);
+                move |chunk| {
+                    let sc = Arc::clone(&sc);
+                    async move {
+                        while let Some(pending) = sc.await_deferred() {
+                            pending.await;
+                        }
+                        chunk
+                    }
+                }
+            }));
 
-                // ntex divergence from upstream: tie owner cleanup to the body's
-                // `Drop` (via `OwnerLease`) instead of a trailing stream
-                // item, so it also runs on early client disconnect.
-                let mut res = Self::from_stream(OwnerLease::new(
-                    once(async move { first_chunk }).chain(stream),
-                    Arc::new(owner),
-                ));
+            // wait for the first chunk of the stream, then set the status and headers
+            let first_chunk = stream.next().await.unwrap_or_default();
 
-                res.extend_response(&res_options);
+            let mut res =
+                NtexResponse::from_stream(once(async move { first_chunk }).chain(stream));
 
-                // Set the Content Type headers on all responses. This makes Firefox show the page
-                // source without complaining
-                res.set_default_content_type("text/html; charset=utf-8");
+            res.extend_response(&res_options);
 
-                res
-            }).await
-        }
+            // Set the Content Type headers on all responses. This makes Firefox show the page
+            // source without complaining
+            res.set_default_content_type("text/html; charset=utf-8");
+
+            res.take()
+        })
+        .await;
+    match built {
+        Ok(response) => life.attach(response),
+        Err(Stopped::Panicked) => HttpResponse::InternalServerError().finish(),
     }
 }
 
@@ -611,47 +584,6 @@ mod tests {
             when the_accept_header_is_only_whitespace {
                 let accept = "   ";
                 to does_not_accept_html { be_false }
-            }
-        }
-    }
-
-    enum DropSite {
-        OriginThread,
-        OffOriginThread,
-    }
-
-    fn reactive_cleanup_runs_when_dropped_at(site: DropSite) -> usize {
-        use leptos::prelude::{Owner, on_cleanup};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let cleaned = Arc::new(AtomicUsize::new(0));
-        let owner = Owner::new();
-        let retained = owner.clone();
-        let counter = cleaned.clone();
-        owner.with(|| {
-            on_cleanup(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-            })
-        });
-        let stream = OwnerLease::new(
-            futures::stream::iter(vec!["partial".to_string()]),
-            Arc::new(OwnerCleanup::new(owner)),
-        );
-        match site {
-            DropSite::OriginThread => drop(stream),
-            DropSite::OffOriginThread => std::thread::spawn(move || drop(stream)).join().unwrap(),
-        }
-        let observed = cleaned.load(Ordering::SeqCst);
-        retained.unset_with_forced_cleanup();
-        observed
-    }
-
-    lets_expect! {
-        expect(reactive_cleanup_runs_when_dropped_at(drop_site)) as body_cleanup_thread_affinity {
-            let drop_site = DropSite::OriginThread;
-            to forces_cleanup_despite_a_retained_owner { equal(1_usize) }
-            when the_body_is_dropped_off_its_origin_thread {
-                let drop_site = DropSite::OffOriginThread;
-                to preserves_the_documented_off_thread_fallback { equal(0_usize) }
             }
         }
     }

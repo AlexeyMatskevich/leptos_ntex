@@ -6,14 +6,14 @@
 
 use futures::{StreamExt, stream::once};
 use leptos::{IntoView, context::provide_context, hydration::IslandsRouterNavigation};
-use leptos_integration_utils::{BoxedFnOnce, ExtendResponse, PinnedFuture, PinnedStream};
+use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{Method, SsrMode, components::provide_server_redirect, location::RequestUrl};
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
 use crate::request::Request;
-use crate::response::{NtexResponse, ResponseOptions, redirect};
+use crate::response::{ResponseOptions, redirect};
 
 pub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {
     let path = req.path();
@@ -213,7 +213,7 @@ where
                 }
             };
 
-            let res = NtexResponse::from_app(
+            let res = crate::response::render_page(
                 app_fn,
                 meta_output,
                 cx,
@@ -223,7 +223,7 @@ where
             )
             .await;
 
-            crate::stream::terminate_on_body_error(&req, res.take())
+            crate::stream::terminate_on_body_error(&req, res)
         },
     )))
 }

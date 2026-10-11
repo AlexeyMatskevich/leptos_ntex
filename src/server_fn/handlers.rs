@@ -3,7 +3,6 @@
 //! entry points.
 
 use leptos::{context::provide_context, reactive::owner::Owner};
-use leptos_integration_utils::ExtendResponse;
 use ntex::http::{
     Payload, StatusCode, Uri,
     header::{self, HeaderValue},

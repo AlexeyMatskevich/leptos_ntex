@@ -652,6 +652,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it with the target `leptos_ntex_unofficial::routes`. Without it, it is a
   stderr line that starts with `error: `, and a failed write to stderr is
   ignored; 0.8.0 wrote it without a prefix through `eprintln!`.
+- Run without a current reactive Owner the `on_cleanup` hooks that the
+  `additional_context` callback registers when `handle_response_inner`
+  renders a page, when `file_and_error_handler_with_context` renders its
+  shell, and when it serves a file. In 0.8.0 such a hook ran under the
+  Owner that was current where the response body was dropped or where the
+  file was served, and without one when the future of
+  `handle_response_inner` was dropped before its response existed. The
+  `additional_context` callback for a served file now runs under a root
+  Owner; in 0.8.0 its Owner was a child of the Owner that was current in the
+  handler, whose contexts the callback could read.
 
 ### Removed
 

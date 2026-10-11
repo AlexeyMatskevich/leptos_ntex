@@ -1,8 +1,7 @@
 //! Static file serving: the `site_pkg_dir` service plus the
 //! [`file_and_error_handler`] fallback route.
 
-use leptos::{IntoView, config::LeptosOptions, context::provide_context, reactive::owner::Owner};
-use leptos_integration_utils::ExtendResponse;
+use leptos::{IntoView, config::LeptosOptions, context::provide_context};
 use leptos_meta::ServerMetaContext;
 use ntex::http::{
     StatusCode,
@@ -667,9 +666,8 @@ where
             };
             if let Some(opened) = opened {
                 let res_options = ResponseOptions::default();
-                let _restore = crate::owner::RestoreOwner::capture();
-                let owner = crate::owner::OwnerCleanup::new(Owner::new());
-                return owner.owner().with(|| {
+                let life = crate::owner::Life::root();
+                let served = life.enter(|| {
                     provide_context(req_ctx);
                     provide_context(res_options.clone());
                     additional_context();
@@ -689,6 +687,12 @@ where
                     res.extend_response(&res_options);
                     crate::stream::terminate_on_body_error(&req, res.take())
                 });
+                return match served {
+                    Ok(response) => response,
+                    Err(crate::owner::Stopped::Panicked) => {
+                        HttpResponse::InternalServerError().finish()
+                    }
+                };
             }
 
             let res_options = ResponseOptions::default();
@@ -706,7 +710,7 @@ where
 
             let app_fn = move || shell(options);
 
-            let mut res = <NtexResponse as leptos_integration_utils::ExtendResponse>::from_app(
+            let mut res = crate::response::render_page(
                 app_fn,
                 meta_output,
                 cx,
@@ -716,11 +720,11 @@ where
             )
             .await;
 
-            if res.0.status() == StatusCode::OK {
-                *res.0.status_mut() = StatusCode::NOT_FOUND;
+            if res.status() == StatusCode::OK {
+                *res.status_mut() = StatusCode::NOT_FOUND;
             }
 
-            res.take()
+            res
         };
         async move {
             let response = response.await;
