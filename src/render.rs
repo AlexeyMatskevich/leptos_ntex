@@ -14,7 +14,6 @@ use send_wrapper::SendWrapper;
 
 use crate::request::Request;
 use crate::response::{NtexResponse, ResponseOptions, redirect};
-use crate::routes::ensure_executor_initialized;
 
 pub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {
     let path = req.path();
@@ -184,7 +183,7 @@ pub fn handle_response_inner<IV>(
 where
     IV: IntoView + 'static,
 {
-    ensure_executor_initialized();
+    crate::entry::process();
     Box::pin(crate::owner::OwnerContextFuture::new(SendWrapper::new(
         async move {
             let is_island_router_navigation =

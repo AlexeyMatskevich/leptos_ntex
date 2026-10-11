@@ -1,0 +1,12 @@
+about = "get_server_fn_service installs the executor only when it finds a registered server function"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_a_fresh_process::when_the_service_of_a_server_function_is_looked_up::to_installs_the_executor_of_the_adapter",
+    "expect_each_start_of_the_surface::to_installs_the_executor_of_the_adapter",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    crate::entry::process();\n    let server_fn = lookup_server_fn(path, method)?;\n"
+replace = "    let server_fn = lookup_server_fn(path, method)?;\n    crate::entry::process();\n"

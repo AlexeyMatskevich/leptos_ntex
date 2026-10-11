@@ -1039,7 +1039,7 @@ fn misses_without_a_scope_per_used_up_pool() -> UnownedPerPool {
 }
 
 fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
-    ensure_executor_initialized();
+    crate::entry::process();
     let site = Site::new(Arc::new(Gate::default()));
     let routes = site.routes();
     let runtime = routes[0].runtime.clone();
@@ -1145,7 +1145,7 @@ struct RenderRequest {
 /// with `scopes` open, closes the nested scope there when `scopes` says so,
 /// and then releases the render.
 fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
-    ensure_executor_initialized();
+    crate::entry::process();
     let gate = Arc::new(Gate::default());
     let site = Site::new(gate.clone());
     let routes = site.routes();

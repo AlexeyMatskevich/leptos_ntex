@@ -42,7 +42,6 @@ use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::request::Request;
 use crate::response::{NtexResponse, ResponseOptions, ResponseParts};
-use crate::routes::ensure_executor_initialized;
 
 /// Coordination belongs to one generated application route list. It stores
 /// only active work; response metadata is always read from durable artifacts.
@@ -764,7 +763,7 @@ impl StaticRouteGenerator {
         self,
         options: &LeptosOptions,
     ) -> Result<StaticGenerationReport, StaticGenerationError> {
-        crate::owner::OwnerContextFuture::new(async move { (self.1)(options).await }).await
+        crate::entry::start(async move { (self.1)(options).await }).await
     }
 }
 
@@ -1420,7 +1419,7 @@ where
     Err::Container: From<StateExtractorError>,
     IV: IntoView + 'static,
 {
-    ensure_executor_initialized();
+    crate::entry::process();
     crate::request::check_registration_scope();
     let handler = move |req: HttpRequest, state: web::types::State<LeptosOptions>| {
         let app_fn = app_fn.clone();
@@ -1628,7 +1627,7 @@ mod tests {
         use crate::tests::temp_site_root;
         use leptos::prelude::{Suspend, on_cleanup};
         use std::sync::atomic::AtomicUsize;
-        ensure_executor_initialized();
+        crate::entry::process();
         let root = temp_site_root("static_cancellation");
         let options = LeptosOptions::builder()
             .output_name("static_cancellation")
@@ -3617,7 +3616,7 @@ mod waiter_registration_contract {
     }
 
     async fn observe(arrival: Arrival) -> (bool, usize, bool) {
-        ensure_executor_initialized();
+        crate::entry::process();
         let root = crate::tests::temp_site_root("waiter_registration");
         let options = LeptosOptions::builder()
             .output_name("waiter_registration")
@@ -3851,7 +3850,7 @@ mod waiter_registration_contract {
 
     async fn cancel_during_capture_drop() -> (bool, bool) {
         use futures::FutureExt;
-        ensure_executor_initialized();
+        crate::entry::process();
         let root = crate::tests::temp_site_root("unused_static_template");
         let options = LeptosOptions::builder()
             .output_name("unused_static_template")
@@ -3979,7 +3978,7 @@ mod waiter_registration_contract {
     async fn arrive_during_abandonment(
         slots: RenderSlots,
     ) -> (Result<&'static str, String>, usize) {
-        ensure_executor_initialized();
+        crate::entry::process();
         let root = crate::tests::temp_site_root("abandoned_render_arrival");
         let options = LeptosOptions::builder()
             .output_name("abandoned_render_arrival")

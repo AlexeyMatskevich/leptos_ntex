@@ -1,0 +1,12 @@
+about = "the start of application work outside a route does not install the executor, so static generation from a generator built by StaticRouteGenerator::new runs without it"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_a_fresh_process::when_a_generator_built_from_a_route_list_generates_static_pages::to_installs_the_executor_of_the_adapter",
+    "expect_each_start_of_the_surface::to_installs_the_executor_of_the_adapter",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    process();\n    OwnerContextFuture::new(work)\n"
+replace = "    OwnerContextFuture::new(work)\n"

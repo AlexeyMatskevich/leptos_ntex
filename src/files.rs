@@ -15,7 +15,6 @@ use std::sync::{Arc, OnceLock};
 
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::response::{NtexResponse, ResponseOptions};
-use crate::routes::ensure_executor_initialized;
 
 /// Creates a file-serving ntex scope for the
 /// `options.site_pkg_dir` directory under `options.site_root`.
@@ -626,7 +625,7 @@ where
     Err: ErrorRenderer,
     Err::Container: From<StateExtractorError>,
 {
-    ensure_executor_initialized();
+    crate::entry::process();
     crate::request::check_registration_scope();
     // Cache the opened site root across requests (see `cached_site_root`).
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());

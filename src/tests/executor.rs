@@ -15,7 +15,7 @@ fn Empty() -> impl IntoView {
     view! { <h1>"empty"</h1> }
 }
 
-// Invariant: `ensure_executor_initialized()` must not depend on a
+// Invariant: `entry::process()` must not depend on a
 // running ntex arbiter — SSG and library-mode callers invoke public
 // entry points (like `generate_route_list`) without booting a ntex
 // runtime. The `lets_expect!`-generated test is a plain `#[test]` (no
@@ -35,7 +35,7 @@ fn generate_routes_without_a_ntex_runtime() {
 // `src/tests/rendering.rs` and `src/tests/server_fn_http.rs` call
 // `gen_route_list` from native ntex runtime subjects, and `tests/integration.rs` calls
 // `generate_route_list` inside a native ntex runtime subject — so
-// `ensure_executor_initialized`/`init_ntex_executor` are also exercised from
+// `entry::process`/`entry::install` are also exercised from
 // inside a running ntex arbiter, just not documented or pinned in this file.
 lets_expect! {
     expect(generate_routes_without_a_ntex_runtime()) as route_generation_without_a_ntex_runtime {

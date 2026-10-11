@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::response::{NtexResponse, ResponseOptions, accept_header_includes_html};
-use crate::routes::ensure_executor_initialized;
 use crate::server_fn::registry::{chain, get_server_fn_service, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
@@ -274,7 +273,7 @@ pub(crate) fn handle_specific_server_fn_with_context<Err>(
 where
     Err: ErrorRenderer,
 {
-    ensure_executor_initialized();
+    crate::entry::process();
     let method = server_fn.method();
     let middleware: Arc<[Arc<dyn Layer<NtexRequest, NtexServerResponse>>]> =
         server_fn.middleware().into();
@@ -418,7 +417,7 @@ pub fn handle_server_fns_with_context<Err>(
 where
     Err: ErrorRenderer,
 {
-    ensure_executor_initialized();
+    crate::entry::process();
     Route::<Err>::new().to(move |req: HttpRequest, payload: web::types::Payload| {
         let additional_context = additional_context.clone();
         async move {

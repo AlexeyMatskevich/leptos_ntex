@@ -338,6 +338,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handshake then. 0.8.0 took the connection of the request again, and with
   `ntex` 3.12.3 and `ntex-io` 3.13.1, taking it a second time panicked inside
   `ntex-io`.
+- Install the executor of the adapter on `any_spawner` in
+  `StaticRouteGenerator::try_generate` and in `get_server_fn_service`, as the
+  `generate_route_list` functions install it. 0.8.0 installed it in neither:
+  when no function of the adapter that installs it had run before them, the
+  application code that `try_generate` of a generator built with
+  `StaticRouteGenerator::new`, or the service that `get_server_fn_service`
+  returned, ran found no executor of the adapter installed, and an executor
+  that the application installed afterwards with
+  `any_spawner::Executor::init_custom_executor` was accepted. When another
+  executor was installed first, `try_generate` and `get_server_fn_service`
+  now also write the warning about an executor installed outside the
+  adapter, at most once per process.
 - Correct the dependency requirements of 0.8.0. With the source of the
   `v0.8.0` tag, `cargo check` of the application in `ci/consumer`, run
   without `--locked` from the `Cargo.lock` of the `v0.7.1` tag, failed on
@@ -620,6 +632,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   phrase of the refusal, which is `ServerFnError::Request` for
   `ServerFnError`; in 0.8.0 the message was the description of the
   handshake error of ntex, such as `Websocket upgrade is expected`.
+- Write the error about an optional parameter left in a route path after the
+  expansion of optional segments, which the adapter reports before it writes
+  the segment into the ntex path as a required parameter, through the
+  diagnostics of the adapter. With the `tracing` feature it is a `tracing`
+  error event with the target `leptos_ntex_unofficial::diag`; 0.8.0 recorded
+  it with the target `leptos_ntex_unofficial::routes`. Without it, it is a
+  stderr line that starts with `error: `, and a failed write to stderr is
+  ignored; 0.8.0 wrote it without a prefix through `eprintln!`.
 
 ### Removed
 

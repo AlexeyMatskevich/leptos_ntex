@@ -630,7 +630,7 @@ lets_expect! {
 }
 
 async fn cancelled_render(waiter_only: bool) -> (bool, bool) {
-    ensure_executor_initialized();
+    crate::entry::process();
     let root = crate::tests::temp_site_root("static_policy_cancellation");
     let policy = StaticRoutePolicy::open(
         &*root,
@@ -1314,7 +1314,7 @@ struct GatedPage {
 }
 
 async fn gated_page(waiters: u64) -> GatedPage {
-    ensure_executor_initialized();
+    crate::entry::process();
     let root = crate::tests::temp_site_root("static_policy_waiting_units");
     let policy = StaticRoutePolicy::open(
         &*root,

@@ -3,8 +3,7 @@
 //! Hosts the [`NtexRouteListing`] type used by
 //! [`LeptosRoutes`](crate::LeptosRoutes) /
 //! [`register_leptos_routes`](crate::register_leptos_routes), the
-//! `generate_route_list*` family, and the crate-wide lazy installation of
-//! `NtexExecutor` on `any_spawner`.
+//! `generate_route_list*` family, and [`try_init_executor`].
 
 use hydration_context::SsrSharedContext;
 use leptos::{IntoView, context::provide_context, reactive::owner::Owner};
@@ -13,44 +12,10 @@ use leptos_router::{
     ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode, location::RequestUrl,
     static_routes::RegenerationFn,
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::response::ResponseOptions;
-use crate::server_fn::NtexExecutor;
 use crate::static_routes::StaticRouteGenerator;
-
-/// Which executor `any_spawner` runs after [`init_ntex_executor`] tried to
-/// install `NtexExecutor`.
-enum Installed {
-    /// `NtexExecutor`, installed by this crate.
-    Ours,
-    /// An executor installed outside [`init_ntex_executor`].
-    Foreign,
-}
-
-/// Outcome of the one installation attempt made by [`init_ntex_executor`].
-static EXECUTOR: OnceLock<Installed> = OnceLock::new();
-
-/// Makes at most one attempt per process to install `NtexExecutor` on
-/// `any_spawner` and returns the outcome of that attempt on every call.
-///
-/// The outcome is kept in [`EXECUTOR`]. Once it is known, it is read with
-/// [`OnceLock::get`], which never blocks. Which caller runs the attempt is
-/// decided by [`OnceLock::get_or_init`].
-fn init_ntex_executor() -> Result<(), any_spawner::ExecutorError> {
-    let installed = EXECUTOR.get().unwrap_or_else(|| {
-        EXECUTOR.get_or_init(
-            || match any_spawner::Executor::init_custom_executor(NtexExecutor) {
-                Ok(()) => Installed::Ours,
-                Err(any_spawner::ExecutorError::AlreadySet) => Installed::Foreign,
-            },
-        )
-    });
-    match installed {
-        Installed::Ours => Ok(()),
-        Installed::Foreign => Err(any_spawner::ExecutorError::AlreadySet),
-    }
-}
 
 /// A route that this application can serve.
 ///
@@ -120,13 +85,12 @@ impl NtexPath for Vec<PathSegment> {
                     // `Param`-shaped segment rather than silently dropping the
                     // segment — dropping it produced a *wrong but live* route
                     // (e.g. `/users/{id}` collapsing to `/users/`).
-                    let msg = "to_ntex_path should only be called on expanded paths, \
+                    crate::diag::report(crate::diag::Level::Error, || {
+                        "to_ntex_path should only be called on expanded paths, \
                          which do not have OptionalParam any longer; \
-                         falling back to a required param segment";
-                    #[cfg(feature = "tracing")]
-                    tracing::error!("{msg}");
-                    #[cfg(not(feature = "tracing"))]
-                    eprintln!("{msg}");
+                         falling back to a required param segment"
+                            .to_owned()
+                    });
                     path.push('/');
                     path.push('{');
                     path.push_str(s);
@@ -263,26 +227,6 @@ where
     generate_route_list_with_exclusions_and_ssg_and_context(app_fn, excluded_routes, || {})
 }
 
-/// Installs the ntex-backed executor on first use and warns once per process
-/// when `any_spawner` reports that another executor was installed first.
-///
-/// The outcome comes from [`init_ntex_executor`].
-pub(crate) fn ensure_executor_initialized() {
-    static FOREIGN_EXECUTOR: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
-    if let Err(err) = init_ntex_executor() {
-        FOREIGN_EXECUTOR.report(crate::diag::Level::Warn, || {
-            format!(
-                "leptos_ntex_unofficial: an async executor was installed outside this \
-                 adapter's initialization path via `any_spawner` (error: {err}). \
-                 Leptos async tasks will use that installed executor. Call \
-                 `leptos_ntex_unofficial::try_init_executor()` at startup to surface \
-                 this error deterministically. See the `Request` wrapper docs for \
-                 cross-thread-drop caveats."
-            )
-        });
-    }
-}
-
 /// Attempts to install the ntex-backed executor with [`any_spawner`].
 ///
 /// Most apps never need to call this — every rendering helper and
@@ -302,12 +246,12 @@ pub(crate) fn ensure_executor_initialized() {
 /// Returns [`ExecutorError`](any_spawner::ExecutorError)'s `AlreadySet` variant
 /// if an executor was installed outside this crate's initialization path.
 /// `any_spawner` cannot identify that executor: this includes an explicitly
-/// installed [`NtexExecutor`]. Async work uses whichever
+/// installed [`NtexExecutor`](crate::NtexExecutor). Async work uses whichever
 /// executor won the process-global installation. If it moves request work to
 /// another thread, access to [`Request`](crate::Request) panics and its final
 /// drop retains request state; see its thread-affinity contract.
 pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {
-    init_ntex_executor()
+    crate::entry::install()
 }
 
 /// Most general form of route list generation — lets you inject additional
@@ -320,7 +264,7 @@ pub fn generate_route_list_with_exclusions_and_ssg_and_context<IV>(
 where
     IV: IntoView + 'static,
 {
-    ensure_executor_initialized();
+    crate::entry::process();
 
     let owner = Owner::new_root(Some(Arc::new(SsrSharedContext::new())));
     let (mock_meta, _) = ServerMetaContext::new();
@@ -578,3 +522,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "tracing"))]
+#[path = "routes/path_event_specs.rs"]
+mod path_event_specs;

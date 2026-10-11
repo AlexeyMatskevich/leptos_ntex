@@ -1,33 +1,346 @@
-//! Isolated, own-process check of the executor clean-start branch — the lazy
-//! `ensure_executor_initialized()` reached through `generate_route_list`.
+//! Which starts of the adapter install its executor on `any_spawner`.
 //!
-//! Each `.rs` file directly under `tests/` is a SEPARATE test binary, so this
-//! process is guaranteed to start with no executor installed on
-//! `any_spawner`, by this crate or by anyone else.
+//! The executor is installed at most once per process, so each start runs in
+//! a fresh child process: the parent re-executes this binary with the role
+//! [`process_role`] and the name of the start, and the child performs the
+//! start, then installs an executor of its own, [`Probe`], then calls
+//! `try_init_executor`, and prints the two outcomes.
 //!
-//! The leaf observes the lazy installer directly, in a process where
-//! `generate_route_list` is the first thing that touches the executor.
+//! A start is a name of the class `Start` of `support::surface`, or a route
+//! builder of [`ROUTE_BUILDERS`] that serves one request.
+
+mod support;
+
+use leptos_ntex_unofficial as adapter;
 
 use leptos::prelude::*;
-use leptos_meta::provide_meta_context;
+use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
+use leptos_router::{Method, RouteList};
+use lets_expect::*;
+use ntex::web::{App, DefaultError, test};
+use support::surface::{Runs, SURFACE};
+
+/// The child's outcomes when the start installed the executor of the
+/// adapter: [`Probe`] is refused and `try_init_executor` succeeds.
+const ADAPTER_EXECUTOR: &str = "(AlreadySet, Installed)";
+
+/// The route builders whose start is a request that they serve.
+const ROUTE_BUILDERS: [&str; 2] = ["handle_response_inner", "render_app_async"];
+
+/// The outcome of an attempt to install an executor.
+#[derive(Debug)]
+enum Install {
+    Installed,
+    AlreadySet,
+}
+
+impl From<Result<(), any_spawner::ExecutorError>> for Install {
+    fn from(result: Result<(), any_spawner::ExecutorError>) -> Self {
+        match result {
+            Ok(()) => Self::Installed,
+            Err(any_spawner::ExecutorError::AlreadySet) => Self::AlreadySet,
+        }
+    }
+}
+
+/// An executor of this specification that runs nothing.
+struct Probe;
+
+impl any_spawner::CustomExecutor for Probe {
+    fn spawn(&self, _: any_spawner::PinnedFuture<()>) {}
+    fn spawn_local(&self, _: any_spawner::PinnedLocalFuture<()>) {}
+    fn poll_local(&self) {}
+}
 
 #[component]
-fn CleanStartProbeApp() -> impl IntoView {
-    provide_meta_context();
-    view! { <h1>"clean-start probe"</h1> }
+fn Page() -> impl IntoView {
+    view! { <p>"page"</p> }
 }
 
-fn clean_start_outcomes() -> (bool, bool, bool) {
-    let _routes = leptos_ntex_unofficial::generate_route_list(CleanStartProbeApp);
-    (
-        any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor).is_err(),
-        leptos_ntex_unofficial::try_init_executor().is_ok(),
-        leptos_ntex_unofficial::try_init_executor().is_ok(),
-    )
+/// Runs `future` on a System whose runner opens a request scope.
+fn on_ntex<F: std::future::Future + 'static>(future: F) -> F::Output {
+    ntex::rt::System::build()
+        .testing()
+        .build(adapter::RequestRuntime::new(ntex::rt::DefaultRuntime))
+        .block_on(future)
 }
 
-lets_expect::lets_expect! {
-    expect(clean_start_outcomes()) as lazy_executor_installation_in_a_fresh_process {
-        to installs_and_remains_idempotent { equal((true, true, true)) }
+fn static_generation() {
+    let root = support::root::TempRoot::new("executor_clean_start");
+    let options = LeptosOptions::builder()
+        .output_name("executor_clean_start")
+        .site_root(root.path().to_string_lossy().into_owned())
+        .build();
+    let generator = adapter::StaticRouteGenerator::new(&RouteList::default(), Page, || {});
+    let _ = on_ntex(async move { generator.try_generate(&options).await });
+}
+
+fn server_function_service() {
+    let _ = adapter::get_server_fn_service(
+        "/executor_clean_start/unregistered",
+        &ntex::http::Method::POST,
+    );
+}
+
+fn no_stream(
+    _: &'static str,
+    _: BoxedFnOnce<PinnedStream<String>>,
+    _: bool,
+) -> PinnedFuture<PinnedStream<String>> {
+    Box::pin(async { Box::pin(futures::stream::empty()) as PinnedStream<String> })
+}
+
+fn response_of_an_application_handler() {
+    on_ntex(async {
+        // The call is the start; the response is not polled.
+        drop(adapter::handle_response_inner(
+            || {},
+            || "page",
+            test::TestRequest::get().to_http_request(),
+            no_stream,
+        ));
+    });
+}
+
+fn request_to_a_rendered_route() {
+    on_ntex(async {
+        let app = test::init_service(App::new().route(
+            "/",
+            adapter::render_app_async::<_, DefaultError>(Page, Method::Get),
+        ))
+        .await;
+        let _ = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
+    });
+}
+
+/// What the child performs for the start `name`; `None` for a name that this
+/// specification does not know.
+fn start(name: &str) -> Option<fn()> {
+    Some(match name {
+        "nothing" => || {},
+        "generate_route_list" => || drop(adapter::generate_route_list(Page)),
+        "generate_route_list_with_exclusions" => {
+            || drop(adapter::generate_route_list_with_exclusions(Page, None))
+        }
+        "generate_route_list_with_ssg" => || drop(adapter::generate_route_list_with_ssg(Page)),
+        "generate_route_list_with_exclusions_and_ssg" => || {
+            drop(adapter::generate_route_list_with_exclusions_and_ssg(
+                Page, None,
+            ))
+        },
+        "generate_route_list_with_exclusions_and_ssg_and_context" => || {
+            drop(
+                adapter::generate_route_list_with_exclusions_and_ssg_and_context(Page, None, || {}),
+            )
+        },
+        "try_init_executor" => {
+            || adapter::try_init_executor().expect("the first explicit installation succeeds")
+        }
+        "StaticRouteGenerator" => static_generation,
+        "get_server_fn_service" => server_function_service,
+        "handle_response_inner" => response_of_an_application_handler,
+        "render_app_async" => request_to_a_rendered_route,
+        _ => return None,
+    })
+}
+
+fn scenario(case: &str) {
+    let start = start(case).unwrap_or_else(|| panic!("this spec has no start named {case}"));
+    start();
+    let probe = Install::from(any_spawner::Executor::init_custom_executor(Probe));
+    let adapter = Install::from(adapter::try_init_executor());
+    process::observed((probe, adapter));
+}
+
+/// The role of a child process.
+#[test]
+fn process_role() {
+    process::play(scenario);
+}
+
+/// The outcomes that the child printed after the start `name`, or how the
+/// child failed.
+fn after(name: &str) -> Result<String, String> {
+    let report = process::fresh("process_role", name);
+    if report.success {
+        Ok(report.observation)
+    } else {
+        Err(format!(
+            "the child failed; its stderr: {:?}",
+            report.stderr_lines
+        ))
+    }
+}
+
+/// Each start of the class `Start` of the surface and of [`ROUTE_BUILDERS`]
+/// that does not install the executor of the adapter, with what it did.
+fn starts_without_the_adapter_executor() -> Vec<String> {
+    SURFACE
+        .iter()
+        .filter(|(_, runs)| *runs == Runs::Start)
+        .map(|(name, _)| *name)
+        .chain(ROUTE_BUILDERS)
+        .filter_map(|name| match start(name) {
+            None => Some(format!("{name}: no start in this spec")),
+            Some(_) => match after(name) {
+                Ok(observed) if observed == ADAPTER_EXECUTOR => None,
+                observed => Some(format!("{name}: {observed:?}")),
+            },
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(after(name)) as a_fresh_process {
+        when nothing_of_the_adapter_runs {
+            let name = "nothing";
+            to leaves_the_executor_to_the_first_installer { equal(Ok("(Installed, AlreadySet)".to_owned())) }
+        }
+
+        when the_route_list_is_generated {
+            let name = "generate_route_list";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when the_route_list_is_generated_with_exclusions {
+            let name = "generate_route_list_with_exclusions";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when the_route_list_is_generated_with_a_static_generator {
+            let name = "generate_route_list_with_ssg";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when the_route_list_is_generated_with_exclusions_and_a_static_generator {
+            let name = "generate_route_list_with_exclusions_and_ssg";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when the_route_list_is_generated_with_exclusions_a_static_generator_and_context {
+            let name = "generate_route_list_with_exclusions_and_ssg_and_context";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when the_executor_is_installed_explicitly {
+            let name = "try_init_executor";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when a_generator_built_from_a_route_list_generates_static_pages {
+            let name = "StaticRouteGenerator";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when the_service_of_a_server_function_is_looked_up {
+            let name = "get_server_fn_service";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when an_application_handler_renders_a_response {
+            let name = "handle_response_inner";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+
+        when a_rendered_route_serves_a_request {
+            let name = "render_app_async";
+            to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+        }
+    }
+
+    expect(starts_without_the_adapter_executor()) as each_start_of_the_surface {
+        to installs_the_executor_of_the_adapter { equal(Vec::<String>::new()) }
+    }
+}
+
+/// Child processes of this binary, one fresh process for each case.
+mod process {
+    use super::support::runtime::{DEADLINE_VARIABLE, limits_from};
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
+    /// The environment variable that carries the case to the child.
+    const CASE: &str = "LEPTOS_NTEX_PROCESS_CASE";
+    /// The prefix of the line that carries the observation of the child.
+    const OBSERVED: &str = "OBSERVED ";
+
+    /// What a child process reported.
+    #[derive(Debug)]
+    pub struct Report {
+        /// The value of the `OBSERVED` line that the child printed; empty when
+        /// it printed none.
+        pub observation: String,
+        /// The lines that the child wrote to stderr.
+        pub stderr_lines: Vec<String>,
+        /// Whether the child exited with status 0.
+        pub success: bool,
+    }
+
+    /// Re-executes this test binary as a child that plays `case` in the test
+    /// `role_test_path`, and kills it when its output is not closed within
+    /// the limit of a run of `support::runtime`.
+    pub fn fresh(role_test_path: &str, case: &str) -> Report {
+        let mut child = Command::new(std::env::current_exe().expect("the path of this binary"))
+            .args(["--exact", role_test_path, "--nocapture", "--test-threads=1"])
+            .env(CASE, case)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn a child process");
+        let (closed, closed_rx) = mpsc::channel();
+        let read = |mut pipe: Box<dyn Read + Send>| {
+            let closed = closed.clone();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = pipe.read_to_string(&mut text);
+                let _ = closed.send(());
+                text
+            })
+        };
+        let stdout = read(Box::new(child.stdout.take().unwrap()));
+        let stderr = read(Box::new(child.stderr.take().unwrap()));
+        let limit = limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref()).run_ms;
+        let deadline = Instant::now() + Duration::from_millis(limit);
+        for _pipe in 0..2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if closed_rx.recv_timeout(left).is_err() {
+                let _ = child.kill();
+                break;
+            }
+        }
+        let status = child.wait().expect("wait for the child process");
+        let stdout = stdout.join().expect("read the stdout of the child");
+        let stderr = stderr.join().expect("read the stderr of the child");
+        Report {
+            observation: stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(OBSERVED))
+                .unwrap_or_default()
+                .to_owned(),
+            stderr_lines: stderr.lines().map(str::to_owned).collect(),
+            success: status.success(),
+        }
+    }
+
+    /// In the child: runs `scenario` for the requested case and exits. A
+    /// no-op in the parent.
+    pub fn play(scenario: impl FnOnce(&str)) {
+        if let Ok(case) = std::env::var(CASE) {
+            scenario(&case);
+            let _ = std::io::stdout().flush();
+            std::process::exit(0);
+        }
+    }
+
+    /// Prints the `OBSERVED` line of the child.
+    pub fn observed(value: impl std::fmt::Debug) {
+        // libtest has already written the name of the role without a line
+        // break.
+        println!("\n{OBSERVED}{value:?}");
     }
 }

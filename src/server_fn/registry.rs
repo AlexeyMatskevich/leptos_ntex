@@ -154,6 +154,7 @@ pub fn get_server_fn_service(
     path: &str,
     method: &HttpMethod,
 ) -> Option<BoxedService<NtexRequest, NtexServerResponse>> {
+    crate::entry::process();
     let server_fn = lookup_server_fn(path, method)?;
     let middleware = server_fn.middleware();
     Some(chain(server_fn, &middleware))

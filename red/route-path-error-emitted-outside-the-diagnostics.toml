@@ -1,0 +1,11 @@
+about = "the error about an optional parameter left in a route path is a tracing event of the routes module, not a diagnostic of the adapter"
+spec = "src/routes/path_event_specs.rs"
+target = "lib"
+fails = [
+    "routes::path_event_specs::expect_the_events_of_the_raw_ntex_path::when_an_optional_param_leaks_past_expansion::to_are_one_error_of_the_diagnostics_of_the_adapter",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                    crate::diag::report(crate::diag::Level::Error, || {\n"
+replace = "                    tracing::error!(\"{}\", {\n"

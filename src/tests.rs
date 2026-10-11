@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // In-crate tests. Kept in the crate (rather than in tests/integration.rs)
 // because they touch crate-private helpers — `handle_response_inner`, the
-// `ensure_executor_initialized` regression probe, direct access to the
+// `entry::process` regression probe, direct access to the
 // registration table — that are not exported from the public API.
 // ---------------------------------------------------------------------------
 
