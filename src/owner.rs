@@ -2,6 +2,7 @@
 
 use hydration_context::SharedContext;
 use leptos::IntoView;
+use leptos::reactive::graph::AnySubscriber;
 use leptos::reactive::owner::Owner;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream, build_response};
 use ntex::http::body::{Body, BodySize, MessageBody, ResponseBody};
@@ -9,12 +10,16 @@ use ntex::util::Bytes;
 use ntex::web::HttpResponse;
 use std::{
     any::Any,
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
     error::Error,
     future::Future,
     pin::Pin,
-    rc::Rc,
-    sync::Arc,
+    rc::{Rc, Weak},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
     thread::ThreadId,
 };
@@ -42,28 +47,46 @@ impl std::fmt::Display for Stopped {
 impl Error for Stopped {}
 
 /// The reactive scope of one unit of application work: the render of a page
-/// or of the shell of the file fallback, or the context of a file that the
-/// fallback serves.
+/// or of the shell of the file fallback, the context of a file that the
+/// fallback serves, or the dispatch of a server function.
 ///
-/// Its root Owner is created by its constructor, and no method of the life
-/// returns it. The adapter runs application code under it through
-/// [`Life::enter`], [`Life::work`] and the body that [`Life::attach`] wraps,
-/// and its `on_cleanup` hooks when the life ends. The life ends when its last
-/// handle drops, on the thread that created it, since it is not `Send`; its
-/// cleanup is `LifeInner::end`.
+/// Its root Owner is created by its constructor and is kept in a private
+/// field of this module. The adapter runs application code under that Owner,
+/// or under an Owner nested in it, through [`Life::enter`], [`Life::work`],
+/// [`Life::hold`] and the body that [`Life::attach`] wraps, and its
+/// `on_cleanup` hooks when the life ends. The life ends when its last handle
+/// drops, on the thread that created it, since it is not `Send`; its cleanup
+/// is `LifeInner::end`.
 ///
-/// A panic in [`Life::enter`] or in a poll of the work or of the body stops
-/// the life, and the panic continues to unwind from that call or poll. After
-/// that, [`Life::enter`] does not run its work, and a poll of the work or of
-/// the body destroys it under the root Owner instead of polling it; each
-/// returns [`Stopped`].
+/// A panic in [`Life::enter`] or in a poll of an [`InLife`] stops the life,
+/// and the panic continues to unwind from that call or poll. After that,
+/// [`Life::enter`] does not run its work, and a poll of an [`InLife`] of the
+/// life destroys its value instead of polling it; each returns [`Stopped`].
 pub(crate) struct Life(Rc<LifeInner>);
 
 struct LifeInner {
+    /// The key of the life in `LIVES`.
+    id: u64,
     /// The root Owner, `Some` until `end`.
     owner: Option<Owner>,
     /// `Some` once the life no longer runs application code.
     stopped: Cell<Option<Stopped>>,
+}
+
+/// The context value by which [`Life::current`] finds the life of the
+/// current Owner. A context value is `Send` and `Sync`, and a [`Life`] is
+/// neither, so the root Owner carries the key of the life in `LIVES`.
+#[derive(Clone, Copy)]
+struct LifeId(u64);
+
+/// The keys of lives. They are unique in the process, so a key that reaches
+/// another thread names no life in that thread's `LIVES`.
+static NEXT_LIFE: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// The lives of this thread that have not ended. Weak only: a life ends
+    /// with its last handle, never because of this table.
+    static LIVES: RefCell<BTreeMap<u64, Weak<LifeInner>>> = RefCell::default();
 }
 
 impl Life {
@@ -94,11 +117,30 @@ impl Life {
         Life::install(owner)
     }
 
+    /// Registers a life over `owner` in `LIVES` and provides its key on
+    /// `owner`.
     fn install(owner: Owner) -> Life {
-        Life(Rc::new(LifeInner {
+        let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
+        {
+            let _restore = RestoreOwner::capture();
+            owner.set();
+            leptos::context::provide_context(LifeId(id));
+        }
+        let inner = Rc::new(LifeInner {
+            id,
             owner: Some(owner),
             stopped: Cell::new(None),
-        }))
+        });
+        LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));
+        Life(inner)
+    }
+
+    /// The life whose root Owner is the current Owner or an ancestor of it,
+    /// when that life runs on this thread and is neither stopped nor ending.
+    pub(crate) fn current() -> Option<Life> {
+        let LifeId(id) = leptos::context::use_context::<LifeId>()?;
+        let inner = LIVES.with(|lives| lives.borrow().get(&id).and_then(Weak::upgrade))?;
+        inner.stopped.get().is_none().then_some(Life(inner))
     }
 
     fn owner(&self) -> &Owner {
@@ -117,7 +159,7 @@ impl Life {
         if let Some(cause) = self.0.stopped.get() {
             return Err(cause);
         }
-        match run_app(self.owner(), work) {
+        match run_app(self.owner(), None, work) {
             Ok(value) => Ok(value),
             Err(payload) => self.0.stop(payload),
         }
@@ -132,6 +174,20 @@ impl Life {
     pub(crate) fn work<F: Future>(&self, future: F) -> InLife<F> {
         InLife {
             inner: Some(Box::pin(future)),
+            scope: None,
+            observer: None,
+            life: Life(self.0.clone()),
+        }
+    }
+
+    /// `inner`, polled and destroyed under the Owner and the observer that
+    /// are current now, which belong to this life; the root Owner when no
+    /// Owner is current. It keeps the life until it is dropped.
+    pub(crate) fn hold<T>(&self, inner: T) -> InLife<T> {
+        InLife {
+            inner: Some(Box::pin(inner)),
+            scope: Owner::current(),
+            observer: leptos::reactive::graph::Observer::get(),
             life: Life(self.0.clone()),
         }
     }
@@ -142,6 +198,8 @@ impl Life {
         response.map_body(|_, body| {
             ResponseBody::Body(Body::from_message(InLife {
                 inner: Some(Box::pin(body)),
+                scope: None,
+                observer: None,
                 life: self,
             }))
         })
@@ -164,6 +222,8 @@ impl LifeInner {
         let Some(owner) = self.owner.take() else {
             return;
         };
+        // The table is gone when the thread is ending.
+        let _ = LIVES.try_with(|lives| lives.borrow_mut().remove(&self.id));
         let _restore = RestoreOwner::capture();
         owner.set();
         finish_all([|| owner.unset_with_forced_cleanup()]);
@@ -177,10 +237,14 @@ impl Drop for LifeInner {
 }
 
 /// A future or a response body that runs inside a [`Life`]: each poll runs
-/// under its root Owner, and the value is destroyed under it before this
-/// handle of the life drops.
+/// under its scope, and the value is destroyed under it before this handle
+/// of the life drops. The scope is the root Owner of the life, or the Owner
+/// and the observer that [`Life::hold`] found.
 pub(crate) struct InLife<T: ?Sized> {
     inner: Option<Pin<Box<T>>>,
+    /// The Owner of the scope; `None` for the root Owner of the life.
+    scope: Option<Owner>,
+    observer: Option<AnySubscriber>,
     life: Life,
 }
 
@@ -192,13 +256,14 @@ impl<T: ?Sized> InLife<T> {
         Some(cause)
     }
 
-    /// Destroys the value under the root Owner of the life, under the panic
-    /// policy of [`finish_all`].
+    /// Destroys the value under its scope, under the panic policy of
+    /// [`finish_all`].
     fn destroy(&mut self) {
         if let Some(inner) = self.inner.take() {
-            let owner = self.life.owner();
+            let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());
+            let observer = self.observer.as_ref();
             finish_all([|| {
-                if let Err(payload) = run_app(owner, || drop(inner)) {
+                if let Err(payload) = run_app(owner, observer, || drop(inner)) {
                     std::panic::resume_unwind(payload);
                 }
             }]);
@@ -214,8 +279,12 @@ impl<F: Future + ?Sized> Future for InLife<F> {
         if let Some(cause) = this.stopped() {
             return Poll::Ready(Err(cause));
         }
+        let (owner, observer) = (
+            this.scope.as_ref().unwrap_or_else(|| this.life.owner()),
+            this.observer.as_ref(),
+        );
         let inner = this.inner.as_mut().expect("present while the life runs");
-        match run_app(this.life.owner(), || inner.as_mut().poll(cx)) {
+        match run_app(owner, observer, || inner.as_mut().poll(cx)) {
             Ok(poll) => poll.map(Ok),
             Err(payload) => this.life.0.stop(payload),
         }
@@ -236,8 +305,12 @@ impl<B: MessageBody + Unpin + ?Sized> MessageBody for InLife<B> {
         if let Some(cause) = self.stopped() {
             return Poll::Ready(Some(Err(Rc::new(cause))));
         }
+        let (owner, observer) = (
+            self.scope.as_ref().unwrap_or_else(|| self.life.owner()),
+            self.observer.as_ref(),
+        );
         let body = self.inner.as_mut().expect("present while the life runs");
-        match run_app(self.life.owner(), || {
+        match run_app(owner, observer, || {
             body.as_mut().get_mut().poll_next_chunk(cx)
         }) {
             Ok(poll) => poll,
@@ -252,19 +325,23 @@ impl<T: ?Sized> Drop for InLife<T> {
     }
 }
 
-/// Runs `work` under `owner`, the root Owner of a [`Life`], as one poll of
-/// reactive_graph's `ScopedFuture` without an observer, and returns its panic
-/// instead of unwinding. The Owner that was current before is current again
-/// afterwards. [`Life::enter`], the polls of an [`InLife`] and the
-/// destruction of its value run through it; the `on_cleanup` hooks of the
-/// life run in `LifeInner::end`.
-fn run_app<R>(owner: &Owner, work: impl FnOnce() -> R) -> std::thread::Result<R> {
+/// Runs `work` under `owner`, an Owner of a [`Life`], and `observer`, as one
+/// poll of reactive_graph's `ScopedFuture`, and returns its panic instead of
+/// unwinding. The Owner that was current before is current again afterwards.
+/// [`Life::enter`], the polls of an [`InLife`] and the destruction of its
+/// value run through it; the `on_cleanup` hooks of the life run in
+/// `LifeInner::end`.
+fn run_app<R>(
+    owner: &Owner,
+    observer: Option<&AnySubscriber>,
+    work: impl FnOnce() -> R,
+) -> std::thread::Result<R> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _restore = RestoreOwner::capture();
         let mut work = Some(work);
         let scoped = leptos::reactive::computed::ScopedFuture {
             owner: owner.clone(),
-            observer: None,
+            observer: observer.cloned(),
             fut: std::future::poll_fn(|_| {
                 Poll::Ready(work.take().expect("the scoped poll runs once")())
             }),
@@ -293,18 +370,6 @@ impl OwnerCleanup {
         self.owner
             .as_ref()
             .expect("armed cleanup always owns its reactive Owner")
-    }
-
-    /// Runs synchronous work in the retained request Owner and its arena.
-    /// Each caller wraps one poll or destructor, never an await. Off-thread
-    /// destruction retains the existing leak safeguard instead of activating
-    /// thread-affine request state on a foreign thread.
-    pub(crate) fn with_context<R>(&self, work: impl FnOnce() -> R) -> R {
-        let _restore = RestoreOwner::capture();
-        if std::thread::current().id() == self.origin_thread {
-            self.owner().set();
-        }
-        work()
     }
 
     pub(crate) fn into_owner(mut self) -> Owner {
@@ -353,67 +418,6 @@ pub(crate) fn finish_all<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
     }
     if !unwinding && let Some(payload) = first_panic {
         std::panic::resume_unwind(payload);
-    }
-}
-
-pub(crate) fn with_owner_cleanup(response: HttpResponse, owner: Arc<OwnerCleanup>) -> HttpResponse {
-    response
-        .map_body(|_, inner| ResponseBody::Body(Body::from_message(OwnerLease::new(inner, owner))))
-}
-
-/// Keeps reactive values alive until the wrapped response body and its
-/// destructor finish. Every poll runs in
-/// the retained Owner; Drop destroys the producer before forcing reactive
-/// cleanup, then restores the caller's Owner (and its arena when present) even
-/// if either destructor unwinds. An ownerless caller remains without an Owner.
-pub(crate) struct OwnerLease<T: ?Sized> {
-    inner: Option<std::pin::Pin<Box<T>>>,
-    owner: Option<Arc<OwnerCleanup>>,
-}
-
-impl<T> OwnerLease<T> {
-    pub(crate) fn new(inner: T, owner: Arc<OwnerCleanup>) -> Self {
-        Self {
-            inner: Some(Box::pin(inner)),
-            owner: Some(owner),
-        }
-    }
-}
-
-impl<T: ?Sized> OwnerLease<T> {
-    fn in_owner<R>(&mut self, work: impl FnOnce(std::pin::Pin<&mut T>) -> R) -> R {
-        let inner = self.inner.as_mut().expect("producer present until drop");
-        self.owner
-            .as_ref()
-            .expect("owner present until drop")
-            .with_context(|| work(inner.as_mut()))
-    }
-}
-
-impl<T: MessageBody + Unpin + ?Sized> MessageBody for OwnerLease<T> {
-    fn size(&self) -> BodySize {
-        self.inner
-            .as_ref()
-            .expect("producer present until drop")
-            .size()
-    }
-
-    fn poll_next_chunk(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
-        self.in_owner(|inner| inner.get_mut().poll_next_chunk(cx))
-    }
-}
-
-impl<T: ?Sized> Drop for OwnerLease<T> {
-    fn drop(&mut self) {
-        let _restore = RestoreOwner::capture();
-        // Keep the lease local: even a panicking producer destructor must
-        // finish reactive cleanup before the caller's context is restored.
-        let owner = self.owner.take().expect("owner present until drop");
-        owner.with_context(|| drop(self.inner.take()));
-        drop(owner);
     }
 }
 

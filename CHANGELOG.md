@@ -446,6 +446,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExtendResponse::from_app` is removed once `leptos_integration_utils` ships
   a `Drop`-based cleanup. 0.8.0 made its removal depend on further
   guarantees, such as restoring the caller's context.
+- Run a task that `Server::spawn` of `NtexServerFnBackend` starts while
+  `handle_response_inner` renders a page, or while
+  `file_and_error_handler_with_context` renders its shell or serves a file,
+  inside the reactive scope of that request, and keep that scope until the
+  task ends, as in a dispatch of a server function. In 0.8.0 such a task ran
+  under the Owner that was current on the thread when it was polled, and the
+  scope of the request was cleaned up without waiting for the task, although
+  the rustdoc of `NtexServerFnBackend` said that `Server::spawn` retained the
+  request context until the task finished.
 
 ### Changed
 
@@ -655,13 +664,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run without a current reactive Owner the `on_cleanup` hooks that the
   `additional_context` callback registers when `handle_response_inner`
   renders a page, when `file_and_error_handler_with_context` renders its
-  shell, and when it serves a file. In 0.8.0 such a hook ran under the
-  Owner that was current where the response body was dropped or where the
-  file was served, and without one when the future of
-  `handle_response_inner` was dropped before its response existed. The
-  `additional_context` callback for a served file now runs under a root
-  Owner; in 0.8.0 its Owner was a child of the Owner that was current in the
-  handler, whose contexts the callback could read.
+  shell, when it serves a file, and when `handle_server_fns_with_context`
+  dispatches a server function. In 0.8.0 such a hook of a page, of the
+  shell or of a served file ran under the Owner that was current where the
+  response body was dropped or where the file was served, and without one
+  when the future of `handle_response_inner` was dropped before its response
+  existed; a hook of a server function whose response body was the last to
+  hold its scope ran under the Owner that was current where that body was
+  dropped. The
+  `additional_context` callback for a served file and for a server function
+  now runs under a root Owner; in 0.8.0 its Owner was a child of the Owner
+  that was current in the handler, whose contexts the callback could read.
 
 ### Removed
 

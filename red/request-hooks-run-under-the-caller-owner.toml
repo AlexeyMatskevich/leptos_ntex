@@ -1,4 +1,4 @@
-about = "the end of the reactive scope of a page, of the shell of the file fallback or of a file that it serves cleans up the Owner without making it current first, so `on_cleanup` hooks run under the Owner that is current where the scope ends"
+about = "the end of the reactive scope of a page, of the shell of the file fallback, of a file that it serves or of the dispatch of a server function cleans up the Owner without making it current first, so `on_cleanup` hooks run under the Owner that is current where the scope ends"
 spec = "src/tests/owner_lifecycle.rs"
 target = "lib"
 fails = [
@@ -8,6 +8,7 @@ fails = [
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_fallback_shell_body_is_read_to_its_end::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_fallback_shell_body_is_dropped_before_its_end::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_fallback_serves_a_file::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_response_of_a_server_function_is_dropped::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
 ]
 
 [[edit]]

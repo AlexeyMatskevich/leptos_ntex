@@ -300,8 +300,9 @@ ntex reports drops the future of the function and its middleware. The rustdoc of
 adapter dispatch are cancelled. If input remains full and the application keeps
 its receiver without reading, paused transport reads can delay even FIN/RST
 detection until input resumes. The adapter currently has no inactivity deadline
-that resolves that case. Owner leases keep user context alive until those tasks
-are dropped, then clean it even if application code retained an Owner clone.
+that resolves that case. The reactive scope of the dispatch stays alive until
+those tasks are dropped, then it is cleaned up even if application code
+retained an Owner clone.
 Direct callers of `Req::try_into_websocket` own their own spawned application
 tasks and must manage them themselves.
 

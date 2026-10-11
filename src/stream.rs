@@ -321,15 +321,16 @@ mod head_body_lifetime {
         let caller = Owner::new();
         caller.set();
         provide_context(Marker(7));
-        let owner = Arc::new(crate::owner::OwnerCleanup::new(Owner::new()));
+        let life = crate::owner::Life::root();
         let cleaned = Arc::new(AtomicUsize::new(0));
         let cleanup_count = cleaned.clone();
-        owner.with_context(|| {
+        life.enter(|| {
             provide_context(Marker(42));
             on_cleanup(move || {
                 cleanup_count.fetch_add(1, Ordering::SeqCst);
             });
-        });
+        })
+        .expect("the life runs");
         let polls = Rc::new(Cell::new(0));
         let dropped = Rc::new(RefCell::new(None));
         let response = HttpResponse::Ok().body(Body::from_message(Producer {
@@ -339,10 +340,9 @@ mod head_body_lifetime {
         let request = ntex::web::test::TestRequest::default()
             .method(ntex::http::Method::HEAD)
             .to_http_request();
-        // Same ownership order as the server-function dispatcher: the owner
-        // wrapper encloses the body completion wrapper and its retained producer.
-        let mut response =
-            crate::owner::with_owner_cleanup(terminate_on_body_error(&request, response), owner);
+        // The body completion wrapper encloses the body of the life, which
+        // holds the producer.
+        let mut response = terminate_on_body_error(&request, life.attach(response));
         let mut body = response.take_body();
         let size = body.size();
         let eof = if poll {
@@ -379,7 +379,7 @@ mod head_body_lifetime {
         })(observed)
     }
     lets_expect! {
-        expect(crate::tests::run_ntex(observe(poll))) as the_head_body_lifetime {
+        expect(crate::tests::run_ntex(observe(poll))) as the_head_body_of_a_life {
             let poll = true;
             to skips_producer_poll_and_preserves_its_lifetime { preserves_lifetime }
             when dropped_without_poll {

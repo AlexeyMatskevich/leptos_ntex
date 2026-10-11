@@ -2,7 +2,7 @@
 //! catch-all [`handle_server_fns`] / [`handle_server_fns_with_context`]
 //! entry points.
 
-use leptos::{context::provide_context, reactive::owner::Owner};
+use leptos::context::provide_context;
 use ntex::http::{
     Payload, StatusCode, Uri,
     header::{self, HeaderValue},
@@ -38,133 +38,130 @@ pub(crate) async fn dispatch_server_fn(
             Ok(request) => request,
             Err(response) => return response,
         };
-        let cleanup = Arc::new(crate::owner::OwnerCleanup::new(Owner::new()));
-        let weak_cleanup = Arc::downgrade(&cleanup);
+        let life = crate::owner::Life::root();
         let response_request = req.clone();
-        let response = cleanup
-            .owner()
-            .with(|| {
-                crate::owner::ScopedWork::new(async move {
-                    provide_context(request);
-                    provide_context(weak_cleanup);
-                    provide_context(super::websocket::ConnectionScope::new());
-                    let res_options = ResponseOptions::default();
-                    provide_context(res_options.clone());
-                    additional_context();
+        let built = life
+            .work(async move {
+                provide_context(request);
+                provide_context(super::websocket::ConnectionScope::new());
+                let res_options = ResponseOptions::default();
+                provide_context(res_options.clone());
+                additional_context();
 
-                    let accepts_html = req
-                        .headers()
-                        .get(header::ACCEPT)
-                        .and_then(|v| v.to_str().ok())
-                        .map(accept_header_includes_html)
-                        .unwrap_or(false);
-                    let raw_referrer = req.headers().get(header::REFERER).cloned();
-                    // The request is consumed by `service.run` below, so the
-                    // origin used for the post-run Location checks is captured
-                    // up front.
-                    let (conn_scheme, conn_host) = {
-                        let connection = req.connection_info();
-                        (
-                            connection.scheme().to_string(),
-                            connection.host().to_string(),
-                        )
-                    };
-                    let referrer = raw_referrer
-                        .as_ref()
-                        .and_then(|value| same_origin_location(&conn_scheme, &conn_host, value));
+                let accepts_html = req
+                    .headers()
+                    .get(header::ACCEPT)
+                    .and_then(|v| v.to_str().ok())
+                    .map(accept_header_includes_html)
+                    .unwrap_or(false);
+                let raw_referrer = req.headers().get(header::REFERER).cloned();
+                // The request is consumed by `service.run` below, so the
+                // origin used for the post-run Location checks is captured
+                // up front.
+                let (conn_scheme, conn_host) = {
+                    let connection = req.connection_info();
+                    (
+                        connection.scheme().to_string(),
+                        connection.host().to_string(),
+                    )
+                };
+                let referrer = raw_referrer
+                    .as_ref()
+                    .and_then(|value| same_origin_location(&conn_scheme, &conn_host, value));
 
-                    let handshake_request = req.clone();
-                    let mut res = service.run(NtexRequest::from((req, payload))).await;
-                    // Choose the canonical error before consuming ResponseOptions.
-                    // Both registration paths share this finalization, including an
-                    // overflow detected while the server function consumed input.
-                    let failure = if handshake_request
+                let handshake_request = req.clone();
+                let mut res = service.run(NtexRequest::from((req, payload))).await;
+                // Choose the canonical error before consuming ResponseOptions.
+                // Both registration paths share this finalization, including an
+                // overflow detected while the server function consumed input.
+                let failure = if handshake_request
+                    .extensions()
+                    .get::<PayloadTooLarge>()
+                    .is_some()
+                {
+                    Some(oversize_response(
+                        server_fn_config(&handshake_request).payload_limit,
+                    ))
+                } else {
+                    handshake_request
                         .extensions()
-                        .get::<PayloadTooLarge>()
-                        .is_some()
-                    {
-                        Some(oversize_response(
-                            server_fn_config(&handshake_request).payload_limit,
-                        ))
-                    } else {
-                        handshake_request
-                            .extensions()
-                            .get::<super::websocket::Requirement>()
-                            .map(|requirement| requirement.refusal())
-                    };
-                    if let Some(response) = failure {
-                        return finalize_error_response(response, &res_options);
-                    }
+                        .get::<super::websocket::Requirement>()
+                        .map(|requirement| requirement.refusal())
+                };
+                if let Some(response) = failure {
+                    return finalize_error_response(response, &res_options);
+                }
 
-                    // Whether the post-run `Location` is an echo of the request's
-                    // Referer — the signature of server_fn's form-redirect fallback
-                    // for an HTML form. It may append a bare `?`, which
-                    // `location_matches_referrer` tolerates.
-                    let location_is_referrer = raw_referrer.as_ref().is_some_and(|raw| {
-                        res.0
-                            .headers()
-                            .get(header::LOCATION)
-                            .is_some_and(|location| location_matches_referrer(location, raw))
-                    });
+                // Whether the post-run `Location` is an echo of the request's
+                // Referer — the signature of server_fn's form-redirect fallback
+                // for an HTML form. It may append a bare `?`, which
+                // `location_matches_referrer` tolerates.
+                let location_is_referrer = raw_referrer.as_ref().is_some_and(|raw| {
+                    res.0
+                        .headers()
+                        .get(header::LOCATION)
+                        .is_some_and(|location| location_matches_referrer(location, raw))
+                });
 
-                    if accepts_html {
-                        if location_is_referrer {
-                            if let Some(referrer) = referrer.clone() {
-                                *res.0.status_mut() = StatusCode::FOUND;
-                                res.0.headers_mut().insert(header::LOCATION, referrer);
-                            } else {
-                                res.0.headers_mut().remove(header::LOCATION);
-                                reset_status_after_redirect_strip(&mut res);
-                            }
-                        } else if res.0.status().is_success()
-                            && res.0.headers().get(header::LOCATION).is_none()
-                            && let Some(referrer) = referrer
-                        {
+                if accepts_html {
+                    if location_is_referrer {
+                        if let Some(referrer) = referrer.clone() {
                             *res.0.status_mut() = StatusCode::FOUND;
                             res.0.headers_mut().insert(header::LOCATION, referrer);
+                        } else {
+                            res.0.headers_mut().remove(header::LOCATION);
+                            reset_status_after_redirect_strip(&mut res);
                         }
-                    }
-                    // No non-HTML branch: when the strict `Accept` parser refuses
-                    // HTML (e.g. `text/html;q=0`) this integration deliberately does
-                    // NOT strip server_fn's form-redirect — matching `leptos_axum` /
-                    // `leptos_actix`, whose form-redirect fallback fires on the same
-                    // loose `contains("text/html")`. A same-origin form `302` is left
-                    // intact, and a user middleware's own short-circuit `3xx` is
-                    // likewise untouched. (There is no way to suppress only the
-                    // fallback: server_fn drives it solely off `req.accepts()`, which
-                    // middleware shares — see `NtexRequest::accepts`.) The cross-origin
-                    // case is still handled by the same-origin guard below.
-
-                    // Same-origin invariant for the server_fn-layer `Location`.
-                    // The block above only repairs the EXACT referer echo, and
-                    // it is gated on the strict `Accept` parser — but server_fn's
-                    // own form-redirect fallback gates on a loose
-                    // `contains("text/html")` check and rewrites the referer on
-                    // the error path (appending the error query), so a
-                    // referer-derived `Location` can reach this point in shapes
-                    // the block above never sees (`Accept: text/html;q=0`, error
-                    // URLs). Rather than chase every shape, enforce the
-                    // documented policy wholesale: at this layer a redirect may
-                    // only target the current origin. Application-level
-                    // redirects via `redirect()`/`ResponseOptions` are applied
-                    // in `extend_response` AFTER this check and stay untouched.
-                    if let Some(location) = res.0.headers().get(header::LOCATION).cloned()
-                        && same_origin_location(&conn_scheme, &conn_host, &location).is_none()
+                    } else if res.0.status().is_success()
+                        && res.0.headers().get(header::LOCATION).is_none()
+                        && let Some(referrer) = referrer
                     {
-                        res.0.headers_mut().remove(header::LOCATION);
-                        reset_status_after_redirect_strip(&mut res);
+                        *res.0.status_mut() = StatusCode::FOUND;
+                        res.0.headers_mut().insert(header::LOCATION, referrer);
                     }
+                }
+                // No non-HTML branch: when the strict `Accept` parser refuses
+                // HTML (e.g. `text/html;q=0`) this integration deliberately does
+                // NOT strip server_fn's form-redirect — matching `leptos_axum` /
+                // `leptos_actix`, whose form-redirect fallback fires on the same
+                // loose `contains("text/html")`. A same-origin form `302` is left
+                // intact, and a user middleware's own short-circuit `3xx` is
+                // likewise untouched. (There is no way to suppress only the
+                // fallback: server_fn drives it solely off `req.accepts()`, which
+                // middleware shares — see `NtexRequest::accepts`.) The cross-origin
+                // case is still handled by the same-origin guard below.
 
-                    let mut wrapped = NtexResponse(res.take());
-                    wrapped.extend_response(&res_options);
-                    wrapped.take()
-                })
+                // Same-origin invariant for the server_fn-layer `Location`.
+                // The block above only repairs the EXACT referer echo, and
+                // it is gated on the strict `Accept` parser — but server_fn's
+                // own form-redirect fallback gates on a loose
+                // `contains("text/html")` check and rewrites the referer on
+                // the error path (appending the error query), so a
+                // referer-derived `Location` can reach this point in shapes
+                // the block above never sees (`Accept: text/html;q=0`, error
+                // URLs). Rather than chase every shape, enforce the
+                // documented policy wholesale: at this layer a redirect may
+                // only target the current origin. Application-level
+                // redirects via `redirect()`/`ResponseOptions` are applied
+                // in `extend_response` AFTER this check and stay untouched.
+                if let Some(location) = res.0.headers().get(header::LOCATION).cloned()
+                    && same_origin_location(&conn_scheme, &conn_host, &location).is_none()
+                {
+                    res.0.headers_mut().remove(header::LOCATION);
+                    reset_status_after_redirect_strip(&mut res);
+                }
+
+                let mut wrapped = NtexResponse(res.take());
+                wrapped.extend_response(&res_options);
+                wrapped.take()
             })
             .await;
-        crate::owner::with_owner_cleanup(
-            crate::stream::terminate_on_body_error(&response_request, response),
-            cleanup,
-        )
+        match built {
+            Ok(response) => {
+                crate::stream::terminate_on_body_error(&response_request, life.attach(response))
+            }
+            Err(crate::owner::Stopped::Panicked) => HttpResponse::InternalServerError().finish(),
+        }
     })
     .await
 }

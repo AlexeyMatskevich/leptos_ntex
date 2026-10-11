@@ -1,0 +1,20 @@
+about = "Server::spawn of the server-function backend does not look for the life of the current Owner, so a task that application code spawns during a request runs under whichever Owner is current when it is polled and does not keep the reactive scope of the request until it ends"
+spec = "src/tests/task_ownership.rs"
+target = "lib"
+fails = [
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_the_page_body_is_dropped_before_its_end::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_the_page_is_cancelled_before_its_headers::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_the_page_is_cancelled_before_the_task_is_first_polled::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_it_is_spawned_while_the_fallback_renders_its_shell::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_it_is_spawned_while_the_fallback_renders_its_shell::when_the_shell_body_is_dropped_before_its_end::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_it_is_spawned_by_the_context_of_a_file_that_the_fallback_serves::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_it_is_spawned_while_a_server_function_is_dispatched::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_it_is_spawned_while_a_server_function_is_dispatched::when_the_response_body_is_dropped_before_its_end::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_it_is_spawned_while_a_server_function_is_dispatched::when_the_dispatch_is_cancelled_before_its_headers::to_runs_in_the_scope_of_the_request_and_keeps_it_until_it_ends",
+]
+
+[[edit]]
+file = "src/server_fn/mod.rs"
+find = "        match crate::owner::Life::current() {\n"
+replace = "        match None::<crate::owner::Life> {\n"

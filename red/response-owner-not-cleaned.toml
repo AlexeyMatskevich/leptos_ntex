@@ -1,7 +1,7 @@
-about = "a response owner that another handle still retains is not cleaned up when its cleanup guard drops on the thread that created it"
+about = "an Owner that another handle still retains is not cleaned up when its cleanup guard drops on the thread that created it"
 spec = "src/tests/owner_lifecycle.rs"
 target = "lib"
-fails = ["tests::owner_lifecycle::expect_body_cleanup_thread_affinity::to_forces_cleanup_despite_a_retained_owner"]
+fails = ["tests::owner_lifecycle::expect_cleanup_guard_thread_affinity::to_forces_cleanup_despite_a_retained_owner"]
 
 [[edit]]
 file = "src/owner.rs"

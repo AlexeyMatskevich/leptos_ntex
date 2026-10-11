@@ -53,8 +53,13 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// argument on the `#[server]` attribute so that the server function is
 /// dispatched through the ntex runtime.
 ///
-/// Explicit calls to the backend's `Server::spawn` retain the current request
-/// context until the task finishes, even after an HTTP response returns.
+/// A task that the backend's `Server::spawn` starts while
+/// [`handle_response_inner`](crate::handle_response_inner) renders a page,
+/// while [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
+/// renders its shell or serves a file, or in a dispatch of a server function
+/// by the handlers of this crate runs inside the reactive scope of that
+/// request. It keeps that scope, with its contexts and `on_cleanup` hooks,
+/// until the task ends, also after the response was completed or dropped.
 ///
 /// In a dispatch of a WebSocket server function by the handlers of this
 /// crate, the tasks spawned through `Server::spawn` are cancelled when the
@@ -79,8 +84,6 @@ where
     fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Result<(), Error> {
         use futures::FutureExt;
         let scope = leptos::context::use_context::<websocket::ConnectionScope>();
-        let owner = leptos::context::use_context::<std::sync::Weak<crate::owner::OwnerCleanup>>()
-            .and_then(|owner| owner.upgrade());
         let future = async move {
             if let Some(scope) = scope {
                 futures::pin_mut!(future);
@@ -92,37 +95,15 @@ where
                 future.await;
             }
         };
-        let has_request_owner = owner.is_some();
-        let task = OwnedTask {
-            future: Box::pin(future),
-            _owner: owner,
-        };
-        if has_request_owner {
-            // The WebSocket output forwarder keeps the server function's scope
-            // after dispatch returns, including through cancellation Drop.
-            ntex::rt::spawn(crate::owner::ScopedWork::new(task));
-        } else {
-            // Standalone backend use has no request scope to retain.
-            ntex::rt::spawn(crate::owner::OwnerContextFuture::new(task));
+        match crate::owner::Life::current() {
+            Some(life) => {
+                ntex::rt::spawn(life.hold(future));
+            }
+            None => {
+                ntex::rt::spawn(crate::owner::OwnerContextFuture::new(future));
+            }
         }
         Ok(())
-    }
-}
-
-// Explicit field order keeps context available to user future destructors,
-// including cancellation before the first poll.
-struct OwnedTask<F> {
-    future: std::pin::Pin<Box<F>>,
-    _owner: Option<std::sync::Arc<crate::owner::OwnerCleanup>>,
-}
-
-impl<F: Future<Output = ()>> Future for OwnedTask<F> {
-    type Output = ();
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        self.get_mut().future.as_mut().poll(cx)
     }
 }
 

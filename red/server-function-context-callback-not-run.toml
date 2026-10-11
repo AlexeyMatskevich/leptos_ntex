@@ -11,5 +11,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "                    additional_context();\n"
+find = "                additional_context();\n"
 replace = ""

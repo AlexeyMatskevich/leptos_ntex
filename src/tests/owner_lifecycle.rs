@@ -537,6 +537,14 @@ enum Stage {
     ShellBodyCompleted,
     /// The file fallback serves a file.
     FileHit,
+    /// The response of a server function that `handle_server_fns_with_context`
+    /// dispatched is dropped before its body was read.
+    ServerFnResponseDropped,
+}
+
+#[server(name = CleanupHookProbe, prefix = "/cleanup_hook_scope", endpoint = "probe", server = crate::NtexServerFnBackend)]
+async fn cleanup_hook_probe() -> Result<(), ServerFnError> {
+    Ok(())
 }
 
 /// What the `on_cleanup` hook that the context callback registers saw, and
@@ -645,6 +653,27 @@ async fn end_request(stage: Stage, probe: HookProbe, caller: Option<Owner>) -> b
                 }
             }
         }
+        Stage::ServerFnResponseDropped => {
+            let context = probe.clone();
+            let app = test::init_service(ntex::web::App::new().service(
+                ntex::web::resource("/cleanup_hook_scope/probe").route(
+                    crate::handle_server_fns_with_context(move || context.context()),
+                ),
+            ))
+            .await;
+            let response = test::call_service(
+                &app,
+                test::TestRequest::post()
+                    .uri("/cleanup_hook_scope/probe")
+                    .to_request(),
+            )
+            .await;
+            assert!(
+                response.status().is_success(),
+                "the server function must answer"
+            );
+            drop(response);
+        }
     }
     Owner::current() == caller
 }
@@ -714,6 +743,12 @@ lets_expect! {
                 equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
             }
         }
+        when the_response_of_a_server_function_is_dropped {
+            let stage = Stage::ServerFnResponseDropped;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
 
         when there_is_no_caller_owner {
             let caller = Caller::Absent;
@@ -751,6 +786,12 @@ lets_expect! {
                     equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
                 }
             }
+            when the_response_of_a_server_function_is_dropped {
+                let stage = Stage::ServerFnResponseDropped;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
         }
     }
 }
@@ -762,7 +803,7 @@ enum DropSite {
 }
 
 /// How often the `on_cleanup` hook of an Owner that another handle retains
-/// runs when an `OwnerLease` that holds it is dropped at `site`.
+/// runs when an `OwnerCleanup` that holds it is dropped at `site`.
 fn reactive_cleanup_runs_when_dropped_at(site: DropSite) -> usize {
     let cleaned = Arc::new(AtomicUsize::new(0));
     let owner = Owner::new();
@@ -773,13 +814,10 @@ fn reactive_cleanup_runs_when_dropped_at(site: DropSite) -> usize {
             counter.fetch_add(1, Ordering::SeqCst);
         })
     });
-    let lease = crate::owner::OwnerLease::new(
-        futures::stream::iter(vec!["partial".to_string()]),
-        Arc::new(crate::owner::OwnerCleanup::new(owner)),
-    );
+    let guard = crate::owner::OwnerCleanup::new(owner);
     match site {
-        DropSite::OriginThread => drop(lease),
-        DropSite::OffOriginThread => std::thread::spawn(move || drop(lease)).join().unwrap(),
+        DropSite::OriginThread => drop(guard),
+        DropSite::OffOriginThread => std::thread::spawn(move || drop(guard)).join().unwrap(),
     }
     let observed = cleaned.load(Ordering::SeqCst);
     retained.unset_with_forced_cleanup();
@@ -787,10 +825,10 @@ fn reactive_cleanup_runs_when_dropped_at(site: DropSite) -> usize {
 }
 
 lets_expect! {
-    expect(reactive_cleanup_runs_when_dropped_at(drop_site)) as body_cleanup_thread_affinity {
+    expect(reactive_cleanup_runs_when_dropped_at(drop_site)) as cleanup_guard_thread_affinity {
         let drop_site = DropSite::OriginThread;
         to forces_cleanup_despite_a_retained_owner { equal(1_usize) }
-        when the_body_is_dropped_off_its_origin_thread {
+        when the_guard_is_dropped_off_its_origin_thread {
             let drop_site = DropSite::OffOriginThread;
             to preserves_the_documented_off_thread_fallback { equal(0_usize) }
         }
