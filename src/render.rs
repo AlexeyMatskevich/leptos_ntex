@@ -12,7 +12,6 @@ use leptos_router::{Method, SsrMode, components::provide_server_redirect, locati
 use ntex::http::Payload;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
-use std::future::Future;
 
 use crate::entry::Reply;
 use crate::request::Request;
@@ -202,11 +201,9 @@ where
     )))
 }
 
-/// The reply of the page that `app_fn` renders for `req`. The Owner that is
-/// current when one of its polls or its drop begins is current again when
-/// that poll or drop ends.
+/// The reply of the page that `app_fn` renders for `req`.
 #[allow(clippy::type_complexity)]
-fn page<IV>(
+async fn page<IV>(
     additional_context: impl FnOnce() + 'static + Send,
     app_fn: impl FnOnce() -> IV + Send + 'static,
     req: HttpRequest,
@@ -215,42 +212,40 @@ fn page<IV>(
         BoxedFnOnce<PinnedStream<String>>,
         bool,
     ) -> PinnedFuture<PinnedStream<String>>,
-) -> impl Future<Output = Reply>
+) -> Reply
 where
     IV: IntoView + 'static,
 {
-    crate::owner::OwnerContextFuture::new(async move {
-        let is_island_router_navigation =
-            cfg!(feature = "islands-router") && req.headers().contains_key("Islands-Router");
-        let res_options = ResponseOptions::default();
-        let (meta_context, meta_output) = ServerMetaContext::new();
+    let is_island_router_navigation =
+        cfg!(feature = "islands-router") && req.headers().contains_key("Islands-Router");
+    let res_options = ResponseOptions::default();
+    let (meta_context, meta_output) = ServerMetaContext::new();
 
-        let req_ctx = match crate::request::scoped_request(&req) {
-            Ok(request) => request,
-            Err(response) => return Reply::assembled(response),
-        };
-        let cx = {
-            let meta_context = meta_context.clone();
-            let res_options = res_options.clone();
-            move || {
-                provide_contexts(req_ctx, &meta_context, &res_options);
-                additional_context();
-                if is_island_router_navigation {
-                    provide_context(IslandsRouterNavigation);
-                }
+    let req_ctx = match crate::request::scoped_request(&req) {
+        Ok(request) => request,
+        Err(response) => return Reply::assembled(response),
+    };
+    let cx = {
+        let meta_context = meta_context.clone();
+        let res_options = res_options.clone();
+        move || {
+            provide_contexts(req_ctx, &meta_context, &res_options);
+            additional_context();
+            if is_island_router_navigation {
+                provide_context(IslandsRouterNavigation);
             }
-        };
+        }
+    };
 
-        crate::response::render_page(
-            app_fn,
-            meta_output,
-            cx,
-            res_options,
-            stream_builder,
-            !is_island_router_navigation,
-        )
-        .await
-    })
+    crate::response::render_page(
+        app_fn,
+        meta_output,
+        cx,
+        res_options,
+        stream_builder,
+        !is_island_router_navigation,
+    )
+    .await
 }
 
 /// Returns an ntex [`Route`] that responds to a request for the given

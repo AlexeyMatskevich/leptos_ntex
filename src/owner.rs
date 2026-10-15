@@ -1,4 +1,6 @@
-//! Reactive cleanup tied to an integration lifetime rather than Owner handles.
+//! The reactive scopes in which the adapter runs application code, the
+//! boundaries at which it stops a panic of that code, and the batches of
+//! destructor steps that it runs.
 
 use hydration_context::SharedContext;
 use leptos::IntoView;
@@ -20,7 +22,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 /// The `stream_builder` of a render: it turns the view into a stream of HTML
@@ -45,6 +47,43 @@ impl std::fmt::Display for Stopped {
 
 impl Error for Stopped {}
 
+/// What a [`Life`] does with a panic of application code in a call of
+/// [`Life::enter`] or in a poll of an [`InLife`] of it. Either way the life
+/// stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OnPanic {
+    /// The panic is reported once, at [`Boundary::Life`], and the call or
+    /// the poll returns [`Stopped::Panicked`].
+    Contain,
+    /// The panic continues to unwind from the call or the poll.
+    Resume,
+}
+
+/// Where the adapter stopped a panic. The one report of the panic names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Boundary {
+    /// A call or a poll of application code inside a [`Life`] that
+    /// contains its panics.
+    Life,
+    /// A task that [`spawn`] started.
+    Task,
+    /// The handler of a route of the adapter, in [`guarded`].
+    Handler,
+    /// A step of a batch that [`contained`] runs.
+    Destructor,
+}
+
+impl Boundary {
+    fn what(self) -> &'static str {
+        match self {
+            Self::Life => "application code panicked while the adapter ran it",
+            Self::Task => "a task spawned through the adapter panicked",
+            Self::Handler => "a handler of the adapter panicked",
+            Self::Destructor => "a destructor that the adapter ran panicked",
+        }
+    }
+}
+
 /// The reactive scope of one unit of application work: the render of a page
 /// or of the shell of the file fallback, the context of a file that the
 /// fallback serves, the dispatch of a server function, the render of a
@@ -60,12 +99,15 @@ impl Error for Stopped {}
 /// `on_cleanup` hooks when the life ends. The life ends when its last handle
 /// drops, on the thread that created it, since it is not `Send`; its cleanup
 /// is `LifeInner::end`. A life made by [`Life::child`] holds a handle on its
-/// parent, so the parent ends after it.
+/// parent, so the parent ends after it, and takes its [`OnPanic`].
 ///
 /// A panic in [`Life::enter`] or in a poll of an [`InLife`] stops the life,
-/// and the panic continues to unwind from that call or poll. After that,
-/// [`Life::enter`] does not run its work, and a poll of an [`InLife`] of the
-/// life destroys its value instead of polling it; each returns [`Stopped`].
+/// which then goes on as its [`OnPanic`] says; a panic of a task that
+/// [`spawn`] started for a life that contains its panics stops it as well.
+/// After that, [`Life::enter`] does not run its work, and a poll of an
+/// [`InLife`] of the life destroys its value instead of polling it; each
+/// returns [`Stopped`]. Stopping a life wakes the tasks that last polled
+/// its [`InLife`]s.
 pub(crate) struct Life(Rc<LifeInner>);
 
 struct LifeInner {
@@ -73,12 +115,19 @@ struct LifeInner {
     id: u64,
     /// The root Owner, `Some` until `end`.
     owner: Option<Owner>,
+    /// What a panic of application code in the life does.
+    on_panic: OnPanic,
     /// `Some` once the life no longer runs application code.
     stopped: Cell<Option<Stopped>>,
+    /// The wakers of the tasks that last polled the [`InLife`]s of the life.
+    holders: RefCell<Vec<Weak<Holder>>>,
     /// The life that [`Life::child`] nested this one in. Fields drop after
     /// `Drop::drop`, which ends this life, so the parent ends after it.
     _parent: Option<Life>,
 }
+
+/// The waker of the task that last polled one [`InLife`].
+type Holder = RefCell<Option<Waker>>;
 
 /// The context value by which [`Life::current`] finds the life of the
 /// current Owner. A context value is `Send` and `Sync`, and a [`Life`] is
@@ -103,6 +152,7 @@ impl Life {
     /// future that it returns, not when it is called; the caller polls that
     /// future in [`Life::work`].
     pub(crate) fn rendering<IV: IntoView + 'static>(
+        on_panic: OnPanic,
         app_fn: impl FnOnce() -> IV + Send + 'static,
         additional_context: impl FnOnce() + Send + 'static,
         stream_builder: StreamBuilder<IV>,
@@ -112,22 +162,22 @@ impl Life {
             let _restore = RestoreOwner::capture();
             build_response(app_fn, additional_context, stream_builder, supports_ooo)
         };
-        (Life::install(owner, None), stream)
+        (Life::install(owner, on_panic, None), stream)
     }
 
     /// A life over a new root Owner without a shared context.
-    pub(crate) fn root() -> Life {
+    pub(crate) fn root(on_panic: OnPanic) -> Life {
         let owner = {
             let _restore = RestoreOwner::capture();
             Owner::new_root(None)
         };
-        Life::install(owner, None)
+        Life::install(owner, on_panic, None)
     }
 
     /// A life over `owner`, which the caller created and no other life
     /// holds. `owner` keeps its parent and its shared context.
-    pub(crate) fn over(owner: Owner) -> Life {
-        Life::install(owner, None)
+    pub(crate) fn over(owner: Owner, on_panic: OnPanic) -> Life {
+        Life::install(owner, on_panic, None)
     }
 
     /// A life nested in this one, over a child of its root Owner, whose
@@ -142,13 +192,14 @@ impl Life {
         }
         Ok(Life::install(
             self.owner().child(),
+            self.0.on_panic,
             Some(Life(self.0.clone())),
         ))
     }
 
     /// Registers a life over `owner`, nested in `parent`, in `LIVES` and
     /// provides its key on `owner`.
-    fn install(owner: Owner, parent: Option<Life>) -> Life {
+    fn install(owner: Owner, on_panic: OnPanic, parent: Option<Life>) -> Life {
         let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
         {
             let _restore = RestoreOwner::capture();
@@ -158,7 +209,9 @@ impl Life {
         let inner = Rc::new(LifeInner {
             id,
             owner: Some(owner),
+            on_panic,
             stopped: Cell::new(None),
+            holders: RefCell::default(),
             _parent: parent,
         });
         LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));
@@ -184,15 +237,14 @@ impl Life {
     ///
     /// # Errors
     ///
-    /// The cause when the life is stopped; `work` does not run then.
+    /// The cause when the life is stopped; `work` does not run then. When
+    /// `work` panics in a life that contains its panics,
+    /// [`Stopped::Panicked`].
     pub(crate) fn enter<R>(&self, work: impl FnOnce() -> R) -> Result<R, Stopped> {
         if let Some(cause) = self.0.stopped.get() {
             return Err(cause);
         }
-        match run_app(self.owner(), None, work) {
-            Ok(value) => Ok(value),
-            Err(payload) => self.0.stop(payload),
-        }
+        run_app(Scope::In(self.owner(), None), work).map_err(|payload| self.0.panicked(payload))
     }
 
     /// The shared context of the root Owner.
@@ -208,52 +260,95 @@ impl Life {
     /// `inner`, a future or a stream, polled and destroyed under the root
     /// Owner of the life.
     pub(crate) fn work_pinned<T: ?Sized>(&self, inner: Pin<Box<T>>) -> InLife<T> {
-        InLife {
-            inner: Some(inner),
-            scope: None,
-            observer: None,
-            life: Life(self.0.clone()),
-        }
+        self.in_life(inner, None, None)
     }
 
     /// `inner`, polled and destroyed under the Owner and the observer that
     /// are current now, which belong to this life; the root Owner when no
     /// Owner is current. It keeps the life until it is dropped.
     pub(crate) fn hold<T>(&self, inner: T) -> InLife<T> {
-        InLife {
-            inner: Some(Box::pin(inner)),
-            scope: Owner::current(),
-            observer: leptos::reactive::graph::Observer::get(),
-            life: Life(self.0.clone()),
-        }
+        self.in_life(
+            Box::pin(inner),
+            Owner::current(),
+            leptos::reactive::graph::Observer::get(),
+        )
     }
 
     /// Moves the life into the body of `response`, which is then polled and
     /// destroyed under the root Owner of the life.
     pub(crate) fn attach(self, response: HttpResponse) -> HttpResponse {
         response.map_body(|_, body| {
-            ResponseBody::Body(Body::from_message(InLife {
-                inner: Some(Box::pin(body)),
-                scope: None,
-                observer: None,
-                life: self,
-            }))
+            ResponseBody::Body(Body::from_message(self.in_life(Box::pin(body), None, None)))
         })
+    }
+
+    /// `inner` in this life, under `scope` and `observer`, with a holder
+    /// that stopping the life wakes.
+    fn in_life<T: ?Sized>(
+        &self,
+        inner: Pin<Box<T>>,
+        scope: Option<Owner>,
+        observer: Option<AnySubscriber>,
+    ) -> InLife<T> {
+        let holder = Rc::new(Holder::default());
+        let mut holders = self.0.holders.borrow_mut();
+        holders.retain(|holder| holder.strong_count() > 0);
+        holders.push(Rc::downgrade(&holder));
+        InLife {
+            inner: Some(inner),
+            scope,
+            observer,
+            holder,
+            life: Life(self.0.clone()),
+        }
     }
 }
 
 impl LifeInner {
-    /// Stops the life for the panic of `payload`, then continues that panic.
-    fn stop(&self, payload: Box<dyn Any + Send>) -> ! {
+    /// The one transition out of running: marks the life stopped by a
+    /// panic and wakes the tasks that last polled its [`InLife`]s. `false`
+    /// when the life was stopped already.
+    fn halt(&self) -> bool {
+        if self.stopped.get().is_some() {
+            return false;
+        }
         self.stopped.set(Some(Stopped::Panicked));
-        std::panic::resume_unwind(payload)
+        let holders = std::mem::take(&mut *self.holders.borrow_mut());
+        for holder in holders.iter().filter_map(Weak::upgrade) {
+            if let Some(waker) = holder.borrow_mut().take() {
+                waker.wake();
+            }
+        }
+        true
+    }
+
+    /// Stops the life for the panic of `payload`, which `by` caught, and
+    /// makes the one report of that panic.
+    fn stop(&self, by: Boundary, payload: Box<dyn Any + Send>) {
+        self.halt();
+        report_panic(by, &*payload);
+    }
+
+    /// Stops the life for the panic of `payload` in a call or a poll of
+    /// application code in it, and goes on as [`OnPanic`] says.
+    fn panicked(&self, payload: Box<dyn Any + Send>) -> Stopped {
+        match self.on_panic {
+            OnPanic::Contain => {
+                self.stop(Boundary::Life, payload);
+                Stopped::Panicked
+            }
+            OnPanic::Resume => {
+                self.halt();
+                std::panic::resume_unwind(payload)
+            }
+        }
     }
 
     /// The cleanup of the life. Its root Owner is made current and cleaned
     /// up with `unset_with_forced_cleanup`, which removes it as the current
     /// Owner first, so `on_cleanup` hooks run without a current Owner. The
     /// Owner that was current before is current again afterwards, also when
-    /// a hook panics; the panic policy is [`finish_all`]'s.
+    /// a hook panics, which is [`contained`].
     fn end(&mut self) {
         let Some(owner) = self.owner.take() else {
             return;
@@ -262,7 +357,7 @@ impl LifeInner {
         let _ = LIVES.try_with(|lives| lives.borrow_mut().remove(&self.id));
         let _restore = RestoreOwner::capture();
         owner.set();
-        finish_all([|| owner.unset_with_forced_cleanup()]);
+        contained([|| owner.unset_with_forced_cleanup()]);
     }
 }
 
@@ -273,18 +368,36 @@ impl Drop for LifeInner {
 }
 
 /// A future, a stream or a response body that runs inside a [`Life`]: each
-/// poll runs under its scope, and the value is destroyed under it before this
-/// handle of the life drops. The scope is the root Owner of the life, or the
-/// Owner and the observer that [`Life::hold`] found.
+/// poll runs under its scope, and the value is destroyed under it, as a
+/// [`contained`] step, before this handle of the life drops. The scope is
+/// the root Owner of the life, or the Owner and the observer that
+/// [`Life::hold`] found.
+///
+/// Once the life is stopped, a poll destroys the value and returns the
+/// cause: a future is ready with it, and a stream or a body yields it once
+/// and then ends.
 pub(crate) struct InLife<T: ?Sized> {
     inner: Option<Pin<Box<T>>>,
     /// The Owner of the scope; `None` for the root Owner of the life.
     scope: Option<Owner>,
     observer: Option<AnySubscriber>,
+    /// The waker that stopping the life wakes.
+    holder: Rc<Holder>,
     life: Life,
 }
 
 impl<T: ?Sized> InLife<T> {
+    /// Keeps the waker of `cx` as the one that stopping the life wakes.
+    fn held_by(&self, cx: &Context<'_>) {
+        let mut holder = self.holder.borrow_mut();
+        if !holder
+            .as_ref()
+            .is_some_and(|waker| waker.will_wake(cx.waker()))
+        {
+            *holder = Some(cx.waker().clone());
+        }
+    }
+
     /// The cause when the life is stopped, after the value was destroyed.
     fn stopped(&mut self) -> Option<Stopped> {
         let cause = self.life.0.stopped.get()?;
@@ -292,14 +405,29 @@ impl<T: ?Sized> InLife<T> {
         Some(cause)
     }
 
-    /// Destroys the value under its scope, under the panic policy of
-    /// [`finish_all`].
+    /// Polls the value under its scope; on a panic, stops the life as its
+    /// [`OnPanic`] says and destroys the value.
+    fn poll_in<R>(&mut self, poll: impl FnOnce(Pin<&mut T>) -> R) -> Result<R, Stopped> {
+        let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());
+        let observer = self.observer.as_ref();
+        let inner = self.inner.as_mut().expect("present while the life runs");
+        match run_app(Scope::In(owner, observer), || poll(inner.as_mut())) {
+            Ok(polled) => Ok(polled),
+            Err(payload) => {
+                let cause = self.life.0.panicked(payload);
+                self.destroy();
+                Err(cause)
+            }
+        }
+    }
+
+    /// Destroys the value under its scope, as a [`contained`] step.
     fn destroy(&mut self) {
         if let Some(inner) = self.inner.take() {
             let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());
             let observer = self.observer.as_ref();
-            finish_all([|| {
-                if let Err(payload) = run_app(owner, observer, || drop(inner)) {
+            contained([|| {
+                if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {
                     std::panic::resume_unwind(payload);
                 }
             }]);
@@ -312,23 +440,17 @@ impl<F: Future + ?Sized> Future for InLife<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
+        this.held_by(cx);
         if let Some(cause) = this.stopped() {
             return Poll::Ready(Err(cause));
         }
-        let (owner, observer) = (
-            this.scope.as_ref().unwrap_or_else(|| this.life.owner()),
-            this.observer.as_ref(),
-        );
-        let inner = this.inner.as_mut().expect("present while the life runs");
-        match run_app(owner, observer, || inner.as_mut().poll(cx)) {
+        match this.poll_in(|inner| inner.poll(cx)) {
             Ok(poll) => poll.map(Ok),
-            Err(payload) => this.life.0.stop(payload),
+            Err(cause) => Poll::Ready(Err(cause)),
         }
     }
 }
 
-/// A stream of a stopped life yields the cause once, after the stream was
-/// destroyed, and then ends.
 impl<S: futures::Stream + ?Sized> futures::Stream for InLife<S> {
     type Item = Result<S::Item, Stopped>;
 
@@ -337,17 +459,13 @@ impl<S: futures::Stream + ?Sized> futures::Stream for InLife<S> {
         if this.inner.is_none() {
             return Poll::Ready(None);
         }
+        this.held_by(cx);
         if let Some(cause) = this.stopped() {
             return Poll::Ready(Some(Err(cause)));
         }
-        let (owner, observer) = (
-            this.scope.as_ref().unwrap_or_else(|| this.life.owner()),
-            this.observer.as_ref(),
-        );
-        let inner = this.inner.as_mut().expect("present while the life runs");
-        match run_app(owner, observer, || inner.as_mut().poll_next(cx)) {
+        match this.poll_in(|inner| inner.poll_next(cx)) {
             Ok(poll) => poll.map(|item| item.map(Ok)),
-            Err(payload) => this.life.0.stop(payload),
+            Err(cause) => Poll::Ready(Some(Err(cause))),
         }
     }
 }
@@ -363,19 +481,16 @@ impl<B: MessageBody + Unpin + ?Sized> MessageBody for InLife<B> {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        if self.inner.is_none() {
+            return Poll::Ready(None);
+        }
+        self.held_by(cx);
         if let Some(cause) = self.stopped() {
             return Poll::Ready(Some(Err(Rc::new(cause))));
         }
-        let (owner, observer) = (
-            self.scope.as_ref().unwrap_or_else(|| self.life.owner()),
-            self.observer.as_ref(),
-        );
-        let body = self.inner.as_mut().expect("present while the life runs");
-        match run_app(owner, observer, || {
-            body.as_mut().get_mut().poll_next_chunk(cx)
-        }) {
+        match self.poll_in(|body| body.get_mut().poll_next_chunk(cx)) {
             Ok(poll) => poll,
-            Err(payload) => self.life.0.stop(payload),
+            Err(cause) => Poll::Ready(Some(Err(Rc::new(cause)))),
         }
     }
 }
@@ -386,35 +501,196 @@ impl<T: ?Sized> Drop for InLife<T> {
     }
 }
 
-/// Runs `work` under `owner`, an Owner of a [`Life`], and `observer`, as one
-/// poll of reactive_graph's `ScopedFuture`, and returns its panic instead of
-/// unwinding. The Owner that was current before is current again afterwards.
+/// Where [`run_app`] runs application code.
+enum Scope<'a> {
+    /// Without a current Owner: code that belongs to no life.
+    None,
+    /// Under an Owner of a [`Life`] and an observer.
+    In(&'a Owner, Option<&'a AnySubscriber>),
+}
+
+/// Runs `work` in `scope` and returns its panic instead of unwinding. The
+/// Owner that was current before is current again afterwards. Under an
+/// Owner, `work` runs as one poll of reactive_graph's `ScopedFuture`.
 /// [`Life::enter`], the polls of an [`InLife`] and the destruction of its
-/// value run through it; the `on_cleanup` hooks of the life run in
-/// `LifeInner::end`.
-fn run_app<R>(
-    owner: &Owner,
-    observer: Option<&AnySubscriber>,
-    work: impl FnOnce() -> R,
-) -> std::thread::Result<R> {
+/// value, [`guarded`] and the tasks of [`spawn`] run through it; the
+/// `on_cleanup` hooks of a life run in `LifeInner::end`.
+fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> std::thread::Result<R> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _restore = RestoreOwner::capture();
-        let mut work = Some(work);
-        let scoped = leptos::reactive::computed::ScopedFuture {
-            owner: owner.clone(),
-            observer: observer.cloned(),
-            fut: std::future::poll_fn(|_| {
-                Poll::Ready(work.take().expect("the scoped poll runs once")())
-            }),
-        };
-        match std::pin::pin!(scoped).poll(&mut Context::from_waker(std::task::Waker::noop())) {
-            Poll::Ready(value) => value,
-            Poll::Pending => unreachable!("the scoped poll completes immediately"),
+        match scope {
+            Scope::None => {
+                if let Some(current) = Owner::current() {
+                    current.unset();
+                }
+                work()
+            }
+            Scope::In(owner, observer) => {
+                let mut work = Some(work);
+                let scoped = leptos::reactive::computed::ScopedFuture {
+                    owner: owner.clone(),
+                    observer: observer.cloned(),
+                    fut: std::future::poll_fn(|_| {
+                        Poll::Ready(work.take().expect("the scoped poll runs once")())
+                    }),
+                };
+                match std::pin::pin!(scoped)
+                    .poll(&mut Context::from_waker(std::task::Waker::noop()))
+                {
+                    Poll::Ready(value) => value,
+                    Poll::Pending => unreachable!("the scoped poll completes immediately"),
+                }
+            }
         }
     }))
 }
 
-/// Runs a batch of destructor steps that application code can make panic.
+/// The future that the handler of a route of the adapter answers with:
+/// `handler` is called at its first poll, and the future it makes is polled
+/// and destroyed, without a current Owner. A panic in any of these is
+/// reported once, at [`Boundary::Handler`], the future is destroyed as a
+/// [`contained`] step, and the result is [`Stopped::Panicked`]. Application
+/// code that the handler runs in a [`Life`] that contains its panics stops
+/// that life instead.
+pub(crate) async fn guarded<F: Future>(handler: impl FnOnce() -> F) -> Result<F::Output, Stopped> {
+    let made = run_app(Scope::None, handler).map_err(|payload| {
+        report_panic(Boundary::Handler, &*payload);
+        Stopped::Panicked
+    })?;
+    let mut task = Unowned(Some(Box::pin(made)));
+    std::future::poll_fn(|cx| match task.poll(cx) {
+        Ok(poll) => poll.map(Ok),
+        Err(payload) => {
+            report_panic(Boundary::Handler, &*payload);
+            task.destroy();
+            Poll::Ready(Err(Stopped::Panicked))
+        }
+    })
+    .await
+}
+
+/// A future that belongs to no life: polled and destroyed without a
+/// current Owner, and destroyed as a [`contained`] step.
+struct Unowned<F: ?Sized>(Option<Pin<Box<F>>>);
+
+impl<F: Future + ?Sized> Unowned<F> {
+    /// Polls the future; `Err` of the payload of its panic.
+    fn poll(&mut self, cx: &mut Context<'_>) -> std::thread::Result<Poll<F::Output>> {
+        let inner = self.0.as_mut().expect("polled until it is ready");
+        run_app(Scope::None, || inner.as_mut().poll(cx))
+    }
+}
+
+impl<F: ?Sized> Unowned<F> {
+    fn destroy(&mut self) {
+        if let Some(inner) = self.0.take() {
+            contained([|| {
+                if let Err(payload) = run_app(Scope::None, || drop(inner)) {
+                    std::panic::resume_unwind(payload);
+                }
+            }]);
+        }
+    }
+}
+
+impl<F: ?Sized> Drop for Unowned<F> {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
+/// Spawns `task` on the ntex runtime of this thread. It is polled and
+/// destroyed as an [`Unowned`] future. A panic of a poll ends the task; when
+/// `life` is a running life that contains its panics, it stops `life` and is
+/// reported as [`Life`]'s stop reports it, at [`Boundary::Task`], and
+/// otherwise it is reported at [`Boundary::Task`]. The task holds `life`
+/// weakly.
+pub(crate) fn spawn(task: Pin<Box<dyn Future<Output = ()>>>, life: Option<&Life>) {
+    ntex::rt::spawn(TaskShell {
+        task: Unowned(Some(task)),
+        life: life.map_or_else(Weak::new, |life| Rc::downgrade(&life.0)),
+    });
+}
+
+/// A task that [`spawn`] started.
+struct TaskShell {
+    task: Unowned<dyn Future<Output = ()>>,
+    life: Weak<LifeInner>,
+}
+
+impl Future for TaskShell {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        match this.task.poll(cx) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(())) => {
+                this.task.destroy();
+                Poll::Ready(())
+            }
+            Err(payload) => {
+                match this.life.upgrade() {
+                    Some(life) if life.on_panic == OnPanic::Contain => {
+                        life.stop(Boundary::Task, payload);
+                    }
+                    _ => report_panic(Boundary::Task, &*payload),
+                }
+                this.task.destroy();
+                Poll::Ready(())
+            }
+        }
+    }
+}
+
+/// The one report of a panic that `boundary` stopped: an error of
+/// [`crate::diag::report`] that names the boundary and the payload, when it
+/// is text.
+fn report_panic(boundary: Boundary, payload: &(dyn Any + Send)) {
+    let text = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+    #[cfg(test)]
+    journal::record(boundary, text);
+    crate::diag::report(crate::diag::Level::Error, || match text {
+        Some(text) => format!("leptos_ntex_unofficial: {}: {text}", boundary.what()),
+        None => format!("leptos_ntex_unofficial: {}", boundary.what()),
+    });
+}
+
+/// What [`finish`] does with the panics of the steps of its batch.
+#[derive(Clone, Copy)]
+enum Panics {
+    /// The policy of [`finish_all`].
+    Resume,
+    /// Each is reported at [`Boundary::Destructor`] and none is resumed.
+    Report,
+}
+
+/// Runs every step of a batch, also after an earlier step panicked, and
+/// does with their panics what `panics` says.
+fn finish<S: FnOnce()>(panics: Panics, steps: impl IntoIterator<Item = S>) {
+    let unwinding = std::thread::panicking();
+    let mut first_panic = None;
+    for step in steps {
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
+            match panics {
+                Panics::Report => report_panic(Boundary::Destructor, &*payload),
+                Panics::Resume => {
+                    if first_panic.is_none() {
+                        first_panic = Some(payload);
+                    }
+                }
+            }
+        }
+    }
+    if !unwinding && let Some(payload) = first_panic {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// Runs a batch of destructor steps and resumes the first of their panics.
 ///
 /// Every step runs, even after an earlier step panicked. When the batch
 /// started on a thread that was not unwinding, the first panic is resumed
@@ -424,17 +700,44 @@ fn run_app<R>(
 /// and aborting the process. A dropped payload's own destructor runs outside
 /// this policy.
 pub(crate) fn finish_all<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
-    let unwinding = std::thread::panicking();
-    let mut first_panic = None;
-    for step in steps {
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step))
-            && first_panic.is_none()
-        {
-            first_panic = Some(payload);
-        }
+    finish(Panics::Resume, steps);
+}
+
+/// Runs a batch of destructor steps and reports their panics: every step
+/// runs, even after an earlier step panicked, and each panic is reported at
+/// [`Boundary::Destructor`] and leaves none of them, whether or not the
+/// thread was unwinding. A reported payload's own destructor runs outside
+/// this policy.
+pub(crate) fn contained<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
+    finish(Panics::Report, steps);
+}
+
+/// The reports of [`report_panic`] in this process, for the specifications
+/// of the crate.
+#[cfg(test)]
+pub(crate) mod journal {
+    use super::Boundary;
+    use std::sync::Mutex;
+
+    static REPORTS: Mutex<Vec<(Option<String>, Boundary)>> = Mutex::new(Vec::new());
+
+    pub(super) fn record(boundary: Boundary, text: Option<&str>) {
+        REPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((text.map(str::to_owned), boundary));
     }
-    if !unwinding && let Some(payload) = first_panic {
-        std::panic::resume_unwind(payload);
+
+    /// The boundaries of the reports of the panics whose payload is the
+    /// text `payload`, in the order of the reports.
+    pub(crate) fn reports_of(payload: &str) -> Vec<Boundary> {
+        REPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(text, _)| text.as_deref() == Some(payload))
+            .map(|(_, boundary)| *boundary)
+            .collect()
     }
 }
 
@@ -460,10 +763,11 @@ impl Drop for RestoreOwner {
     }
 }
 
-/// Keeps the context boundary around every poll and around cancellation.
-/// The inner allocation permits safe pinning of arbitrary !Unpin futures.
-pub(crate) struct OwnerContextFuture<F: ?Sized> {
-    inner: Option<std::pin::Pin<Box<F>>>,
+/// A future whose polls and drop end with the Owner that was current
+/// when each of them began. [`crate::entry::start`] runs application work
+/// that does not arrive through a route in it.
+pub(crate) struct OwnerContextFuture<F> {
+    inner: Option<Pin<Box<F>>>,
 }
 
 impl<F> OwnerContextFuture<F> {
@@ -474,17 +778,9 @@ impl<F> OwnerContextFuture<F> {
     }
 }
 
-impl<F: ?Sized> OwnerContextFuture<F> {
-    pub(crate) fn from_pin(future: std::pin::Pin<Box<F>>) -> Self {
-        Self {
-            inner: Some(future),
-        }
-    }
-}
-
-impl<F: std::future::Future + ?Sized> std::future::Future for OwnerContextFuture<F> {
+impl<F: Future> Future for OwnerContextFuture<F> {
     type Output = F::Output;
-    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let _restore = RestoreOwner::capture();
         self.get_mut()
             .inner
@@ -495,7 +791,7 @@ impl<F: std::future::Future + ?Sized> std::future::Future for OwnerContextFuture
     }
 }
 
-impl<F: ?Sized> Drop for OwnerContextFuture<F> {
+impl<F> Drop for OwnerContextFuture<F> {
     fn drop(&mut self) {
         let _restore = RestoreOwner::capture();
         drop(self.inner.take());

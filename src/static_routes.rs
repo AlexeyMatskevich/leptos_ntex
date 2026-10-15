@@ -37,7 +37,7 @@ use std::{
 };
 
 use crate::entry::Reply;
-use crate::owner::{Life, OwnerContextFuture, Stopped};
+use crate::owner::{Life, OnPanic, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::request::Request;
@@ -482,16 +482,18 @@ impl StaticRuntime {
                 // The task and the lives it holds are held on this thread and
                 // end as `WhileOpen` says, under its destructor policy. The
                 // task keeps the life in which it starts, such as the life of
-                // the calls of `try_generate` into the application.
-                ntex::rt::spawn(WhileOpen::new(seat, |seat| {
+                // the calls of `try_generate` into the application, and stops
+                // no life when it panics.
+                let task = WhileOpen::new(seat, |seat| {
                     let started_in = Life::current();
-                    OwnerContextFuture::new(async move {
+                    async move {
                         let _started_in = started_in;
                         Generation::new(seat, policy, regenerate, callbacks)
                             .run()
                             .await
-                    })
-                }));
+                    }
+                });
+                crate::owner::spawn(Box::pin(task), None);
                 caller.await
             }
             Admission::Joined { caller, unused } => {
@@ -612,6 +614,7 @@ impl StaticRouteGenerator {
         };
 
         let (life, stream) = Life::rendering(
+            OnPanic::Resume,
             app_fn.clone(),
             additional_context,
             async_stream_builder,
@@ -673,7 +676,7 @@ impl StaticRouteGenerator {
                         .start(Path::new(&*options.site_root))
                         .is_some();
                     Box::pin(async move {
-                        let life = Life::over(owner);
+                        let life = Life::over(owner, OnPanic::Resume);
                         // A stopped life returns its cause here and from each
                         // work below, so each static route reports it.
                         let _ = life.enter(additional_context.clone());
@@ -3465,7 +3468,10 @@ mod waiter_registration_contract {
     }
 
     impl WorkerGuard {
+        /// Runs `task` on a runtime of its own, on a thread of its own, in
+        /// which `panics` panics begin on that thread.
         fn spawn<F: Future<Output = bool> + 'static>(
+            panics: usize,
             resume: Option<std::sync::mpsc::Sender<()>>,
             task: impl FnOnce() -> F + Send + 'static,
         ) -> (Self, futures::channel::oneshot::Receiver<bool>) {
@@ -3476,7 +3482,7 @@ mod waiter_registration_contract {
                 // A worker panic must release a parent blocked in a controlled
                 // subscription poll before the parent can join this thread.
                 let _resume = worker_resume;
-                let result = crate::tests::run_ntex(async move {
+                let result = crate::tests::run_ntex_expecting_panics(panics, async move {
                     match futures::future::select(Box::pin(task()), cancelled).await {
                         futures::future::Either::Left((result, _)) => result,
                         futures::future::Either::Right(_) => false,
@@ -3572,7 +3578,7 @@ mod waiter_registration_contract {
             cleaned.take().unwrap().await.unwrap();
         }
         let second_runtime = runtime.clone();
-        let (mut worker, finished) = WorkerGuard::spawn(None, move || async move {
+        let (mut worker, finished) = WorkerGuard::spawn(0, None, move || async move {
             second_runtime
                 .render(
                     Demand::Request,
@@ -3682,28 +3688,29 @@ mod waiter_registration_contract {
         let second_options = options.clone();
         let second_app = app.clone();
         let second_regenerate = regenerate.clone();
-        let (mut worker, finished) = WorkerGuard::spawn(Some(resume.clone()), move || async move {
-            entered.await.expect("subscription must reach EOF poll");
-            let mut future = Box::pin(second_runtime.render(
-                Demand::Request,
-                second_options,
-                "/eof".into(),
-                second_app,
-                || {},
-                second_regenerate,
-            ));
-            let mut resume = ResumeOnDrop(Some(resume));
-            poll_fn(|cx| {
-                let result = future.as_mut().poll(cx);
-                let registered = second_runtime.snapshot().iter().any(|row| row.callers > 0);
-                if registered {
-                    resume.release();
-                }
-                result
-            })
-            .await
-            .is_ok()
-        });
+        let (mut worker, finished) =
+            WorkerGuard::spawn(0, Some(resume.clone()), move || async move {
+                entered.await.expect("subscription must reach EOF poll");
+                let mut future = Box::pin(second_runtime.render(
+                    Demand::Request,
+                    second_options,
+                    "/eof".into(),
+                    second_app,
+                    || {},
+                    second_regenerate,
+                ));
+                let mut resume = ResumeOnDrop(Some(resume));
+                poll_fn(|cx| {
+                    let result = future.as_mut().poll(cx);
+                    let registered = second_runtime.snapshot().iter().any(|row| row.callers > 0);
+                    if registered {
+                        resume.release();
+                    }
+                    result
+                })
+                .await
+                .is_ok()
+            });
         assert!(
             runtime
                 .render(
@@ -3799,7 +3806,7 @@ mod waiter_registration_contract {
             resume: Mutex::new(resume_rx),
         }));
         let second_runtime = runtime.clone();
-        let (mut worker, finished) = WorkerGuard::spawn(Some(resume), move || async move {
+        let (mut worker, finished) = WorkerGuard::spawn(1, Some(resume), move || async move {
             let app = move || {
                 capture.touch();
                 "unused template"
@@ -3946,45 +3953,46 @@ mod waiter_registration_contract {
         let second_runtime = runtime.clone();
         let second_rendered = rendered.clone();
         let second_answer = answer.clone();
-        let (mut worker, finished) = WorkerGuard::spawn(Some(resume.clone()), move || async move {
-            entered
-                .await
-                .expect("the abandoned render reaches its destructor");
-            let app = move || {
-                second_rendered.fetch_add(1, Ordering::SeqCst);
-                "second caller"
-            };
-            let mut future = Box::pin(second_runtime.render(
-                Demand::Request,
-                options,
-                "/abandoned".into(),
-                app,
-                || {},
-                Vec::new(),
-            ));
-            // The destructor resumes once this caller is answered or has
-            // joined the work of the abandoned render.
-            let mut resume = ResumeOnDrop(Some(resume));
-            let result = poll_fn(|cx| {
-                let result = future.as_mut().poll(cx);
-                let joined = second_runtime
-                    .snapshot()
-                    .iter()
-                    .any(|row| row.work == abandoned && row.callers > 0);
-                if result.is_ready() || joined {
-                    resume.release();
-                }
-                result
-            })
-            .await;
-            let published = matches!(result, Ok(StaticOutcome::Published));
-            *second_answer.lock().unwrap() = Some(match result {
-                Ok(StaticOutcome::Published) => Ok("published"),
-                Ok(StaticOutcome::Inline { .. }) => Ok("inline"),
-                Err(error) => Err(error.to_string()),
+        let (mut worker, finished) =
+            WorkerGuard::spawn(0, Some(resume.clone()), move || async move {
+                entered
+                    .await
+                    .expect("the abandoned render reaches its destructor");
+                let app = move || {
+                    second_rendered.fetch_add(1, Ordering::SeqCst);
+                    "second caller"
+                };
+                let mut future = Box::pin(second_runtime.render(
+                    Demand::Request,
+                    options,
+                    "/abandoned".into(),
+                    app,
+                    || {},
+                    Vec::new(),
+                ));
+                // The destructor resumes once this caller is answered or has
+                // joined the work of the abandoned render.
+                let mut resume = ResumeOnDrop(Some(resume));
+                let result = poll_fn(|cx| {
+                    let result = future.as_mut().poll(cx);
+                    let joined = second_runtime
+                        .snapshot()
+                        .iter()
+                        .any(|row| row.work == abandoned && row.callers > 0);
+                    if result.is_ready() || joined {
+                        resume.release();
+                    }
+                    result
+                })
+                .await;
+                let published = matches!(result, Ok(StaticOutcome::Published));
+                *second_answer.lock().unwrap() = Some(match result {
+                    Ok(StaticOutcome::Published) => Ok("published"),
+                    Ok(StaticOutcome::Inline { .. }) => Ok("inline"),
+                    Err(error) => Err(error.to_string()),
+                });
+                published
             });
-            published
-        });
         drop(first);
         let _ = finished.await.unwrap();
         worker.join();

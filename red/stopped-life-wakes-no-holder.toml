@@ -1,0 +1,13 @@
+about = "stopping a life marks it stopped without waking the tasks that last polled its futures, streams and bodies, so a request whose life a task stopped waits until something else wakes it"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_value_that_a_life_holds::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_it_is_a_stream::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_it_is_a_body::to_is_woken_once_by_the_stop_and_returns_the_cause",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            if let Some(waker) = holder.borrow_mut().take() {\n                waker.wake();\n            }\n"
+replace = "            let _ = holder.borrow_mut().take();\n"

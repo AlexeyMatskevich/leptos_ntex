@@ -16,6 +16,10 @@
 //!
 //! [`returned`] tells the one panic that a scenario expects of one of its
 //! threads from any other panic of that thread.
+//!
+//! A run and a [`worker`] count the panics that begin on their thread as
+//! `super::panics::under` does: none, unless the leaf declares their number
+//! with [`run_expecting_panics`].
 
 use std::{
     cell::Cell,
@@ -148,6 +152,16 @@ where
     run_with(of_a_scenario(), make)
 }
 
+/// [`run`] for a leaf in which `expected` panics begin on the thread of the
+/// run, as `super::panics::under` counts them.
+pub fn run_expecting_panics<T, F>(expected: usize, make: impl FnOnce() -> F + Send + 'static) -> T
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    watched(bound(), expected, of_a_scenario(), make)
+}
+
 /// Runs the future that `make` creates on a new ntex System, built for
 /// testing with `runner`, and returns its output.
 ///
@@ -169,7 +183,7 @@ where
     F: Future<Output = T> + 'static,
     T: Send + 'static,
 {
-    watched(bound(), runner, make)
+    watched(bound(), 0, runner, make)
 }
 
 /// [`run`] with a step deadline of `step_ms` milliseconds instead of the
@@ -183,7 +197,7 @@ where
     T: Send + 'static,
 {
     let limits = Limits::of_step(step_ms).expect("a step deadline from 1 to u64::MAX / 2");
-    watched((limits, Origin::Leaf), of_a_scenario(), make)
+    watched((limits, Origin::Leaf), 0, of_a_scenario(), make)
 }
 
 /// Awaits `steps` and returns its output. Each step that begins while
@@ -270,6 +284,7 @@ fn of_a_scenario() -> impl ntex::rt::Runner {
 
 fn watched<R, T, F>(
     bound: (Limits, Origin),
+    panics: usize,
     runner: R,
     make: impl FnOnce() -> F + Send + 'static,
 ) -> T
@@ -281,7 +296,7 @@ where
     let (sender, outcome) = mpsc::sync_channel(1);
     start(
         bound,
-        move || on_a_system(runner, make),
+        move || on_a_system(panics, runner, make),
         move |outcome| {
             let _ = sender.send(outcome);
         },
@@ -320,17 +335,22 @@ fn start<T>(
         .expect("cannot spawn the thread of a run");
 }
 
-fn on_a_system<R, T, F>(runner: R, make: impl FnOnce() -> F) -> T
+/// Runs the future that `make` creates on a new ntex System built with
+/// `runner`, in which `panics` panics begin on this thread, as
+/// `super::panics::under` counts them.
+fn on_a_system<R, T, F>(panics: usize, runner: R, make: impl FnOnce() -> F) -> T
 where
     R: ntex::rt::Runner,
     F: Future<Output = T> + 'static,
     T: 'static,
 {
-    ntex::rt::System::build()
-        .testing()
-        .ping_interval(0)
-        .build(runner)
-        .block_on(make())
+    super::panics::under(panics, || {
+        ntex::rt::System::build()
+            .testing()
+            .ping_interval(0)
+            .build(runner)
+            .block_on(make())
+    })
 }
 
 /// Awaits `event`, one named step of a scenario, and returns its output.
@@ -413,7 +433,7 @@ where
     start(
         bound(),
         move || {
-            on_a_system(of_a_scenario(), move || async move {
+            on_a_system(0, of_a_scenario(), move || async move {
                 match select(pin!(make()), cancelled).await {
                     Either::Left((output, _)) => Some(output),
                     Either::Right(_) => None,

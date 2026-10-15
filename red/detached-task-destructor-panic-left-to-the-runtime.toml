@@ -1,0 +1,9 @@
+about = "a task that belongs to no life destroys its future under the policy of finish_all instead of as a contained step, so a panic of the destructor of that future, after the future ended, leaves the task into the ntex runtime"
+spec = "src/tests/panic_boundary.rs"
+target = "lib"
+fails = ["tests::panic_boundary::expect_a_panic_of_a_task_that_no_answer_waits_for::when_the_future_of_the_task_panics_when_it_is_destroyed_after_it_ended::to_is_reported_once_as_a_destructor_and_the_run_goes_on"]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            contained([|| {\n                if let Err(payload) = run_app(Scope::None, || drop(inner)) {\n"
+replace = "            finish_all([|| {\n                if let Err(payload) = run_app(Scope::None, || drop(inner)) {\n"

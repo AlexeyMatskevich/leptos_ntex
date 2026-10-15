@@ -1,0 +1,12 @@
+about = "a poll of a future that a life holds polls the future after the life stopped, instead of destroying it and returning the cause, so a task of Server::spawn that keeps the reactive scope of a request runs on after a panic stopped that scope"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_value_that_a_life_holds::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_it_was_not_polled_before_the_stop::to_wakes_no_task_and_returns_the_cause",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        this.held_by(cx);\n        if let Some(cause) = this.stopped() {\n            return Poll::Ready(Err(cause));\n        }\n        match this.poll_in(|inner| inner.poll(cx)) {\n"
+replace = "        this.held_by(cx);\n        match this.poll_in(|inner| inner.poll(cx)) {\n"

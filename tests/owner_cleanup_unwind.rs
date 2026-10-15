@@ -1,5 +1,6 @@
-//! The cleanup of a page's reactive Owner when the page or one of its
-//! `on_cleanup` hooks panics.
+//! The destructor steps that the adapter runs for a page, and for the
+//! native requests of a request scope, when application code panics in
+//! them, or in the page.
 //!
 //! A panic that leaves a destructor while the thread is already unwinding
 //! aborts the process, so every observation runs in a fresh child process:
@@ -7,8 +8,13 @@
 //! one page inside `catch_unwind` and prints what it observed on stdout, and
 //! the parent reads that line and the child's exit code.
 
+use futures::StreamExt;
 use leptos::prelude::*;
-use leptos_ntex_unofficial::{NtexRouteListing, RequestRuntime, register_leptos_routes};
+use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
+use leptos_ntex_unofficial::{
+    NtexRouteListing, Request, RequestRuntime, RequestScope, handle_response_inner,
+    register_leptos_routes,
+};
 use leptos_router::{Method, SsrMode};
 use lets_expect::*;
 use ntex::web::{App, test};
@@ -18,11 +24,12 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-const CHILD_PAGE: &str = "LEPTOS_NTEX_UNWIND_PAGE";
-const CHILD_HOOK: &str = "LEPTOS_NTEX_UNWIND_HOOK";
+const CHILD: &str = "LEPTOS_NTEX_UNWIND_CHILD";
 const OUTCOME: &str = "outcome: ";
 const PAGE_PANIC: &str = "the page fails";
 const HOOK_PANIC: &str = "the cleanup hook fails";
+const BODY_PANIC: &str = "the body fails when it is dropped";
+const CALLER_PANIC: &str = "the caller fails while it holds the response";
 
 /// How the page's `app_fn` ends.
 #[derive(Clone, Copy, Debug)]
@@ -43,46 +50,82 @@ enum Hook {
     Panics,
 }
 
+/// Which destructor step of a page whose response is dropped before the end
+/// of its body panics.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// None.
+    None,
+    /// The body: the rest of the stream of the page, which panics with
+    /// [`BODY_PANIC`] when it is dropped.
+    Body,
+    /// The `on_cleanup` hook of the page, with [`HOOK_PANIC`].
+    Hook,
+}
+
+/// What the child does with the response of the page before it read its
+/// body to the end.
+#[derive(Clone, Copy, Debug)]
+enum Drop {
+    /// Drops it.
+    Plainly,
+    /// Panics with [`CALLER_PANIC`] while it holds it, so it is dropped
+    /// while that panic unwinds.
+    WhileUnwinding,
+}
+
+/// What the child serves.
+#[derive(Clone, Copy, Debug)]
+enum Child {
+    /// A request for the page through an ntex service, read to its end.
+    Served(Page, Hook),
+    /// The response of `handle_response_inner`, dropped before its end.
+    Dropped(Step, Drop),
+    /// A request scope whose native request panics with [`BODY_PANIC`]
+    /// when it is dropped, closed while a panic of the caller unwinds.
+    ScopeClosedWhileUnwinding,
+}
+
 #[derive(Debug, PartialEq)]
 struct Observation {
     /// The exit code of the child; `None` when a signal ended it.
     exit_code: Option<i32>,
-    /// `escaped <payload>` when a panic left the request, `finished`
-    /// otherwise, followed by `, <n> cleanup hook runs`; `None` when the
+    /// `escaped <payload>` when a panic left what the child served,
+    /// `finished` otherwise, with ` with <status>` when the child read a
+    /// response, followed by `, <n> cleanup hook runs`; `None` when the
     /// child did not get that far.
     outcome: Option<String>,
 }
 
-fn observe(page: Page, hook: Hook) -> Observation {
-    if std::env::var_os(CHILD_PAGE).is_some() {
-        child();
+fn observe(child: Child) -> Observation {
+    if std::env::var_os(CHILD).is_some() {
+        run_child();
     }
     let leaf = std::thread::current()
         .name()
         .expect("libtest names the selected leaf")
         .to_owned();
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let mut process = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
-        .env(CHILD_PAGE, format!("{page:?}"))
-        .env(CHILD_HOOK, format!("{hook:?}"))
+        .env(CHILD, format!("{child:?}"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn the observed process");
-    let mut stderr = child.stderr.take().unwrap();
+    let mut stderr = process.stderr.take().unwrap();
     let stderr = std::thread::spawn(move || {
         let mut text = String::new();
         let _ = stderr.read_to_string(&mut text);
     });
     let mut stdout = String::new();
-    child
+    process
         .stdout
         .take()
         .unwrap()
         .read_to_string(&mut stdout)
         .expect("read the observed process");
-    let status = child.wait().expect("wait for the observed process");
+    let status = process.wait().expect("wait for the observed process");
     stderr.join().expect("read stderr");
     Observation {
         exit_code: status.code(),
@@ -95,17 +138,29 @@ fn observe(page: Page, hook: Hook) -> Observation {
 
 static HOOK_RUNS: AtomicUsize = AtomicUsize::new(0);
 
-fn child() -> ! {
-    let page = match std::env::var(CHILD_PAGE).unwrap().as_str() {
-        "Returns" => Page::Returns,
-        "Panics" => Page::Panics,
-        other => panic!("this spec has no page that {other}"),
-    };
-    let hook = match std::env::var(CHILD_HOOK).unwrap().as_str() {
-        "Returns" => Hook::Returns,
-        "Panics" => Hook::Panics,
-        other => panic!("this spec has no hook that {other}"),
-    };
+/// The child of the leaf, as [`CHILD`] names it.
+fn child_of_the_environment() -> Child {
+    let name = std::env::var(CHILD).unwrap();
+    [
+        Child::Served(Page::Returns, Hook::Returns),
+        Child::Served(Page::Returns, Hook::Panics),
+        Child::Served(Page::Panics, Hook::Returns),
+        Child::Served(Page::Panics, Hook::Panics),
+        Child::Dropped(Step::None, Drop::Plainly),
+        Child::Dropped(Step::None, Drop::WhileUnwinding),
+        Child::Dropped(Step::Body, Drop::Plainly),
+        Child::Dropped(Step::Body, Drop::WhileUnwinding),
+        Child::Dropped(Step::Hook, Drop::Plainly),
+        Child::Dropped(Step::Hook, Drop::WhileUnwinding),
+        Child::ScopeClosedWhileUnwinding,
+    ]
+    .into_iter()
+    .find(|child| format!("{child:?}") == name)
+    .unwrap_or_else(|| panic!("this spec has no child {name}"))
+}
+
+fn run_child() -> ! {
+    let child = child_of_the_environment();
     // A technical deadline for a broken child, not a synchronization point.
     let (finished, finished_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
@@ -115,18 +170,28 @@ fn child() -> ! {
             std::process::exit(2);
         }
     });
-    let escaped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(page, hook)))
-        .err()
-        .map(|payload| {
+    let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match child {
+        Child::Served(page, hook) => Some(serve(page, hook)),
+        Child::Dropped(step, drop) => {
+            dropped(step, drop);
+            None
+        }
+        Child::ScopeClosedWhileUnwinding => {
+            closed_while_unwinding();
+            None
+        }
+    }));
+    let ending = match served {
+        Ok(Some(status)) => format!("finished with {status}"),
+        Ok(None) => "finished".to_owned(),
+        Err(payload) => format!(
+            "escaped {}",
             payload
                 .downcast_ref::<&str>()
                 .map(|text| (*text).to_owned())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "a payload that is not text".to_owned())
-        });
-    let ending = match escaped {
-        Some(payload) => format!("escaped {payload}"),
-        None => "finished".to_owned(),
+        ),
     };
     let runs = HOOK_RUNS.load(Ordering::SeqCst);
     // libtest has already written this leaf's name without a line break.
@@ -136,14 +201,28 @@ fn child() -> ! {
     std::process::exit(0)
 }
 
-/// Serves one request for the page. A panic of the page leaves this
-/// function, and the page's Owner is cleaned up while that panic unwinds.
-fn serve(page: Page, hook: Hook) {
-    let system = ntex::rt::System::new(
+fn system() -> ntex::rt::SystemRunner {
+    ntex::rt::System::new(
         "owner-cleanup-unwind",
         RequestRuntime::new(ntex::rt::DefaultRuntime),
-    );
-    system.block_on(async move {
+    )
+}
+
+/// Registers the `on_cleanup` hook of the page, which panics with
+/// [`HOOK_PANIC`] when `panics`.
+fn register_hook(panics: bool) {
+    on_cleanup(move || {
+        HOOK_RUNS.fetch_add(1, Ordering::SeqCst);
+        if panics {
+            panic!("{HOOK_PANIC}");
+        }
+    });
+}
+
+/// Serves one request for the page and returns the status of its response,
+/// whose body it reads to the end.
+fn serve(page: Page, hook: Hook) -> u16 {
+    system().block_on(async move {
         let root = std::env::temp_dir().join(format!(
             "leptos_ntex_owner_cleanup_unwind_{}",
             std::process::id()
@@ -160,12 +239,7 @@ fn serve(page: Page, hook: Hook) {
         )];
         let app = test::init_service(App::new().state(options).configure(move |cfg| {
             register_leptos_routes(cfg, routes, move || {
-                on_cleanup(move || {
-                    HOOK_RUNS.fetch_add(1, Ordering::SeqCst);
-                    if let Hook::Panics = hook {
-                        panic!("{HOOK_PANIC}");
-                    }
-                });
+                register_hook(matches!(hook, Hook::Panics));
                 if let Page::Panics = page {
                     panic!("{PAGE_PANIC}");
                 }
@@ -175,47 +249,188 @@ fn serve(page: Page, hook: Hook) {
         .await;
         let response =
             test::call_service(&app, test::TestRequest::with_uri("/").to_request()).await;
+        let status = response.status().as_u16();
         let _ = test::read_body(response).await;
+        status
+    })
+}
+
+/// A value that panics with [`BODY_PANIC`] when it is dropped, when it was
+/// made to.
+struct PanicsWhenDropped(bool);
+
+impl std::ops::Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        if self.0 {
+            panic!("{BODY_PANIC}");
+        }
+    }
+}
+
+/// The stream of the page of [`dropped`]: a first chunk, then a wait that
+/// never ends, while it holds a [`PanicsWhenDropped`] made to panic when the
+/// child is of [`Step::Body`].
+fn waiting_body(
+    _: &'static str,
+    _: BoxedFnOnce<PinnedStream<String>>,
+    _: bool,
+) -> PinnedFuture<PinnedStream<String>> {
+    let guard = PanicsWhenDropped(matches!(
+        child_of_the_environment(),
+        Child::Dropped(Step::Body, _)
+    ));
+    Box::pin(async move {
+        Box::pin(
+            futures::stream::iter(["<p>page</p>".to_owned()])
+                .chain(futures::stream::pending())
+                .map(move |chunk| {
+                    let _ = &guard;
+                    chunk
+                }),
+        ) as PinnedStream<String>
+    })
+}
+
+/// Gets the response of a page from `handle_response_inner`, whose stream
+/// waits after its first chunk, and drops it as `drop` says.
+fn dropped(step: Step, drop: Drop) {
+    system().block_on(async move {
+        let response = handle_response_inner(
+            move || register_hook(matches!(step, Step::Hook)),
+            || "page",
+            test::TestRequest::get().uri("/").to_http_request(),
+            waiting_body,
+        )
+        .await;
+        match drop {
+            Drop::Plainly => std::mem::drop(response),
+            Drop::WhileUnwinding => {
+                let _held = response;
+                panic!("{CALLER_PANIC}");
+            }
+        }
     });
 }
 
+/// Opens a request scope, registers a native request in it whose
+/// destruction panics, and panics while it holds the scope.
+fn closed_while_unwinding() {
+    let _scope = RequestScope::new();
+    let native = test::TestRequest::default().to_http_request();
+    native.extensions_mut().insert(PanicsWhenDropped(true));
+    let _request = Request::new(&native);
+    std::mem::drop(native);
+    panic!("{CALLER_PANIC}");
+}
+
 lets_expect! {
-    expect(observe(page, hook)) as the_page_owner_cleanup {
+    expect(observe(Child::ScopeClosedWhileUnwinding)) as a_request_scope_closed_while_a_panic_unwinds {
+        to lets_that_panic_go_on_past_a_panicking_native_destructor {
+            equal(Observation {
+                exit_code: Some(0),
+                outcome: Some(format!("escaped {CALLER_PANIC}, 0 cleanup hook runs")),
+            })
+        }
+    }
+
+    expect(observe(Child::Served(page, hook))) as a_page_whose_application_code_panics {
         let page = Page::Returns;
         let hook = Hook::Returns;
 
         to runs_the_hook_once_and_finishes {
             equal(Observation {
                 exit_code: Some(0),
-                outcome: Some("finished, 1 cleanup hook runs".to_owned()),
+                outcome: Some("finished with 200, 1 cleanup hook runs".to_owned()),
             })
         }
 
         when the_hook_panics {
             let hook = Hook::Panics;
-            to lets_the_hook_panic_leave_the_request {
+            to keeps_the_hook_panic_inside_the_adapter {
                 equal(Observation {
                     exit_code: Some(0),
-                    outcome: Some(format!("escaped {HOOK_PANIC}, 1 cleanup hook runs")),
+                    outcome: Some("finished with 200, 1 cleanup hook runs".to_owned()),
                 })
             }
         }
 
         when the_page_panics {
             let page = Page::Panics;
-            to runs_the_hook_while_the_page_panic_unwinds {
+            to answers_with_500_and_runs_the_hook_once {
                 equal(Observation {
                     exit_code: Some(0),
-                    outcome: Some(format!("escaped {PAGE_PANIC}, 1 cleanup hook runs")),
+                    outcome: Some("finished with 500, 1 cleanup hook runs".to_owned()),
                 })
             }
 
             when the_hook_panics_as_well {
                 let hook = Hook::Panics;
-                to keeps_unwinding_with_the_page_panic {
+                to answers_with_500_and_runs_the_hook_once {
                     equal(Observation {
                         exit_code: Some(0),
-                        outcome: Some(format!("escaped {PAGE_PANIC}, 1 cleanup hook runs")),
+                        outcome: Some("finished with 500, 1 cleanup hook runs".to_owned()),
+                    })
+                }
+            }
+        }
+    }
+
+    expect(observe(Child::Dropped(step, drop))) as the_response_of_a_page_dropped_before_the_end_of_its_body {
+        let step = Step::None;
+        let drop = Drop::Plainly;
+
+        to runs_the_hook_once {
+            equal(Observation {
+                exit_code: Some(0),
+                outcome: Some("finished, 1 cleanup hook runs".to_owned()),
+            })
+        }
+
+        when the_body_panics_when_it_is_dropped {
+            let step = Step::Body;
+            to keeps_the_panic_inside_the_adapter {
+                equal(Observation {
+                    exit_code: Some(0),
+                    outcome: Some("finished, 1 cleanup hook runs".to_owned()),
+                })
+            }
+        }
+
+        when the_hook_panics {
+            let step = Step::Hook;
+            to keeps_the_panic_inside_the_adapter {
+                equal(Observation {
+                    exit_code: Some(0),
+                    outcome: Some("finished, 1 cleanup hook runs".to_owned()),
+                })
+            }
+        }
+
+        when it_is_dropped_while_a_panic_of_the_caller_unwinds {
+            let drop = Drop::WhileUnwinding;
+            to lets_the_panic_of_the_caller_go_on {
+                equal(Observation {
+                    exit_code: Some(0),
+                    outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")),
+                })
+            }
+
+            when the_body_panics_when_it_is_dropped {
+                let step = Step::Body;
+                to lets_the_panic_of_the_caller_go_on {
+                    equal(Observation {
+                        exit_code: Some(0),
+                        outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")),
+                    })
+                }
+            }
+
+            when the_hook_panics {
+                let step = Step::Hook;
+                to lets_the_panic_of_the_caller_go_on {
+                    equal(Observation {
+                        exit_code: Some(0),
+                        outcome: Some(format!("escaped {CALLER_PANIC}, 1 cleanup hook runs")),
                     })
                 }
             }

@@ -667,7 +667,7 @@ where
             };
             if let Some(opened) = opened {
                 let res_options = ResponseOptions::default();
-                let life = crate::owner::Life::root();
+                let life = crate::owner::Life::root(crate::owner::OnPanic::Contain);
                 let served = life.enter(|| {
                     provide_context(req_ctx);
                     provide_context(res_options.clone());
@@ -691,7 +691,7 @@ where
                 return Reply::assembled(match served {
                     Ok(response) => response,
                     Err(crate::owner::Stopped::Panicked) => {
-                        HttpResponse::InternalServerError().finish()
+                        crate::entry::Refusal::ApplicationPanic.response()
                     }
                 });
             }

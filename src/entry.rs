@@ -83,13 +83,18 @@ pub(crate) fn start<F: Future>(work: F) -> impl Future<Output = F::Output> {
 pub(crate) enum Refusal {
     /// The state of the application holds no `LeptosOptions`.
     MissingOptions,
+    /// Application code, or the handler itself, panicked before the
+    /// response existed; the panic was reported where it was stopped.
+    ApplicationPanic,
 }
 
 impl Refusal {
     /// The response of this refusal: `500` with an empty body.
     pub(crate) fn response(self) -> HttpResponse {
         match self {
-            Self::MissingOptions => HttpResponse::InternalServerError().finish(),
+            Self::MissingOptions | Self::ApplicationPanic => {
+                HttpResponse::InternalServerError().finish()
+            }
         }
     }
 }
@@ -131,7 +136,9 @@ where
 }
 
 /// Answers `req`, whose body is `payload`, with the reply of `handler`,
-/// which [`Reply::finish`] makes the response that ntex sends.
+/// which [`Reply::finish`] makes the response that ntex sends. `handler`
+/// and [`Reply::finish`] run in [`guarded`](crate::owner::guarded): when
+/// they panic, the answer is [`Refusal::ApplicationPanic`].
 pub(crate) async fn serve<Fut>(
     req: HttpRequest,
     payload: Payload,
@@ -140,8 +147,12 @@ pub(crate) async fn serve<Fut>(
 where
     Fut: Future<Output = Reply>,
 {
-    let reply = handler(req.clone(), payload).await;
-    reply.finish(&req)
+    crate::owner::guarded(move || async move {
+        let reply = handler(req.clone(), payload).await;
+        reply.finish(&req)
+    })
+    .await
+    .unwrap_or_else(|crate::owner::Stopped::Panicked| Refusal::ApplicationPanic.response())
 }
 
 /// Hands `handler` to ntex.

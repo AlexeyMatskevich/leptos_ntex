@@ -39,8 +39,8 @@ use support::{
     http::{self, Call, Head, Snapshot},
     root::TempRoot,
     runtime::{
-        Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_with,
-        run_with_deadline_ms, settle, with_step_deadline_ms, within, worker,
+        Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_expecting_panics,
+        run_with, run_with_deadline_ms, settle, with_step_deadline_ms, within, worker,
     },
     wire::{self, Body, End, Framing, MemoryPeer, TcpPeer, Version},
     ws::{self, Frame},
@@ -301,6 +301,46 @@ fn a_run_of(subject: Subject) -> Ended<u8> {
             seen
         }
     }
+}
+
+/// Where the panics of a subject begin, each caught where it begins.
+#[derive(Clone, Copy, Debug)]
+enum CaughtPanics {
+    /// Nowhere: the subject does not panic.
+    None,
+    /// Once on the thread of the run.
+    OnceOnTheThreadOfTheRun,
+    /// Once on a thread that the subject starts and joins.
+    OnceOnAnotherThread,
+    /// Once on the thread of a worker of the run.
+    OnceOnTheThreadOfAWorker,
+}
+
+/// Panics, and catches the panic, on this thread.
+fn a_caught_panic() {
+    let _ = std::panic::catch_unwind(|| panic!("caught by the subject"));
+}
+
+/// How a run that declares `declared` panics ends when its subject panics
+/// as `caught` says, and then returns 7.
+fn a_run_in_which(caught: CaughtPanics, declared: usize) -> Ended<u8> {
+    ended(|| {
+        run_expecting_panics(declared, move || async move {
+            match caught {
+                CaughtPanics::None => {}
+                CaughtPanics::OnceOnTheThreadOfTheRun => a_caught_panic(),
+                CaughtPanics::OnceOnAnotherThread => {
+                    std::thread::spawn(a_caught_panic).join().unwrap();
+                }
+                CaughtPanics::OnceOnTheThreadOfAWorker => {
+                    worker(|| async { a_caught_panic() })
+                        .finished("the worker returns")
+                        .await;
+                }
+            }
+            7
+        })
+    })
 }
 
 fn two_runs() -> (u8, u8) {
@@ -747,6 +787,38 @@ lets_expect! {
             let subject = Subject::BlockingItsRuntimeThread;
             to fails_the_leaf_at_twice_the_step_deadline {
                 equal(Ended::Failed("the specification made no progress within 50ms".to_owned()))
+            }
+        }
+    }
+
+    expect(a_run_in_which(caught, declared)) as a_run_counting_the_panics_of_its_thread {
+        let caught = CaughtPanics::None;
+        let declared = 0;
+        to returns_the_value_of_its_subject { equal(Ended::Returned(7)) }
+        when a_panic_begins_on_its_thread {
+            let caught = CaughtPanics::OnceOnTheThreadOfTheRun;
+            to fails_the_leaf_with_the_count_and_the_declared_number {
+                equal(Ended::Failed("unexpected panic under the runtime: 1 panics began on the thread of the run, and the leaf expects 0".to_owned()))
+            }
+            when the_leaf_declares_it {
+                let declared = 1;
+                to returns_the_value_of_its_subject { equal(Ended::Returned(7)) }
+            }
+        }
+        when the_leaf_declares_a_panic_that_does_not_begin {
+            let declared = 1;
+            to fails_the_leaf_with_the_count_and_the_declared_number {
+                equal(Ended::Failed("unexpected panic under the runtime: 0 panics began on the thread of the run, and the leaf expects 1".to_owned()))
+            }
+        }
+        when a_panic_begins_on_another_thread {
+            let caught = CaughtPanics::OnceOnAnotherThread;
+            to returns_the_value_of_its_subject { equal(Ended::Returned(7)) }
+        }
+        when a_panic_begins_on_the_thread_of_a_worker {
+            let caught = CaughtPanics::OnceOnTheThreadOfAWorker;
+            to fails_the_leaf_with_the_count_of_the_worker {
+                equal(Ended::Failed("unexpected panic under the runtime: 1 panics began on the thread of the run, and the leaf expects 0".to_owned()))
             }
         }
     }

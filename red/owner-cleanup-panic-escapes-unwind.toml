@@ -1,9 +1,13 @@
-about = "the end of the reactive scope of a page runs the forced cleanup of its Owner outside the destructor panic policy, so a cleanup hook that panics while a page panic unwinds aborts the process"
+about = "the end of the reactive scope of a page runs the forced cleanup of its Owner outside a contained step, so a cleanup hook that panics leaves the destructor of the response, and aborts the process when it panics while another panic unwinds"
 spec = "tests/owner_cleanup_unwind.rs"
 target = "owner_cleanup_unwind"
-fails = ["expect_the_page_owner_cleanup::when_the_page_panics::when_the_hook_panics_as_well::to_keeps_unwinding_with_the_page_panic"]
+fails = [
+    "expect_a_page_whose_application_code_panics::when_the_hook_panics::to_keeps_the_hook_panic_inside_the_adapter",
+    "expect_the_response_of_a_page_dropped_before_the_end_of_its_body::when_the_hook_panics::to_keeps_the_panic_inside_the_adapter",
+    "expect_the_response_of_a_page_dropped_before_the_end_of_its_body::when_it_is_dropped_while_a_panic_of_the_caller_unwinds::when_the_hook_panics::to_lets_the_panic_of_the_caller_go_on",
+]
 
 [[edit]]
 file = "src/owner.rs"
-find = "        owner.set();\n        finish_all([|| owner.unset_with_forced_cleanup()]);\n"
+find = "        owner.set();\n        contained([|| owner.unset_with_forced_cleanup()]);\n"
 replace = "        owner.set();\n        owner.unset_with_forced_cleanup();\n"

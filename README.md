@@ -557,6 +557,24 @@ same wrapper supports ntex's default Neon backend and its Tokio backend; enable
 `features = ["tokio"]` on the application's `ntex` dependency to select Tokio.
 `RequestRuntime` preserves that selection and does not install a Tokio executor.
 
+A panic of application code while the adapter answers a request does not
+unwind into the ntex runtime. That covers the render of a page by
+`handle_response_inner`, `render_app_async_with_context` and
+`render_app_to_stream_with_context`, server functions and their middleware,
+and the shell of the file fallback and the context callback of a file that
+it serves. While the adapter builds the response, the request is answered
+with `500`. Once the response was built, its body ends with an error after
+the headers. The panic is reported once, and another request in progress on
+the same worker is still answered. State that the application shares between
+requests may be left inconsistent by the panic; report the failure from the
+application's own code if the process must stop. The documentation of
+`NtexExecutor` says under which reactive Owner the tasks spawned through it
+run and when a panic of such a task stops a reactive scope of a request, and
+lists those scopes, what holds each of them and what sees its stop. The
+documentation of `NtexServerFnBackend` says when a panic of a task of its
+`Server::spawn` stops such a scope, and what a stop does to the tasks that
+keep it.
+
 `Request` is a clonable, transferable handle to a native request owned by that
 scope. Access the native request through `request.with(|http| ...)`: access on
 another thread or after scope closure returns `RequestAccessError`. The callback

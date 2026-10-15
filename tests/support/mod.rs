@@ -12,6 +12,7 @@ use super::adapter;
 pub mod gate;
 pub mod http;
 pub mod ntex_family;
+pub mod panics;
 pub mod root;
 pub mod runtime;
 pub mod surface;

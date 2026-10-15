@@ -187,7 +187,7 @@ const HEADER_LINES: usize = 64;
 ///
 /// Fails the leaf through `super::runtime::fail` on bytes outside that
 /// area, such as a body delimited by the end of the connection.
-fn framed(bytes: &[u8], call: &Call) -> Option<(Framed, usize)> {
+pub fn framed(bytes: &[u8], call: &Call) -> Option<(Framed, usize)> {
     let mut lines = [httparse::EMPTY_HEADER; HEADER_LINES];
     let mut response = httparse::Response::new(&mut lines);
     let head_length = match response.parse(bytes) {

@@ -388,8 +388,11 @@ pub(crate) fn check_registration_scope() {
 /// [`RequestRuntime`] also collects them when the runtime's root future is polled.
 /// Cleanup invokes native destructors outside this crate's locks/borrows; it
 /// does not change reentrancy restrictions inside ntex or user extensions.
-/// It completes the cleanup batch before resuming its first destructor panic,
-/// and suppresses a second destructor panic during an existing unwind.
+/// [`Self::collect`] and the Drop of the scope complete the cleanup batch
+/// before resuming its first destructor panic, and suppress a second
+/// destructor panic during an existing unwind. When [`RequestRuntime`]
+/// collects them in its root future, a destructor panic does not leave that
+/// root future.
 ///
 /// ```compile_fail
 /// # use leptos_ntex_unofficial::RequestScope;
@@ -548,7 +551,11 @@ impl Future for CollectingFuture {
             // wakes this root; Ready instead closes the outer scope immediately.
             registry.wake.waker.register(cx.waker());
             if registry.wake.dirty.swap(false, Ordering::AcqRel) {
-                registry.collect();
+                // A panic of a native destructor is reported here and does
+                // not reach the runtime.
+                crate::owner::contained([|| {
+                    registry.collect();
+                }]);
             }
         }
         self.future.as_mut().poll(cx)

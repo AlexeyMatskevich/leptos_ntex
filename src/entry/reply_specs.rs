@@ -129,7 +129,7 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     let caller = Owner::new();
     caller.set();
     provide_context(Marker(7));
-    let life = crate::owner::Life::root();
+    let life = crate::owner::Life::root(crate::owner::OnPanic::Contain);
     let cleaned = Arc::new(AtomicUsize::new(0));
     let cleanup_count = cleaned.clone();
     life.enter(|| {

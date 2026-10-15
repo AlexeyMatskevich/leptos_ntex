@@ -1,0 +1,9 @@
+about = "the dispatch of a server function answers a panic of application code in its life with 200 in place of the refusal for an application panic, so a server-function middleware that panics after the function returned is answered as a success"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = ["tests::websocket::expect_websocket_function_handshake::when_the_application_answers_instead_of_upgrading::when_a_middleware_panics_after_the_function_returned::to_answers_with_500_and_drops_the_output"]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "        Err(crate::owner::Stopped::Panicked) => {\n            Reply::assembled(crate::entry::Refusal::ApplicationPanic.response())\n        }\n"
+replace = "        Err(crate::owner::Stopped::Panicked) => Reply::assembled(HttpResponse::Ok().finish()),\n"

@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        owner.set();\n        finish_all([|| owner.unset_with_forced_cleanup()]);\n"
-replace = "        owner.set();\n        finish_all([|| drop(owner)]);\n"
+find = "        owner.set();\n        contained([|| owner.unset_with_forced_cleanup()]);\n"
+replace = "        owner.set();\n        contained([|| drop(owner)]);\n"

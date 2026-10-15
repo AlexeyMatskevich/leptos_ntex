@@ -12,6 +12,10 @@
 //! `App` has no `<Suspense>`/`Resource`, so there is no victim render to
 //! protect here.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
 use leptos::config::LeptosOptions;
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, Title, provide_meta_context};
@@ -114,15 +118,19 @@ pub async fn sum_cbor(a: i32, b: i32) -> Result<i32, ServerFnError> {
 
 // Every subject owns a new ntex runtime and real TCP server. The macro stays
 // synchronous: enabling its Tokio runtime would change the runtime being tested.
+// No panic may begin on the thread of the run, as `support::panics::under`
+// counts them; the server runs on threads of its own.
 fn run_ntex<F: Future + 'static>(future: F) -> F::Output
 where
     F::Output: 'static,
 {
-    ntex::rt::System::new(
-        "wire-spec",
-        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-    )
-    .block_on(future)
+    support::panics::under(0, || {
+        ntex::rt::System::new(
+            "wire-spec",
+            leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
+        )
+        .block_on(future)
+    })
 }
 
 #[derive(Debug)]

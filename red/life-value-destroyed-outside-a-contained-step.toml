@@ -1,0 +1,9 @@
+about = "a future, a stream or a body of a life is destroyed under the policy of finish_all instead of as a contained step, so a panic of the destructor of the body of a page leaves the drop of its response"
+spec = "tests/owner_cleanup_unwind.rs"
+target = "owner_cleanup_unwind"
+fails = ["expect_the_response_of_a_page_dropped_before_the_end_of_its_body::when_the_body_panics_when_it_is_dropped::to_keeps_the_panic_inside_the_adapter"]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            contained([|| {\n                if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {\n"
+replace = "            finish_all([|| {\n                if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {\n"

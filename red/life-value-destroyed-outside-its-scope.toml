@@ -1,0 +1,19 @@
+about = "a future, a stream or a body of a life is destroyed without a current Owner instead of under the scope of the life, so its destructor does not see the contexts of the life"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_value_of_a_life::to_is_destroyed_once_in_the_scope_of_the_life",
+    "owner::specs::expect_the_value_of_a_life::when_it_panics_in_its_poll::to_is_destroyed_once_in_the_scope_of_the_life",
+    "owner::specs::expect_the_value_of_a_life::when_a_task_stopped_the_life_before_its_poll::to_is_destroyed_once_in_the_scope_of_the_life",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::to_is_destroyed_once_in_the_scope_of_the_life",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_it_panics_in_its_poll::to_is_destroyed_once_in_the_scope_of_the_life",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_task_stopped_the_life_before_its_poll::to_is_destroyed_once_in_the_scope_of_the_life",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::to_is_destroyed_once_in_the_scope_of_the_life",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_it_panics_in_its_poll::to_is_destroyed_once_in_the_scope_of_the_life",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_task_stopped_the_life_before_its_poll::to_is_destroyed_once_in_the_scope_of_the_life",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());\n            let observer = self.observer.as_ref();\n            contained([|| {\n                if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {\n"
+replace = "            contained([|| {\n                if let Err(payload) = run_app(Scope::None, || drop(inner)) {\n"

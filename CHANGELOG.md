@@ -206,13 +206,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Once::call_once` panics on every call after its closure has panicked, so
   every later attempt panicked as well. Both are now emitted under a panic
   guard, and a failed write to stderr is ignored.
-- Keep a page whose `app_fn` panics from aborting the process when an
-  `on_cleanup` hook registered on the page's reactive Owner panics as well.
-  0.8.0 cleaned up that Owner while the page's panic unwound, without catching
-  a panic, so the hook's panic left a destructor during the unwind and the
-  process aborted. Now, while the page's panic unwinds, the hook's panic is
-  dropped and that unwind continues; when no panic unwinds, the hook's panic
-  continues.
+- Keep a panic of an `on_cleanup` hook registered on the reactive Owner of a
+  page that `handle_response_inner`, `render_app_async_with_context` or
+  `render_app_to_stream_with_context` renders inside the cleanup of that
+  Owner, and keep it from aborting the process when the hook panics while
+  another panic unwinds. 0.8.0 cleaned up
+  that Owner without catching a panic, so when the page's `app_fn` panicked
+  as well, the hook's panic left a destructor during that unwind and the
+  process aborted. The hook's panic is now reported once and does not leave
+  the cleanup, and the response keeps its status: `200` for a page that
+  rendered, `500` for a page whose `app_fn` panicked (see the entry about
+  panics of application code under Changed). A panic in the destructor of
+  the rest of the stream of a page whose response is dropped before the end
+  of its body does not leave the drop of the response either, also while
+  another panic unwinds.
 - Do not render a page with the callbacks of a cache miss that was cancelled
   before a render began for it, when no other caller of the page's generation
   waits. When such a miss joined the generation of a page with a regeneration
@@ -707,6 +714,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generation of the page panicked, when that generation ended, under the
   Owner that was current where it started, or under an Owner of its own when
   none was.
+- Answer a request with `500 Internal Server Error` when application code
+  panics while the adapter prepares its response, instead of letting the panic
+  unwind out of the handler into the ntex runtime, as 0.8.0 did. This holds
+  for a panic in the `app_fn` or the `additional_context` callback of a page
+  that `handle_response_inner`, `render_app_async_with_context` or
+  `render_app_to_stream_with_context` renders, in a resource loader under
+  `<Suspense>` of such a page, in the shell of
+  `file_and_error_handler_with_context` or in its `additional_context`
+  callback for a file that it serves, in a server function, and in the `layer`
+  or the `run` of a server-function middleware, including a middleware that
+  panics after the function returned when it answers a WebSocket handshake.
+  When the panic begins after the headers of the response were sent, as in a
+  `<Suspense>` of an out-of-order stream, the body of the response ends with
+  an error, and the client reads a response that ends early. Each such panic
+  is reported once, and another request in progress on the same worker is
+  answered. A panic of a task that `leptos::task::spawn_local` or
+  `Server::spawn` of `NtexServerFnBackend` started in the reactive scope of
+  such a request is reported once, ends the task and stops that scope while
+  the scope exists: the request is then answered with `500` when the adapter
+  has not built its response yet, the body of the response ends with an error
+  when it is being sent, and otherwise the answer stays as it is. A task of
+  `Server::spawn` keeps that scope until the task ends. A panic that stops the
+  reactive scope of such a request cancels the tasks of `Server::spawn` that
+  keep that scope. When nothing holds the scope any more, the panic of a task
+  of `leptos::task::spawn_local` is reported once and ends the task, and the
+  runtime goes on. The documentation of `NtexExecutor` lists the reactive
+  scopes of a request, what holds each of them and what sees its stop, and
+  that of `NtexServerFnBackend` what a stop does to its tasks. A panic of a
+  task that `leptos::task::spawn_local` or `Server::spawn` started outside the
+  reactive scopes in which the adapter runs application code is reported once
+  and ends the task, and the runtime goes on. A panic in the destructor of the
+  future of a task that `leptos::task::spawn_local` started outside those
+  scopes, when the task destroys that future after it ended, is reported once
+  as well, and the runtime goes on. In 0.8.0 the panic of a task that
+  `leptos::task::spawn_local` or `Server::spawn` started unwound out of the
+  task into the ntex runtime.
+- Keep a panic in the destructor of a native request inside the root future
+  of `RequestRuntime` when the runtime destroys that request on its own
+  thread because the last `Request` handle of it was dropped on another
+  thread: the root future goes on to its end. In 0.8.0 the panic left the
+  root future of the runtime.
+- Run a task that `leptos::task::spawn_local` starts, and a task that
+  `Server::spawn` of `NtexServerFnBackend` starts outside the reactive scopes
+  in which the adapter runs application code, without a current reactive
+  Owner. In 0.8.0 such a task ran under the Owner that was current on its
+  thread when it was polled. A future that makes its own Owner current when
+  it is polled, as the future of `leptos::task::spawn` does, still runs
+  under that Owner.
 
 ### Removed
 

@@ -1,0 +1,9 @@
+about = "a run of the test support returns without comparing the panics that began on its thread with the number that the leaf declares, so a fixture whose assertion fails inside code that the adapter answers for passes"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = ["expect_a_run_counting_the_panics_of_its_thread::when_the_leaf_declares_a_panic_that_does_not_begin::to_fails_the_leaf_with_the_count_and_the_declared_number"]
+
+[[edit]]
+file = "tests/support/panics.rs"
+find = "    if counted != expected {\n"
+replace = "    if counted != expected && false {\n"

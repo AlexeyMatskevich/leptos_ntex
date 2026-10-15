@@ -318,6 +318,45 @@ fn runtime_retirement() -> (usize, bool) {
         (observed.count(), observed.all_on(origin))
     })
 }
+/// A native value that records the thread of its destructor in `Seen`, and
+/// then panics. The panic is resumed rather than raised, so it prints nothing
+/// into the output of a leaf that fails.
+struct PanicsWhenDropped(Seen);
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().push(thread::current().id());
+        std::panic::resume_unwind(Box::new("controlled native destructor panic"));
+    }
+}
+/// Drops on another thread the last handle of a request whose native
+/// destructor panics, while the root future of a runtime waits; whether the
+/// native request was destroyed once, on the thread of the runtime, and
+/// whether the root future returned.
+fn runtime_retirement_of_a_panicking_destructor() -> (usize, bool, bool) {
+    let seen = Seen::default();
+    let observed = seen.clone();
+    let origin = thread::current().id();
+    let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime(async move {
+            let first = TestRequest::with_uri("/managed").to_http_request();
+            first
+                .extensions_mut()
+                .insert(PanicsWhenDropped(observed.clone()));
+            let request = Request::new(&first);
+            drop(first);
+            let (sent, ready) = futures::channel::oneshot::channel();
+            let foreign = thread::spawn(move || {
+                drop(request);
+                sent.send(()).unwrap();
+            });
+            ready.await.unwrap();
+            yield_once().await;
+            foreign.join().unwrap();
+        })
+    }))
+    .is_ok();
+    (seen.count(), seen.all_on(origin), returned)
+}
 fn runtime_close(panic: bool) -> (bool, usize, bool) {
     let seen = Seen::default();
     let observed = seen.clone();
@@ -548,6 +587,9 @@ lets_expect! {
         when scope_unwinds { let unwinding = true; to avoids_a_second_panic { equal((true, 2, true)) } }
     }
     expect(runtime_retirement()) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal((1, true)) } }
+    expect(runtime_retirement_of_a_panicking_destructor()) as runtime_retirement_of_a_native_request_whose_destructor_panics {
+        to keeps_the_panic_out_of_the_runtime { equal((1, true, true)) }
+    }
     expect(runtime_close(panic)) as runtime_close {
         let panic = false;
         to closes_native_before_return { equal((false, 1, true)) }

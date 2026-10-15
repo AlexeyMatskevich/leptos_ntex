@@ -10,7 +10,21 @@
 //! application outside the render of a page, and a regeneration function of
 //! a static page.
 //! The `additional_context` callback spawns the task in the first six rows,
-//! and the regeneration function itself in the last one.
+//! and the regeneration function itself in the seventh. In the last row the
+//! task is spawned outside these scopes, while an Owner of the caller, which
+//! the caller cleans up once the task has ended, is current on the thread.
+//!
+//! How the task is spawned is a third characteristic: through `Server::spawn`
+//! of `NtexServerFnBackend`, or through `leptos::task::spawn_local` and
+//! `spawn`, which run on `NtexExecutor`; `spawn` of leptos 0.8.20 wraps the
+//! task in a `ScopedFuture` of the Owner current where it is called. A task
+//! of the executor does not hold the scope it is spawned in: its rows take
+//! one end for each place, and its first poll and what it reads after the
+//! end of the scope show the context it runs in. `spawn_local` takes the
+//! page, the server function and the place outside a scope: `spawn` and
+//! `spawn_local` reach the two methods of `NtexExecutor`, which spawn a task
+//! in one way. `resumed_after_end` of a row says the task ran again after
+//! the work of its scope ended, and with which marker.
 //!
 //! How the rest of the scope ends is a second characteristic. Pruned
 //! combinations:
@@ -77,6 +91,20 @@ enum LifeKind {
     /// A regeneration function of a static page that `try_generate`
     /// renders.
     Regeneration,
+    /// None of these: the fixture spawns the task while an Owner of its
+    /// own, which provides the marker, is current.
+    Outside,
+}
+
+/// How application code spawns the task.
+#[derive(Clone, Copy)]
+enum SpawnApi {
+    /// `Server::spawn` of `NtexServerFnBackend`.
+    ServerSpawn,
+    /// `leptos::task::spawn`.
+    ExecutorSpawn,
+    /// `leptos::task::spawn_local`.
+    ExecutorSpawnLocal,
 }
 
 /// How the work of the scope, other than the task, ends.
@@ -148,10 +176,11 @@ struct TaskProbe {
     first_poll: Arc<Mutex<Option<u8>>>,
     destroyed: Arc<Mutex<Option<u8>>>,
     hold_response: bool,
+    api: SpawnApi,
 }
 
 impl TaskProbe {
-    fn new(hold_response: bool) -> (Self, Events) {
+    fn new(api: SpawnApi, hold_response: bool) -> (Self, Events) {
         let (started_tx, started) = futures::channel::oneshot::channel();
         let (release, release_rx) = futures::channel::oneshot::channel();
         let (done_tx, done) = futures::channel::oneshot::channel();
@@ -165,6 +194,7 @@ impl TaskProbe {
             first_poll: Arc::new(Mutex::new(None)),
             destroyed: Arc::new(Mutex::new(None)),
             hold_response,
+            api,
         };
         let events = Events {
             started,
@@ -176,7 +206,7 @@ impl TaskProbe {
     }
 
     /// The `additional_context` callback: provides the marker, registers the
-    /// cleanup hook and spawns the task through `Server::spawn`.
+    /// cleanup hook and spawns the task as `api` says.
     fn context(&self) {
         use server_fn::server::Server;
         provide_context(Marker(42));
@@ -211,14 +241,21 @@ impl TaskProbe {
             .expect("one spawn per request");
         let first_poll = self.first_poll.clone();
         let owned = DropProbe(self.destroyed.clone());
-        <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(async move {
+        let task = async move {
             let _owned = owned;
             *first_poll.lock().unwrap() = marker();
             let _ = started.send(());
             let _ = release.await;
             let _ = done.send(marker());
-        })
-        .expect("the backend spawns the task");
+        };
+        match self.api {
+            SpawnApi::ServerSpawn => {
+                <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(task)
+                    .expect("the backend spawns the task")
+            }
+            SpawnApi::ExecutorSpawn => leptos::task::spawn(task),
+            SpawnApi::ExecutorSpawnLocal => leptos::task::spawn_local(task),
+        }
     }
 }
 
@@ -372,13 +409,23 @@ async fn end_response(
     }
 }
 
-/// Drives the work of a scope of `kind` to `end` while the task spawned in
-/// it waits, then lets the task finish.
-fn task_fate(kind: LifeKind, end: End) -> TaskFate {
+/// Drives the work of a scope of `kind` to `end` while the task that `api`
+/// spawned in it waits, then lets the task finish.
+fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
     run_ntex(async move {
-        let (probe, mut events) = TaskProbe::new(matches!(end, End::CancelledBeforeHeaders));
+        let (probe, mut events) = TaskProbe::new(api, matches!(end, End::CancelledBeforeHeaders));
         let context = probe.clone();
+        let mut caller = None;
         match kind {
+            LifeKind::Outside => {
+                // No route of the adapter installs the executor here.
+                let _ = crate::try_init_executor();
+                let owner = leptos::reactive::owner::Owner::new_root(None);
+                owner.set();
+                context.context();
+                started(&mut events).await;
+                caller = Some(owner);
+            }
             LifeKind::Page => {
                 let response = handle_response_inner(
                     move || context.context(),
@@ -514,6 +561,9 @@ fn task_fate(kind: LifeKind, end: End) -> TaskFate {
             .await
             .expect("the task must finish once it is released")
             .expect("the task reports its end");
+        if let Some(caller) = caller {
+            caller.unset_with_forced_cleanup();
+        }
         let _ = timeout(WAIT, events.cleaned).await;
         TaskFate {
             first_poll: *probe.first_poll.lock().unwrap(),
@@ -526,7 +576,7 @@ fn task_fate(kind: LifeKind, end: End) -> TaskFate {
 }
 
 lets_expect! {
-    expect(task_fate(kind, end)) as a_task_spawned_through_the_server_function_backend {
+    expect(task_fate(SpawnApi::ServerSpawn, kind, end)) as a_task_spawned_through_the_server_function_backend {
         let kind = LifeKind::Page;
         let end = End::BodyCompleted;
 
@@ -611,6 +661,89 @@ lets_expect! {
             let end = End::WorkDone;
             to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                 equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
+            }
+        }
+
+        when it_is_spawned_outside_a_scope_of_the_adapter_under_an_owner_of_the_caller {
+            let kind = LifeKind::Outside;
+            let end = End::WorkDone;
+            to runs_without_a_current_owner {
+                equal(TaskFate { first_poll: None, resumed_after_end: None, destroyed_in_context: None, cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
+            }
+        }
+    }
+
+    expect(task_fate(api, kind, end)) as a_task_spawned_through_the_executor {
+        let api = SpawnApi::ExecutorSpawnLocal;
+        let kind = LifeKind::Page;
+        let end = End::BodyCompleted;
+
+        to runs_without_a_current_owner_and_goes_on_after_the_scope_ended {
+            equal(TaskFate { first_poll: None, resumed_after_end: None, destroyed_in_context: None, cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+        }
+        when it_is_spawned_while_a_server_function_is_dispatched {
+            let kind = LifeKind::ServerFn;
+            to runs_without_a_current_owner_and_goes_on_after_the_scope_ended {
+                equal(TaskFate { first_poll: None, resumed_after_end: None, destroyed_in_context: None, cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+            }
+        }
+        when it_is_spawned_outside_a_scope_of_the_adapter_under_an_owner_of_the_caller {
+            let kind = LifeKind::Outside;
+            let end = End::WorkDone;
+            to runs_without_a_current_owner {
+                equal(TaskFate { first_poll: None, resumed_after_end: None, destroyed_in_context: None, cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
+            }
+        }
+
+        when it_is_spawned_with_spawn_which_keeps_the_owner_it_was_spawned_under {
+            let api = SpawnApi::ExecutorSpawn;
+            to runs_in_the_scope_it_was_spawned_in_and_goes_on_after_the_scope_ended {
+                equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+            }
+            when it_is_spawned_while_the_fallback_renders_its_shell {
+                let kind = LifeKind::FallbackShell;
+                to runs_in_the_scope_it_was_spawned_in_and_goes_on_after_the_scope_ended {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+                }
+            }
+            when it_is_spawned_by_the_context_of_a_file_that_the_fallback_serves {
+                let kind = LifeKind::FileHit;
+                to runs_in_the_scope_it_was_spawned_in_and_goes_on_after_the_scope_ended {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+                }
+            }
+            when it_is_spawned_while_a_server_function_is_dispatched {
+                let kind = LifeKind::ServerFn;
+                to runs_in_the_scope_it_was_spawned_in_and_goes_on_after_the_scope_ended {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+                }
+            }
+            when it_is_spawned_while_a_static_route_renders_its_page {
+                let kind = LifeKind::StaticRender;
+                to runs_in_the_scope_it_was_spawned_in_and_goes_on_after_the_scope_ended {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+                }
+            }
+            when it_is_spawned_while_try_generate_calls_the_context_callback {
+                let kind = LifeKind::GeneratorContext;
+                let end = End::WorkDone;
+                to runs_in_the_scope_it_was_spawned_in_and_goes_on_after_the_scope_ended {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+                }
+            }
+            when it_is_spawned_by_a_regeneration_function_of_a_static_page {
+                let kind = LifeKind::Regeneration;
+                let end = End::WorkDone;
+                to runs_in_the_scope_it_was_spawned_in_and_goes_on_after_the_scope_ended {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+                }
+            }
+            when it_is_spawned_outside_a_scope_of_the_adapter_under_an_owner_of_the_caller {
+                let kind = LifeKind::Outside;
+                let end = End::WorkDone;
+                to runs_under_the_owner_it_was_spawned_under {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
+                }
             }
         }
     }

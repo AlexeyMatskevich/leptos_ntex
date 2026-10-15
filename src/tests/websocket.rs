@@ -395,6 +395,8 @@ enum Layer {
     /// Once the function announces that it waits, drops the future of the
     /// function and answers with a new response, `408`.
     AnswersOnceTheFunctionWaits,
+    /// Panics once the function has returned.
+    PanicsAfterTheFunction,
 }
 
 /// Who runs the service of the function.
@@ -604,6 +606,11 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped
                     futures::future::pending::<()>().await;
                 }
                 Layer::AnswersOnceTheFunctionWaits => {}
+                // Resumed rather than raised, so the panic prints nothing
+                // into the output of the leaf that a failed leaf reports.
+                Layer::PanicsAfterTheFunction => {
+                    std::panic::resume_unwind(Box::new("the layer panics after the function"))
+                }
             }
             response
         })
@@ -1179,6 +1186,10 @@ lets_expect! {
                     have(body) equal(replaced()),
                     have(output_dropped_in_its_context) equal(Some(true)),
                 }
+            }
+            when a_middleware_panics_after_the_function_returned {
+                let layer = Layer::PanicsAfterTheFunction;
+                to answers_with_500_and_drops_the_output { have(status) equal(500), have(output_dropped_in_its_context) equal(Some(true)) }
             }
             when the_handshake_accepts_html {
                 let accepts_html = true;

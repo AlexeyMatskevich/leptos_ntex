@@ -1,7 +1,11 @@
 //! Request context across asynchronous rendering and streamed output lifetimes.
+
+mod support;
+
 use futures::{Stream, future::poll_fn};
 use leptos::prelude::*;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
+use leptos_ntex_unofficial as adapter;
 use leptos_ntex_unofficial::{handle_response_inner, handle_server_fns_with_context};
 use lets_expect::*;
 use ntex::web::{App, test};
@@ -164,13 +168,17 @@ fn collect(
         body,
     }
 }
+/// Runs a subject on a System of its own; no panic may begin on the thread
+/// of the run, as `support::panics::under` counts them.
 fn run_ntex<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T {
-    ntex::rt::System::build()
-        .testing()
-        .build(leptos_ntex_unofficial::RequestRuntime::new(
-            ntex::rt::DefaultRuntime,
-        ))
-        .block_on(future)
+    support::panics::under(0, || {
+        ntex::rt::System::build()
+            .testing()
+            .build(leptos_ntex_unofficial::RequestRuntime::new(
+                ntex::rt::DefaultRuntime,
+            ))
+            .block_on(future)
+    })
 }
 fn caller_scope(present: bool) -> Option<Owner> {
     present.then(|| {
@@ -465,7 +473,7 @@ lets_expect! {
         to does_not_manufacture_an_owner { equal((false, None)) }
         when the_caller_owner_changes_before_poll {
             let change_caller = true;
-            to preserves_unscoped_executor_behavior { equal((true, Some(9))) }
+            to does_not_see_the_owner_current_on_the_thread { equal((false, None)) }
         }
     }
 }

@@ -9,11 +9,11 @@ fails = [
 [[edit]]
 file = "src/server_fn/handlers.rs"
 find = """
-                        .get::<super::websocket::Requirement>()
-                        .map(|requirement| requirement.refusal())
+                    .get::<super::websocket::Requirement>()
+                    .map(|requirement| requirement.refusal())
 """
 replace = """
-                        .get::<super::websocket::Requirement>()
-                        .filter(|_| res.0.headers().contains_key(SERVER_FN_ERROR_HEADER))
-                        .map(|requirement| requirement.refusal())
+                    .get::<super::websocket::Requirement>()
+                    .filter(|_| res.0.headers().contains_key(SERVER_FN_ERROR_HEADER))
+                    .map(|requirement| requirement.refusal())
 """

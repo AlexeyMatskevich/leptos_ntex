@@ -1,0 +1,12 @@
+about = "code that belongs to no life, such as a task spawned outside the reactive scopes of the adapter, runs under the Owner that is current on the thread when it is polled"
+spec = "src/tests/task_ownership.rs"
+target = "lib"
+fails = [
+    "tests::task_ownership::expect_a_task_spawned_through_the_server_function_backend::when_it_is_spawned_outside_a_scope_of_the_adapter_under_an_owner_of_the_caller::to_runs_without_a_current_owner",
+    "tests::task_ownership::expect_a_task_spawned_through_the_executor::when_it_is_spawned_outside_a_scope_of_the_adapter_under_an_owner_of_the_caller::to_runs_without_a_current_owner",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Scope::None => {\n                if let Some(current) = Owner::current() {\n                    current.unset();\n                }\n                work()\n            }\n"
+replace = "            Scope::None => work(),\n"

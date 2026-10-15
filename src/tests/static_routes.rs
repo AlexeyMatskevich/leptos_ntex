@@ -800,11 +800,10 @@ fn terminated_regeneration(panic_on_stop: bool) -> Vec<String> {
     let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = events.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_ntex(terminated_regeneration_inner(
-            panic_on_stop,
-            unwound.clone(),
-            observed,
-        ))
+        crate::tests::run_ntex_expecting_panics(
+            usize::from(panic_on_stop),
+            terminated_regeneration_inner(panic_on_stop, unwound.clone(), observed),
+        )
     }));
     if let Err(payload) = result {
         assert_eq!(
@@ -1115,7 +1114,8 @@ fn regeneration_scope(startup: bool, end: RegenerationEnd) -> Vec<RegenerationSc
     let keep_sender = std::sync::Arc::new(std::sync::Mutex::new(None));
     let kept = keep_sender.clone();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_ntex(async move {
+        let panics = usize::from(end == RegenerationEnd::Panic);
+        crate::tests::run_ntex_expecting_panics(panics, async move {
             ntex::time::timeout(
                 ntex::time::Millis(2000),
                 regeneration_scope_inner(startup, end, panic_witness, observed, kept),

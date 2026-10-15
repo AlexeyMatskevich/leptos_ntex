@@ -1,7 +1,10 @@
-//! A life made by [`Life::child`] keeps the life it is nested in.
+//! A life made by [`Life::child`] keeps the life it is nested in, and the
+//! body of a life that stops yields one error, and stopping a life wakes
+//! the tasks that wait on what it holds, and what a life holds is destroyed
+//! in the scope of the life.
 
 use super::*;
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use leptos::prelude::{on_cleanup, provide_context, use_context};
 use lets_expect::lets_expect;
 
@@ -80,7 +83,7 @@ fn nesting(release: ParentRelease, end: StreamEnd) -> Nesting {
         let cleanups = cleanups.clone();
         move || cleanups.lock().unwrap().push(name)
     };
-    let parent = Life::root();
+    let parent = Life::root(OnPanic::Contain);
     let parent_hook = hook("parent");
     parent
         .enter(|| {
@@ -129,7 +132,295 @@ fn nesting(release: ParentRelease, end: StreamEnd) -> Nesting {
     }
 }
 
+/// When the life of a response body stops.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// It does not stop.
+    Never,
+    /// Application code of the life panicked before the body was polled.
+    BeforeTheFirstPoll,
+    /// The body panicked in its second poll.
+    InTheSecondPoll,
+}
+
+/// What a poll of a body yielded.
+#[derive(Debug, PartialEq)]
+enum Polled {
+    Chunk,
+    Error,
+    End,
+}
+
+/// Three polls of the body of a response attached to a life that contains
+/// its panics, whose body yields two chunks.
+fn polls_of_a_body(stop: Stop) -> Vec<Polled> {
+    use ntex::http::body::MessageBody as _;
+    let life = Life::root(OnPanic::Contain);
+    if let Stop::BeforeTheFirstPoll = stop {
+        let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+    }
+    let chunks = futures::stream::iter(1..=2).map(move |chunk| {
+        if chunk == 2 && matches!(stop, Stop::InTheSecondPoll) {
+            std::panic::resume_unwind(Box::new("the body fails"));
+        }
+        Ok::<_, std::io::Error>(Bytes::from_static(b"chunk"))
+    });
+    let mut response = life.attach(HttpResponse::Ok().streaming(chunks));
+    let mut body = response.take_body();
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    (0..3)
+        .map(|_| match body.poll_next_chunk(&mut cx) {
+            Poll::Ready(Some(Ok(_))) => Polled::Chunk,
+            Poll::Ready(Some(Err(_))) => Polled::Error,
+            Poll::Ready(None) => Polled::End,
+            Poll::Pending => unreachable!("the chunks of the fixture are ready"),
+        })
+        .collect()
+}
+
+/// What a life holds, which a task polls.
+#[derive(Clone, Copy)]
+enum Held {
+    Future,
+    Stream,
+    Body,
+}
+
+/// Counts the wakes of a task.
+struct Wakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The wakes of the task that polled a value of `held` that waits, when
+/// `polled`, after a panic of a task stops the life that holds it, and
+/// whether the next poll of the value returns the cause.
+fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
+    use ntex::http::body::MessageBody as _;
+    let life = Life::root(OnPanic::Contain);
+    let wakes = Arc::new(Wakes(std::sync::atomic::AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut future = life.work(std::future::pending::<()>());
+    let mut stream = life.work_pinned(Box::pin(futures::stream::pending::<()>()));
+    let mut body = life.in_life(
+        Box::pin(ResponseBody::Body(Body::from_message(Waiting))),
+        None,
+        None,
+    );
+    let mut poll = |cx: &mut Context<'_>| match held {
+        Held::Future => Pin::new(&mut future).poll(cx).map(|polled| polled.is_err()),
+        Held::Stream => Pin::new(&mut stream)
+            .poll_next(cx)
+            .map(|item| matches!(item, Some(Err(_)))),
+        Held::Body => body
+            .poll_next_chunk(cx)
+            .map(|chunk| matches!(chunk, Some(Err(_)))),
+    };
+    if polled {
+        assert!(
+            poll(&mut cx).is_pending(),
+            "the value waits until the life stops"
+        );
+    }
+    life.0
+        .stop(Boundary::Task, Box::new("a task of the life fails"));
+    let woken = wakes.0.load(std::sync::atomic::Ordering::SeqCst);
+    let stopped = matches!(poll(&mut cx), Poll::Ready(true));
+    (woken, stopped)
+}
+
+/// How the value that a life holds comes to be destroyed.
+#[derive(Clone, Copy)]
+enum Destroyed {
+    /// It is dropped while it waits.
+    WhileItWaits,
+    /// It panics in its poll, in a life that contains its panics.
+    ByThePanicOfItsPoll,
+    /// A task of the life panicked before the value was polled.
+    ByAStopBeforeItsPoll,
+}
+
+/// A future, a stream and a body that waits in each poll, or panics in it
+/// when `panics`, and records the marker that it reads when it is dropped.
+struct Recorder {
+    seen: Rc<RefCell<Vec<Option<u8>>>>,
+    panics: bool,
+}
+
+impl Recorder {
+    fn wait<T>(&self) -> Poll<T> {
+        if self.panics {
+            std::panic::resume_unwind(Box::new("the value fails"));
+        }
+        Poll::Pending
+    }
+}
+
+impl Future for Recorder {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        self.wait()
+    }
+}
+
+impl Stream for Recorder {
+    type Item = ();
+    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<()>> {
+        self.wait()
+    }
+}
+
+impl MessageBody for Recorder {
+    fn size(&self) -> BodySize {
+        BodySize::Stream
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        self.wait()
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.seen
+            .borrow_mut()
+            .push(use_context::<Marker>().map(|marker| marker.0));
+    }
+}
+
+/// The markers that a value of `held`, in a life that provides
+/// `Marker(42)` and contains its panics, read when it was destroyed as
+/// `destroyed` says: it is polled once, and then dropped.
+fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
+    use ntex::http::body::MessageBody as _;
+    let life = Life::root(OnPanic::Contain);
+    life.enter(|| provide_context(Marker(42)))
+        .expect("the life runs");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let recorder = Recorder {
+        seen: seen.clone(),
+        panics: matches!(destroyed, Destroyed::ByThePanicOfItsPoll),
+    };
+    if let Destroyed::ByAStopBeforeItsPoll = destroyed {
+        life.0
+            .stop(Boundary::Task, Box::new("a task of the life fails"));
+    }
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    match held {
+        Held::Future => {
+            let mut future = life.work(recorder);
+            let _ = Pin::new(&mut future).poll(&mut cx);
+        }
+        Held::Stream => {
+            let mut stream =
+                life.work_pinned(Box::pin(recorder) as Pin<Box<dyn Stream<Item = ()>>>);
+            let _ = Pin::new(&mut stream).poll_next(&mut cx);
+        }
+        Held::Body => {
+            let mut body = life.in_life(
+                Box::pin(ResponseBody::Body(Body::from_message(recorder))),
+                None,
+                None,
+            );
+            let _ = body.poll_next_chunk(&mut cx);
+        }
+    }
+    seen.take()
+}
+
+/// A body that waits for ever.
+struct Waiting;
+
+impl MessageBody for Waiting {
+    fn size(&self) -> BodySize {
+        BodySize::Stream
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        Poll::Pending
+    }
+}
+
 lets_expect! {
+    expect(woken_by_a_stop(held, polled)) as a_value_that_a_life_holds {
+        let held = Held::Future;
+        let polled = true;
+        to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, true)) }
+        when it_is_a_stream {
+            let held = Held::Stream;
+            to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, true)) }
+        }
+        when it_is_a_body {
+            let held = Held::Body;
+            to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, true)) }
+        }
+        when it_was_not_polled_before_the_stop {
+            let polled = false;
+            to wakes_no_task_and_returns_the_cause { equal((0, true)) }
+        }
+    }
+
+    expect(markers_when_destroyed(held, destroyed)) as the_value_of_a_life {
+        let held = Held::Future;
+        let destroyed = Destroyed::WhileItWaits;
+        to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+        when it_panics_in_its_poll {
+            let destroyed = Destroyed::ByThePanicOfItsPoll;
+            to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+        }
+        when a_task_stopped_the_life_before_its_poll {
+            let destroyed = Destroyed::ByAStopBeforeItsPoll;
+            to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+        }
+        when it_is_a_stream {
+            let held = Held::Stream;
+            to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            when it_panics_in_its_poll {
+                let destroyed = Destroyed::ByThePanicOfItsPoll;
+                to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            }
+            when a_task_stopped_the_life_before_its_poll {
+                let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            }
+        }
+        when it_is_a_body {
+            let held = Held::Body;
+            to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            when it_panics_in_its_poll {
+                let destroyed = Destroyed::ByThePanicOfItsPoll;
+                to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            }
+            when a_task_stopped_the_life_before_its_poll {
+                let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            }
+        }
+    }
+
+    expect(polls_of_a_body(stop)) as the_body_of_a_life {
+        let stop = Stop::Never;
+        to yields_its_chunks_and_ends { equal(vec![Polled::Chunk, Polled::Chunk, Polled::End]) }
+        when its_life_stopped_before_the_first_poll {
+            let stop = Stop::BeforeTheFirstPoll;
+            to yields_one_error_and_ends { equal(vec![Polled::Error, Polled::End, Polled::End]) }
+        }
+        when it_panics_in_its_second_poll {
+            let stop = Stop::InTheSecondPoll;
+            to yields_one_error_after_its_first_chunk_and_ends { equal(vec![Polled::Chunk, Polled::Error, Polled::End]) }
+        }
+    }
+
     expect(nesting(release, end)) as a_stream_held_in_a_child_life {
         let release = ParentRelease::BeforeTheFirstPoll;
         let end = StreamEnd::Ends;

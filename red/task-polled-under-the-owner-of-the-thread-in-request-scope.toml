@@ -1,0 +1,9 @@
+about = "code that belongs to no life, such as a task that Server::spawn starts outside a request, runs under the Owner that is current on the thread when it is polled"
+spec = "tests/request_scope.rs"
+target = "request_scope"
+fails = ["expect_unscoped_backend_task::when_the_caller_owner_changes_before_poll::to_does_not_see_the_owner_current_on_the_thread"]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Scope::None => {\n                if let Some(current) = Owner::current() {\n                    current.unset();\n                }\n                work()\n            }\n"
+replace = "            Scope::None => work(),\n"

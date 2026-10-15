@@ -650,11 +650,24 @@ async fn multi_location() -> Result<(), ServerFnError> {
 
 /// Runs each specification subject on the application's native ntex runtime.
 /// Subjects return their observable results after their asynchronous work ends.
+/// No panic may begin on the thread of the run, as `support::panics::under`
+/// counts them.
 pub(crate) fn run_ntex<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T {
-    ntex::rt::System::build()
-        .testing()
-        .build(crate::RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(future)
+    run_ntex_expecting_panics(0, future)
+}
+
+/// [`run_ntex`] for a subject in which `expected` panics begin on the thread
+/// of the run.
+pub(crate) fn run_ntex_expecting_panics<T: 'static>(
+    expected: usize,
+    future: impl std::future::Future<Output = T> + 'static,
+) -> T {
+    support::panics::under(expected, || {
+        ntex::rt::System::build()
+            .testing()
+            .build(crate::RequestRuntime::new(ntex::rt::DefaultRuntime))
+            .block_on(future)
+    })
 }
 
 #[derive(Clone)]
@@ -781,6 +794,7 @@ mod connection_lifetime;
 mod executor;
 mod file_fallback;
 mod owner_lifecycle;
+mod panic_boundary;
 mod rendering;
 mod server_fn_http;
 mod static_routes;

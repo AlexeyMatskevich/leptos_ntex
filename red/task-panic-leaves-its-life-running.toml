@@ -1,0 +1,17 @@
+about = "a task that the executor spawned for a life that contains its panics reports its panic without stopping that life, so a request that waits for the work of the task is never answered, the body of a response that the life holds goes on to its end, and a task of Server::spawn that keeps the life after the response runs on"
+spec = "src/tests/panic_boundary.rs"
+target = "lib"
+fails = [
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_a_resource_loader_after_its_first_await::to_is_answered_with_500_and_reported_once_by_the_task",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_a_resource_loader_after_its_first_await::when_the_page_streams_out_of_order::to_ends_the_body_after_the_headers_and_is_reported_once_by_the_task",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_a_blocking_resource_loader_after_its_first_await::to_is_answered_with_500_and_reported_once_by_the_task",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_a_task_spawned_through_the_executor_while_the_page_waits_for_something_else::to_is_answered_with_500_and_reported_once_by_the_task",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_a_task_spawned_through_the_executor_by_a_server_function_while_the_function_waits::to_is_answered_with_500_and_reported_once_by_the_task",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_a_task_spawned_through_the_executor_by_a_server_function_while_the_function_waits::when_the_function_streams_its_body_and_the_task_panics_while_the_body_is_sent::to_ends_the_body_after_the_headers_and_is_reported_once_by_the_task",
+    "tests::panic_boundary::expect_a_panic_of_a_task_that_no_answer_waits_for::when_the_task_was_spawned_by_a_page_whose_response_ended::when_a_task_of_the_server_function_backend_still_keeps_the_scope_of_the_page::to_is_reported_once_by_the_task_and_cancels_the_task_that_keeps_the_scope",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                    Some(life) if life.on_panic == OnPanic::Contain => {\n                        life.stop(Boundary::Task, payload);\n                    }\n"
+replace = "                    Some(life) if life.on_panic == OnPanic::Contain => {\n                        report_panic(Boundary::Task, &*payload);\n                    }\n"

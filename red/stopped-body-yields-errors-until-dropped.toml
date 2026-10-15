@@ -1,0 +1,12 @@
+about = "the body of a stopped life yields an error at each poll instead of one error and then its end"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_body_of_a_life::when_its_life_stopped_before_the_first_poll::to_yields_one_error_and_ends",
+    "owner::specs::expect_the_body_of_a_life::when_it_panics_in_its_second_poll::to_yields_one_error_after_its_first_chunk_and_ends",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        if self.inner.is_none() {\n            return Poll::Ready(None);\n        }\n        self.held_by(cx);\n"
+replace = "        self.held_by(cx);\n"

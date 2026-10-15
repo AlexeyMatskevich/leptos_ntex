@@ -1,0 +1,9 @@
+about = "the root future of RequestRuntime destroys the native requests whose last handle another thread dropped outside a contained step, so a panic of such a destructor leaves the runtime"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = ["expect_runtime_retirement_of_a_native_request_whose_destructor_panics::to_keeps_the_panic_out_of_the_runtime"]
+
+[[edit]]
+file = "src/request.rs"
+find = "                crate::owner::contained([|| {\n                    registry.collect();\n                }]);\n"
+replace = "                registry.collect();\n"

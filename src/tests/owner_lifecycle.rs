@@ -1,4 +1,4 @@
-use super::run_ntex;
+use super::{run_ntex, run_ntex_expecting_panics};
 use crate::{ResponseOptions, handle_response_inner};
 use futures::{FutureExt, Stream};
 use leptos::prelude::*;
@@ -61,8 +61,11 @@ enum EndStage {
     ContextPanic,
 }
 
+/// The runs of the cleanup hook of a page that ends at `stage`, and whether
+/// a panic left the future of `handle_response_inner`.
 fn cleanup_at(stage: EndStage) -> (usize, bool) {
-    run_ntex(async move {
+    let panics = usize::from(matches!(stage, EndStage::AppPanic | EndStage::ContextPanic));
+    run_ntex_expecting_panics(panics, async move {
         let cleaned = Arc::new(AtomicUsize::new(0));
         let retained = Arc::new(Mutex::new(None));
         let retain_context = retained.clone();
@@ -182,11 +185,11 @@ lets_expect! {
         }
         when the_application_panics {
             let stage = EndStage::AppPanic;
-            to cleans_once_and_preserves_the_panic { equal((1_usize, true)) }
+            to cleans_once_and_keeps_the_panic_inside_the_adapter { equal((1_usize, false)) }
         }
         when additional_context_panics {
             let stage = EndStage::ContextPanic;
-            to cleans_once_and_preserves_the_panic { equal((1_usize, true)) }
+            to cleans_once_and_keeps_the_panic_inside_the_adapter { equal((1_usize, false)) }
         }
     }
 }
@@ -315,7 +318,8 @@ enum FirstPoll {
 
 type ContextObservation = (Option<u8>, Option<u8>, Option<u8>, bool, bool, bool, usize);
 fn caller_context(caller_present: bool, end: FirstPoll) -> ContextObservation {
-    run_ntex(async move {
+    let panics = usize::from(matches!(end, FirstPoll::AppPanic | FirstPoll::ContextPanic));
+    run_ntex_expecting_panics(panics, async move {
         let observe = || {
             let before = use_context::<CallerMarker>().map(|marker| marker.0);
             let cleaned = Arc::new(AtomicUsize::new(0));
@@ -378,22 +382,22 @@ lets_expect! {
         to preserves_the_caller_during_cancellation { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
         when the_application_panics {
             let end = FirstPoll::AppPanic;
-            to preserves_the_caller_while_cleaning_the_request { equal((Some(7), Some(7), Some(7), true, true, true, 1_usize)) }
+            to preserves_the_caller_while_cleaning_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
         }
         when additional_context_panics {
             let end = FirstPoll::ContextPanic;
-            to preserves_the_caller_while_cleaning_the_request { equal((Some(7), Some(7), Some(7), true, true, true, 1_usize)) }
+            to preserves_the_caller_while_cleaning_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
         }
         when there_is_no_caller_owner {
             let caller_present = false;
             to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
             when the_application_panics {
                 let end = FirstPoll::AppPanic;
-                to leaves_no_request_owner_current { equal((None, None, None, false, false, true, 1_usize)) }
+                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
             }
             when additional_context_panics {
                 let end = FirstPoll::ContextPanic;
-                to leaves_no_request_owner_current { equal((None, None, None, false, false, true, 1_usize)) }
+                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
             }
         }
     }
@@ -450,7 +454,7 @@ fn body_context_builder(
     })
 }
 fn body_caller_context(failure: BodyFailure) -> (bool, Option<u8>, usize) {
-    run_ntex(async move {
+    run_ntex_expecting_panics(1, async move {
         let armed = Arc::new(AtomicBool::new(false));
         let arm_context = armed.clone();
         let cleaned = Arc::new(AtomicUsize::new(0));
@@ -498,14 +502,14 @@ fn body_caller_context(failure: BodyFailure) -> (bool, Option<u8>, usize) {
 lets_expect! {
     expect(body_caller_context(failure)) as response_body_caller_scope {
         let failure = BodyFailure::Poll;
-        to restores_the_caller_after_a_body_poll_panic { equal((true, Some(7), 1_usize)) }
+        to contains_the_body_poll_panic_and_restores_the_caller { equal((false, Some(7), 1_usize)) }
         when the_stream_destructor_panics {
             let failure = BodyFailure::Drop;
-            to restores_the_caller_after_body_drop { equal((true, Some(7), 1_usize)) }
+            to contains_the_destructor_panic_and_restores_the_caller { equal((false, Some(7), 1_usize)) }
         }
         when the_cleanup_hook_panics {
             let failure = BodyFailure::Cleanup;
-            to restores_the_caller_after_reactive_cleanup { equal((true, Some(7), 1_usize)) }
+            to contains_the_hook_panic_and_restores_the_caller { equal((false, Some(7), 1_usize)) }
         }
     }
 }
