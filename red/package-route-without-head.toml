@@ -1,0 +1,9 @@
+about = "the route of site_pkg_dir_service is guarded by GET alone, so HEAD to a package file is not answered by its handler"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get"]
+
+[[edit]]
+file = "src/files.rs"
+find = "        })\n        .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head())),\n"
+replace = "        })\n        .guard(ntex::web::guard::Get()),\n"

@@ -1,0 +1,9 @@
+about = "file_and_error_handler answers a file whose only coding the request refuses with 404 instead of 406"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = ["tests::reply_contract::expect_the_entries_of_the_adapter::to_are_each_answered_by_their_own_handler"]
+
+[[edit]]
+file = "src/files.rs"
+find = "                        Err(()) => HttpResponse::NotAcceptable().finish(),\n"
+replace = "                        Err(()) => HttpResponse::NotFound().finish(),\n"

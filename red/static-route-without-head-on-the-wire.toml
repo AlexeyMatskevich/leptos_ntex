@@ -1,0 +1,9 @@
+about = "a static GET route is guarded by GET alone, so HEAD to a static page is not answered by its handler"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get"]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))\n"
+replace = "            route.guard(ntex::web::guard::Get())\n"

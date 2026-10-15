@@ -1,0 +1,9 @@
+about = "the body of a response to HEAD reports no size, so the head of that response carries neither the content-length nor the transfer-encoding of GET"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get"]
+
+[[edit]]
+file = "src/stream.rs"
+find = "    fn size(&self) -> BodySize {\n        self.body.size()\n    }\n"
+replace = "    fn size(&self) -> BodySize {\n        if self.head_only {\n            return BodySize::None;\n        }\n        self.body.size()\n    }\n"
