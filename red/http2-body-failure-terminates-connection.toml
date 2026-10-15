@@ -1,0 +1,9 @@
+about = "contain hands the connection to Contained for HTTP/2 as well as for HTTP/1, so a failing body of an HTTP/2 reply terminates the connection"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = ["entry::reply::specs::expect_response_error_scope::when_protocol_is_http2::when_body_fails::to_leave_stream_error_to_http2"]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    let io = if matches!(version, Version::HTTP_10 | Version::HTTP_11) {\n"
+replace = "    let io = if true {\n"

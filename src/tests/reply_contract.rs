@@ -1,9 +1,10 @@
 //! What a client sees of the answers of the adapter, over the entries that
 //! [`Entry`] lists.
 //!
-//! Each entry is served on a System of its own, on a thread of its own, by
-//! the HTTP/1 service of ntex over `support::wire::MemoryPeer`, and its
-//! responses are read with `MemoryPeer::response`.
+//! Each entry is served on a System of its own, on a thread of its own:
+//! by the HTTP/1 service of ntex over `support::wire::MemoryPeer`, whose
+//! responses are read with `MemoryPeer::response`, or in the process, where
+//! `support::http::call` reads the response that the route hands to ntex.
 
 use super::*;
 use leptos_router::Method;
@@ -18,7 +19,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
 };
 use support::{
-    http::{Call, Head},
+    http::{Call, Head, Snapshot},
     wire::{self, Framing, MemoryPeer, Version},
 };
 
@@ -435,36 +436,33 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
     }
 }
 
-/// Serves the application of `entry` on a new System of its stand, on a
-/// thread of its own, and runs `exchange` with a peer of it: `Ok` of what
-/// `exchange` returns, or `Err` of the message of the failure of the run,
-/// such as a stand that could not read a response.
-///
-/// A request that no route of the application takes is answered with `421
-/// Misdirected Request`, a status that no entry names.
-fn exchanged<T, F>(
-    entry: Entry,
-    exchange: impl FnOnce(MemoryPeer) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: Future<Output = T> + 'static,
-    T: Send + 'static,
-{
-    let make = move || async move {
-        let site = site(entry).await;
-        let root = site.root.clone();
-        let application = App::new()
+/// The application of an entry over its `Site`: the options of the site,
+/// the payload limit [`LIMIT`], the routes of the entry, and `421
+/// Misdirected Request`, a status that no entry names, for a request that
+/// no route takes.
+macro_rules! application {
+    ($entry:expr, $site:expr) => {{
+        let entry: Entry = $entry;
+        let site: Site = $site;
+        App::new()
             .state(site.options.clone())
             .state(crate::LeptosServerFnConfig::new().with_payload_limit(LIMIT))
             .default_service(ntex::web::to(|| async {
                 HttpResponse::build(StatusCode::MISDIRECTED_REQUEST).finish()
             }))
-            .configure(move |cfg| routes(entry, site, cfg));
-        let peer = MemoryPeer::serve(application).await;
-        let outcome = exchange(peer).await;
-        drop(root);
-        outcome
-    };
+            .configure(move |cfg| routes(entry, site, cfg))
+    }};
+}
+
+/// Runs the future that `make` creates on a new System of the stand of
+/// `entry`, on a thread of its own: `Ok` of its output, or `Err` of the
+/// message of the failure of the run, such as a stand that could not read
+/// a response.
+fn on_stand<T, F>(entry: Entry, make: impl FnOnce() -> F + Send + 'static) -> Result<T, String>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
     panic::catch_unwind(AssertUnwindSafe(|| match stand(entry) {
         Stand::Scoped => support::runtime::run(make),
         Stand::Plain => support::runtime::run_with(ntex::rt::DefaultRuntime, make),
@@ -479,6 +477,42 @@ where
                     .map(|text| (*text).to_owned())
             })
             .unwrap_or_else(|| "the run failed with a payload that is not text".to_owned())
+    })
+}
+
+/// Serves the application of `entry` with the HTTP/1 service of ntex, on
+/// the stand of `entry`, and runs `exchange` with a peer of it, as
+/// [`on_stand`] runs a future.
+fn exchanged<T, F>(
+    entry: Entry,
+    exchange: impl FnOnce(MemoryPeer) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    on_stand(entry, move || async move {
+        let site = site(entry).await;
+        let root = site.root.clone();
+        let peer = MemoryPeer::serve(application!(entry, site)).await;
+        let outcome = exchange(peer).await;
+        drop(root);
+        outcome
+    })
+}
+
+/// Calls the application of `entry` with `call` in the process, without
+/// the HTTP/1 service of ntex, on the stand of `entry`, and reads the
+/// response whole with `support::http::call`, as [`on_stand`] runs a
+/// future.
+fn called(entry: Entry, call: Call) -> Result<Snapshot, String> {
+    on_stand(entry, move || async move {
+        let site = site(entry).await;
+        let root = site.root.clone();
+        let service = ntex::web::test::init_service(application!(entry, site)).await;
+        let snapshot = support::http::call(&service, call).await;
+        drop(root);
+        snapshot
     })
 }
 
@@ -616,11 +650,46 @@ fn heads_unlike_get(entries: &[Entry]) -> Vec<(Entry, String)> {
         .collect()
 }
 
+/// The entries among `entries` whose method is [`Methods::GetAndHead`] and
+/// whose response to HEAD, called in the process, has a body that yields
+/// bytes, each with those bytes as text.
+///
+/// In the process the body is the one that the route hands to ntex; the
+/// HTTP/1 service of ntex, which writes no body for HEAD, is not involved.
+fn heads_with_a_body(entries: &[Entry]) -> Vec<(Entry, String)> {
+    entries
+        .iter()
+        .filter(|&&entry| method(entry) == Methods::GetAndHead)
+        .filter_map(|&entry| {
+            let (get, _) = request(entry);
+            let head = Call {
+                method: "HEAD",
+                ..get
+            };
+            match called(entry, head) {
+                Ok(snapshot) if snapshot.body.is_empty() => None,
+                Ok(snapshot) => Some((
+                    entry,
+                    format!(
+                        "{} bytes of body: {:?}",
+                        snapshot.body.len(),
+                        String::from_utf8_lossy(&snapshot.body)
+                    ),
+                )),
+                Err(failure) => Some((entry, failure)),
+            }
+        })
+        .collect()
+}
+
 lets_expect! {
     expect(misanswered(Entry::ALL)) as the_entries_of_the_adapter {
         to are_each_answered_by_their_own_handler { equal(Vec::<(Entry, String)>::new()) }
     }
     expect(heads_unlike_get(Entry::ALL)) as the_entries_answering_get_and_head {
         to head_repeats_get { equal(Vec::<(Entry, String)>::new()) }
+    }
+    expect(heads_with_a_body(Entry::ALL)) as the_entries_answering_head_in_the_process {
+        to head_yields_no_body { equal(Vec::<(Entry, String)>::new()) }
     }
 }

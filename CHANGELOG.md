@@ -465,6 +465,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scope of the request, render or call for the task, although the rustdoc of
   `NtexServerFnBackend` said that `Server::spawn` retained the request
   context until the task finished.
+- Answer HEAD without polling the body of the response on the shell that
+  `file_and_error_handler` and `file_and_error_handler_with_context` render
+  for a path without a file. 0.8.0 handed this body to ntex as it was, and
+  the HTTP/1 dispatcher of `ntex` 3.12.3 polls a sized or streamed body to
+  its end for HEAD although it writes none of it.
 
 ### Changed
 

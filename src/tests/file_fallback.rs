@@ -226,6 +226,7 @@ lets_expect! {
             when the_method_is_head {
                 let request = FileRequest { uri: "/missing".into(), method: HttpMethod::HEAD, ..Default::default() };
                 to preserves_the_404_mime { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
+                to yields_no_shell_body { have(body) equal(String::new()) }
             }
             when additional_context_sets_a_header {
                 let request = FileRequest { uri: "/missing".into(), context: true, ..Default::default() };

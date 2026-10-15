@@ -11,6 +11,7 @@ use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use crate::entry::Reply;
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::response::{NtexResponse, ResponseOptions};
 
@@ -62,7 +63,7 @@ where
             let prefix = prefix.clone();
             let canon_root = canon_root.clone();
             async move {
-                let response = async {
+                let reply = async {
                     let raw_path = req
                         .uri()
                         .path()
@@ -87,7 +88,7 @@ where
                             Err(()) => {
                                 let mut response = HttpResponse::NotAcceptable().finish();
                                 ensure_encoding_vary(&mut response);
-                                return response;
+                                return Reply::assembled(response);
                             }
                         };
                         let mut res = file_response(opened.file, &req, StatusCode::OK);
@@ -95,14 +96,14 @@ where
                             ensure_precompressed_headers(&mut res, content_encoding);
                         }
                         ensure_encoding_vary(&mut res);
-                        crate::stream::terminate_on_body_error(&req, res)
+                        Reply::assembled(res)
                     } else {
-                        HttpResponse::NotFound().finish()
+                        Reply::assembled(HttpResponse::NotFound().finish())
                     }
                 }
                 .await;
                 drop(payload);
-                response
+                reply
             }
         })
         .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head())),
@@ -640,10 +641,10 @@ where
         let shell = shell.clone();
         let additional_context = additional_context.clone();
         let canon_root = canon_root.clone();
-        let response = async move {
+        let reply = async move {
             let options = match crate::entry::options(&req) {
                 Ok(options) => options,
-                Err(refusal) => return refusal.response(),
+                Err(refusal) => return Reply::assembled(refusal.response()),
             };
             let site_root = PathBuf::from(&*options.site_root);
             let uri_path = req.uri().path().to_owned();
@@ -662,7 +663,7 @@ where
 
             let req_ctx = match crate::request::scoped_request(&req) {
                 Ok(request) => request,
-                Err(response) => return response,
+                Err(response) => return Reply::assembled(response),
             };
             if let Some(opened) = opened {
                 let res_options = ResponseOptions::default();
@@ -685,14 +686,14 @@ where
                     ensure_encoding_vary(&mut res);
                     let mut res = NtexResponse(res);
                     res.extend_response(&res_options);
-                    crate::stream::terminate_on_body_error(&req, res.take())
+                    res.take()
                 });
-                return match served {
+                return Reply::assembled(match served {
                     Ok(response) => response,
                     Err(crate::owner::Stopped::Panicked) => {
                         HttpResponse::InternalServerError().finish()
                     }
-                };
+                });
             }
 
             let res_options = ResponseOptions::default();
@@ -710,7 +711,7 @@ where
 
             let app_fn = move || shell(options);
 
-            let mut res = crate::response::render_page(
+            let mut reply = crate::response::render_page(
                 app_fn,
                 meta_output,
                 cx,
@@ -720,16 +721,16 @@ where
             )
             .await;
 
-            if res.status() == StatusCode::OK {
-                *res.status_mut() = StatusCode::NOT_FOUND;
+            if *reply.status_mut() == StatusCode::OK {
+                *reply.status_mut() = StatusCode::NOT_FOUND;
             }
 
-            res
+            reply
         };
         async move {
-            let response = response.await;
+            let reply = reply.await;
             drop(payload);
-            response
+            reply
         }
     };
     // HEAD mirrors GET: same handler, ntex's h1 writer strips the body.

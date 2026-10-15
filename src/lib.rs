@@ -18,7 +18,6 @@ pub mod response;
 pub mod routes;
 pub mod server_fn;
 pub mod static_routes;
-mod stream;
 mod synthetic;
 
 pub use config::{DEFAULT_PAYLOAD_LIMIT, DEFAULT_WS_CHANNEL_BUFFER, LeptosServerFnConfig};

@@ -17,6 +17,7 @@ use server_fn::{
 use std::sync::Arc;
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
+use crate::entry::Reply;
 use crate::response::{NtexResponse, ResponseOptions, accept_header_includes_html};
 use crate::server_fn::registry::{chain, get_server_fn_service, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
@@ -32,14 +33,13 @@ pub(crate) async fn dispatch_server_fn(
     req: HttpRequest,
     payload: Payload,
     additional_context: impl FnOnce() + 'static + Send,
-) -> HttpResponse {
+) -> Reply {
     crate::owner::OwnerContextFuture::new(async move {
         let request = match crate::request::scoped_request(&req) {
             Ok(request) => request,
-            Err(response) => return response,
+            Err(response) => return Reply::assembled(response),
         };
         let life = crate::owner::Life::root();
-        let response_request = req.clone();
         let built = life
             .work(async move {
                 provide_context(request);
@@ -157,10 +157,10 @@ pub(crate) async fn dispatch_server_fn(
             })
             .await;
         match built {
-            Ok(response) => {
-                crate::stream::terminate_on_body_error(&response_request, life.attach(response))
+            Ok(response) => Reply::assembled(response).owned_by(life),
+            Err(crate::owner::Stopped::Panicked) => {
+                Reply::assembled(HttpResponse::InternalServerError().finish())
             }
-            Err(crate::owner::Stopped::Panicked) => HttpResponse::InternalServerError().finish(),
         }
     })
     .await
@@ -284,7 +284,7 @@ where
             // Preflight: reject oversize bodies declared up-front
             // via Content-Length without reading any of the body.
             if content_length_exceeds(&req, limit) {
-                return oversize_response(limit);
+                return Reply::assembled(oversize_response(limit));
             }
             let service = chain((*server_fn).clone(), &middleware);
             dispatch_server_fn(service, req, payload, additional_context).await
@@ -418,14 +418,14 @@ where
         async move {
             let limit = server_fn_config(&req).payload_limit;
             if content_length_exceeds(&req, limit) {
-                return oversize_response(limit);
+                return Reply::assembled(oversize_response(limit));
             }
             if let Some(service) = get_server_fn_service(req.path(), req.method()) {
                 dispatch_server_fn(service, req, payload, additional_context).await
             } else {
                 drain_payload(payload, limit).await;
                 let allowed = server_fn_methods(req.path());
-                if allowed.is_empty() {
+                Reply::assembled(if allowed.is_empty() {
                     HttpResponse::BadRequest().body(format!(
                         "Could not find a server function at the route {}. \
 \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.",
@@ -444,7 +444,7 @@ where
                             req.path(),
                             req.method()
                         ))
-                }
+                })
             }
         }
     })

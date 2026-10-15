@@ -1,4 +1,4 @@
-about = "a response wrapped by terminate_on_body_error no longer terminates its HTTP/1 connection when its body fails"
+about = "Contained no longer terminates the HTTP/1 connection of a reply whose body fails"
 spec = "src/tests/protocol_contract.rs"
 target = "lib"
 fails = [
@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/stream.rs"
+file = "src/entry/reply.rs"
 find = "            io.terminate();\n"
 replace = "            let _ = io;\n"

@@ -36,6 +36,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use crate::entry::Reply;
 use crate::owner::{Life, OwnerContextFuture, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
@@ -1485,20 +1486,20 @@ where
         let additional_context = additional_context.clone();
         let regenerate = regenerate.clone();
         let runtime = runtime.clone();
-        let response = async move {
+        let reply = async move {
             let options = match crate::entry::options(&req) {
                 Ok(options) => options,
-                Err(refusal) => return refusal.response(),
+                Err(refusal) => return Reply::assembled(refusal.response()),
             };
             let requested = req.uri().path();
             let Ok(artifact) = ArtifactPath::parse(requested) else {
-                return HttpResponse::NotFound().finish();
+                return Reply::assembled(HttpResponse::NotFound().finish());
             };
             // A request whose path is not in the spelling that
             // `RoutePath::canonical` gives it is answered with 404 before a
             // published page is read or a render starts.
             if artifact.route().as_str() != requested {
-                return HttpResponse::NotFound().finish();
+                return Reply::assembled(HttpResponse::NotFound().finish());
             }
             let root = PathBuf::from(&*options.site_root);
             let file_path = root.join(artifact.file().as_path());
@@ -1524,11 +1525,11 @@ where
                 let outcome = match rendered {
                     Ok(outcome) => outcome,
                     Err(err) => {
-                        return if err.is_admission() {
+                        return Reply::assembled(if err.is_admission() {
                             HttpResponse::ServiceUnavailable().finish()
                         } else {
                             HttpResponse::InternalServerError().finish()
-                        };
+                        });
                     }
                 };
                 match outcome {
@@ -1612,12 +1613,12 @@ where
                 }
                 response.extend_response_parts(parts);
             }
-            crate::stream::terminate_on_body_error(&req, response.take())
+            Reply::assembled(response.take())
         };
         async move {
-            let response = response.await;
+            let reply = reply.await;
             drop(payload);
-            response
+            reply
         }
     };
     let route = crate::entry::route::<Err, _, _>(handler);

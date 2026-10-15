@@ -24,6 +24,7 @@ use leptos::prelude::ReadValue;
 use leptos::{IntoView, PrefetchLazyFn, WasmSplitManifest};
 use leptos_meta::{Link, ServerMetaContextOutput};
 
+use crate::entry::Reply;
 use crate::owner::{Life, Stopped, StreamBuilder};
 use crate::request::Request;
 
@@ -251,11 +252,11 @@ impl NtexResponse {
     }
 }
 
-/// Renders a page of `app_fn` into a response whose body streams its HTML.
+/// Renders a page of `app_fn` into a reply whose body streams its HTML.
 ///
 /// It takes the steps of `ExtendResponse::from_app` of
 /// `leptos_integration_utils` 0.8.9 in a [`Life`]: the response is built in
-/// [`Life::work`] and its body is attached to the life, so the Owner of the
+/// [`Life::work`] and the reply is owned by the life, so the Owner of the
 /// page is cleaned up when the last of the two is dropped, also before the
 /// response exists. `from_app` of 0.8.8 and 0.8.9 cleans it up after the
 /// last item of the body stream.
@@ -266,7 +267,7 @@ pub(crate) async fn render_page<IV>(
     res_options: ResponseOptions,
     stream_builder: StreamBuilder<IV>,
     supports_ooo: bool,
-) -> HttpResponse
+) -> Reply
 where
     IV: IntoView + 'static,
 {
@@ -348,8 +349,8 @@ where
         })
         .await;
     match built {
-        Ok(response) => life.attach(response),
-        Err(Stopped::Panicked) => HttpResponse::InternalServerError().finish(),
+        Ok(response) => Reply::assembled(response).owned_by(life),
+        Err(Stopped::Panicked) => Reply::assembled(HttpResponse::InternalServerError().finish()),
     }
 }
 

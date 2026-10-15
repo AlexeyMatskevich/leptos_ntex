@@ -1,7 +1,12 @@
-//! What the adapter does before it runs application code: the installation
-//! of `NtexExecutor` on `any_spawner`, the start of application work that
-//! does not arrive through a route, and the binding of the handlers of its
-//! routes.
+//! What the adapter does around application code: the installation of
+//! `NtexExecutor` on `any_spawner`, the start of application work that
+//! does not arrive through a route, the binding of the handlers of its
+//! routes, and the way from the answer of a handler to the response that
+//! ntex sends.
+
+mod reply;
+
+pub(crate) use reply::Reply;
 
 use crate::owner::OwnerContextFuture;
 use crate::server_fn::NtexExecutor;
@@ -9,6 +14,7 @@ use leptos::config::LeptosOptions;
 use ntex::http::Payload;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 /// Which executor `any_spawner` runs after [`install`] tried to install
@@ -106,17 +112,36 @@ pub(crate) fn options(req: &HttpRequest) -> Result<LeptosOptions, Refusal> {
     })
 }
 
-/// Builds a route of the adapter that answers each request with `handler`.
+/// Builds a route of the adapter that answers each request with `handler`,
+/// through [`serve`].
 ///
 /// The handler receives the request and its body. A handler that does not
-/// read the body holds it until its response is ready.
+/// read the body holds it until its reply is ready.
 pub(crate) fn route<Err, H, Fut>(handler: H) -> Route<Err>
 where
     Err: ErrorRenderer,
     H: Fn(HttpRequest, Payload) -> Fut + 'static,
-    Fut: Future<Output = HttpResponse> + 'static,
+    Fut: Future<Output = Reply> + 'static,
 {
-    bind(handler)
+    let handler = Rc::new(handler);
+    bind(move |req, payload| {
+        let handler = Rc::clone(&handler);
+        serve(req, payload, move |req, payload| handler(req, payload))
+    })
+}
+
+/// Answers `req`, whose body is `payload`, with the reply of `handler`,
+/// which [`Reply::finish`] makes the response that ntex sends.
+pub(crate) async fn serve<Fut>(
+    req: HttpRequest,
+    payload: Payload,
+    handler: impl FnOnce(HttpRequest, Payload) -> Fut,
+) -> HttpResponse
+where
+    Fut: Future<Output = Reply>,
+{
+    let reply = handler(req.clone(), payload).await;
+    reply.finish(&req)
 }
 
 /// Hands `handler` to ntex.

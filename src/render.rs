@@ -9,9 +9,12 @@ use leptos::{IntoView, context::provide_context, hydration::IslandsRouterNavigat
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{Method, SsrMode, components::provide_server_redirect, location::RequestUrl};
+use ntex::http::Payload;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
+use std::future::Future;
 
+use crate::entry::Reply;
 use crate::request::Request;
 use crate::response::{ResponseOptions, redirect};
 
@@ -96,8 +99,9 @@ where
     eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
 
     let route = crate::entry::route(|_, payload| async move {
-        let response =
-            HttpResponse::InternalServerError().body("This rendering mode is not supported.");
+        let response = Reply::assembled(
+            HttpResponse::InternalServerError().body("This rendering mode is not supported."),
+        );
         drop(payload);
         response
     });
@@ -127,11 +131,12 @@ where
     let handler = move |req: HttpRequest, payload| {
         let add_context = additional_context.clone();
         let app_fn = app_fn.clone();
-        let response = handle_response_inner(add_context, app_fn, req, stream_builder);
+        crate::entry::process();
+        let reply = page(add_context, app_fn, req, stream_builder);
         async move {
-            let response = response.await;
+            let reply = reply.await;
             drop(payload);
-            response
+            reply
         }
     };
     let route = crate::entry::route::<Err, _, _>(handler);
@@ -190,42 +195,62 @@ where
     IV: IntoView + 'static,
 {
     crate::entry::process();
-    Box::pin(crate::owner::OwnerContextFuture::new(SendWrapper::new(
-        async move {
-            let is_island_router_navigation =
-                cfg!(feature = "islands-router") && req.headers().contains_key("Islands-Router");
-            let res_options = ResponseOptions::default();
-            let (meta_context, meta_output) = ServerMetaContext::new();
-
-            let req_ctx = match crate::request::scoped_request(&req) {
-                Ok(request) => request,
-                Err(response) => return response,
-            };
-            let cx = {
-                let meta_context = meta_context.clone();
-                let res_options = res_options.clone();
-                move || {
-                    provide_contexts(req_ctx, &meta_context, &res_options);
-                    additional_context();
-                    if is_island_router_navigation {
-                        provide_context(IslandsRouterNavigation);
-                    }
-                }
-            };
-
-            let res = crate::response::render_page(
-                app_fn,
-                meta_output,
-                cx,
-                res_options,
-                stream_builder,
-                !is_island_router_navigation,
-            )
-            .await;
-
-            crate::stream::terminate_on_body_error(&req, res)
-        },
+    Box::pin(SendWrapper::new(crate::entry::serve(
+        req,
+        Payload::None,
+        move |req, _| page(additional_context, app_fn, req, stream_builder),
     )))
+}
+
+/// The reply of the page that `app_fn` renders for `req`. The Owner that is
+/// current when one of its polls or its drop begins is current again when
+/// that poll or drop ends.
+#[allow(clippy::type_complexity)]
+fn page<IV>(
+    additional_context: impl FnOnce() + 'static + Send,
+    app_fn: impl FnOnce() -> IV + Send + 'static,
+    req: HttpRequest,
+    stream_builder: fn(
+        IV,
+        BoxedFnOnce<PinnedStream<String>>,
+        bool,
+    ) -> PinnedFuture<PinnedStream<String>>,
+) -> impl Future<Output = Reply>
+where
+    IV: IntoView + 'static,
+{
+    crate::owner::OwnerContextFuture::new(async move {
+        let is_island_router_navigation =
+            cfg!(feature = "islands-router") && req.headers().contains_key("Islands-Router");
+        let res_options = ResponseOptions::default();
+        let (meta_context, meta_output) = ServerMetaContext::new();
+
+        let req_ctx = match crate::request::scoped_request(&req) {
+            Ok(request) => request,
+            Err(response) => return Reply::assembled(response),
+        };
+        let cx = {
+            let meta_context = meta_context.clone();
+            let res_options = res_options.clone();
+            move || {
+                provide_contexts(req_ctx, &meta_context, &res_options);
+                additional_context();
+                if is_island_router_navigation {
+                    provide_context(IslandsRouterNavigation);
+                }
+            }
+        };
+
+        crate::response::render_page(
+            app_fn,
+            meta_output,
+            cx,
+            res_options,
+            stream_builder,
+            !is_island_router_navigation,
+        )
+        .await
+    })
 }
 
 /// Returns an ntex [`Route`] that responds to a request for the given
