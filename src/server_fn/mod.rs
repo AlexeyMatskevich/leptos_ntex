@@ -13,7 +13,10 @@ pub(crate) mod websocket;
 
 use ntex::http::Payload;
 use ntex::web::HttpRequest;
-use server_fn::{error::FromServerFnError, server::Server};
+use server_fn::{
+    error::{FromServerFnError, ServerFnErrorErr},
+    server::Server,
+};
 use std::future::Future;
 
 pub use handlers::{handle_server_fns, handle_server_fns_with_context};
@@ -91,13 +94,15 @@ pub use response::NtexServerResponse;
 /// says.
 pub struct NtexExecutor;
 
+// `any_spawner` takes no answer from an executor, so a task that
+// `crate::owner::spawn` refuses is only destroyed, as that function says.
 impl any_spawner::CustomExecutor for NtexExecutor {
     fn spawn(&self, fut: any_spawner::PinnedFuture<()>) {
-        crate::owner::spawn(fut, crate::owner::Life::current().as_ref());
+        let _refused = crate::owner::spawn(fut, crate::owner::Life::current().as_ref());
     }
 
     fn spawn_local(&self, fut: any_spawner::PinnedLocalFuture<()>) {
-        crate::owner::spawn(fut, crate::owner::Life::current().as_ref());
+        let _refused = crate::owner::spawn(fut, crate::owner::Life::current().as_ref());
     }
 
     fn poll_local(&self) {}
@@ -173,7 +178,7 @@ where
                 future.await;
             }
         };
-        match crate::owner::Life::current() {
+        let started = match crate::owner::Life::current() {
             Some(life) => {
                 let held = life.hold(future);
                 crate::owner::spawn(
@@ -181,11 +186,17 @@ where
                         let _ = held.await;
                     }),
                     Some(&life),
-                );
+                )
             }
             None => crate::owner::spawn(Box::pin(future), None),
-        }
-        Ok(())
+        };
+        started.map_err(|crate::owner::Refused| {
+            Error::from_server_fn_error(ServerFnErrorErr::ServerError(
+                "Server::spawn did not start the task: it was called while the adapter ends a \
+                 reactive scope on this thread"
+                    .to_owned(),
+            ))
+        })
     }
 }
 

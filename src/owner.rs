@@ -160,12 +160,15 @@ thread_local! {
     /// The lives of this thread that have not ended. Weak only: a life ends
     /// with its last handle, never because of this table.
     static LIVES: RefCell<BTreeMap<u64, Weak<LifeInner>>> = RefCell::default();
-    /// How many lives with [`Tasks::Park`] end on this thread now. While it
-    /// is not zero, [`spawn`] destroys the task that it is given.
+    /// How many [`EndingParked`] are held on this thread now; [`spawn`]
+    /// reads it.
     static ENDING_PARKED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Counts one life with [`Tasks::Park`] in `ENDING_PARKED` while it is held.
+/// One count of `ENDING_PARKED`, held on the thread of a life with
+/// [`Tasks::Park`] by [`Life::end`], while it destroys the tasks that the
+/// life keeps and drops its handle, and by `LifeInner::end`, while it
+/// destroys those tasks and cleans up the root Owner of the life.
 struct EndingParked;
 
 impl EndingParked {
@@ -262,7 +265,8 @@ impl Life {
     }
 
     /// The life whose root Owner is the current Owner or an ancestor of it,
-    /// when that life runs on this thread and is neither stopped nor ending.
+    /// when that life runs on this thread, is not stopped, and has not been
+    /// removed from `LIVES` by `LifeInner::end`.
     pub(crate) fn current() -> Option<Life> {
         let LifeId(id) = leptos::context::use_context::<LifeId>()?;
         let inner = LIVES.with(|lives| lives.borrow().get(&id).and_then(Weak::upgrade))?;
@@ -685,20 +689,34 @@ impl<F: ?Sized> Drop for Unowned<F> {
     }
 }
 
+/// The answer of [`spawn`] for a task that it destroyed at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Refused;
+
 /// Starts `task` for `life`, as an [`Unowned`] future, which is destroyed
 /// as such:
 ///
-/// - While a life with [`Tasks::Park`] ends on this thread, `task` is
-///   destroyed at once.
+/// - While an [`EndingParked`] is held on this thread, `task` is destroyed
+///   at once.
 /// - Otherwise, when `life` has [`Tasks::Park`], the life keeps `task`.
 /// - Otherwise `task` is spawned on the ntex runtime of this thread and
 ///   polled there. A panic of a poll ends the task and is reported once, at
 ///   [`Boundary::Task`]; while `life` exists, the panic also stops it,
 ///   whatever its [`OnPanic`]. The task holds `life` weakly.
-pub(crate) fn spawn(task: Pin<Box<dyn Future<Output = ()>>>, life: Option<&Life>) {
+///
+/// # Errors
+///
+/// [`Refused`] in the first case above.
+pub(crate) fn spawn(
+    task: Pin<Box<dyn Future<Output = ()>>>,
+    life: Option<&Life>,
+) -> Result<(), Refused> {
     let task = Unowned(Some(task));
     match life {
-        _ if ENDING_PARKED.get() > 0 => drop(task),
+        _ if ENDING_PARKED.get() > 0 => {
+            drop(task);
+            return Err(Refused);
+        }
         Some(life) if life.0.tasks == Tasks::Park => life.0.parked.borrow_mut().push(task),
         _ => {
             ntex::rt::spawn(TaskShell {
@@ -707,6 +725,7 @@ pub(crate) fn spawn(task: Pin<Box<dyn Future<Output = ()>>>, life: Option<&Life>
             });
         }
     }
+    Ok(())
 }
 
 /// A task that [`spawn`] started.

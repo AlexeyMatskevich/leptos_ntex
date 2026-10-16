@@ -1,0 +1,17 @@
+about = "the generator that the route walk returns holds the root Owner of the walk, and the end of a life drops its root Owner without forcing its cleanup, so the on_cleanup hooks of the walk run when the generator is dropped, after generate_route_list_with_exclusions_and_ssg_and_context returned"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_route_walk_of_an_app_ends::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_route_walk_of_an_app_ends::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        owner.set();\n        contained([|| owner.unset_with_forced_cleanup()]);\n"
+replace = "        owner.set();\n        contained([|| owner.unset()]);\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let owner = Owner::new();\n        Self(\n"
+replace = "        let owner = Owner::current().unwrap_or_else(Owner::new);\n        Self(\n"

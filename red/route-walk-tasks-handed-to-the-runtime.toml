@@ -1,4 +1,4 @@
-about = "a life with Tasks::Park hands the tasks spawned for it to the ntex runtime, so the tasks spawned in the reactive scope of the route walk of generate_route_list outlive the call"
+about = "a life with Tasks::Park hands the tasks spawned for it to the ntex runtime, so the tasks spawned in the reactive scope of the route walk of generate_route_list or generate_route_list_with_ssg outlive the call"
 spec = "src/tests/executor.rs"
 target = "lib"
 fails = [
@@ -8,6 +8,11 @@ fails = [
     "tests::executor::expect_what_the_route_walk_leaves::when_the_app_creates_a_resource::to_destroys_the_loader_before_returning",
     "tests::executor::expect_what_the_route_walk_leaves::when_the_app_spawns_a_task_of_the_server_function_backend::to_destroys_the_task_before_returning",
     "tests::executor::expect_what_the_route_walk_leaves::when_the_app_spawns_a_task_and_panics::to_destroys_the_task_before_the_panic_reaches_the_caller",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_generator_of_the_walk_is_kept_past_the_return::when_the_app_spawns_a_task::to_destroys_the_task_before_returning",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_generator_of_the_walk_is_kept_past_the_return::when_the_app_spawns_a_local_task::to_destroys_the_task_before_returning",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_generator_of_the_walk_is_kept_past_the_return::when_the_app_spawns_a_local_task_under_an_owner_nested_in_its_own::to_destroys_the_task_before_returning",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_generator_of_the_walk_is_kept_past_the_return::when_the_app_creates_a_resource::to_destroys_the_loader_before_returning",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_generator_of_the_walk_is_kept_past_the_return::when_the_app_spawns_a_task_of_the_server_function_backend::to_destroys_the_task_before_returning",
 ]
 
 [[edit]]

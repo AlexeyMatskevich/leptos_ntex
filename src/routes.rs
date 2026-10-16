@@ -185,21 +185,27 @@ impl NtexRouteListing {
 ///
 /// The app is walked in a reactive scope of its own: a new root reactive
 /// Owner with a shared context for server rendering, and the Owners nested in
-/// it, on the calling thread. The tasks of the walk are the tasks spawned in
-/// that scope through [`NtexExecutor`](crate::NtexExecutor) or the
-/// `Server::spawn` of [`NtexServerFnBackend`](crate::NtexServerFnBackend),
-/// such as the task of a `Resource` created outside the routes, and the tasks
-/// that an `on_cleanup` hook spawns through
-/// [`NtexExecutor`](crate::NtexExecutor) while the walk ends. The walk keeps
-/// or destroys them instead of handing them to the ntex runtime, so it needs
-/// no running ntex runtime for them. Before this function returns:
+/// it, on the calling thread. The tasks of the walk are the tasks spawned
+/// through [`NtexExecutor`](crate::NtexExecutor) or the `Server::spawn` of
+/// [`NtexServerFnBackend`](crate::NtexServerFnBackend):
+///
+/// - in that scope before the walk ends, such as the task of a `Resource`
+///   created outside the routes: the walk keeps such a task and destroys it
+///   as the walk ends;
+/// - on the calling thread while the walk ends, such as by an `on_cleanup`
+///   hook or by the destructor of a task that the walk keeps: such a task is
+///   destroyed at once, before the call that spawns it returns, and
+///   `Server::spawn` returns an error for it.
+///
+/// The walk hands none of them to the ntex runtime, so it needs no running
+/// ntex runtime for them. The steps below run before this function returns,
+/// and the walk ends in the first two of them:
 ///
 /// - the tasks that the walk keeps are destroyed;
 /// - the adapter cleans up the root Owner of the walk once, with no Owner
 ///   current: an `on_cleanup` hook that runs then runs without a current
-///   Owner, a task that it spawns through
-///   [`NtexExecutor`](crate::NtexExecutor) is destroyed at once, and a panic
-///   in that cleanup is reported once and does not leave this function;
+///   Owner, and a panic in that cleanup is reported once and does not leave
+///   this function;
 /// - the Owner that was current where this function was called is current
 ///   again.
 ///

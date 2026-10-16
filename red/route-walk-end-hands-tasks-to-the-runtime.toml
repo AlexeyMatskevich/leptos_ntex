@@ -1,11 +1,18 @@
-about = "spawn hands a task to the ntex runtime while a life with Tasks::Park ends, so a task that a cleanup hook of the route walk spawns outlives the call"
+about = "spawn accepts a task while a life with Tasks::Park ends: a task spawned without a life, by a cleanup hook of the route walk or by the destructor of a task of spawn_local that the walk keeps, is handed to the ntex runtime, and a task spawned under the life of the walk, by the destructor of a task of Server::spawn that the walk keeps, is kept by that life again and destroyed only when its last handle drops, so the task is alive when the call that spawned it returns"
 spec = "src/tests/executor.rs"
 target = "lib"
 fails = [
     "tests::executor::expect_what_the_route_walk_leaves::when_a_cleanup_hook_of_the_app_spawns_a_task::to_destroys_the_task_where_it_is_spawned",
+    "tests::executor::expect_what_the_route_walk_leaves::when_a_cleanup_hook_of_the_app_spawns_a_task_of_the_server_function_backend::to_destroys_the_task_and_answers_that_it_was_not_started",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_destructor_of_a_kept_local_task_spawns_a_task::to_destroys_the_task_where_it_is_spawned",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_destructor_of_a_kept_local_task_spawns_a_task_of_the_server_function_backend::to_destroys_the_task_and_answers_that_it_was_not_started",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_destructor_of_a_kept_server_task_spawns_a_task::to_destroys_the_task_where_it_is_spawned",
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_destructor_of_a_kept_server_task_spawns_a_task_of_the_server_function_backend::to_destroys_the_task_and_answers_that_it_was_not_started",
+    "tests::executor::expect_what_the_route_walk_leaves::when_no_runtime_runs_on_the_thread::when_the_destructor_of_a_kept_server_task_spawns_a_task::to_destroys_the_task_where_it_is_spawned",
+    "tests::executor::expect_what_the_route_walk_leaves::when_no_runtime_runs_on_the_thread::when_the_destructor_of_a_kept_server_task_spawns_a_task_of_the_server_function_backend::to_destroys_the_task_and_answers_that_it_was_not_started",
 ]
 
 [[edit]]
 file = "src/owner.rs"
-find = "        _ if ENDING_PARKED.get() > 0 => drop(task),\n"
+find = "        _ if ENDING_PARKED.get() > 0 => {\n            drop(task);\n            return Err(Refused);\n        }\n"
 replace = ""

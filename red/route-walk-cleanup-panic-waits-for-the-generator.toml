@@ -1,0 +1,17 @@
+about = "the generator that the route walk returns holds the root Owner of the walk, and the end of a life drops its root Owner without forcing its cleanup, so an on_cleanup hook of the walk that panics runs when the generator is dropped, after generate_route_list_with_ssg returned, and the adapter does not report its panic"
+spec = "src/tests/executor.rs"
+target = "lib"
+fails = [
+    "tests::executor::expect_what_the_route_walk_leaves::when_the_generator_of_the_walk_is_kept_past_the_return::when_a_cleanup_hook_of_the_app_panics::to_reports_the_panic_once_before_returning",
+    "tests::executor::expect_what_the_route_walk_leaves::when_no_runtime_runs_on_the_thread::when_the_generator_of_the_walk_is_kept_past_the_return::when_a_cleanup_hook_of_the_app_panics::to_reports_the_panic_once_before_returning",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        owner.set();\n        contained([|| owner.unset_with_forced_cleanup()]);\n"
+replace = "        owner.set();\n        contained([|| owner.unset()]);\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let owner = Owner::new();\n        Self(\n"
+replace = "        let owner = Owner::current().unwrap_or_else(Owner::new);\n        Self(\n"

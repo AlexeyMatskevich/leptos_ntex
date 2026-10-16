@@ -484,15 +484,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns. The tasks of the walk, which that documentation defines, such as
   the task of a `Resource` created outside the routes, are destroyed before
   the function returns instead of being handed to the ntex runtime, so the
-  walk needs no running ntex runtime for them. After a panic of the app
-  during the walk, `RouteList::is_generating` returns `false` on the calling
-  thread. In 0.8.0 the adapter created the Owner of the walk with
+  walk needs no running ntex runtime for them. `Server::spawn` of
+  `NtexServerFnBackend` returns an error for a task spawned on the calling
+  thread while the walk ends, as that documentation says. After a panic of
+  the app during the walk, `RouteList::is_generating` returns `false` on the
+  calling thread. In 0.8.0 the adapter created the Owner of the walk with
   `Owner::new_root`, which made it the current Owner, and dropped its own
   handle of that Owner as the function returned or the panic left it, without
   making the Owner of the caller current again; the Owner of the walk was
   cleaned up when its last handle was dropped, and the adapter caught no
-  panic of that cleanup. 0.8.0 handed each such task to `ntex::rt::spawn`, and
-  after a panic of the app during the walk `RouteList::is_generating` returned
+  panic of that cleanup. 0.8.0 handed each such task to `ntex::rt::spawn`,
+  and `Server::spawn` returned `Ok(())` once that call returned. After a
+  panic of the app during the walk, `RouteList::is_generating` returned
   `true` on the calling thread.
 
 ### Changed
@@ -778,10 +781,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thread because the last `Request` handle of it was dropped on another
   thread: the root future goes on to its end. In 0.8.0 the panic left the
   root future of the runtime.
-- Run a task that `leptos::task::spawn_local` starts, other than a task of the
-  route walk that the documentation of `generate_route_list` defines, and a
-  task that `Server::spawn` of `NtexServerFnBackend` starts outside the
-  reactive scopes in which the adapter runs application code, without a
+- Run a task that `leptos::task::spawn_local` starts, and a task that
+  `Server::spawn` of `NtexServerFnBackend` starts outside the reactive scopes
+  in which the adapter runs application code, other than a task of the route
+  walk that the documentation of `generate_route_list` defines, without a
   current reactive Owner. In 0.8.0 such a task ran under the Owner that was
   current on its thread when it was polled. A future that makes its own Owner
   current when it is polled, as the future of `leptos::task::spawn` does,

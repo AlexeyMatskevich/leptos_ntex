@@ -503,7 +503,9 @@ impl StaticRuntime {
                             .await
                     }
                 });
-                crate::owner::spawn(Box::pin(task), None);
+                // `crate::owner::spawn` says what becomes of a task that it
+                // refuses.
+                let _refused = crate::owner::spawn(Box::pin(task), None);
                 caller.await
             }
             Admission::Joined { caller, unused } => {

@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                crate::owner::spawn(Box::pin(task), None);\n"
+find = "                let _refused = crate::owner::spawn(Box::pin(task), None);\n"
 replace = "                let _ = ntex::rt::spawn(task);\n"

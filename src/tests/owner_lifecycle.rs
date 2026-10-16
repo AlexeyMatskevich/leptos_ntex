@@ -551,7 +551,8 @@ enum Stage {
     /// installed ends.
     RegenerationEnded,
     /// `generate_route_list_with_exclusions_and_ssg_and_context` returns
-    /// from the walk of an app.
+    /// from the walk of an app; the generator that it returns is kept until
+    /// the runs of the hook are counted.
     RouteWalkEnded,
 }
 
@@ -642,8 +643,14 @@ fn static_hook_app(
 }
 
 /// Drives `stage` until the reactive scope of the probed hook ended, and
-/// returns whether the Owner current afterwards is `caller`.
-async fn end_request(stage: Stage, probe: HookProbe, caller: Option<Owner>) -> bool {
+/// returns whether the Owner current afterwards is `caller`, with the
+/// generator of [`Stage::RouteWalkEnded`].
+async fn end_request(
+    stage: Stage,
+    probe: HookProbe,
+    caller: Option<Owner>,
+) -> (bool, Option<crate::StaticRouteGenerator>) {
+    let mut kept = None;
     match stage {
         Stage::CancelledBeforeHeaders | Stage::BodyDroppedEarly | Stage::BodyCompleted => {
             let context = probe.clone();
@@ -780,16 +787,16 @@ async fn end_request(stage: Stage, probe: HookProbe, caller: Option<Owner>) -> b
                 None,
                 move || context.context(),
             );
-            drop(generator);
+            kept = Some(generator);
         }
     }
-    Owner::current() == caller
+    (Owner::current() == caller, kept)
 }
 
 fn hook_scope(caller: Caller, stage: Stage) -> HookScope {
     run_ntex(async move {
         let probe = HookProbe::default();
-        let restored = match caller {
+        let (restored, kept) = match caller {
             Caller::Marked => {
                 let owner = Owner::new();
                 owner.with(|| provide_context(CallerMarker(7)));
@@ -803,13 +810,16 @@ fn hook_scope(caller: Caller, stage: Stage) -> HookScope {
             Caller::Absent => end_request(stage, probe.clone(), None).await,
         };
         let runs = probe.runs.lock().unwrap();
-        HookScope {
+        let scope = HookScope {
             runs: runs.len(),
             current_owner: runs.iter().any(|run| run.current_owner),
             caller_marker: runs.first().and_then(|run| run.caller_marker),
             context_marker: *probe.context_marker.lock().unwrap(),
             caller_restored_after: restored,
-        }
+        };
+        drop(runs);
+        drop(kept);
+        scope
     })
 }
 

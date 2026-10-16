@@ -1,4 +1,4 @@
-about = "Server::spawn of the server-function backend does not look for the life of the current Owner, so a task that application code spawns during a request, a static render, a call of try_generate into the application outside the render of a page or a regeneration function runs under whichever Owner is current when it is polled and does not keep the reactive scope it was spawned in until it ends"
+about = "Server::spawn of the server-function backend does not look for the life of the current Owner, so a task that application code spawns during a request, a static render, a call of try_generate into the application outside the render of a page or a regeneration function does not run in the reactive scope it was spawned in and does not keep that scope until it ends"
 spec = "src/tests/task_ownership.rs"
 target = "lib"
 fails = [
@@ -19,5 +19,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/mod.rs"
-find = "        match crate::owner::Life::current() {\n"
-replace = "        match None::<crate::owner::Life> {\n"
+find = "        let started = match crate::owner::Life::current() {\n"
+replace = "        let started = match None::<crate::owner::Life> {\n"
