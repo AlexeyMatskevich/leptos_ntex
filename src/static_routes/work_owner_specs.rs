@@ -1068,7 +1068,7 @@ fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
                     ),
                 )
                 .await;
-                answers.push(answer.map(drop));
+                answers.push(answer.map(drop).map_err(|failure| failure.error));
             }
             answers
         }

@@ -644,7 +644,7 @@ where
         let reply = async move {
             let options = match crate::entry::options(&req) {
                 Ok(options) => options,
-                Err(refusal) => return Reply::assembled(refusal.response()),
+                Err(refusal) => return Reply::refused(refusal),
             };
             let site_root = PathBuf::from(&*options.site_root);
             let uri_path = req.uri().path().to_owned();
@@ -692,12 +692,12 @@ where
                     res.extend_response(&res_options);
                     res.take()
                 });
-                return Reply::assembled(match served {
-                    Ok(response) => response,
+                return match served {
+                    Ok(response) => Reply::assembled(response),
                     Err(crate::owner::Stopped::Panicked) => {
-                        crate::entry::Refusal::ApplicationPanic.response()
+                        Reply::refused(crate::entry::Refusal::ApplicationPanic)
                     }
-                });
+                };
             }
 
             let res_options = ResponseOptions::default();
@@ -725,8 +725,10 @@ where
             )
             .await;
 
-            if *reply.status_mut() == StatusCode::OK {
-                *reply.status_mut() = StatusCode::NOT_FOUND;
+            if let Some(status) = reply.status_mut()
+                && *status == StatusCode::OK
+            {
+                *status = StatusCode::NOT_FOUND;
             }
 
             reply

@@ -19,13 +19,15 @@ use std::sync::Arc;
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::entry::Reply;
 use crate::response::{NtexResponse, ResponseOptions, accept_header_includes_html};
-use crate::server_fn::registry::{chain, get_server_fn_service, server_fn_methods};
+use crate::server_fn::registry::{chain, dispatched, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
 
 /// Runs a prepared [`BoxedService`] for a server function, setting up the
 /// reactive Owner, provided contexts, referrer-based redirect fixup, and
-/// `ResponseOptions` extension. Shared between the catchall
+/// `ResponseOptions` extension; a response of the service that
+/// [`crate::entry::is_panic_answer`] takes for the answer to a panic is
+/// returned as it is. Shared between the catchall
 /// [`handle_server_fns_with_context`] handler and the per-path
 /// [`handle_specific_server_fn_with_context`] handler.
 pub(crate) async fn dispatch_server_fn(
@@ -74,6 +76,12 @@ pub(crate) async fn dispatch_server_fn(
 
             let handshake_request = req.clone();
             let mut res = service.run(NtexRequest::from((req, payload))).await;
+            // The answer to a panic of application code in a service of
+            // `get_server_fn_service` that a middleware of this function ran
+            // goes out as that service built it.
+            if crate::entry::is_panic_answer(&res.0) {
+                return res.take();
+            }
             // Choose the canonical error before consuming ResponseOptions.
             // Both registration paths share this finalization, including an
             // overflow detected while the server function consumed input.
@@ -162,7 +170,7 @@ pub(crate) async fn dispatch_server_fn(
     match built {
         Ok(response) => Reply::assembled(response).owned_by(life),
         Err(crate::owner::Stopped::Panicked) => {
-            Reply::assembled(crate::entry::Refusal::ApplicationPanic.response())
+            Reply::refused(crate::entry::Refusal::ApplicationPanic)
         }
     }
 }
@@ -387,6 +395,12 @@ where
 /// requirement, in place of the response of the service of the function,
 /// unless it detected a payload overflow in that dispatch.
 ///
+/// When a server-function middleware of the function runs the service of
+/// [`get_server_fn_service`](crate::get_server_fn_service) and returns the
+/// answer to a panic that its documentation gives, the handler answers with
+/// that response as it is, without the `ResponseOptions` of the context and
+/// without the form redirect of an HTML request.
+///
 /// If your server functions expect some piece of context, make sure to
 /// provide it both here and in
 /// [`LeptosRoutes::leptos_routes_with_context`](crate::LeptosRoutes::leptos_routes_with_context)
@@ -421,7 +435,7 @@ where
             if content_length_exceeds(&req, limit) {
                 return Reply::assembled(oversize_response(limit));
             }
-            if let Some(service) = get_server_fn_service(req.path(), req.method()) {
+            if let Some(service) = dispatched(req.path(), req.method()) {
                 dispatch_server_fn(service, req, payload, additional_context).await
             } else {
                 drain_payload(payload, limit).await;

@@ -6,7 +6,7 @@
 
 mod reply;
 
-pub(crate) use reply::Reply;
+pub(crate) use reply::{Reply, terminating};
 
 use crate::owner::{Life, OnPanic, OwnerContextFuture, Tasks};
 use crate::server_fn::NtexExecutor;
@@ -117,14 +117,34 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
-    /// The response of this refusal: `500` with an empty body.
-    pub(crate) fn response(self) -> HttpResponse {
+    /// The response of this refusal to `req`: for
+    /// [`Refusal::ApplicationPanic`], the response that the documentation of
+    /// [`PanicResponse`](crate::PanicResponse) gives, with [`PanicAnswer`] in
+    /// its extensions; otherwise `500` with an empty body.
+    pub(crate) fn response(self, req: &HttpRequest) -> HttpResponse {
         match self {
-            Self::MissingOptions | Self::ApplicationPanic => {
-                HttpResponse::InternalServerError().finish()
+            Self::ApplicationPanic => {
+                let response = req
+                    .app_state::<crate::PanicResponse>()
+                    .and_then(|answer| answer.respond(req).ok())
+                    .unwrap_or_else(|| HttpResponse::InternalServerError().finish());
+                response.extensions_mut().insert(PanicAnswer);
+                response
             }
+            Self::MissingOptions => HttpResponse::InternalServerError().finish(),
         }
     }
+}
+
+/// The mark, in the extensions of a response, of the response of
+/// [`Refusal::ApplicationPanic`]. The head of the response keeps it when its
+/// body is replaced.
+#[derive(Debug, Clone, Copy)]
+struct PanicAnswer;
+
+/// Whether `response` is the response of [`Refusal::ApplicationPanic`].
+pub(crate) fn is_panic_answer(response: &HttpResponse) -> bool {
+    response.extensions().contains::<PanicAnswer>()
 }
 
 /// The `LeptosOptions` that the application registered with `App::state`,
@@ -166,7 +186,7 @@ where
 /// Answers `req`, whose body is `payload`, with the reply of `handler`,
 /// which [`Reply::finish`] makes the response that ntex sends. `handler`
 /// and [`Reply::finish`] run in [`guarded`](crate::owner::guarded): when
-/// they panic, the answer is [`Refusal::ApplicationPanic`].
+/// they panic, the answer is the reply of [`Refusal::ApplicationPanic`].
 pub(crate) async fn serve<Fut>(
     req: HttpRequest,
     payload: Payload,
@@ -175,12 +195,15 @@ pub(crate) async fn serve<Fut>(
 where
     Fut: Future<Output = Reply>,
 {
+    let request = req.clone();
     crate::owner::guarded(move || async move {
         let reply = handler(req.clone(), payload).await;
         reply.finish(&req)
     })
     .await
-    .unwrap_or_else(|crate::owner::Stopped::Panicked| Refusal::ApplicationPanic.response())
+    .unwrap_or_else(|crate::owner::Stopped::Panicked| {
+        Reply::refused(Refusal::ApplicationPanic).finish(&request)
+    })
 }
 
 /// Hands `handler` to ntex.

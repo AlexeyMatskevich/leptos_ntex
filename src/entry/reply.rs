@@ -28,6 +28,8 @@ pub(crate) struct Reply {
 enum Content {
     /// A response whose status, header fields and body the handler built.
     Assembled(HttpResponse),
+    /// The response of a refusal, which [`Reply::finish`] builds.
+    Refused(super::Refusal),
 }
 
 impl Reply {
@@ -36,6 +38,14 @@ impl Reply {
     pub(crate) fn assembled(response: HttpResponse) -> Self {
         Self {
             content: Content::Assembled(response),
+            life: None,
+        }
+    }
+
+    /// The reply that sends the response of `refusal`.
+    pub(crate) fn refused(refusal: super::Refusal) -> Self {
+        Self {
+            content: Content::Refused(refusal),
             life: None,
         }
     }
@@ -50,36 +60,49 @@ impl Reply {
     }
 
     /// The status of the response that this reply sends, to change before
-    /// it is sent.
-    pub(crate) fn status_mut(&mut self) -> &mut ntex::http::StatusCode {
+    /// it is sent; `None` for the reply of a refusal.
+    pub(crate) fn status_mut(&mut self) -> Option<&mut ntex::http::StatusCode> {
         match &mut self.content {
-            Content::Assembled(response) => response.status_mut(),
+            Content::Assembled(response) => Some(response.status_mut()),
+            Content::Refused(_) => None,
         }
     }
 
-    /// The response that ntex sends for this reply to `req`: the response
-    /// of the content, whose body runs inside the life of the reply, when
-    /// it has one, and inside [`Contained`] around that. When
-    /// [`Life::attach`] returns `Err`, the response is that of
+    /// The response that ntex sends for this reply to `req`, through
+    /// [`sent`]: the response of the content, whose body runs inside the
+    /// life of the reply, when it has one. When [`Life::attach`] returns
+    /// `Err`, the response is that of
     /// [`Refusal::ApplicationPanic`](super::Refusal::ApplicationPanic).
     pub(super) fn finish(self, req: &HttpRequest) -> HttpResponse {
-        let Content::Assembled(response) = self.content;
-        let response = match self.life {
-            Some(life) => {
+        let response = match (self.content, self.life) {
+            (Content::Assembled(response), Some(life)) => {
                 life.attach(response)
                     .unwrap_or_else(|crate::owner::Stopped::Panicked| {
-                        super::Refusal::ApplicationPanic.response()
+                        super::Refusal::ApplicationPanic.response(req)
                     })
             }
-            None => response,
+            (Content::Assembled(response), None) => response,
+            (Content::Refused(refusal), _) => refusal.response(req),
         };
-        contain(
-            req.version(),
-            req.io().cloned(),
-            response,
-            req.method() == Method::HEAD,
-        )
+        sent(req, response)
     }
+}
+
+/// `response` as ntex sends it for `req`: with its body inside
+/// [`Contained`].
+fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
+    contain(
+        req.version(),
+        req.io().cloned(),
+        response,
+        req.method() == Method::HEAD,
+    )
+}
+
+/// `response` for `req` with its body inside [`Contained`], which yields
+/// the chunks of that body also for HEAD.
+pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
+    contain(req.version(), req.io().cloned(), response, false)
 }
 
 /// `response` with its body inside [`Contained`], which holds `io` only
@@ -104,8 +127,9 @@ fn contain(
     })
 }
 
-/// The body that ntex sends for every reply, around the body of its
-/// content. It reports the size of that body and yields its chunks, except
+/// The body that ntex sends for every reply, and for the response of the
+/// service that `get_server_fn_service` returns ([`terminating`]), around
+/// the body of its content. It reports the size of that body and yields its chunks, except
 /// in two cases:
 ///
 /// - For HEAD (`head_only`) it ends at once and never polls that body.

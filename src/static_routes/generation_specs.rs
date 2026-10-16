@@ -21,9 +21,9 @@ fn result(publication: Publication) -> StaticResult {
             html: String::new(),
             parts: None,
         }),
-        Publication::Failed => Err(StaticPolicyError::Render(
-            "the publication failed".to_owned(),
-        )),
+        Publication::Failed => {
+            Err(StaticPolicyError::Render("the publication failed".to_owned()).into())
+        }
     }
 }
 

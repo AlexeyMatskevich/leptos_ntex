@@ -81,6 +81,12 @@ pub(crate) enum Boundary {
     Handler,
     /// A step of a batch that [`contained`] runs.
     Destructor,
+    /// The service of a server function that `get_server_fn_service`
+    /// returned, in [`caught`], [`bounded`] and [`bounded_body`].
+    Service,
+    /// The `PanicResponse` of the application and the body of its response,
+    /// in [`caught`] and [`bounded_body`].
+    PanicResponse,
 }
 
 impl Boundary {
@@ -90,6 +96,8 @@ impl Boundary {
             Self::Task => "a task spawned through the adapter panicked",
             Self::Handler => "a handler of the adapter panicked",
             Self::Destructor => "a destructor that the adapter ran panicked",
+            Self::Service => "the service of a server function panicked",
+            Self::PanicResponse => "the `PanicResponse` of the application panicked",
         }
     }
 }
@@ -521,7 +529,15 @@ impl<B: MessageBody + Unpin + ?Sized> InLife<B> {
         }
         self.poll_in(|body| body.size())
     }
+}
 
+/// The chunks of a body whose size [`Measured`] keeps.
+trait Chunks: 'static {
+    /// The next chunk of the body.
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>>;
+}
+
+impl<B: MessageBody + Unpin + ?Sized> Chunks for InLife<B> {
     /// The next chunk of the body, from a poll under its scope. Once the
     /// life is stopped, or the poll panics, the body is destroyed, the cause
     /// is yielded once, and then the body ends.
@@ -540,15 +556,15 @@ impl<B: MessageBody + Unpin + ?Sized> InLife<B> {
     }
 }
 
-/// The body that [`Life::attach`] gives a response: a body in a life, with
-/// the size that [`Life::attach`] measured. The chunks of the body come
-/// from [`InLife::poll_chunk`].
-struct Measured<B: ?Sized> {
-    body: InLife<B>,
+/// The body that [`Life::attach`] and [`bounded_body`] give a response: a
+/// body in a life or outside one, with the size that they measured. The
+/// chunks of the body come from its [`Chunks`].
+struct Measured<C> {
+    body: C,
     size: BodySize,
 }
 
-impl<B: MessageBody + Unpin + ?Sized> MessageBody for Measured<B> {
+impl<C: Chunks> MessageBody for Measured<C> {
     fn size(&self) -> BodySize {
         self.size
     }
@@ -571,15 +587,39 @@ impl<T: ?Sized> Drop for InLife<T> {
 enum Scope<'a> {
     /// Without a current Owner: code that belongs to no life.
     None,
+    /// Under the Owner and the observer that are current when the code
+    /// begins: code that belongs to no life and runs for its caller.
+    Caller,
     /// Under an Owner of a [`Life`] and an observer.
     In(&'a Owner, Option<&'a AnySubscriber>),
+}
+
+/// Where application code that belongs to no [`Life`] runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bare {
+    /// Without a current Owner.
+    Ownerless,
+    /// Under the Owner and the observer that are current when each call,
+    /// poll or drop of it begins.
+    Caller,
+}
+
+impl Bare {
+    fn scope(self) -> Scope<'static> {
+        match self {
+            Self::Ownerless => Scope::None,
+            Self::Caller => Scope::Caller,
+        }
+    }
 }
 
 /// Runs `work` in `scope` and returns its panic instead of unwinding. The
 /// Owner that was current before is current again afterwards. Under an
 /// Owner, `work` runs as one poll of reactive_graph's `ScopedFuture`.
 /// [`Life::enter`], the polls of an [`InLife`] and the destruction of its
-/// value, [`guarded`] and the tasks of [`spawn`] run through it; the
+/// value, the calls, polls and destructions of [`caught`], [`bounded`] and
+/// [`bounded_body`], and so [`guarded`], and the tasks of [`spawn`] run
+/// through it; the
 /// `on_cleanup` hooks of a life run in `LifeInner::end`.
 fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> std::thread::Result<R> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -591,6 +631,7 @@ fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> std::thread::Result
                 }
                 work()
             }
+            Scope::Caller => work(),
             Scope::In(owner, observer) => {
                 let mut work = Some(work);
                 let scoped = leptos::reactive::computed::ScopedFuture {
@@ -619,15 +660,36 @@ fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> std::thread::Result
 /// code that the handler runs in a [`Life`] that contains its panics stops
 /// that life instead.
 pub(crate) async fn guarded<F: Future>(handler: impl FnOnce() -> F) -> Result<F::Output, Stopped> {
-    let made = run_app(Scope::None, handler).map_err(|payload| {
-        report_panic(Boundary::Handler, &*payload);
+    let made = caught(Bare::Ownerless, Boundary::Handler, handler)?;
+    bounded(Bare::Ownerless, Boundary::Handler, made).await
+}
+
+/// Calls `work` where `bare` says. A panic of the call is reported once, at
+/// `boundary`, and the result is [`Stopped::Panicked`].
+pub(crate) fn caught<R>(
+    bare: Bare,
+    boundary: Boundary,
+    work: impl FnOnce() -> R,
+) -> Result<R, Stopped> {
+    run_app(bare.scope(), work).map_err(|payload| {
+        report_panic(boundary, &*payload);
         Stopped::Panicked
-    })?;
-    let mut task = Unowned(Some(Box::pin(made)));
+    })
+}
+
+/// `future`, polled and destroyed where `bare` says. A panic of a poll is
+/// reported once, at `boundary`, the future is destroyed as a [`contained`]
+/// step, and the result is [`Stopped::Panicked`].
+pub(crate) async fn bounded<F: Future>(
+    bare: Bare,
+    boundary: Boundary,
+    future: F,
+) -> Result<F::Output, Stopped> {
+    let mut task = Unowned::new(bare, Box::pin(future));
     std::future::poll_fn(|cx| match task.poll(cx) {
         Ok(poll) => poll.map(Ok),
         Err(payload) => {
-            report_panic(Boundary::Handler, &*payload);
+            report_panic(boundary, &*payload);
             task.destroy();
             Poll::Ready(Err(Stopped::Panicked))
         }
@@ -635,27 +697,96 @@ pub(crate) async fn guarded<F: Future>(handler: impl FnOnce() -> F) -> Result<F:
     .await
 }
 
-/// A future that belongs to no life: polled and destroyed without a
-/// current Owner, and destroyed as a [`contained`] step.
-struct Unowned<F: ?Sized>(Option<Pin<Box<F>>>);
+/// `response` with its body asked for its size once, here, and then polled
+/// and destroyed, where `bare` says; the body reports that size from then
+/// on. A panic of the call of `size` is reported once, at `boundary`, the
+/// body is destroyed as a [`contained`] step, and the result is
+/// [`Stopped::Panicked`]. A panic of a poll is reported once, at `boundary`,
+/// the body is destroyed as a [`contained`] step, yields
+/// [`Stopped::Panicked`] once, and then ends.
+pub(crate) fn bounded_body(
+    bare: Bare,
+    boundary: Boundary,
+    response: HttpResponse,
+) -> Result<HttpResponse, Stopped> {
+    let (response, body) = response.into_parts();
+    let mut body = Loose {
+        body: Unowned::new(bare, Box::pin(body)),
+        boundary,
+    };
+    let size = match body.body.run(|body| body.size()) {
+        Ok(size) => size,
+        Err(payload) => return Err(body.stop(&*payload)),
+    };
+    Ok(response.set_body(Body::from_message(Measured { body, size })))
+}
 
-impl<F: Future + ?Sized> Unowned<F> {
-    /// Polls the future; `Err` of the payload of its panic.
-    fn poll(&mut self, cx: &mut Context<'_>) -> std::thread::Result<Poll<F::Output>> {
-        let inner = self.0.as_mut().expect("polled until it is ready");
-        run_app(Scope::None, || inner.as_mut().poll(cx))
+/// A body of [`bounded_body`].
+struct Loose<B: ?Sized> {
+    body: Unowned<B>,
+    boundary: Boundary,
+}
+
+impl<B: ?Sized> Loose<B> {
+    /// Reports the panic of `payload` at the boundary of the body and
+    /// destroys the body.
+    fn stop(&mut self, payload: &(dyn Any + Send)) -> Stopped {
+        report_panic(self.boundary, payload);
+        self.body.destroy();
+        Stopped::Panicked
     }
 }
 
+impl<B: MessageBody + Unpin + ?Sized> Chunks for Loose<B> {
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        if self.body.inner.is_none() {
+            return Poll::Ready(None);
+        }
+        match self.body.run(|body| body.get_mut().poll_next_chunk(cx)) {
+            Ok(poll) => poll,
+            Err(payload) => Poll::Ready(Some(Err(Rc::new(self.stop(&*payload))))),
+        }
+    }
+}
+
+/// A value that belongs to no life: polled and destroyed where its [`Bare`]
+/// says, and destroyed as a [`contained`] step.
+struct Unowned<F: ?Sized> {
+    inner: Option<Pin<Box<F>>>,
+    bare: Bare,
+}
+
 impl<F: ?Sized> Unowned<F> {
+    fn new(bare: Bare, inner: Pin<Box<F>>) -> Self {
+        Self {
+            inner: Some(inner),
+            bare,
+        }
+    }
+
+    /// Calls `work` with the value where its [`Bare`] says; `Err` of the
+    /// payload of its panic.
+    fn run<R>(&mut self, work: impl FnOnce(Pin<&mut F>) -> R) -> std::thread::Result<R> {
+        let inner = self.inner.as_mut().expect("present until it is destroyed");
+        run_app(self.bare.scope(), || work(inner.as_mut()))
+    }
+
     fn destroy(&mut self) {
-        if let Some(inner) = self.0.take() {
+        if let Some(inner) = self.inner.take() {
+            let scope = self.bare.scope();
             contained([|| {
-                if let Err(payload) = run_app(Scope::None, || drop(inner)) {
+                if let Err(payload) = run_app(scope, || drop(inner)) {
                     std::panic::resume_unwind(payload);
                 }
             }]);
         }
+    }
+}
+
+impl<F: Future + ?Sized> Unowned<F> {
+    /// Polls the future; `Err` of the payload of its panic.
+    fn poll(&mut self, cx: &mut Context<'_>) -> std::thread::Result<Poll<F::Output>> {
+        self.run(|future| future.poll(cx))
     }
 }
 
@@ -687,7 +818,7 @@ pub(crate) fn spawn(
     task: Pin<Box<dyn Future<Output = ()>>>,
     life: Option<&Life>,
 ) -> Result<(), Refused> {
-    let task = Unowned(Some(task));
+    let task = Unowned::new(Bare::Ownerless, task);
     match life {
         _ if ENDING_PARKED.get() > 0 => {
             drop(task);
@@ -807,26 +938,41 @@ pub(crate) fn contained<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
 #[cfg(test)]
 pub(crate) mod journal {
     use super::Boundary;
-    use std::sync::Mutex;
+    use std::{sync::Mutex, thread::ThreadId};
 
-    static REPORTS: Mutex<Vec<(Option<String>, Boundary)>> = Mutex::new(Vec::new());
+    /// The reports: the thread that made each, the text of its payload and
+    /// its boundary.
+    static REPORTS: Mutex<Vec<(ThreadId, Option<String>, Boundary)>> = Mutex::new(Vec::new());
 
     pub(super) fn record(boundary: Boundary, text: Option<&str>) {
         REPORTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((text.map(str::to_owned), boundary));
+            .push((
+                std::thread::current().id(),
+                text.map(str::to_owned),
+                boundary,
+            ));
     }
 
     /// The boundaries of the reports of the panics whose payload is the
     /// text `payload`, in the order of the reports.
     pub(crate) fn reports_of(payload: &str) -> Vec<Boundary> {
+        reports_where(|_| true, payload)
+    }
+
+    /// [`reports_of`] for the reports that `thread` made.
+    pub(crate) fn reports_on(thread: ThreadId, payload: &str) -> Vec<Boundary> {
+        reports_where(|made| made == thread, payload)
+    }
+
+    fn reports_where(by: impl Fn(ThreadId) -> bool, payload: &str) -> Vec<Boundary> {
         REPORTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|(text, _)| text.as_deref() == Some(payload))
-            .map(|(_, boundary)| *boundary)
+            .filter(|(thread, text, _)| by(*thread) && text.as_deref() == Some(payload))
+            .map(|(_, _, boundary)| *boundary)
             .collect()
     }
 }

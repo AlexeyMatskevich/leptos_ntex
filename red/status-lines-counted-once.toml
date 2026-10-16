@@ -5,5 +5,5 @@ fails = ["expect_a_connection_read_to_its_end::when_a_second_status_line::to_cou
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "        .filter(|at| is_status_line(&bytes[*at..]))\n        .count();\n"
-replace = "        .filter(|at| is_status_line(&bytes[*at..]))\n        .count()\n        .min(1);\n"
+find = "        .filter(|at| is_status_line(&bytes[*at..]))\n        .count()\n}\n"
+replace = "        .filter(|at| is_status_line(&bytes[*at..]))\n        .count()\n        .min(1)\n}\n"

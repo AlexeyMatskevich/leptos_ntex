@@ -76,7 +76,7 @@ pub use response::NtexServerResponse;
 /// What holds the scope when it stops sees the stop:
 ///
 /// - While the adapter builds the response, the request is answered with
-///   `500`.
+///   the response that [`PanicResponse`](crate::PanicResponse) gives.
 /// - While the body of the response is sent, the body ends with an error,
 ///   after the headers.
 /// - A task of `Server::spawn` that keeps the scope is cancelled, as
@@ -84,12 +84,13 @@ pub use response::NtexServerResponse;
 /// - When only such tasks hold the scope, the answer stays as it is.
 ///
 /// While the static generation of a page renders it, a stop of the scope of
-/// that render fails the render: the cache miss that started the generation
-/// is answered with `500`, and `try_generate` lists the path of the page
-/// among its failures. While `try_generate` runs, a stop of the scope of its
-/// calls into the application makes it list each static route whose paths
-/// it has not resolved yet, and each path whose generation it has not waited
-/// for, among its failures, as
+/// that render fails the render: each cache miss that waits for the
+/// generation is answered with the response that
+/// [`PanicResponse`](crate::PanicResponse) gives, and `try_generate` lists the
+/// path of the page among its failures. While `try_generate` runs, a stop of
+/// the scope of its calls into the application makes it list each static
+/// route whose paths it has not resolved yet, and each path whose generation
+/// it has not waited for, among its failures, as
 /// [`StaticGenerationError::failures`](crate::StaticGenerationError::failures)
 /// says.
 pub struct NtexExecutor;

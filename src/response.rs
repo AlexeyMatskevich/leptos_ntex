@@ -356,7 +356,7 @@ where
         .await;
     match built {
         Ok(response) => Reply::assembled(response).owned_by(life),
-        Err(Stopped::Panicked) => Reply::assembled(Refusal::ApplicationPanic.response()),
+        Err(Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic),
     }
 }
 

@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                    Err(err) => {\n                        return Reply::assembled(if err.is_admission() {\n"
-replace = "                    Err(err) => {\n                        runtime.emit(&Report::Failed {\n                            path: page.clone(),\n                            error: err.clone(),\n                        });\n                        return Reply::assembled(if err.is_admission() {\n"
+find = "                    }) => {\n                        return Reply::assembled(if err.is_admission() {\n"
+replace = "                    }) => {\n                        runtime.emit(&Report::Failed {\n                            path: page.clone(),\n                            error: err.clone(),\n                        });\n                        return Reply::assembled(if err.is_admission() {\n"

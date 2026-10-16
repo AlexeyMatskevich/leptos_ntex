@@ -1,0 +1,14 @@
+about = "the adapter calls the PanicResponse of the application outside a panic boundary, so a panic of that function leaves the handler into the ntex runtime"
+spec = "src/tests/panic_boundary.rs"
+target = "lib"
+fails = [
+    "tests::panic_boundary::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_the_panic_response_panics::to_is_an_empty_500_and_each_panic_is_reported_once",
+    "tests::panic_boundary::expect_the_answer_to_a_panic_of_application_code::when_it_begins_in_a_server_function_that_a_route_of_the_adapter_dispatches::when_the_application_registers_a_panic_response::when_the_panic_response_panics::to_is_an_empty_500_and_each_panic_is_reported_once",
+    "tests::panic_boundary::expect_the_answer_to_a_panic_of_application_code::when_it_begins_in_the_function_of_a_service_that_a_handler_of_the_application_runs::when_the_application_registers_a_panic_response::when_the_panic_response_panics::to_is_an_empty_500_and_each_panic_is_reported_once",
+    "tests::panic_boundary::expect_the_answer_to_a_panic_of_application_code::when_it_begins_in_the_context_callback_of_a_file_that_the_fallback_serves::when_the_application_registers_a_panic_response::when_the_panic_response_panics::to_is_an_empty_500_and_each_panic_is_reported_once",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "        let response =\n            crate::owner::caught(Bare::Ownerless, Boundary::PanicResponse, || (self.0)(req))?;\n"
+replace = "        let response = (self.0)(req);\n"

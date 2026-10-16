@@ -181,6 +181,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: await the future on the thread that created it instead of
   passing it where `Send` is required.
 
+### Added
+
+- Add `PanicResponse`. An application registers it with `App::state` to set
+  the response to a request whose application code panicked before the
+  adapter built the response of that request; without it, that response
+  stays `500 Internal Server Error` with an empty body. The documentation of
+  `PanicResponse` gives when the adapter calls it and what a panic in it
+  does. `PanicResponse::is_answer` tells that response apart, for a handler
+  that runs the service of `get_server_fn_service` and applies
+  `ResponseOptions` to its response.
+
 ### Fixed
 
 - Build on non-Unix targets again. 0.8.0 called two Unix-only storage methods
@@ -215,8 +226,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as well, the hook's panic left a destructor during that unwind and the
   process aborted. The hook's panic is now reported once and does not leave
   the cleanup, and the response keeps its status: `200` for a page that
-  rendered, `500` for a page whose `app_fn` panicked (see the entry about
-  panics of application code under Changed). A panic in the destructor of
+  rendered, and the status of the response to a panic of application code
+  for a page whose `app_fn` panicked (see the entry about panics of
+  application code under Changed). A panic in the destructor of
   the rest of the stream of a page whose response is dropped before the end
   of its body does not leave the drop of the response either, also while
   another panic unwinds.
@@ -722,9 +734,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server function now runs under a root Owner; in 0.8.0 its Owner was a child
   of the Owner that was current in the handler, whose contexts the callback
   could read.
-- Answer a request with `500 Internal Server Error` when application code
-  panics while the adapter prepares its response, instead of letting the panic
-  unwind out of the handler into the ntex runtime, as 0.8.0 did. This holds
+- Answer a request with `500 Internal Server Error`, or with the response of
+  the `PanicResponse` that the application registered (see Added), when
+  application code panics while the adapter prepares its response, instead of
+  letting the panic unwind out of the handler into the ntex runtime, as 0.8.0
+  did. This holds
   for a panic in the `app_fn` or the `additional_context` callback of a page
   that `handle_response_inner`, `render_app_async_with_context` or
   `render_app_to_stream_with_context` renders, in a resource loader under
@@ -742,8 +756,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered. A panic of a task that `leptos::task::spawn_local` or
   `Server::spawn` of `NtexServerFnBackend` started in the reactive scope of
   such a request is reported once, ends the task and stops that scope while
-  the scope exists: the request is then answered with `500` when the adapter
-  has not built its response yet, the body of the response ends with an error
+  the scope exists: the request is then answered with that response when the
+  adapter has not built its response yet, the body of the response ends with an error
   when it is being sent, and otherwise the answer stays as it is. A task of
   `Server::spawn` keeps that scope until the task ends. A panic that stops the
   reactive scope of such a request cancels the tasks of `Server::spawn` that
@@ -764,6 +778,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as well, and the runtime goes on. In 0.8.0 the panic of a task that
   `leptos::task::spawn_local` or `Server::spawn` started unwound out of the
   task into the ntex runtime.
+- Contain a panic of a server function or of its server-function middleware
+  in the service that `get_server_fn_service` returns, and terminate the
+  HTTP/1 connection of its request when the body of its response yields an
+  error, as the documentation of `get_server_fn_service` says. When a
+  server-function middleware returns the answer of that service to a panic,
+  the handler of `handle_server_fns_with_context` answers with it as it is,
+  as the documentation of that function says. Another request in progress on
+  the same worker is answered after such a panic. In 0.8.0 such a panic unwound out
+  of `get_server_fn_service`, out of the future of the service or out of the
+  body of its response, and an error of that body did not terminate the
+  connection, which 0.8.0 did for the responses of the handlers of the
+  adapter. The service now wraps the function in the `layer` of each
+  middleware at its first run, not in `get_server_fn_service`.
 - Keep a panic in the destructor of a native request inside the root future
   of `RequestRuntime` when the runtime destroys that request on its own
   thread because the last `Request` handle of it was dropped on another

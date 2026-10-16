@@ -306,9 +306,7 @@ fn ended(bytes: &[u8], write_stopped_at: Option<usize>, end: End) -> Ended {
             ),
         }
     };
-    let status_lines = (0..bytes.len())
-        .filter(|at| is_status_line(&bytes[*at..]))
-        .count();
+    let status_lines = status_lines(bytes);
     Ended {
         write_stopped_at,
         head,
@@ -332,6 +330,14 @@ fn head_of(response: &httparse::Response<'_, '_>) -> Head {
             .map(|line| (line.name.to_ascii_lowercase(), line.value.to_vec()))
             .collect(),
     }
+}
+
+/// The number of positions in `bytes` at which [`is_status_line`] takes what
+/// begins there for a status line.
+pub fn status_lines(bytes: &[u8]) -> usize {
+    (0..bytes.len())
+        .filter(|at| is_status_line(&bytes[*at..]))
+        .count()
 }
 
 /// Whether `bytes` begins with a status line: its first line is not empty,

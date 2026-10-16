@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "            Self::MissingOptions | Self::ApplicationPanic => {\n"
-replace = "            Self::MissingOptions => HttpResponse::InternalServerError().body(\"App state is not configured, to configure use App::state()\"),\n            Self::ApplicationPanic => {\n"
+find = "            Self::MissingOptions => HttpResponse::InternalServerError().finish(),\n"
+replace = "            Self::MissingOptions => HttpResponse::InternalServerError().body(\"App state is not configured, to configure use App::state()\"),\n"

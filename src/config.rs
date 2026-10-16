@@ -3,8 +3,9 @@
 
 use bytes::{Bytes as SfBytes, BytesMut as SfBytesMut};
 use ntex::http::{Payload, header};
-use ntex::web::HttpRequest;
+use ntex::web::{HttpRequest, HttpResponse};
 use std::io;
+use std::sync::Arc;
 
 /// Default maximum payload size enforced by
 /// [`NtexRequest`](crate::NtexRequest) for server-function requests — buffered
@@ -137,6 +138,90 @@ impl LeptosServerFnConfig {
 impl Default for LeptosServerFnConfig {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The response that the adapter sends for a request in place of a
+/// response that application code panicked before the adapter built it.
+///
+/// Register it with [`App::state`](ntex::web::App::state). Without one, the
+/// adapter answers such a request with `500 Internal Server Error` and an
+/// empty body. Where the adapter answers a panic of application code this
+/// way is given by the [documentation of the crate](crate) and of
+/// [`NtexExecutor`](crate::NtexExecutor) and
+/// [`get_server_fn_service`](crate::get_server_fn_service).
+///
+/// - The panic of the application code is reported once, before the
+///   function of a `PanicResponse` is called.
+/// - The function is called with the request, without a current reactive
+///   Owner, and only while the headers of the response of the request have
+///   not been sent. After the headers, the body of the response ends with an
+///   error instead, as those documentations say.
+/// - When the function panics, or the `size` of the body of the response
+///   that it returns panics, the request is answered with `500` and an empty
+///   body, and that panic is reported once.
+/// - A panic in a poll of the body of the response that it returns ends that
+///   body with an error after the headers, and is reported once.
+///
+/// ```no_run
+/// use leptos_ntex_unofficial::PanicResponse;
+/// use ntex::web::{App, HttpResponse};
+///
+/// # fn example() {
+/// let _app = App::new().state(PanicResponse::new(|_req| {
+///     HttpResponse::InternalServerError()
+///         .content_type("text/html; charset=utf-8")
+///         .body("<h1>Something went wrong</h1>")
+/// }));
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct PanicResponse(Arc<dyn Fn(&HttpRequest) -> HttpResponse + Send + Sync>);
+
+impl PanicResponse {
+    /// The `PanicResponse` whose response for a request is the one that
+    /// `respond` returns for it.
+    pub fn new(respond: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static) -> Self {
+        Self(Arc::new(respond))
+    }
+
+    /// Whether `response` is the response with which the adapter answered a
+    /// panic of application code, as the documentation of this type gives:
+    /// the response of the registered function, or the empty `500`. The
+    /// adapter marks such a response in its extensions; a response that
+    /// replaces it carries no mark.
+    ///
+    /// ```no_run
+    /// use leptos_ntex_unofficial::PanicResponse;
+    /// use ntex::web::HttpResponse;
+    ///
+    /// fn finish(response: HttpResponse) -> HttpResponse {
+    ///     if PanicResponse::is_answer(&response) {
+    ///         return response;
+    ///     }
+    ///     // Apply the `ResponseOptions` of the request here.
+    ///     response
+    /// }
+    /// # let _ = finish;
+    /// ```
+    pub fn is_answer(response: &HttpResponse) -> bool {
+        crate::entry::is_panic_answer(response)
+    }
+
+    /// The response of the function for `req`, with its body inside its
+    /// boundary; `Err` when the function, or the `size` of the body of its
+    /// response, panicked.
+    pub(crate) fn respond(&self, req: &HttpRequest) -> Result<HttpResponse, crate::owner::Stopped> {
+        use crate::owner::{Bare, Boundary};
+        let response =
+            crate::owner::caught(Bare::Ownerless, Boundary::PanicResponse, || (self.0)(req))?;
+        crate::owner::bounded_body(Bare::Ownerless, Boundary::PanicResponse, response)
+    }
+}
+
+impl std::fmt::Debug for PanicResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PanicResponse").finish_non_exhaustive()
     }
 }
 

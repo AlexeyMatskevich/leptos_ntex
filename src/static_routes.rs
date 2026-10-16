@@ -88,13 +88,51 @@ enum StaticOutcome {
     },
 }
 
-type StaticResult = Result<StaticOutcome, StaticPolicyError>;
-type RenderedRoute = Result<(Life, String), StaticPolicyError>;
+type StaticResult = Result<StaticOutcome, Failure>;
+type RenderedRoute = Result<(Life, String), Failure>;
 
-/// The error of a render whose life stopped before the page of `route` was
+/// What a caller of static generation receives in place of an outcome.
+#[derive(Clone, Debug)]
+pub(crate) struct Failure {
+    error: StaticPolicyError,
+    /// Why the generation stopped, when application code stopped it: the
+    /// handler of a cache miss answers such a failure with
+    /// [`Refusal::ApplicationPanic`](crate::entry::Refusal::ApplicationPanic).
+    stopped: Option<Stopped>,
+}
+
+impl Failure {
+    /// The failure of a generation that `cause` stopped, with `error`.
+    fn stopped(error: StaticPolicyError, cause: Stopped) -> Self {
+        Self {
+            error,
+            stopped: Some(cause),
+        }
+    }
+}
+
+impl<E: Into<StaticPolicyError>> From<E> for Failure {
+    fn from(error: E) -> Self {
+        Self {
+            error: error.into(),
+            stopped: None,
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+/// The failure of a render whose life stopped before the page of `route` was
 /// rendered and read.
-fn render_stopped(route: &RoutePath, cause: Stopped) -> StaticPolicyError {
-    StaticPolicyError::Render(format!("{cause} while rendering {}", route.as_str()))
+fn render_stopped(route: &RoutePath, cause: Stopped) -> Failure {
+    Failure::stopped(
+        StaticPolicyError::Render(format!("{cause} while rendering {}", route.as_str())),
+        cause,
+    )
 }
 
 /// The error of the static generation of `path` by `try_generate` when the
@@ -456,7 +494,7 @@ impl StaticRuntime {
         let key = Path::new(&*options.site_root).join(artifact.file().as_path());
         let key = match blocking("static work key lookup", move || static_work_key(&key)).await {
             Ok(key) => key,
-            Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error))),
+            Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into()),
         };
         let route = artifact.route().clone();
         let callbacks = RenderTemplate {
@@ -514,11 +552,11 @@ impl StaticRuntime {
             }
             Admission::Refused { refusal, unused } => {
                 drop(unused);
-                Err(self.not_admitted(&path, refusal))
+                Err(self.not_admitted(&path, refusal).into())
             }
             Admission::Unowned { error, unused } => {
                 drop(unused);
-                Err(self.not_admitted(&path, NotAdmitted::NoScope(error)))
+                Err(self.not_admitted(&path, NotAdmitted::NoScope(error)).into())
             }
         }
     }
@@ -733,21 +771,23 @@ impl StaticRouteGenerator {
                                         let path = path.clone();
                                         futures::future::Either::Left(async move {
                                             render.await.unwrap_or_else(|cause| {
-                                                Err(generation_stopped(&path, cause))
+                                                Err(generation_stopped(&path, cause).into())
                                             })
                                         })
                                     }
                                     Err(_) => futures::future::Either::Right(
-                                        futures::future::ready(Err(runtime.not_admitted(
-                                            &path.as_str().into(),
-                                            NotAdmitted::InvalidPath,
-                                        ))),
+                                        futures::future::ready(Err(runtime
+                                            .not_admitted(
+                                                &path.as_str().into(),
+                                                NotAdmitted::InvalidPath,
+                                            )
+                                            .into())),
                                     ),
                                 };
                                 if managed {
                                     match render.await {
                                         Ok(_) => report.completed += 1,
-                                        Err(error) => failures.push((path, error)),
+                                        Err(failure) => failures.push((path, failure.error)),
                                     }
                                 } else {
                                     initial.push(async move { (path, render.await) });
@@ -757,7 +797,7 @@ impl StaticRouteGenerator {
                         for (path, result) in futures::future::join_all(initial).await {
                             match result {
                                 Ok(_) => report.completed += 1,
-                                Err(error) => failures.push((path, error)),
+                                Err(failure) => failures.push((path, failure.error)),
                             }
                         }
                         if failures.is_empty() {
@@ -1508,7 +1548,7 @@ where
         let reply = async move {
             let options = match crate::entry::options(&req) {
                 Ok(options) => options,
-                Err(refusal) => return Reply::assembled(refusal.response()),
+                Err(refusal) => return Reply::refused(refusal),
             };
             let requested = req.uri().path();
             let Ok(artifact) = ArtifactPath::parse(requested) else {
@@ -1543,7 +1583,14 @@ where
                 // carries it.
                 let outcome = match rendered {
                     Ok(outcome) => outcome,
-                    Err(err) => {
+                    Err(Failure {
+                        stopped: Some(Stopped::Panicked),
+                        ..
+                    }) => return Reply::refused(crate::entry::Refusal::ApplicationPanic),
+                    Err(Failure {
+                        error: err,
+                        stopped: None,
+                    }) => {
                         return Reply::assembled(if err.is_admission() {
                             HttpResponse::ServiceUnavailable().finish()
                         } else {

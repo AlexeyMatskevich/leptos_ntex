@@ -1,0 +1,14 @@
+about = "a render whose life application code stopped hands its callers a failure without its cause, so a cache miss whose page spawned a task that panicked is answered with an empty 500"
+spec = "src/tests/panic_boundary.rs"
+target = "lib"
+fails = [
+    "tests::panic_boundary::expect_the_answer_to_a_panic_of_application_code::when_it_begins_in_the_view_of_a_page_of_a_static_route_rendered_for_a_cache_miss::when_it_begins_in_a_task_that_the_view_spawned_and_stops_the_render::when_the_application_registers_a_panic_response::to_is_that_response_and_the_panic_is_reported_once",
+    "tests::panic_boundary::expect_the_answer_to_a_panic_of_application_code::when_it_begins_in_the_view_of_a_page_of_a_static_route_rendered_for_a_cache_miss::when_it_begins_in_a_task_that_the_view_spawned_and_stops_the_render::when_the_application_registers_a_panic_response::when_the_panic_response_panics::to_is_an_empty_500_and_each_panic_is_reported_once",
+    "tests::panic_boundary::expect_the_answers_to_two_cache_misses_that_wait_for_one_static_generation_whose_task_panics::when_the_application_registers_a_panic_response::to_are_that_response_from_one_call_for_each_and_the_panic_is_reported_once",
+    "tests::panic_boundary::expect_the_answers_to_two_cache_misses_that_wait_for_one_static_generation_whose_task_panics::when_the_application_registers_a_panic_response::when_the_panic_response_panics::to_are_empty_500s_and_each_panic_is_reported_once",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    Failure::stopped(\n        StaticPolicyError::Render(format!(\"{cause} while rendering {}\", route.as_str())),\n        cause,\n    )\n"
+replace = "    Failure::from(StaticPolicyError::Render(format!(\n        \"{cause} while rendering {}\",\n        route.as_str()\n    )))\n"

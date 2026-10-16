@@ -854,7 +854,7 @@ async fn pending_regeneration() -> (bool, usize, bool) {
     let refused = futures::future::poll_fn(|cx| {
         if let Poll::Ready(result) = new_waiter.as_mut().poll(cx) {
             return Poll::Ready(matches!(
-                result,
+                result.map_err(|failure| failure.error),
                 Err(StaticPolicyError::WorkCapacity {
                     resource: "renders",
                     ..
@@ -1091,7 +1091,8 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
                 || {},
                 Vec::new()
             )
-            .await,
+            .await
+            .map_err(|failure| failure.error),
         Err(StaticPolicyError::WorkCapacity {
             resource: "renders",
             ..
@@ -1244,6 +1245,7 @@ async fn unresolved_root_child(joiner: RootSpelling) {
             Vec::new(),
         )
         .await
+        .map_err(|failure| failure.error)
     {
         Ok(_) => "rendered".to_owned(),
         Err(StaticPolicyError::WorkCapacity { resource, .. }) => format!("{resource} capacity"),
@@ -1488,7 +1490,7 @@ async fn second_caller(creator: RootSpelling, joiner: RootSpelling) -> String {
     let mut second = page.caller(joiner);
     let answer = futures::future::poll_fn(|cx| {
         if let Poll::Ready(result) = second.as_mut().poll(cx) {
-            return Poll::Ready(match result {
+            return Poll::Ready(match result.map_err(|failure| failure.error) {
                 Ok(_) => "rendered".to_owned(),
                 Err(StaticPolicyError::WorkCapacity { resource, .. }) => {
                     format!("{resource} capacity")

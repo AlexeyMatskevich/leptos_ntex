@@ -12,9 +12,15 @@ use std::{
     sync::{Arc, LazyLock, RwLock},
 };
 
+use crate::entry::{Refusal, terminating};
+use crate::owner::{Bare, Boundary, Stopped, bounded, bounded_body, caught};
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
 use crate::server_fn::websocket::Upgrading;
+use bytes::Bytes;
+use send_wrapper::SendWrapper;
+use server_fn::{error::ServerFnErrorErr, middleware::Service};
+use std::{future::Future, pin::Pin};
 
 /// Indexes server functions by their `&'static str` path, so per-request
 /// lookup doesn't need to allocate a `String` to build the map key.
@@ -131,15 +137,11 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
     methods
 }
 
-/// Looks up the service for the server function registered at the given
-/// path and method, applying any middlewares that were attached to it.
+/// Returns the service of the server function registered at the given path
+/// and method, which runs the function with the middlewares attached to it.
 ///
-/// Intended for the catchall [`handle_server_fns`](crate::handle_server_fns)
-/// dispatcher and for advanced compositions. When server functions are
-/// mounted through [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes)
-/// / [`register_leptos_routes`](crate::register_leptos_routes) the lookup
-/// is avoided — each path gets its own handler closing over the
-/// pre-resolved [`ServerFnTraitObj`].
+/// Intended for advanced compositions: a handler of the application that
+/// runs the service of a server function itself.
 ///
 /// For a WebSocket server function, the service decides whether it switches the
 /// connection by the rule that the rustdoc of `try_into_websocket` of
@@ -149,15 +151,98 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// status and the header fields of the
 /// [`ResponseOptions`](crate::ResponseOptions) of the context to the response
 /// that it returns; applying them to that response is up to the handler that
-/// runs the service.
+/// runs the service, unless that response is the answer to a panic that the
+/// next paragraph gives, which
+/// [`PanicResponse::is_answer`](crate::PanicResponse::is_answer) tells apart
+/// and which the handler returns as it is.
+///
+/// The service runs the function and its middleware under the reactive Owner
+/// and observer that are current where the service is run and its future and
+/// the body of its response are polled. It wraps the function in the `layer`
+/// of each middleware at its first run, and again at its next run when that
+/// wrapping panicked. A panic of application code in a run of the service, in
+/// a poll of its future, or in the `size` of the body of its response is
+/// reported once, and the future of the service returns the response that
+/// [`PanicResponse`](crate::PanicResponse) gives, the answer to a panic. A
+/// panic in a poll of that body after the service returned its response is
+/// reported once and ends the body with an error.
+///
+/// The body of the response of the service holds the connection of the
+/// request for which the service runs, when that request came over HTTP/1.0
+/// or HTTP/1.1, and terminates that connection when a poll of the body yields
+/// an error, before it returns the error, also when the handler polls that
+/// body itself.
 pub fn get_server_fn_service(
     path: &str,
     method: &HttpMethod,
 ) -> Option<BoxedService<NtexRequest, NtexServerResponse>> {
     crate::entry::process();
     let server_fn = lookup_server_fn(path, method)?;
+    let ser = server_fn.clone().boxed().ser;
+    Some(BoxedService::new(
+        ser,
+        Shielded {
+            server_fn,
+            chain: None,
+        },
+    ))
+}
+
+/// The service that the handlers of this crate dispatch for the server
+/// function registered at `path` and `method`: [`chain`] of the function and
+/// its middleware.
+pub(crate) fn dispatched(
+    path: &str,
+    method: &HttpMethod,
+) -> Option<BoxedService<NtexRequest, NtexServerResponse>> {
+    let server_fn = lookup_server_fn(path, method)?;
     let middleware = server_fn.middleware();
     Some(chain(server_fn, &middleware))
+}
+
+/// The service of [`get_server_fn_service`]: [`chain`] of `server_fn` and its
+/// middleware, built at the first run that gets that far, inside the
+/// boundary of [`Shielded::run`].
+struct Shielded {
+    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
+    chain: Option<BoxedService<NtexRequest, NtexServerResponse>>,
+}
+
+impl Service<NtexRequest, NtexServerResponse> for Shielded {
+    /// Runs the chain under the Owner and the observer of its caller, in
+    /// [`caught`], [`bounded`] and [`bounded_body`] at
+    /// [`Boundary::Service`]; when one of them returns `Err`, the response
+    /// is that of [`Refusal::ApplicationPanic`]. The response goes out
+    /// through [`terminating`].
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(ServerFnErrorErr) -> Bytes,
+    ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
+        let request = req.0.0.clone();
+        let Self { server_fn, chain } = self;
+        let run = caught(Bare::Caller, Boundary::Service, || {
+            chain
+                .get_or_insert_with(|| {
+                    let middleware = server_fn.middleware();
+                    self::chain(server_fn.clone(), &middleware)
+                })
+                .run(req)
+        });
+        Box::pin(SendWrapper::new(async move {
+            let answered = match run {
+                Ok(run) => bounded(Bare::Caller, Boundary::Service, run)
+                    .await
+                    .and_then(|response| {
+                        bounded_body(Bare::Caller, Boundary::Service, response.take())
+                    }),
+                Err(stopped) => Err(stopped),
+            };
+            let response = answered
+                .unwrap_or_else(|Stopped::Panicked| Refusal::ApplicationPanic.response(&request));
+            NtexServerResponse::from(terminating(&request, response))
+        }))
+    }
 }
 
 /// Builds the service that runs `server_fn` with `middleware`: the service of

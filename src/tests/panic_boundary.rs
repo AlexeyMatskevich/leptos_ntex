@@ -44,7 +44,8 @@
 //!   headers stand for it.
 //! - A panic in the render of a static page: `crate::tests::task_panic_scope`
 //!   specifies what a cache miss gets when the view of the page, or a task
-//!   spawned in its render, panics.
+//!   spawned in its render, panics, and the fifth subject below what the
+//!   application can make of that answer.
 //! - The reactive scope in which the work of a request is destroyed after
 //!   its life stopped: `InLife` destroys that work in one place, and
 //!   `crate::owner::specs` `the_value_of_a_life` holds that scope.
@@ -72,12 +73,52 @@
 //! No answer waits for the tasks of [`PanicCase::FileHitExecutorTask`] and
 //! [`PanicCase::FileHitServerSpawnTask`], so the fixture reads the reports
 //! of those rows once [`Probe::reported`] was dropped.
+//!
+//! A fifth subject is the answer to such a panic by the [`Answering`] of the
+//! application, [`answered`], on the stand of the first: for a page, a
+//! server function that a route of the adapter dispatches, the service of a
+//! server function that a handler of the application runs from
+//! `get_server_fn_service` ([`OwnService`]), that service when the
+//! middleware of a function that a route of the adapter dispatches runs it
+//! ([`PanicCase::NestedService`]), a file that the fallback serves, and the
+//! render of a page of a static route for a cache miss ([`StaticMiss`]),
+//! where the view of the page panics or a task that it spawned stops the
+//! render; [`two_misses`] adds two cache misses that wait for one
+//! generation. The rows of that service go through each place where its
+//! application code runs: the `layer` and the `run` of a middleware, the
+//! function, the `size` of the body of its response and a poll of that body
+//! after the headers; two rows have no panic, a body of its response that
+//! yields an error after the headers, and one that yields an error while
+//! the handler reads it before it answers. The rows of the function of the
+//! service also set its `ResponseOptions` before the panic ([`Options`]),
+//! which the handler of the application applies to a response that
+//! `PanicResponse::is_answer` does not take for the answer to a panic, and
+//! which the dispatch of the adapter applies to the response of its
+//! function; the request of [`PanicCase::NestedService`] accepts HTML and
+//! has a `Referer` of its origin, for which that dispatch redirects a
+//! response with a success status, and [`Answering::Accepted`] is such a
+//! response. Pruned:
+//! - [`Answering::Accepted`] for the handler of the application: it neither
+//!   redirects nor reads the status of the response.
+//! - The panic responses whose body panics, for the other places than a
+//!   page: the adapter answers each place with the panic response from one
+//!   function, `crate::entry::Refusal::response`, which also puts the body
+//!   of that response inside its boundary.
+//! - The other places of the first subject: each answers its panic through
+//!   that one function.
+//!
+//! The reports that a leaf reads are those that the worker of its server
+//! made, so that the leaves that panic with one payload do not read the
+//! reports of each other.
 
 use super::*;
-use crate::owner::{Boundary, journal::reports_of};
+use crate::owner::{
+    Boundary,
+    journal::{reports_of, reports_on},
+};
 use leptos_router::Method;
 use lets_expect::*;
-use ntex::web::{self, App, DefaultError, HttpResponse, Route};
+use ntex::web::{self, App, DefaultError, HttpRequest, HttpResponse, Route};
 use server_fn::{ServerFn, codec::TextStream};
 use std::{
     io::{ErrorKind, Read, Write},
@@ -166,6 +207,101 @@ enum PanicCase {
     /// `file_and_error_handler_with_context` spawns through `Server::spawn`
     /// for a file that it serves.
     FileHitServerSpawnTask,
+    /// The service of a server function that a handler of the application
+    /// runs from `get_server_fn_service`, where [`OwnService`] says.
+    OwnService(OwnService),
+    /// The function of the service that the middleware of a server
+    /// function, which a route of the adapter dispatches, runs from
+    /// `get_server_fn_service` in place of that function, after it set its
+    /// `ResponseOptions` as [`Options`] says. The request accepts HTML and
+    /// has a `Referer` of its origin.
+    NestedService(Options),
+    /// The render of a page of a static route for a cache miss, where
+    /// [`StaticMiss`] says.
+    StaticMiss(StaticMiss),
+}
+
+/// What the function of a service sets in the `ResponseOptions` of its
+/// context before it panics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Options {
+    /// Nothing.
+    Untouched,
+    /// The status `201`.
+    Status,
+    /// The header field [`BEFORE_THE_PANIC`].
+    Header,
+}
+
+/// The header field that [`Options::Header`] sets.
+const BEFORE_THE_PANIC: &str = "x-before-the-panic";
+
+/// Where the render of a page of a static route for a cache miss panics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StaticMiss {
+    /// The view of the page.
+    View,
+    /// A task that the view spawns through `leptos::task::spawn_local`,
+    /// after its first await, while the page waits for a future that
+    /// nothing completes: the panic stops the scope of the render.
+    Task,
+    /// That task, once a second cache miss of the page waits for the same
+    /// generation.
+    TaskOnceTwoMissesWait,
+}
+
+/// Where the application code of the service of a server function that a
+/// handler of the application runs from `get_server_fn_service` panics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnService {
+    /// The function, after it set its `ResponseOptions` as [`Options`]
+    /// says; the handler applies them to the response of the service, as the
+    /// documentation of `get_server_fn_service` says.
+    Function(Options),
+    /// The `layer` of a server-function middleware of the function.
+    MiddlewareLayer,
+    /// The `run` of a server-function middleware of the function.
+    MiddlewareRun,
+    /// The `size` of the body of the response that a server-function
+    /// middleware answers with in place of the function.
+    BodySize,
+    /// A poll of the body of the response of a function that streams its
+    /// body, once the client has read the first bytes of the answer.
+    BodyAfterHeaders,
+    /// No panic: the body of the response of a function that streams its
+    /// body yields an error, once the client has read the first bytes of the
+    /// answer.
+    BodyErrorAfterHeaders,
+    /// No panic: the body of the response of a function that streams its
+    /// body yields an error after its first chunk, and the handler reads
+    /// that body itself before it answers with `502`.
+    BodyErrorReadByTheHandler,
+}
+
+/// What the application registers with `App::state` to answer the panic of
+/// a request, as [`crate::PanicResponse`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answering {
+    /// Nothing.
+    Default,
+    /// A response with the status `418` and the body `teapot`.
+    Teapot,
+    /// A response with the status `202` and the body `accepted`.
+    Accepted,
+    /// A function that panics.
+    Panics,
+    /// A response with the status `418` whose body panics in its `size`.
+    BodySizePanics,
+    /// A response with the status `418` whose body yields a chunk and
+    /// panics once the client has read the first bytes of the answer.
+    BodyPanicsAfterHeaders,
+}
+
+impl Answering {
+    /// The payload of the panics of the panic response.
+    fn payload(self) -> String {
+        format!("panic response: {self:?}")
+    }
 }
 
 /// The method of the requests that call a server function.
@@ -184,7 +320,7 @@ impl PanicCase {
 }
 
 /// What a client read from a connection that carried one request.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
     /// A whole response with this status.
     Status(u16),
@@ -195,6 +331,9 @@ enum Answer {
     Disconnected,
     /// Nothing within the wait of the leaf.
     Timeout,
+    /// A second status line inside the bytes: another response put into
+    /// the one that began.
+    Spliced,
 }
 
 /// What a leaf observes.
@@ -215,14 +354,20 @@ struct Outcome {
 #[derive(Clone)]
 struct Probe {
     case: PanicCase,
+    answering: Answering,
     cleanups: Arc<AtomicUsize>,
-    /// Told when the bystander has reached its handler.
-    started: Arc<Mutex<mpsc::Sender<()>>>,
+    /// The calls of the panic response.
+    calls: Arc<AtomicUsize>,
+    /// Told the thread of the worker when the bystander has reached its
+    /// handler.
+    started: Arc<Mutex<mpsc::Sender<std::thread::ThreadId>>>,
     /// Lets the bystander finish.
     release: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
     /// Ready when the client has read the first bytes of the answer to the
     /// request of the case.
     read: ReadSignal,
+    /// The runtime of the static route of a [`PanicCase::StaticMiss`].
+    static_runtime: Arc<crate::static_routes::StaticRuntime>,
     /// Dropped after the report of the panic of a case that no answer waits
     /// for: [`PanicCase::FileHitExecutorTask`] drops it when its task is
     /// destroyed, and [`PanicCase::FileHitServerSpawnTask`] when the scope
@@ -255,7 +400,12 @@ type ReadSignal = futures::future::Shared<futures::channel::oneshot::Receiver<()
 /// of the rows begin on the worker of the server, whose output libtest
 /// captures with the output of the leaf.
 fn fail<T>(case: PanicCase) -> T {
-    std::panic::resume_unwind(Box::new(case.payload()))
+    fail_with(case.payload())
+}
+
+/// Panics with `payload`, as [`fail`] does.
+fn fail_with<T>(payload: String) -> T {
+    std::panic::resume_unwind(Box::new(payload))
 }
 
 /// A future that is pending once, waking its task, and then ready.
@@ -293,6 +443,7 @@ impl Probe {
                     fail::<()>(case);
                 }
             });
+            provide_context(Case(case));
             match case {
                 PanicCase::AdditionalContext | PanicCase::FileHitContext => fail::<()>(case),
                 PanicCase::ServerFnStreamExecutorTask
@@ -334,6 +485,62 @@ impl Probe {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+impl Probe {
+    /// The panic response that the application registers for the leaf, by
+    /// its [`Answering`]; it counts its calls in [`Probe::calls`].
+    fn panic_response(&self) -> Option<crate::PanicResponse> {
+        use futures::StreamExt;
+        let answering = self.answering;
+        if answering == Answering::Default {
+            return None;
+        }
+        let calls = self.calls.clone();
+        let read = self.read.clone();
+        Some(crate::PanicResponse::new(move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let mut teapot = HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT);
+            match answering {
+                Answering::Default | Answering::Teapot => teapot.body("teapot"),
+                Answering::Accepted => HttpResponse::Accepted().body("accepted"),
+                Answering::Panics => fail_with(answering.payload()),
+                Answering::BodySizePanics => teapot.body(ntex::http::body::Body::from_message(
+                    SizePanics(answering.payload()),
+                )),
+                Answering::BodyPanicsAfterHeaders => {
+                    let read = read.clone();
+                    teapot.streaming(Box::pin(
+                        futures::stream::once(async {
+                            Ok::<_, std::io::Error>(ntex::util::Bytes::from_static(b"teapot"))
+                        })
+                        .chain(futures::stream::once(async move {
+                            let _ = read.await;
+                            fail_with::<Result<ntex::util::Bytes, std::io::Error>>(
+                                answering.payload(),
+                            )
+                        })),
+                    ))
+                }
+            }
+        }))
+    }
+}
+
+/// The case of the leaf, in the context of the code of the case.
+#[derive(Clone, Copy)]
+struct Case(PanicCase);
+
+impl PanicCase {
+    /// What the function of the service of the case sets in its
+    /// `ResponseOptions` before it panics.
+    fn options(self) -> Options {
+        match self {
+            PanicCase::OwnService(OwnService::Function(options))
+            | PanicCase::NestedService(options) => options,
+            _ => Options::Untouched,
         }
     }
 }
@@ -545,6 +752,223 @@ async fn panic_boundary_size_head() -> Result<(), ServerFnError> {
     Ok(())
 }
 
+/// Sets the `ResponseOptions` of its context as the [`Case`] of its context
+/// says, and panics with the payload of that case.
+#[server(name = PanicResponseFunction, prefix = "/panic_response", endpoint = "function", server = crate::NtexServerFnBackend)]
+async fn panic_response_function() -> Result<(), ServerFnError> {
+    let Case(case) = expect_context();
+    let options = expect_context::<crate::ResponseOptions>();
+    match case.options() {
+        Options::Untouched => {}
+        Options::Status => options.set_status(ntex::http::StatusCode::CREATED),
+        Options::Header => options.insert_header(
+            ntex::http::header::HeaderName::from_static(BEFORE_THE_PANIC),
+            ntex::http::header::HeaderValue::from_static("set"),
+        ),
+    }
+    fail(case)
+}
+
+/// Its middleware answers with the response of the service of
+/// [`PanicResponseFunction`] from `get_server_fn_service`.
+#[server(name = PanicBoundaryNested, prefix = "/panic_boundary", endpoint = "nested", server = crate::NtexServerFnBackend)]
+#[middleware(RunsTheFunction)]
+async fn panic_boundary_nested() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+/// A server-function middleware whose service answers with the response of
+/// the service of [`PanicResponseFunction`] from `get_server_fn_service`,
+/// for the request of the function that it wraps.
+struct RunsTheFunction;
+
+impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
+    for RunsTheFunction
+{
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(inner.ser, RunsTheFunction)
+    }
+}
+
+impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerResponse>
+    for RunsTheFunction
+{
+    fn run(
+        &mut self,
+        req: crate::NtexRequest,
+        _: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::NtexServerResponse> + Send>>
+    {
+        crate::get_server_fn_service(PanicResponseFunction::PATH, &ntex::http::Method::POST)
+            .expect("the function is registered")
+            .run(req)
+    }
+}
+
+/// Streams `first`, and then an error once the client has read the first
+/// bytes of the answer.
+#[server(name = PanicResponseFailingStream, prefix = "/panic_response", endpoint = "failing", output = server_fn::codec::StreamingText, server = crate::NtexServerFnBackend)]
+async fn panic_response_failing_stream() -> Result<TextStream, ServerFnError> {
+    use futures::StreamExt;
+    let FirstBytesRead(read) = expect_context();
+    Ok(TextStream::new(
+        futures::stream::once(async { Ok("first".to_owned()) }).chain(futures::stream::once(
+            async move {
+                let _ = read.await;
+                Err(ServerFnError::new("the stream fails"))
+            },
+        )),
+    ))
+}
+
+#[server(name = PanicResponseLayer, prefix = "/panic_response", endpoint = "layer", server = crate::NtexServerFnBackend)]
+#[middleware(Panics(PanicCase::OwnService(OwnService::MiddlewareLayer)))]
+async fn panic_response_layer() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+#[server(name = PanicResponseRun, prefix = "/panic_response", endpoint = "run", server = crate::NtexServerFnBackend)]
+#[middleware(Panics(PanicCase::OwnService(OwnService::MiddlewareRun)))]
+async fn panic_response_run() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+#[server(name = PanicResponseSize, prefix = "/panic_response", endpoint = "size", server = crate::NtexServerFnBackend)]
+#[middleware(Panics(PanicCase::OwnService(OwnService::BodySize)))]
+async fn panic_response_size() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+#[server(name = PanicResponseStream, prefix = "/panic_response", endpoint = "stream", output = server_fn::codec::StreamingText, server = crate::NtexServerFnBackend)]
+async fn panic_response_stream() -> Result<TextStream, ServerFnError> {
+    use futures::StreamExt;
+    let case = PanicCase::OwnService(OwnService::BodyAfterHeaders);
+    let FirstBytesRead(read) = expect_context();
+    Ok(TextStream::from(
+        futures::stream::once(async { "first".to_owned() }).chain(futures::stream::once(
+            async move {
+                let _ = read.await;
+                fail::<String>(case)
+            },
+        )),
+    ))
+}
+
+/// Streams `first`, and then an error.
+#[server(name = PanicResponseFailingAtOnce, prefix = "/panic_response", endpoint = "failing_at_once", output = server_fn::codec::StreamingText, server = crate::NtexServerFnBackend)]
+async fn panic_response_failing_at_once() -> Result<TextStream, ServerFnError> {
+    Ok(TextStream::new(futures::stream::iter([
+        Ok("first".to_owned()),
+        Err(ServerFnError::new("the stream fails")),
+    ])))
+}
+
+/// The handler of an application that runs the service of the server
+/// function at the path of the request from `get_server_fn_service`, under
+/// an Owner of its own whose context holds the [`FirstBytesRead`] of
+/// `probe`, the [`Case`] of the leaf and `ResponseOptions`, and answers with
+/// the response of that service. As the documentation of
+/// `get_server_fn_service` says, it applies the status and the header fields
+/// of those `ResponseOptions` to that response, unless
+/// `PanicResponse::is_answer` takes it for the answer to a panic. For
+/// [`OwnService::BodyErrorReadByTheHandler`] it reads the body of that
+/// response to its end or its first error, and answers with `502` instead.
+async fn own_service(
+    probe: Probe,
+    req: HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> HttpResponse {
+    let owner = Owner::new();
+    let options = crate::ResponseOptions::default();
+    owner.with(|| {
+        provide_context(FirstBytesRead(probe.read.clone()));
+        provide_context(Case(probe.case));
+        provide_context(options.clone());
+    });
+    let mut service =
+        crate::get_server_fn_service(req.path(), req.method()).expect("the function is registered");
+    let request = crate::NtexRequest::from((req, payload.into_inner()));
+    let mut response = owner
+        .with(|| leptos::reactive::computed::ScopedFuture::new(service.run(request)))
+        .await
+        .take();
+    if probe.case == PanicCase::OwnService(OwnService::BodyErrorReadByTheHandler) {
+        use ntex::http::body::MessageBody;
+        let mut body = response.take_body();
+        while let Some(Ok(_)) = std::future::poll_fn(|cx| body.poll_next_chunk(cx)).await {}
+        return HttpResponse::BadGateway().finish();
+    }
+    if crate::PanicResponse::is_answer(&response) {
+        return response;
+    }
+    let parts = options.0.read().unwrap().clone();
+    if let Some(status) = parts.status {
+        *response.status_mut() = status;
+    }
+    for (name, value) in &parts.headers {
+        response.headers_mut().insert(name.clone(), value.clone());
+    }
+    response
+}
+
+/// The app of a [`PanicCase::StaticMiss`]: the page `/s` of a static route.
+#[component]
+fn StaticPageApp(probe: Probe) -> impl IntoView {
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route
+                    path=path!("/s")
+                    ssr=SsrMode::Static(StaticRoute::new())
+                    view=move || static_page(&probe)
+                />
+            </Routes>
+        </Router>
+    }
+}
+
+/// The page of a [`PanicCase::StaticMiss`].
+fn static_page(probe: &Probe) -> AnyView {
+    let PanicCase::StaticMiss(place) = probe.case else {
+        unreachable!("only the rows of a cache miss render the static page")
+    };
+    let case = probe.case;
+    match place {
+        StaticMiss::View => fail::<()>(case),
+        StaticMiss::Task => leptos::task::spawn_local(async move {
+            yield_once().await;
+            fail::<()>(case);
+        }),
+        StaticMiss::TaskOnceTwoMissesWait => {
+            let runtime = probe.static_runtime.clone();
+            leptos::task::spawn_local(async move {
+                std::future::poll_fn(|cx| {
+                    if runtime.waiting_callers() >= 2 {
+                        std::task::Poll::Ready(())
+                    } else {
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    }
+                })
+                .await;
+                fail::<()>(case);
+            });
+        }
+    }
+    view! {
+        <Suspense fallback=|| "loading">
+            {move || Suspend::new(async move {
+                futures::future::pending::<()>().await;
+                "never"
+            })}
+        </Suspense>
+    }
+    .into_any()
+}
+
 /// A protocol whose requests use HEAD. Its function does not run in the
 /// rows: their middleware answers in its place.
 struct HeadOnly;
@@ -584,13 +1008,12 @@ where
     }
 }
 
-/// A body whose `size` panics with the payload of its case, and which has
-/// no chunks.
-struct SizePanics(PanicCase);
+/// A body whose `size` panics with its payload, and which has no chunks.
+struct SizePanics(String);
 
 impl ntex::http::body::MessageBody for SizePanics {
     fn size(&self) -> ntex::http::body::BodySize {
-        fail(self.0)
+        fail_with(self.0.clone())
     }
 
     fn poll_next_chunk(
@@ -618,11 +1041,13 @@ impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerRespons
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::NtexServerResponse> + Send>>
     {
         match self.0 {
-            case @ PanicCase::BodySize(_) => Box::pin(async move {
-                crate::NtexServerResponse::from(
-                    HttpResponse::Ok().body(ntex::http::body::Body::from_message(SizePanics(case))),
-                )
-            }),
+            case @ (PanicCase::BodySize(_) | PanicCase::OwnService(OwnService::BodySize)) => {
+                Box::pin(async move {
+                    crate::NtexServerResponse::from(HttpResponse::Ok().body(
+                        ntex::http::body::Body::from_message(SizePanics(case.payload())),
+                    ))
+                })
+            }
             case => fail(case),
         }
     }
@@ -634,7 +1059,9 @@ impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
         inner: server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse>,
     ) -> server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse> {
         match self.0 {
-            PanicCase::MiddlewareLayer => fail(self.0),
+            PanicCase::MiddlewareLayer | PanicCase::OwnService(OwnService::MiddlewareLayer) => {
+                fail(self.0)
+            }
             case => server_fn::middleware::BoxedService::new(inner.ser, PanicsInRun(case)),
         }
     }
@@ -685,7 +1112,8 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
         | PanicCase::ServerFnStreamServerSpawnTask
         | PanicCase::MiddlewareRun
         | PanicCase::MiddlewareLayer
-        | PanicCase::BodySize(_) => {
+        | PanicCase::BodySize(_)
+        | PanicCase::NestedService(_) => {
             let path = match case {
                 PanicCase::ServerFnBody => PanicBoundaryBody::PATH,
                 PanicCase::ServerFnExecutorTask => PanicBoundaryTask::PATH,
@@ -696,6 +1124,7 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
                 PanicCase::BodySize(Verb::Post) => PanicBoundarySizePost::PATH,
                 PanicCase::BodySize(Verb::Get) => PanicBoundarySizeGet::PATH,
                 PanicCase::BodySize(Verb::Head) => PanicBoundarySizeHead::PATH,
+                PanicCase::NestedService(_) => PanicBoundaryNested::PATH,
                 _ => PanicBoundaryLayer::PATH,
             };
             (
@@ -719,6 +1148,41 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
                 | PanicCase::FileHitServerSpawnTask => "/hello.txt".to_owned(),
                 _ => "/missing.txt".to_owned(),
             },
+        ),
+        PanicCase::OwnService(place) => {
+            let path = match place {
+                OwnService::Function(_) => PanicResponseFunction::PATH,
+                OwnService::MiddlewareLayer => PanicResponseLayer::PATH,
+                OwnService::MiddlewareRun => PanicResponseRun::PATH,
+                OwnService::BodySize => PanicResponseSize::PATH,
+                OwnService::BodyAfterHeaders => PanicResponseStream::PATH,
+                OwnService::BodyErrorAfterHeaders => PanicResponseFailingStream::PATH,
+                OwnService::BodyErrorReadByTheHandler => PanicResponseFailingAtOnce::PATH,
+            };
+            let probe = probe.clone();
+            (
+                "/panic_response/{tail}*",
+                web::post().to(
+                    move |req: HttpRequest, payload: ntex::web::types::Payload| {
+                        own_service(probe.clone(), req, payload)
+                    },
+                ),
+                path.to_owned(),
+            )
+        }
+        PanicCase::StaticMiss(_) => (
+            "/s",
+            crate::static_routes::handle_static_route(
+                Method::Get,
+                context,
+                {
+                    let probe = probe.clone();
+                    move || view! { <StaticPageApp probe=probe.clone() /> }
+                },
+                Vec::new(),
+                probe.static_runtime.clone(),
+            ),
+            "/s".to_owned(),
         ),
     }
 }
@@ -750,7 +1214,17 @@ fn send(address: SocketAddr, call: &Call) -> TcpStream {
 /// Reads `socket` until the server ends the connection, calls `first` once
 /// the first bytes have come, and returns what the bytes are as the answer
 /// to `call`.
-fn answer(mut socket: TcpStream, call: &Call, first: impl FnOnce()) -> Answer {
+fn answer(socket: TcpStream, call: &Call, first: impl FnOnce()) -> Answer {
+    answer_and_body(socket, call, first).0
+}
+
+/// [`answer`], with the head of a whole response, and its body when it has
+/// one.
+fn answer_and_body(
+    mut socket: TcpStream,
+    call: &Call,
+    first: impl FnOnce(),
+) -> (Answer, Option<Vec<u8>>, Option<support::http::Head>) {
     let mut bytes = Vec::new();
     let mut buffer = [0; 16 * 1024];
     let mut first = Some(first);
@@ -771,11 +1245,21 @@ fn answer(mut socket: TcpStream, call: &Call, first: impl FnOnce()) -> Answer {
             Err(error) => panic!("cannot read the answer: {error}"),
         }
     };
+    if wire::status_lines(&bytes) > 1 {
+        return (Answer::Spliced, None, None);
+    }
     match wire::framed(&bytes, call) {
-        Some((response, _)) => Answer::Status(response.head.status),
-        None if !bytes.is_empty() => Answer::Truncated,
-        None if timed_out => Answer::Timeout,
-        None => Answer::Disconnected,
+        Some((response, _)) => (
+            Answer::Status(response.head.status),
+            match response.body {
+                wire::Body::Complete(body) => Some(body),
+                wire::Body::Forbidden => None,
+            },
+            Some(response.head),
+        ),
+        None if !bytes.is_empty() => (Answer::Truncated, None, None),
+        None if timed_out => (Answer::Timeout, None, None),
+        None => (Answer::Disconnected, None, None),
     }
 }
 
@@ -790,8 +1274,13 @@ fn call(target: &str, case: Option<PanicCase>) -> Call {
             | PanicCase::ServerFnStreamServerSpawnTask
             | PanicCase::MiddlewareRun
             | PanicCase::MiddlewareLayer
-            | PanicCase::BodySize(Verb::Post),
+            | PanicCase::BodySize(Verb::Post)
+            | PanicCase::OwnService(_),
         ) => Call::post(target).header("content-type", "application/x-www-form-urlencoded"),
+        Some(PanicCase::NestedService(_)) => Call::post(target)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("accept", "text/html")
+            .header("referer", "http://example.test/form"),
         Some(PanicCase::BodySize(Verb::Head)) => Call {
             method: "HEAD",
             ..Call::get(target)
@@ -802,7 +1291,106 @@ fn call(target: &str, case: Option<PanicCase>) -> Call {
         .header("connection", "close")
 }
 
+/// What a leaf of [`answered`] observes.
+#[derive(Debug, PartialEq)]
+struct Answered {
+    /// The answer to the request of the case.
+    own: Answer,
+    /// The body of that answer, when it is a whole response.
+    body: Option<Vec<u8>>,
+    /// Whether that answer carries the header field [`BEFORE_THE_PANIC`].
+    function_header: bool,
+    /// The answer to the bystander.
+    bystander: Answer,
+    /// The boundaries at which the adapter reported the panic of the case.
+    reports: Vec<Boundary>,
+    /// The calls of the panic response of the application.
+    calls: usize,
+    /// The boundaries at which the adapter reported a panic of the panic
+    /// response.
+    response_reports: Vec<Boundary>,
+}
+
+/// What a leaf of [`two_misses`] observes.
+#[derive(Debug, PartialEq)]
+struct TwoMisses {
+    /// The answers to the two cache misses, each with its body when it is a
+    /// whole response.
+    answers: Vec<(Answer, Option<Vec<u8>>)>,
+    /// The answer to the bystander.
+    bystander: Answer,
+    /// The boundaries at which the adapter reported the panic of the render.
+    reports: Vec<Boundary>,
+    /// The calls of the panic response of the application.
+    calls: usize,
+    /// The boundaries at which the adapter reported a panic of the panic
+    /// response.
+    response_reports: Vec<Boundary>,
+}
+
+/// What a leaf of the first subject observes.
 fn panic_outcome(case: PanicCase) -> Outcome {
+    let served = serve(case, Answering::Default);
+    Outcome {
+        own: served.own,
+        bystander: served.bystander,
+        reports: served.reports,
+        cleanups: served.cleanups,
+    }
+}
+
+/// What a leaf of the fifth subject observes.
+fn answered(case: PanicCase, answering: Answering) -> Answered {
+    let served = serve(case, answering);
+    Answered {
+        own: served.own,
+        body: served.body,
+        function_header: served
+            .head
+            .is_some_and(|head| !head.values(BEFORE_THE_PANIC).is_empty()),
+        bystander: served.bystander,
+        reports: served.reports,
+        calls: served.calls,
+        response_reports: served.response_reports,
+    }
+}
+
+/// What a leaf of two cache misses of a page of a static route whose
+/// generation panics once both wait for it observes, when the application
+/// answers a panic as `answering` says.
+fn two_misses(answering: Answering) -> TwoMisses {
+    let served = serve(
+        PanicCase::StaticMiss(StaticMiss::TaskOnceTwoMissesWait),
+        answering,
+    );
+    TwoMisses {
+        answers: std::iter::once((served.own, served.body))
+            .chain(served.others)
+            .collect(),
+        bystander: served.bystander,
+        reports: served.reports,
+        calls: served.calls,
+        response_reports: served.response_reports,
+    }
+}
+
+/// What the stand observes for the requests of `case` when the application
+/// answers a panic as `answering` says.
+struct Served {
+    own: Answer,
+    body: Option<Vec<u8>>,
+    head: Option<support::http::Head>,
+    /// The answers to the requests of the case after the first, each with
+    /// its body.
+    others: Vec<(Answer, Option<Vec<u8>>)>,
+    bystander: Answer,
+    reports: Vec<Boundary>,
+    cleanups: usize,
+    calls: usize,
+    response_reports: Vec<Boundary>,
+}
+
+fn serve(case: PanicCase, answering: Answering) -> Served {
     crate::register_explicit::<PanicBoundaryBody>();
     crate::register_explicit::<PanicBoundaryTask>();
     crate::register_explicit::<PanicBoundaryKept>();
@@ -813,6 +1401,14 @@ fn panic_outcome(case: PanicCase) -> Outcome {
     crate::register_explicit::<PanicBoundarySizePost>();
     crate::register_explicit::<PanicBoundarySizeGet>();
     crate::register_explicit::<PanicBoundarySizeHead>();
+    crate::register_explicit::<PanicResponseFunction>();
+    crate::register_explicit::<PanicResponseLayer>();
+    crate::register_explicit::<PanicResponseRun>();
+    crate::register_explicit::<PanicResponseSize>();
+    crate::register_explicit::<PanicResponseStream>();
+    crate::register_explicit::<PanicResponseFailingStream>();
+    crate::register_explicit::<PanicResponseFailingAtOnce>();
+    crate::register_explicit::<PanicBoundaryNested>();
     support::runtime::run(move || async move {
         let root = support::root::TempRoot::new("panic_boundary");
         std::fs::write(root.path().join("hello.txt"), "world").unwrap();
@@ -827,11 +1423,14 @@ fn panic_outcome(case: PanicCase) -> Outcome {
         let (reported, after_report) = futures::channel::oneshot::channel::<()>();
         let probe = Probe {
             case,
+            answering,
             cleanups: Arc::new(AtomicUsize::new(0)),
+            calls: Arc::new(AtomicUsize::new(0)),
             started: Arc::new(Mutex::new(started)),
             release: Arc::new(Mutex::new(Some(released))),
             read: futures::FutureExt::shared(read),
             reported: Arc::new(Mutex::new(Some(reported))),
+            static_runtime: Arc::default(),
         };
         let served = probe.clone();
         let server = ntex::web::test::server(move || {
@@ -840,37 +1439,57 @@ fn panic_outcome(case: PanicCase) -> Outcome {
             async move {
                 let (path, route, _) = route_of(&probe);
                 let slow = probe.clone();
-                App::new()
-                    .state(options)
-                    .route(
-                        "/slow",
-                        web::get().to(move || {
-                            let slow = slow.clone();
-                            async move {
-                                let _ = slow.started.lock().unwrap().send(());
-                                let release = slow.release.lock().unwrap().take();
-                                if let Some(release) = release {
-                                    let _ = release.await;
-                                }
-                                HttpResponse::Ok().body("slow")
+                let app = App::new().state(options);
+                let app = match probe.panic_response() {
+                    Some(response) => app.state(response),
+                    None => app,
+                };
+                app.route(
+                    "/slow",
+                    web::get().to(move || {
+                        let slow = slow.clone();
+                        async move {
+                            let _ = slow
+                                .started
+                                .lock()
+                                .unwrap()
+                                .send(std::thread::current().id());
+                            let release = slow.release.lock().unwrap().take();
+                            if let Some(release) = release {
+                                let _ = release.await;
                             }
-                        }),
-                    )
-                    .route(path, route)
+                            HttpResponse::Ok().body("slow")
+                        }
+                    }),
+                )
+                .route(path, route)
             }
         })
         .await;
         let address = server.addr();
         let slow = call("/slow", None);
         let bystander = send(address, &slow);
-        bystander_started
+        let worker = bystander_started
             .recv_timeout(wait())
             .expect("the bystander must reach its handler");
         let (_, _, target) = route_of(&probe);
         let own = call(&target, Some(case));
-        let own = answer(send(address, &own), &own, move || {
+        let requests = match case {
+            PanicCase::StaticMiss(StaticMiss::TaskOnceTwoMissesWait) => 2,
+            _ => 1,
+        };
+        let mut sockets: Vec<_> = (0..requests).map(|_| send(address, &own)).collect();
+        let first = sockets.remove(0);
+        let (answer_to_own, body, head) = answer_and_body(first, &own, move || {
             let _ = first_bytes.send(());
         });
+        let others = sockets
+            .into_iter()
+            .map(|socket| {
+                let (answer, body, _) = answer_and_body(socket, &own, || {});
+                (answer, body)
+            })
+            .collect();
         let _ = release.send(());
         let bystander = answer(bystander, &slow, || {});
         if matches!(
@@ -879,11 +1498,16 @@ fn panic_outcome(case: PanicCase) -> Outcome {
         ) {
             let _ = after_report.await;
         }
-        Outcome {
-            own,
+        Served {
+            own: answer_to_own,
+            body,
+            head,
+            others,
             bystander,
-            reports: reports_of(&case.payload()),
+            reports: reports_on(worker, &case.payload()),
             cleanups: probe.cleanups.load(Ordering::SeqCst),
+            calls: probe.calls.load(Ordering::SeqCst),
+            response_reports: reports_on(worker, &answering.payload()),
         }
     })
 }
@@ -1391,6 +2015,353 @@ lets_expect! {
         when it_begins_in_the_context_callback {
             let place = InnerPanic::AdditionalContext;
             to is_answered_with_500_and_reported_once_by_the_life_of_the_request { equal((500, vec![Boundary::Life])) }
+        }
+    }
+
+    expect(answered(case, answering)) as the_answer_to_a_panic_of_application_code {
+        let case = PanicCase::AppFn;
+        let answering = Answering::Default;
+
+        to is_an_empty_500_without_a_panic_response {
+            equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 0, response_reports: vec![] })
+        }
+
+        when the_application_registers_a_panic_response {
+            let answering = Answering::Teapot;
+            to is_that_response_and_the_panic_is_reported_once {
+                equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![] })
+            }
+
+            when the_panic_response_panics {
+                let answering = Answering::Panics;
+                to is_an_empty_500_and_each_panic_is_reported_once {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                }
+            }
+
+            when the_body_of_the_panic_response_panics_in_its_size {
+                let answering = Answering::BodySizePanics;
+                to is_an_empty_500_and_each_panic_is_reported_once {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                }
+            }
+
+            when the_body_of_the_panic_response_panics_after_the_headers {
+                let answering = Answering::BodyPanicsAfterHeaders;
+                to ends_that_body_and_each_panic_is_reported_once {
+                    equal(Answered { own: Answer::Truncated, body: None, function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                }
+            }
+
+            when the_panic_begins_after_the_headers {
+                let case = PanicCase::BodyChunkAfterHeaders;
+                to ends_the_body_without_calling_the_panic_response {
+                    equal(Answered { own: Answer::Truncated, body: None, function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 0, response_reports: vec![] })
+                }
+            }
+        }
+
+        when it_begins_in_a_server_function_that_a_route_of_the_adapter_dispatches {
+            let case = PanicCase::ServerFnBody;
+            to is_an_empty_500_without_a_panic_response {
+                equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 0, response_reports: vec![] })
+            }
+
+            when the_application_registers_a_panic_response {
+                let answering = Answering::Teapot;
+                to is_that_response_and_the_panic_is_reported_once {
+                    equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![] })
+                }
+
+                when the_panic_response_panics {
+                    let answering = Answering::Panics;
+                    to is_an_empty_500_and_each_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                    }
+                }
+            }
+        }
+
+        when it_begins_in_the_function_of_a_service_that_a_handler_of_the_application_runs {
+            let case = PanicCase::OwnService(OwnService::Function(Options::Untouched));
+            to is_an_empty_500_without_a_panic_response {
+                equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+            }
+
+            when the_application_registers_a_panic_response {
+                let answering = Answering::Teapot;
+                to is_that_response_and_the_panic_is_reported_once {
+                    equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                }
+
+                when the_panic_response_panics {
+                    let answering = Answering::Panics;
+                    to is_an_empty_500_and_each_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                    }
+                }
+            }
+
+            when the_function_set_a_status_in_its_response_options_before_the_panic {
+                let case = PanicCase::OwnService(OwnService::Function(Options::Status));
+                to is_an_empty_500_without_a_panic_response {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                }
+
+                when the_application_registers_a_panic_response {
+                    let answering = Answering::Teapot;
+                    to is_that_response_and_the_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                    }
+
+                    when the_panic_response_panics {
+                        let answering = Answering::Panics;
+                        to is_an_empty_500_and_each_panic_is_reported_once {
+                            equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                        }
+                    }
+                }
+            }
+
+            when the_function_set_a_header_field_in_its_response_options_before_the_panic {
+                let case = PanicCase::OwnService(OwnService::Function(Options::Header));
+                to is_an_empty_500_without_a_panic_response {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                }
+
+                when the_application_registers_a_panic_response {
+                    let answering = Answering::Teapot;
+                    to is_that_response_and_the_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                    }
+
+                    when the_panic_response_panics {
+                        let answering = Answering::Panics;
+                        to is_an_empty_500_and_each_panic_is_reported_once {
+                            equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                        }
+                    }
+                }
+            }
+
+            when it_begins_in_the_layer_of_a_middleware_of_the_function {
+                let case = PanicCase::OwnService(OwnService::MiddlewareLayer);
+                to is_an_empty_500_without_a_panic_response {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                }
+            }
+
+            when it_begins_in_the_run_of_a_middleware_of_the_function {
+                let case = PanicCase::OwnService(OwnService::MiddlewareRun);
+                to is_an_empty_500_without_a_panic_response {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                }
+            }
+
+            when it_begins_in_the_size_of_the_body_of_its_response {
+                let case = PanicCase::OwnService(OwnService::BodySize);
+                to is_an_empty_500_without_a_panic_response {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                }
+            }
+
+            when it_begins_in_a_poll_of_the_body_of_its_response_after_the_headers {
+                let case = PanicCase::OwnService(OwnService::BodyAfterHeaders);
+                to ends_the_body_and_is_reported_once {
+                    equal(Answered { own: Answer::Truncated, body: None, function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                }
+
+                when the_application_registers_a_panic_response {
+                    let answering = Answering::Teapot;
+                    to ends_the_body_without_calling_the_panic_response {
+                        equal(Answered { own: Answer::Truncated, body: None, function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                    }
+                }
+            }
+
+            when no_code_panics_and_the_body_of_its_response_yields_an_error_after_the_headers {
+                let case = PanicCase::OwnService(OwnService::BodyErrorAfterHeaders);
+                let answering = Answering::Teapot;
+                to ends_the_connection_after_the_bytes_of_the_body_without_calling_the_panic_response {
+                    equal(Answered { own: Answer::Truncated, body: None, function_header: false, bystander: Answer::Status(200), reports: vec![], calls: 0, response_reports: vec![] })
+                }
+            }
+
+            when no_code_panics_and_the_body_of_its_response_yields_an_error_that_the_handler_reads_before_it_answers {
+                let case = PanicCase::OwnService(OwnService::BodyErrorReadByTheHandler);
+                let answering = Answering::Teapot;
+                to ends_the_connection_without_an_answer_and_without_calling_the_panic_response {
+                    equal(Answered { own: Answer::Disconnected, body: None, function_header: false, bystander: Answer::Status(200), reports: vec![], calls: 0, response_reports: vec![] })
+                }
+            }
+        }
+
+        when it_begins_in_the_function_of_a_service_that_the_middleware_of_a_function_dispatched_by_a_route_of_the_adapter_runs {
+            let case = PanicCase::NestedService(Options::Untouched);
+            to is_an_empty_500_without_a_panic_response {
+                equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+            }
+
+            when the_application_registers_a_panic_response {
+                let answering = Answering::Teapot;
+                to is_that_response_and_the_panic_is_reported_once {
+                    equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                }
+
+                when that_response_has_a_success_status {
+                    let answering = Answering::Accepted;
+                    to is_that_response_as_it_is_and_the_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(202), body: Some(b"accepted".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                    }
+                }
+
+                when the_panic_response_panics {
+                    let answering = Answering::Panics;
+                    to is_an_empty_500_and_each_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                    }
+                }
+            }
+
+            when the_function_set_a_status_in_its_response_options_before_the_panic {
+                let case = PanicCase::NestedService(Options::Status);
+                to is_an_empty_500_without_a_panic_response {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                }
+
+                when the_application_registers_a_panic_response {
+                    let answering = Answering::Teapot;
+                    to is_that_response_and_the_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                    }
+
+                    when that_response_has_a_success_status {
+                        let answering = Answering::Accepted;
+                        to is_that_response_as_it_is_and_the_panic_is_reported_once {
+                            equal(Answered { own: Answer::Status(202), body: Some(b"accepted".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                        }
+                    }
+
+                    when the_panic_response_panics {
+                        let answering = Answering::Panics;
+                        to is_an_empty_500_and_each_panic_is_reported_once {
+                            equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                        }
+                    }
+                }
+            }
+
+            when the_function_set_a_header_field_in_its_response_options_before_the_panic {
+                let case = PanicCase::NestedService(Options::Header);
+                to is_an_empty_500_without_a_panic_response {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 0, response_reports: vec![] })
+                }
+
+                when the_application_registers_a_panic_response {
+                    let answering = Answering::Teapot;
+                    to is_that_response_and_the_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                    }
+
+                    when that_response_has_a_success_status {
+                        let answering = Answering::Accepted;
+                        to is_that_response_as_it_is_and_the_panic_is_reported_once {
+                            equal(Answered { own: Answer::Status(202), body: Some(b"accepted".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![] })
+                        }
+                    }
+
+                    when the_panic_response_panics {
+                        let answering = Answering::Panics;
+                        to is_an_empty_500_and_each_panic_is_reported_once {
+                            equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Service], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                        }
+                    }
+                }
+            }
+        }
+
+        when it_begins_in_the_view_of_a_page_of_a_static_route_rendered_for_a_cache_miss {
+            let case = PanicCase::StaticMiss(StaticMiss::View);
+            to is_an_empty_500_without_a_panic_response {
+                equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 0, response_reports: vec![] })
+            }
+
+            when the_application_registers_a_panic_response {
+                let answering = Answering::Teapot;
+                to is_that_response_and_the_panic_is_reported_once {
+                    equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 1, response_reports: vec![] })
+                }
+
+                when the_panic_response_panics {
+                    let answering = Answering::Panics;
+                    to is_an_empty_500_and_each_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                    }
+                }
+            }
+
+            when it_begins_in_a_task_that_the_view_spawned_and_stops_the_render {
+                let case = PanicCase::StaticMiss(StaticMiss::Task);
+                to is_an_empty_500_without_a_panic_response {
+                    equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 0, response_reports: vec![] })
+                }
+
+                when the_application_registers_a_panic_response {
+                    let answering = Answering::Teapot;
+                    to is_that_response_and_the_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 1, response_reports: vec![] })
+                    }
+
+                    when the_panic_response_panics {
+                        let answering = Answering::Panics;
+                        to is_an_empty_500_and_each_panic_is_reported_once {
+                            equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                        }
+                    }
+                }
+            }
+        }
+
+        when it_begins_in_the_context_callback_of_a_file_that_the_fallback_serves {
+            let case = PanicCase::FileHitContext;
+            to is_an_empty_500_without_a_panic_response {
+                equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 0, response_reports: vec![] })
+            }
+
+            when the_application_registers_a_panic_response {
+                let answering = Answering::Teapot;
+                to is_that_response_and_the_panic_is_reported_once {
+                    equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![] })
+                }
+
+                when the_panic_response_panics {
+                    let answering = Answering::Panics;
+                    to is_an_empty_500_and_each_panic_is_reported_once {
+                        equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                    }
+                }
+            }
+        }
+    }
+
+    expect(two_misses(answering)) as the_answers_to_two_cache_misses_that_wait_for_one_static_generation_whose_task_panics {
+        let answering = Answering::Default;
+        to are_empty_500s_and_the_panic_is_reported_once {
+            equal(TwoMisses { answers: vec![(Answer::Status(500), Some(vec![])); 2], bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 0, response_reports: vec![] })
+        }
+
+        when the_application_registers_a_panic_response {
+            let answering = Answering::Teapot;
+            to are_that_response_from_one_call_for_each_and_the_panic_is_reported_once {
+                equal(TwoMisses { answers: vec![(Answer::Status(418), Some(b"teapot".to_vec())); 2], bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 2, response_reports: vec![] })
+            }
+
+            when the_panic_response_panics {
+                let answering = Answering::Panics;
+                to are_empty_500s_and_each_panic_is_reported_once {
+                    equal(TwoMisses { answers: vec![(Answer::Status(500), Some(vec![])); 2], bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 2, response_reports: vec![Boundary::PanicResponse, Boundary::PanicResponse] })
+                }
+            }
         }
     }
 

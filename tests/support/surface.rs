@@ -48,6 +48,7 @@ surface! {
     DEFAULT_PAYLOAD_LIMIT: No,
     DEFAULT_WS_CHANNEL_BUFFER: No,
     LeptosServerFnConfig: No,
+    PanicResponse: No,
     extract: No,
     extract_with_err: No,
     file_and_error_handler: ApplicationRoute,

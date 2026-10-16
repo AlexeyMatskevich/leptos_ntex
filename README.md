@@ -153,6 +153,7 @@ then renders the Leptos shell with `404 Not Found` when no file exists.
 | `redirect(path)` | Issue a redirect from inside a server function |
 | `ResponseOptions` | Mutate response headers/status from inside a server function |
 | `LeptosServerFnConfig` | Configure payload limit, WebSocket buffer, WS subprotocol |
+| `PanicResponse` | Set the response to a request whose application code panicked before the adapter built its response |
 | `try_init_executor` | Eagerly install the ntex-backed Leptos executor |
 | `register_explicit` | Manually register server functions when `inventory` is unavailable |
 | `server_fn_paths`, `get_server_fn_service` | Advanced hooks for custom server-fn routing |
@@ -561,17 +562,17 @@ same wrapper supports ntex's default Neon backend and its Tokio backend; enable
 A panic of application code while the adapter answers a request does not
 unwind into the ntex runtime. That covers the render of a page by
 `handle_response_inner`, `render_app_async_with_context` and
-`render_app_to_stream_with_context`, server functions and their middleware,
-and the shell of the file fallback and the context callback of a file that
-it serves. While the adapter builds the response, the request is answered
-with `500`. Once the response was built, its body ends with an error after
-the headers. The panic is reported once, and another request in progress on
-the same worker is still answered. State that the application shares between
-requests may be left inconsistent by the panic; report the failure from the
-application's own code if the process must stop. The documentation of
-`NtexExecutor` says under which reactive Owner the tasks spawned through it
-run and, for each reactive scope that it names, that a panic of such a task
-spawned in the scope stops it, and what sees that stop. The documentation of
+`render_app_to_stream_with_context`, the render of a page of a static route
+for the cache misses that wait for its generation, server functions and their
+middleware, also in the service that `get_server_fn_service` returns, and the
+shell of the file fallback and the context callback of a file that it serves.
+The request is answered as the documentation of `PanicResponse` says, and
+another request in progress on the same worker is still answered. State that
+the application shares between requests may be left inconsistent by the
+panic; report the failure from the application's own code if the process must
+stop. The documentation of `NtexExecutor` says under which reactive Owner the
+tasks spawned through it run and, for each reactive scope that it names, that
+a panic of such a task spawned in the scope stops it, and what sees that stop. The documentation of
 `NtexServerFnBackend` says when a panic of a task of its `Server::spawn` stops
 such a scope, and what the stop of the reactive scope of a request does to the
 tasks that keep it.

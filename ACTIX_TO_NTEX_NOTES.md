@@ -87,15 +87,18 @@ Public API that has no counterpart in either `leptos_actix` or
 - **`LeptosServerFnConfig`.**  Per-app tunables (`payload_limit`,
   `ws_channel_buffer`, `ws_subprotocol`) registered via
   `App::state`.
+- **`PanicResponse`.**  The response to a request whose application code
+  panicked before the adapter built its response, registered via
+  `App::state`.
 - **`register_explicit::<T>()`.**  Manual server-function registration
   for platforms where `inventory` auto-collection doesn't work
   (wasm, edge runtimes) and for test binaries.
 - **`server_fn_paths()`.**  Iterator over registered `(path, method)`
   pairs; used internally by `leptos_routes*` and exposed for custom
   routing.
-- **`get_server_fn_service()`.**  Looks up the middleware-wrapped
-  service for a server function by path and method; called from
-  `handle_server_fns` and exposed for advanced compositions.
+- **`get_server_fn_service()`.**  Returns the service that runs a server
+  function, found by path and method, with its middleware, for advanced
+  compositions; its documentation says how the service answers a panic.
 - **`try_init_executor()`.**  Fallible executor installation that
   returns `AlreadySet` instead of panicking, for apps that mix
   runtimes and want to fail fast at startup.

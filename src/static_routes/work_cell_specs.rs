@@ -1187,7 +1187,7 @@ fn render_report(
     reports_for(
         &"/cell".into(),
         &Rendered {
-            result,
+            result: result.map_err(Into::into),
             page_published,
             page_unread: page_unread.then(|| "the stored page cannot be read".to_owned()),
             regeneration_unavailable,

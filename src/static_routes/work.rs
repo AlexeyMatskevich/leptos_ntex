@@ -50,8 +50,8 @@ use std::{
 
 use super::policy::{Refusal, Taken, Ticket};
 use super::{
-    Permit, RenderTemplate, StaticOutcome, StaticPolicyError, StaticResult, StaticRoutePolicy,
-    StaticRuntime, StaticWorkKey,
+    Failure, Permit, RenderTemplate, StaticOutcome, StaticPolicyError, StaticResult,
+    StaticRoutePolicy, StaticRuntime, StaticWorkKey,
 };
 use crate::request::{RequestAccessError, ScopeBound, ScopeEnd, ScopeId};
 use ntex::http::StatusCode;
@@ -157,7 +157,7 @@ mod held {
             out.deliveries.extend(
                 requests
                     .into_iter()
-                    .map(|caller| (caller.result, Err(refusal.clone()))),
+                    .map(|caller| (caller.result, Err(refusal.clone().into()))),
             );
         }
         /// Whether a [`Demand::Request`] caller waits.
@@ -344,9 +344,10 @@ enum Ended {
 }
 
 impl Ended {
-    /// The error callers still waiting on the work receive.
-    fn error(self) -> StaticPolicyError {
-        StaticPolicyError::Render(
+    /// The failure callers still waiting on the work receive: stopped by a
+    /// panic for [`Ended::TaskPanicked`].
+    fn error(self) -> Failure {
+        let error = StaticPolicyError::Render(
             match self {
                 Self::Finished => "static generation ended",
                 Self::TaskPanicked | Self::TaskLost => "static render task ended before completion",
@@ -354,7 +355,11 @@ impl Ended {
                 Self::OwnerStopped => "static generation ended with the request scope that ran it",
             }
             .to_owned(),
-        )
+        );
+        match self {
+            Self::TaskPanicked => Failure::stopped(error, crate::owner::Stopped::Panicked),
+            Self::Finished | Self::TaskLost | Self::Fault | Self::OwnerStopped => error.into(),
+        }
     }
 }
 
@@ -488,13 +493,18 @@ fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Vec<Report> {
                 status: parts.as_ref().and_then(|parts| parts.status),
             })
         }
-        Err(StaticPolicyError::WorkCapacity { .. }) => None,
-        Err(
-            error @ (StaticPolicyError::Storage(_)
-            | StaticPolicyError::AlreadyStarted
-            | StaticPolicyError::ConflictingPolicy
-            | StaticPolicyError::Render(_)),
-        ) => Some(Report::Failed {
+        Err(Failure {
+            error: StaticPolicyError::WorkCapacity { .. },
+            ..
+        }) => None,
+        Err(Failure {
+            error:
+                error @ (StaticPolicyError::Storage(_)
+                | StaticPolicyError::AlreadyStarted
+                | StaticPolicyError::ConflictingPolicy
+                | StaticPolicyError::Render(_)),
+            ..
+        }) => Some(Report::Failed {
             path: path.clone(),
             error: error.clone(),
         }),
@@ -1447,7 +1457,7 @@ impl TaskSeat {
                         }
                         Taken::Refused(refusal) => {
                             out.reports.extend(refusal.report());
-                            open.callers.deliver(&Err(refusal.error()), out);
+                            open.callers.deliver(&Err(refusal.error().into()), out);
                             open.offered.withdraw(&mut out.discarded);
                             open.refresh_due = false;
                             Step::Stay(Poll::Ready(Begin::Nothing))
@@ -1610,6 +1620,12 @@ impl StaticRuntime {
     /// How many works this runtime has registered.
     pub(super) fn works_started(&self) -> usize {
         self.started.load(Ordering::Relaxed)
+    }
+
+    /// The admitted callers that the open works of this runtime hold, for a
+    /// specification outside this module.
+    pub(crate) fn waiting_callers(&self) -> usize {
+        self.snapshot().iter().map(|row| row.callers).sum()
     }
 
     /// Reads the state of static work for a specification: one row per

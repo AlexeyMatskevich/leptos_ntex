@@ -5,5 +5,5 @@ fails = ["expect_a_connection_read_to_its_end::when_a_second_status_line::when_i
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "    let status_lines = (0..bytes.len())\n"
-replace = "    let status_lines = std::iter::once(0)\n        .chain((1..bytes.len()).filter(|at| bytes[at - 1] == b'\\n'))\n"
+find = "    (0..bytes.len())\n"
+replace = "    std::iter::once(0)\n        .chain((1..bytes.len()).filter(|at| bytes[at - 1] == b'\\n'))\n"

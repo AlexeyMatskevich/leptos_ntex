@@ -20,7 +20,9 @@ pub mod server_fn;
 pub mod static_routes;
 mod synthetic;
 
-pub use config::{DEFAULT_PAYLOAD_LIMIT, DEFAULT_WS_CHANNEL_BUFFER, LeptosServerFnConfig};
+pub use config::{
+    DEFAULT_PAYLOAD_LIMIT, DEFAULT_WS_CHANNEL_BUFFER, LeptosServerFnConfig, PanicResponse,
+};
 pub use extract::{extract, extract_with_err};
 pub use files::{
     file_and_error_handler, file_and_error_handler_with_context, site_pkg_dir_service,
