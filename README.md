@@ -468,8 +468,9 @@ cargo run --locked --example isr_startup -- target/bounded-isr --bounded
 
 Its limits are demonstration values, not recommended capacities or library
 defaults. Choose limits for your route set, assets and publication peak.
-`try_generate` returns the number of completed paths and, when paths fail, each
-failed path with the `StaticPolicyError` that failed it; earlier artifacts and
+`try_generate` returns the number of completed paths and, when one or more
+paths have a `StaticPolicyError`, the failures that the documentation of
+`StaticGenerationError::failures` describes; earlier artifacts and
 subscriptions survive a later failure.
 A refused capacity on an HTTP cache miss returns `503`; a configuration fault,
 such as a publisher that is not bound to the installed policy, returns `500`.
@@ -569,11 +570,11 @@ the same worker is still answered. State that the application shares between
 requests may be left inconsistent by the panic; report the failure from the
 application's own code if the process must stop. The documentation of
 `NtexExecutor` says under which reactive Owner the tasks spawned through it
-run and when a panic of such a task stops a reactive scope of a request, and
-lists those scopes, what holds each of them and what sees its stop. The
-documentation of `NtexServerFnBackend` says when a panic of a task of its
-`Server::spawn` stops such a scope, and what a stop does to the tasks that
-keep it.
+run and, for each reactive scope that it names, that a panic of such a task
+spawned in the scope stops it, and what sees that stop. The documentation of
+`NtexServerFnBackend` says when a panic of a task of its `Server::spawn` stops
+such a scope, and what the stop of the reactive scope of a request does to the
+tasks that keep it.
 
 `Request` is a clonable, transferable handle to a native request owned by that
 scope. Access the native request through `request.with(|http| ...)`: access on

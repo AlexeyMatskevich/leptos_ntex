@@ -1,4 +1,4 @@
-about = "a task that the executor spawned for a life that contains its panics reports its panic without stopping that life, so a request that waits for the work of the task is never answered, the body of a response that the life holds goes on to its end, and a task of Server::spawn that keeps the life after the response runs on"
+about = "a task that the executor spawned for a life reports its panic without stopping that life, so a request that waits for the work of the task is never answered, the body of a response that the life holds goes on to its end, and a task of Server::spawn that keeps the life after the response runs on"
 spec = "src/tests/panic_boundary.rs"
 target = "lib"
 fails = [
@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "                    Some(life) if life.on_panic == OnPanic::Contain => {\n                        life.stop(Boundary::Task, payload);\n                    }\n"
-replace = "                    Some(life) if life.on_panic == OnPanic::Contain => {\n                        report_panic(Boundary::Task, &*payload);\n                    }\n"
+find = "                    Some(life) => life.stop(Boundary::Task, payload),\n"
+replace = "                    Some(_) => report_panic(Boundary::Task, &*payload),\n"

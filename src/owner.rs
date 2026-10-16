@@ -116,7 +116,7 @@ impl Boundary {
 ///
 /// A panic in [`Life::enter`] or in a poll of an [`InLife`] stops the life,
 /// which then goes on as its [`OnPanic`] says; a panic of a task that
-/// [`spawn`] started for a life that contains its panics stops it as well.
+/// [`spawn`] started for the life stops it as [`spawn`] says.
 /// After that, [`Life::enter`] does not run its work, and a poll of an
 /// [`InLife`] of the life destroys its value instead of polling it; each
 /// returns [`Stopped`]. Stopping a life wakes the tasks that last polled
@@ -662,10 +662,9 @@ impl<F: ?Sized> Drop for Unowned<F> {
 ///   destroyed at once.
 /// - Otherwise, when `life` has [`Tasks::Park`], the life keeps `task`.
 /// - Otherwise `task` is spawned on the ntex runtime of this thread and
-///   polled there. A panic of a poll ends the task; when `life` is a running
-///   life that contains its panics, it stops `life` and is reported as
-///   [`Life`]'s stop reports it, at [`Boundary::Task`], and otherwise it is
-///   reported at [`Boundary::Task`]. The task holds `life` weakly.
+///   polled there. A panic of a poll ends the task and is reported once, at
+///   [`Boundary::Task`]; while `life` exists, the panic also stops it,
+///   whatever its [`OnPanic`]. The task holds `life` weakly.
 pub(crate) fn spawn(task: Pin<Box<dyn Future<Output = ()>>>, life: Option<&Life>) {
     let task = Unowned(Some(task));
     match life {
@@ -699,10 +698,8 @@ impl Future for TaskShell {
             }
             Err(payload) => {
                 match this.life.upgrade() {
-                    Some(life) if life.on_panic == OnPanic::Contain => {
-                        life.stop(Boundary::Task, payload);
-                    }
-                    _ => report_panic(Boundary::Task, &*payload),
+                    Some(life) => life.stop(Boundary::Task, payload),
+                    None => report_panic(Boundary::Task, &*payload),
                 }
                 this.task.destroy();
                 Poll::Ready(())

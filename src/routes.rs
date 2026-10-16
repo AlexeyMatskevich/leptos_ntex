@@ -35,10 +35,22 @@ trait NtexPath {
     fn to_ntex_path(&self) -> String;
 }
 
-/// The ntex path of the route whose path is `segments`, which names the
-/// route in the failures of static generation.
-pub(crate) fn route_template(segments: Vec<PathSegment>) -> String {
-    segments.to_ntex_path()
+/// The ntex paths of the route whose path is `segments`, one for each
+/// expansion of its optional parameters, as the listings of the route name
+/// them.
+pub(crate) fn listing_paths(segments: Vec<PathSegment>) -> Vec<String> {
+    segments
+        .expand_optionals()
+        .into_iter()
+        .map(|path| {
+            let path = path.to_ntex_path();
+            if path.is_empty() {
+                "/".to_string()
+            } else {
+                path
+            }
+        })
+        .collect()
 }
 
 impl NtexPath for Vec<PathSegment> {
@@ -113,25 +125,15 @@ trait IntoRouteListing {
 
 impl IntoRouteListing for RouteListing {
     fn into_route_listing(self) -> Vec<NtexRouteListing> {
-        self.path()
-            .to_vec()
-            .expand_optionals()
+        listing_paths(self.path().to_vec())
             .into_iter()
-            .map(|path| {
-                let path = path.to_ntex_path();
-                let path = if path.is_empty() {
-                    "/".to_string()
-                } else {
-                    path
-                };
-                NtexRouteListing {
-                    path,
-                    mode: self.mode().clone(),
-                    methods: self.methods().collect(),
-                    regenerate: self.regenerate().into(),
-                    exclude: false,
-                    runtime: crate::static_routes::StaticRuntime::shared(),
-                }
+            .map(|path| NtexRouteListing {
+                path,
+                mode: self.mode().clone(),
+                methods: self.methods().collect(),
+                regenerate: self.regenerate().into(),
+                exclude: false,
+                runtime: crate::static_routes::StaticRuntime::shared(),
             })
             .collect()
     }

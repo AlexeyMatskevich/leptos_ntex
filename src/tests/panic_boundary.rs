@@ -38,10 +38,9 @@
 //!   do, and the reply that this function returns keeps the life in its
 //!   body for pages and the shell alike, so the rows of a page after the
 //!   headers stand for it.
-//! - A panic in the render of a static page: the lives of static generation
-//!   resume the panics of their application code instead of containing
-//!   them, and these rows do not specify what the request of a cache miss
-//!   gets then.
+//! - A panic in the render of a static page: `crate::tests::task_panic_scope`
+//!   specifies what a cache miss gets when the view of the page, or a task
+//!   spawned in its render, panics.
 //! - The reactive scope in which the work of a request is destroyed after
 //!   its life stopped: `InLife` destroys that work in one place, and
 //!   `crate::owner::specs` `the_value_of_a_life` holds that scope.

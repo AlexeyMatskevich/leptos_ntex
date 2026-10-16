@@ -799,6 +799,7 @@ mod rendering;
 mod server_fn_http;
 mod static_routes;
 mod task_ownership;
+mod task_panic_scope;
 mod unit_specs;
 mod websocket;
 

@@ -42,8 +42,12 @@ pub use response::NtexServerResponse;
 /// of `leptos::task::spawn` does, runs under that Owner.
 ///
 /// A panic of the task ends the task and is reported once. When the task was
-/// spawned in one of the reactive scopes of a request listed below, the panic
-/// also stops that scope while the scope exists.
+/// spawned in one of the reactive scopes of a request listed below, in the
+/// reactive scope of the render of a page of a static route, or in the
+/// reactive scope of the calls of
+/// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
+/// into the application outside the render of a page, the panic also stops
+/// that scope while the scope exists.
 ///
 /// The reactive scopes of a request are the following, each with the values
 /// that hold it; the scope exists while one of them holds it:
@@ -75,6 +79,16 @@ pub use response::NtexServerResponse;
 /// - A task of `Server::spawn` that keeps the scope is cancelled, as
 ///   [`NtexServerFnBackend`] says.
 /// - When only such tasks hold the scope, the answer stays as it is.
+///
+/// While the static generation of a page renders it, a stop of the scope of
+/// that render fails the render: the cache miss that started the generation
+/// is answered with `500`, and `try_generate` lists the path of the page
+/// among its failures. While `try_generate` runs, a stop of the scope of its
+/// calls into the application makes it list each static route whose paths
+/// it has not resolved yet, and each path whose generation it has not waited
+/// for, among its failures, as
+/// [`StaticGenerationError::failures`](crate::StaticGenerationError::failures)
+/// says.
 pub struct NtexExecutor;
 
 impl any_spawner::CustomExecutor for NtexExecutor {
@@ -113,8 +127,8 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// `Server::spawn` started outside the reactive scopes above ends the task
 /// and is reported once.
 ///
-/// A panic of the task while it keeps one of the reactive scopes of a request
-/// that [`NtexExecutor`] lists is reported once and stops that scope, and
+/// A panic of the task while it keeps one of the reactive scopes that
+/// [`NtexExecutor`] names is reported once and stops that scope, and
 /// [`NtexExecutor`] says what sees the stop.
 ///
 /// When a panic stops the reactive scope of a request that the task keeps,

@@ -758,10 +758,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of `leptos::task::spawn_local` is reported once and ends the task, and the
   runtime goes on. The documentation of `NtexExecutor` lists the reactive
   scopes of a request, what holds each of them and what sees its stop, and
-  that of `NtexServerFnBackend` what a stop does to its tasks. A panic of a
-  task that `leptos::task::spawn_local` or `Server::spawn` started outside the
-  reactive scopes in which the adapter runs application code is reported once
-  and ends the task, and the runtime goes on. A panic in the destructor of the
+  that of `NtexServerFnBackend` what a stop does to its tasks. Such a panic
+  of a task spawned in the reactive scope of the render of a page of a static
+  route, or of the calls of `StaticRouteGenerator::try_generate` into the
+  application, stops that scope as well, and the documentation of
+  `NtexExecutor` says what sees that stop. A panic of a task that
+  `leptos::task::spawn_local` or `Server::spawn` started outside the reactive
+  scopes in which the adapter runs application code is reported once and ends
+  the task, and the runtime goes on. A panic in the destructor of the
   future of a task that `leptos::task::spawn_local` started outside those
   scopes, when the task destroys that future after it ended, is reported once
   as well, and the runtime goes on. In 0.8.0 the panic of a task that

@@ -1,0 +1,11 @@
+about = "the task of a static generation is handed to the ntex runtime as it is, so a panic of the render of the page in that task unwinds into the runtime of its worker and ends the System of the worker instead of failing the cache miss that waits for it"
+spec = "src/tests/task_panic_scope.rs"
+target = "lib"
+fails = [
+    "tests::task_panic_scope::expect_a_panic_of_the_view_of_a_static_page_itself::to_answers_the_cache_miss_with_500_and_is_reported_by_the_task",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                crate::owner::spawn(Box::pin(task), None);\n"
+replace = "                let _ = ntex::rt::spawn(task);\n"

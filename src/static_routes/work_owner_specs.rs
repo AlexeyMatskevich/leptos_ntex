@@ -47,8 +47,7 @@ enum Fate {
     /// The next render of the page panics inside the generation task, and
     /// nothing else of the worker does: an event of the regeneration stream,
     /// the release of the render slot or the release of the held render
-    /// starts that render. The worker returns once the generation ended if
-    /// its System still runs.
+    /// starts that render. The worker returns once the generation ended.
     ItsGenerationTaskPanics,
 }
 
@@ -625,10 +624,10 @@ impl Fate {
     fn panic(self) -> Option<&'static str> {
         match self {
             Self::Panics => Some(WORKER_PANIC),
-            Self::ItsGenerationTaskPanics => Some(RENDER_PANIC),
-            Self::ReturnsNormally | Self::ClosesItsScopeWhileRunning | Self::ClosesANestedScope => {
-                None
-            }
+            Self::ReturnsNormally
+            | Self::ClosesItsScopeWhileRunning
+            | Self::ClosesANestedScope
+            | Self::ItsGenerationTaskPanics => None,
         }
     }
 }
@@ -1458,15 +1457,7 @@ lets_expect! {
         }
         when its_fate_is_that_its_generation_task_panics {
             let fate = Fate::ItsGenerationTaskPanics;
-            to is_taken_for_its_fate_only_with_the_payload_of_the_render {
-                equal([
-                    (Payload::TheWorkerPanics, Ending::Resumed),
-                    (Payload::TheRenderPanics, Ending::TakenForItsFate),
-                    (Payload::AnotherStaticMessage, Ending::Resumed),
-                    (Payload::AStepThatDidNotHappen, Ending::Resumed),
-                    (Payload::NotText, Ending::Resumed),
-                ])
-            }
+            to is_resumed_whatever_its_payload { equal(RESUMED_WHATEVER_ITS_PAYLOAD) }
         }
     }
 

@@ -1,0 +1,12 @@
+about = "try_generate keys the failure of a static route whose paths it did not resolve by one path of the route, so a route with an optional parameter is listed under only one of the paths of its listings"
+spec = "src/tests/task_panic_scope.rs"
+target = "lib"
+fails = [
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_in_a_reactive_scope::when_the_scope_is_the_calls_of_try_generate_into_the_application::to_lists_each_path_and_route_not_generated_and_is_reported_once_by_the_task",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_in_a_reactive_scope::when_the_scope_is_the_calls_of_try_generate_into_the_application::when_the_task_was_spawned_through_the_server_function_backend::to_lists_each_path_and_route_not_generated_and_is_reported_once_by_the_task",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                        crate::routes::listing_paths(template)\n                                            .into_iter()\n"
+replace = "                                        crate::routes::listing_paths(template)\n                                            .into_iter()\n                                            .take(1)\n"

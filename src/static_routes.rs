@@ -99,9 +99,19 @@ fn render_stopped(route: &RoutePath, cause: Stopped) -> StaticPolicyError {
 
 /// The error of the static generation of `path` by `try_generate` when the
 /// life of its calls into the application stopped before that generation
-/// ended.
+/// returned to it.
 fn generation_stopped(path: &str, cause: Stopped) -> StaticPolicyError {
-    StaticPolicyError::Render(format!("{cause} while generating {path}"))
+    StaticPolicyError::Render(format!(
+        "try_generate did not wait for the generation of {path}: {cause} in the reactive scope of its calls into the application"
+    ))
+}
+
+/// The error of each path of a static route whose paths `try_generate` did
+/// not resolve because the life of its calls into the application stopped.
+fn paths_stopped(cause: Stopped) -> StaticPolicyError {
+    StaticPolicyError::Render(format!(
+        "the paths of the route were not resolved: {cause} in the reactive scope of the calls of try_generate into the application"
+    ))
 }
 
 // A render request is distinct from the subscription that may trigger later
@@ -565,7 +575,10 @@ impl StaticGenerationError {
     pub fn completed(&self) -> usize {
         self.completed
     }
-    /// Typed failures paired with their resolved static path.
+    /// Typed failures, each a path paired with its [`StaticPolicyError`]. The
+    /// path is a resolved static path or, for a static route whose paths were
+    /// not resolved, each path of the route as
+    /// [`NtexRouteListing::path`](crate::NtexRouteListing::path) gives it.
     pub fn failures(&self) -> &[(String, StaticPolicyError)] {
         &self.failures
     }
@@ -677,8 +690,8 @@ impl StaticRouteGenerator {
                         .is_some();
                     Box::pin(async move {
                         let life = Life::over(owner, OnPanic::Resume);
-                        // A stopped life returns its cause here and from each
-                        // work below, so each static route reports it.
+                        // The life is new, so it runs the callback. Once the
+                        // life is stopped, each work below returns the cause.
                         let _ = life.enter(additional_context.clone());
                         let mut initial = Vec::new();
                         let mut report = StaticGenerationReport::default();
@@ -693,12 +706,12 @@ impl StaticRouteGenerator {
                                 Ok(Some(paths)) => paths,
                                 Ok(None) => continue,
                                 Err(cause) => {
-                                    failures.push((
-                                        crate::routes::route_template(template),
-                                        StaticPolicyError::Render(format!(
-                                            "{cause} while resolving the paths of the route"
-                                        )),
-                                    ));
+                                    let error = paths_stopped(cause);
+                                    failures.extend(
+                                        crate::routes::listing_paths(template)
+                                            .into_iter()
+                                            .map(|path| (path, error.clone())),
+                                    );
                                     continue;
                                 }
                             };
@@ -796,7 +809,8 @@ impl StaticRouteGenerator {
     ///
     /// # Errors
     ///
-    /// Lists each path whose generation failed, with its cause. Without an
+    /// Returns [`StaticGenerationError`] when one or more paths have an error;
+    /// its [`failures`](StaticGenerationError::failures) lists them. Without an
     /// active request scope on this thread, a path whose page has no
     /// generation open is listed and not published, and the missing scope is
     /// also reported on stderr, at most once per process. A resolved path that cannot name the file of a static
