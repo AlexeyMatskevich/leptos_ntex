@@ -1,0 +1,11 @@
+about = "spawn hands a task to the ntex runtime while a life with Tasks::Park ends, so a task that a cleanup hook of the route walk spawns outlives the call"
+spec = "src/tests/executor.rs"
+target = "lib"
+fails = [
+    "tests::executor::expect_what_the_route_walk_leaves::when_a_cleanup_hook_of_the_app_spawns_a_task::to_destroys_the_task_where_it_is_spawned",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        _ if ENDING_PARKED.get() > 0 => drop(task),\n"
+replace = ""

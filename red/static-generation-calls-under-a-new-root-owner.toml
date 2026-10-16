@@ -12,4 +12,4 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = "                        let life = Life::over(owner, OnPanic::Resume);\n"
-replace = "                        let _ = owner;\n                        let life = Life::root(OnPanic::Resume);\n"
+replace = "                        let _ = owner;\n                        let life = Life::root(OnPanic::Resume, crate::owner::Tasks::Run, None);\n"

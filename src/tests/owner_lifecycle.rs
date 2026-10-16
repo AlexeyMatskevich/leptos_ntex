@@ -514,8 +514,7 @@ lets_expect! {
     }
 }
 
-/// The Owner that is current where a request is driven: the caller of the
-/// handler or of `handle_response_inner`.
+/// The Owner that is current where `end_request` runs.
 #[derive(Clone, Copy)]
 enum Caller {
     /// An Owner that provides `CallerMarker(7)`.
@@ -524,7 +523,8 @@ enum Caller {
     Absent,
 }
 
-/// How the reactive scope of a request ends.
+/// How the reactive scope in which the context callback registers the
+/// probed hook ends.
 #[derive(Clone, Copy)]
 enum Stage {
     /// `handle_response_inner` is dropped while its stream builder is pending.
@@ -550,6 +550,9 @@ enum Stage {
     /// The regeneration stream that the first render of a static page
     /// installed ends.
     RegenerationEnded,
+    /// `generate_route_list_with_exclusions_and_ssg_and_context` returns
+    /// from the walk of an app.
+    RouteWalkEnded,
 }
 
 #[server(name = CleanupHookProbe, prefix = "/cleanup_hook_scope", endpoint = "probe", server = crate::NtexServerFnBackend)]
@@ -638,8 +641,8 @@ fn static_hook_app(
     }
 }
 
-/// Drives the request of `stage` to its end and returns whether the Owner
-/// current afterwards is `caller`.
+/// Drives `stage` until the reactive scope of the probed hook ended, and
+/// returns whether the Owner current afterwards is `caller`.
 async fn end_request(stage: Stage, probe: HookProbe, caller: Option<Owner>) -> bool {
     match stage {
         Stage::CancelledBeforeHeaders | Stage::BodyDroppedEarly | Stage::BodyCompleted => {
@@ -770,6 +773,15 @@ async fn end_request(stage: Stage, probe: HookProbe, caller: Option<Owner>) -> b
                     .expect("the hook reports its run");
             }
         }
+        Stage::RouteWalkEnded => {
+            let context = probe.clone();
+            let (_routes, generator) = super::gen_route_list_with_exclusions_and_ssg_and_context(
+                || view! { <p>"walked"</p> },
+                None,
+                move || context.context(),
+            );
+            drop(generator);
+        }
     }
     Owner::current() == caller
 }
@@ -857,6 +869,12 @@ lets_expect! {
                 equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
             }
         }
+        when the_route_walk_of_an_app_ends {
+            let stage = Stage::RouteWalkEnded;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
 
         when there_is_no_caller_owner {
             let caller = Caller::Absent;
@@ -908,6 +926,12 @@ lets_expect! {
             }
             when the_regeneration_stream_of_a_static_page_ends {
                 let stage = Stage::RegenerationEnded;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_route_walk_of_an_app_ends {
+                let stage = Stage::RouteWalkEnded;
                 to runs_the_hook_once_without_an_owner_and_leaves_none {
                     equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
                 }

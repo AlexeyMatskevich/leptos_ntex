@@ -1,4 +1,4 @@
-about = "the end of a life cleans up its root Owner while that Owner is current, so the on_cleanup hooks of a page, of the shell of the file fallback, of a served file, of a server function, of a static render and of a static render whose regeneration stream ends run under the Owner they were registered on"
+about = "the end of a life cleans up its root Owner while that Owner is current, so the on_cleanup hooks registered on it run under that Owner"
 spec = "src/tests/owner_lifecycle.rs"
 target = "lib"
 fails = [
@@ -20,6 +20,8 @@ fails = [
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_response_of_a_server_function_is_dropped::to_runs_the_hook_once_without_an_owner_and_leaves_none",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_static_render_of_a_page_ends::to_runs_the_hook_once_without_an_owner_and_leaves_none",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_regeneration_stream_of_a_static_page_ends::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_route_walk_of_an_app_ends::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_route_walk_of_an_app_ends::to_runs_the_hook_once_without_an_owner_and_leaves_none",
 ]
 
 [[edit]]

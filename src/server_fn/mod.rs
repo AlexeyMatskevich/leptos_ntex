@@ -31,13 +31,15 @@ pub use response::NtexServerResponse;
 ///
 /// Installed automatically from [`generate_route_list`](crate::generate_route_list)
 /// and friends. Installation itself does not require a running arbiter;
-/// spawning work does require an active ntex runtime.
+/// spawning work does require an active ntex runtime, except for the tasks of
+/// the route walk that the documentation of
+/// [`generate_route_list`](crate::generate_route_list) defines.
 ///
-/// A task spawned through it is not tied to the request that spawned it and
-/// may run after the response of that request ended. The adapter polls the
-/// task without making a reactive Owner current; a future that makes its own
-/// Owner current when it is polled, as the future of `leptos::task::spawn`
-/// does, runs under that Owner.
+/// Any other task spawned through it is not tied to the request that spawned
+/// it and may run after the response of that request ended.
+/// The adapter polls the task without making a reactive Owner current; a
+/// future that makes its own Owner current when it is polled, as the future
+/// of `leptos::task::spawn` does, runs under that Owner.
 ///
 /// A panic of the task ends the task and is reported once. When the task was
 /// spawned in one of the reactive scopes of a request listed below, the panic
@@ -105,7 +107,9 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// reactive scope of that request, render or call. It keeps that scope, with
 /// its contexts and `on_cleanup` hooks, until the task ends, also after the
 /// response was completed or dropped, `try_generate` returned or the stream
-/// of the regeneration function was dropped. A panic of a task that
+/// of the regeneration function was dropped. A task of the route walk that
+/// the documentation of [`generate_route_list`](crate::generate_route_list)
+/// defines goes as that documentation says. A panic of any other task that
 /// `Server::spawn` started outside the reactive scopes above ends the task
 /// and is reported once.
 ///

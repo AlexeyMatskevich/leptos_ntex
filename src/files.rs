@@ -667,7 +667,11 @@ where
             };
             if let Some(opened) = opened {
                 let res_options = ResponseOptions::default();
-                let life = crate::owner::Life::root(crate::owner::OnPanic::Contain);
+                let life = crate::owner::Life::root(
+                    crate::owner::OnPanic::Contain,
+                    crate::owner::Tasks::Run,
+                    None,
+                );
                 let served = life.enter(|| {
                     provide_context(req_ctx);
                     provide_context(res_options.clone());

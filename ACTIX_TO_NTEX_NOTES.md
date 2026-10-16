@@ -154,7 +154,9 @@ not stylistic:
   `NtexExecutor` implements `any_spawner::CustomExecutor` by
   delegating `spawn` / `spawn_local` to `ntex::rt::spawn`, which
   abstracts all three backends and keeps the spawned task on the same
-  arbiter that handles the request. Installed idempotently (guarded
+  arbiter that handles the request. The tasks of the route walk that the
+  rustdoc of `generate_route_list` defines are the exception, as it says.
+  Installed idempotently (guarded
   by a `std::sync::Once`) from every public entry point; the
   `try_init_executor()` helper lets apps that mix runtimes fail fast
   at startup with `ExecutorError::AlreadySet`. Installation does not check

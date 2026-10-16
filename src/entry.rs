@@ -8,14 +8,16 @@ mod reply;
 
 pub(crate) use reply::Reply;
 
-use crate::owner::OwnerContextFuture;
+use crate::owner::{Life, OnPanic, OwnerContextFuture, Tasks};
 use crate::server_fn::NtexExecutor;
+use hydration_context::SsrSharedContext;
 use leptos::config::LeptosOptions;
 use ntex::http::Payload;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Which executor `any_spawner` runs after [`install`] tried to install
 /// `NtexExecutor`.
@@ -66,6 +68,32 @@ pub(crate) fn process() {
                  cross-thread-drop caveats."
             )
         });
+    }
+}
+
+/// Runs `work`, the route walk of an application, after [`process`], as the
+/// documentation of [`generate_route_list`](crate::generate_route_list)
+/// describes, and returns its output. `work` runs in a life of its own with
+/// [`Tasks::Park`] over a new root Owner with an `SsrSharedContext`; on a
+/// panic of `work`, a walk of `()` ends the route collection of
+/// `leptos_router` before the life ends.
+pub(crate) fn traverse<T>(work: impl FnOnce() -> T) -> T {
+    process();
+    let walk = Life::root(
+        OnPanic::Resume,
+        Tasks::Park,
+        Some(Arc::new(SsrSharedContext::new())),
+    );
+    match std::panic::catch_unwind(AssertUnwindSafe(|| walk.enter(work))) {
+        Ok(walked) => {
+            walk.end();
+            walked.unwrap_or_else(|cause| unreachable!("a new life that resumes panics: {cause}"))
+        }
+        Err(payload) => {
+            crate::owner::contained([|| drop(leptos_router::RouteList::generate(|| ()))]);
+            walk.end();
+            std::panic::resume_unwind(payload)
+        }
     }
 }
 

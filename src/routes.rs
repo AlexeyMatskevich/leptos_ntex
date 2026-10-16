@@ -5,8 +5,7 @@
 //! [`register_leptos_routes`](crate::register_leptos_routes), the
 //! `generate_route_list*` family, and [`try_init_executor`].
 
-use hydration_context::SsrSharedContext;
-use leptos::{IntoView, context::provide_context, reactive::owner::Owner};
+use leptos::{IntoView, context::provide_context};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{
     ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode, location::RequestUrl,
@@ -181,6 +180,33 @@ impl NtexRouteListing {
 /// Walks the Leptos router tree and returns a list of routes that can be
 /// registered with ntex using [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes)
 /// or [`register_leptos_routes`](crate::register_leptos_routes).
+///
+/// The app is walked in a reactive scope of its own: a new root reactive
+/// Owner with a shared context for server rendering, and the Owners nested in
+/// it, on the calling thread. The tasks of the walk are the tasks spawned in
+/// that scope through [`NtexExecutor`](crate::NtexExecutor) or the
+/// `Server::spawn` of [`NtexServerFnBackend`](crate::NtexServerFnBackend),
+/// such as the task of a `Resource` created outside the routes, and the tasks
+/// that an `on_cleanup` hook spawns through
+/// [`NtexExecutor`](crate::NtexExecutor) while the walk ends. The walk keeps
+/// or destroys them instead of handing them to the ntex runtime, so it needs
+/// no running ntex runtime for them. Before this function returns:
+///
+/// - the tasks that the walk keeps are destroyed;
+/// - the adapter cleans up the root Owner of the walk once, with no Owner
+///   current: an `on_cleanup` hook that runs then runs without a current
+///   Owner, a task that it spawns through
+///   [`NtexExecutor`](crate::NtexExecutor) is destroyed at once, and a panic
+///   in that cleanup is reported once and does not leave this function;
+/// - the Owner that was current where this function was called is current
+///   again.
+///
+/// When the app panics during the walk, the panic continues from this
+/// function with its payload after the steps above, without a report of the
+/// adapter, and `RouteList::is_generating` returns `false` on this thread
+/// afterwards.
+///
+/// The other `generate_route_list*` functions walk the app in the same way.
 pub fn generate_route_list<IV>(
     app_fn: impl Fn() -> IV + 'static + Send + Clone,
 ) -> Vec<NtexRouteListing>
@@ -270,29 +296,25 @@ pub fn generate_route_list_with_exclusions_and_ssg_and_context<IV>(
 where
     IV: IntoView + 'static,
 {
-    crate::entry::process();
-
-    let owner = Owner::new_root(Some(Arc::new(SsrSharedContext::new())));
-    let (mock_meta, _) = ServerMetaContext::new();
-    let routes = owner
-        .with(|| {
-            provide_context(RequestUrl::new(""));
-            provide_context(ResponseOptions::default());
-            provide_context(mock_meta);
-            additional_context();
-            RouteList::generate(&app_fn)
-        })
-        .unwrap_or_default();
-
     // One generated list and its generator share a runtime of their own, so
     // that listings composed by hand elsewhere in the process stay independent.
     let runtime = Arc::new(crate::static_routes::StaticRuntime::default());
-    let generator = StaticRouteGenerator::with_runtime(
-        &routes,
-        app_fn.clone(),
-        additional_context.clone(),
-        runtime.clone(),
-    );
+    let (routes, generator) = crate::entry::traverse(|| {
+        let (mock_meta, _) = ServerMetaContext::new();
+        provide_context(RequestUrl::new(""));
+        provide_context(ResponseOptions::default());
+        provide_context(mock_meta);
+        additional_context();
+        let routes = RouteList::generate(&app_fn).unwrap_or_default();
+        // The generator is created under the root Owner of the walk.
+        let generator = StaticRouteGenerator::with_runtime(
+            &routes,
+            app_fn.clone(),
+            additional_context.clone(),
+            runtime.clone(),
+        );
+        (routes, generator)
+    });
 
     let routes = routes
         .into_inner()

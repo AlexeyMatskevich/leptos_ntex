@@ -1,0 +1,12 @@
+about = "the cleanup of a life runs the on_cleanup hooks of its Owner without catching their panics, so a panicking hook of the route walk leaves generate_route_list"
+spec = "src/tests/executor.rs"
+target = "lib"
+fails = [
+    "tests::executor::expect_what_the_route_walk_leaves::when_a_cleanup_hook_of_the_app_panics::to_reports_the_panic_once_and_returns",
+    "tests::executor::expect_what_the_route_walk_leaves::when_no_runtime_runs_on_the_thread::when_a_cleanup_hook_of_the_app_panics::to_reports_the_panic_once_and_returns",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        owner.set();\n        contained([|| owner.unset_with_forced_cleanup()]);\n"
+replace = "        owner.set();\n        owner.unset_with_forced_cleanup();\n"

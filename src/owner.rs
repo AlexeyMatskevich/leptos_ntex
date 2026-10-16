@@ -59,6 +59,16 @@ pub(crate) enum OnPanic {
     Resume,
 }
 
+/// What [`spawn`] does with the tasks that it is given for a [`Life`]; the
+/// rule is in [`spawn`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tasks {
+    /// The tasks run on the ntex runtime.
+    Run,
+    /// The life keeps the tasks until it ends.
+    Park,
+}
+
 /// Where the adapter stopped a panic. The one report of the panic names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Boundary {
@@ -87,9 +97,9 @@ impl Boundary {
 /// The reactive scope of one unit of application work: the render of a page
 /// or of the shell of the file fallback, the context of a file that the
 /// fallback serves, the dispatch of a server function, the render of a
-/// static page, a regeneration stream of a static page, or the calls of
+/// static page, a regeneration stream of a static page, the calls of
 /// `StaticRouteGenerator::try_generate` into the application outside the
-/// render of a page.
+/// render of a page, or the route walk of `generate_route_list*`.
 ///
 /// Its root Owner is kept in a private field of this module. [`Life::over`]
 /// takes it from its caller, and the other constructors create it. The
@@ -100,6 +110,9 @@ impl Boundary {
 /// drops, on the thread that created it, since it is not `Send`; its cleanup
 /// is `LifeInner::end`. A life made by [`Life::child`] holds a handle on its
 /// parent, so the parent ends after it, and takes its [`OnPanic`].
+///
+/// The tasks that [`spawn`] is given for the life go as its [`Tasks`] says;
+/// a life made by [`Life::child`] takes the [`Tasks`] of its parent.
 ///
 /// A panic in [`Life::enter`] or in a poll of an [`InLife`] stops the life,
 /// which then goes on as its [`OnPanic`] says; a panic of a task that
@@ -117,6 +130,10 @@ struct LifeInner {
     owner: Option<Owner>,
     /// What a panic of application code in the life does.
     on_panic: OnPanic,
+    /// What the life does with the tasks that [`spawn`] is given for it.
+    tasks: Tasks,
+    /// The tasks that the life keeps, with [`Tasks::Park`].
+    parked: RefCell<Vec<Unowned<dyn Future<Output = ()>>>>,
     /// `Some` once the life no longer runs application code.
     stopped: Cell<Option<Stopped>>,
     /// The wakers of the tasks that last polled the [`InLife`]s of the life.
@@ -143,6 +160,25 @@ thread_local! {
     /// The lives of this thread that have not ended. Weak only: a life ends
     /// with its last handle, never because of this table.
     static LIVES: RefCell<BTreeMap<u64, Weak<LifeInner>>> = RefCell::default();
+    /// How many lives with [`Tasks::Park`] end on this thread now. While it
+    /// is not zero, [`spawn`] destroys the task that it is given.
+    static ENDING_PARKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts one life with [`Tasks::Park`] in `ENDING_PARKED` while it is held.
+struct EndingParked;
+
+impl EndingParked {
+    fn enter() -> Self {
+        ENDING_PARKED.set(ENDING_PARKED.get() + 1);
+        Self
+    }
+}
+
+impl Drop for EndingParked {
+    fn drop(&mut self) {
+        ENDING_PARKED.set(ENDING_PARKED.get() - 1);
+    }
 }
 
 impl Life {
@@ -162,22 +198,26 @@ impl Life {
             let _restore = RestoreOwner::capture();
             build_response(app_fn, additional_context, stream_builder, supports_ooo)
         };
-        (Life::install(owner, on_panic, None), stream)
+        (Life::install(owner, on_panic, Tasks::Run, None), stream)
     }
 
-    /// A life over a new root Owner without a shared context.
-    pub(crate) fn root(on_panic: OnPanic) -> Life {
+    /// A life over a new root Owner with the shared context `shared`.
+    pub(crate) fn root(
+        on_panic: OnPanic,
+        tasks: Tasks,
+        shared: Option<Arc<dyn SharedContext + Send + Sync>>,
+    ) -> Life {
         let owner = {
             let _restore = RestoreOwner::capture();
-            Owner::new_root(None)
+            Owner::new_root(shared)
         };
-        Life::install(owner, on_panic, None)
+        Life::install(owner, on_panic, tasks, None)
     }
 
     /// A life over `owner`, which the caller created and no other life
     /// holds. `owner` keeps its parent and its shared context.
     pub(crate) fn over(owner: Owner, on_panic: OnPanic) -> Life {
-        Life::install(owner, on_panic, None)
+        Life::install(owner, on_panic, Tasks::Run, None)
     }
 
     /// A life nested in this one, over a child of its root Owner, whose
@@ -193,13 +233,14 @@ impl Life {
         Ok(Life::install(
             self.owner().child(),
             self.0.on_panic,
+            self.0.tasks,
             Some(Life(self.0.clone())),
         ))
     }
 
     /// Registers a life over `owner`, nested in `parent`, in `LIVES` and
     /// provides its key on `owner`.
-    fn install(owner: Owner, on_panic: OnPanic, parent: Option<Life>) -> Life {
+    fn install(owner: Owner, on_panic: OnPanic, tasks: Tasks, parent: Option<Life>) -> Life {
         let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
         {
             let _restore = RestoreOwner::capture();
@@ -210,6 +251,8 @@ impl Life {
             id,
             owner: Some(owner),
             on_panic,
+            tasks,
+            parked: RefCell::default(),
             stopped: Cell::new(None),
             holders: RefCell::default(),
             _parent: parent,
@@ -245,6 +288,16 @@ impl Life {
             return Err(cause);
         }
         run_app(Scope::In(self.owner(), None), work).map_err(|payload| self.0.panicked(payload))
+    }
+
+    /// Drops this handle of the life after destroying the tasks that it
+    /// keeps, which may hold other handles of it; the life ends when no
+    /// other handle holds it.
+    pub(crate) fn end(self) {
+        let _ending = (self.0.tasks == Tasks::Park).then(EndingParked::enter);
+        let parked = std::mem::take(&mut *self.0.parked.borrow_mut());
+        drop(parked);
+        drop(self);
     }
 
     /// The shared context of the root Owner.
@@ -344,17 +397,20 @@ impl LifeInner {
         }
     }
 
-    /// The cleanup of the life. Its root Owner is made current and cleaned
-    /// up with `unset_with_forced_cleanup`, which removes it as the current
-    /// Owner first, so `on_cleanup` hooks run without a current Owner. The
-    /// Owner that was current before is current again afterwards, also when
-    /// a hook panics, which is [`contained`].
+    /// The cleanup of the life. The tasks that it keeps are destroyed
+    /// first. Then its root Owner is made current and cleaned up with
+    /// `unset_with_forced_cleanup`, which removes it as the current Owner
+    /// first, so `on_cleanup` hooks run without a current Owner. The Owner
+    /// that was current before is current again afterwards, also when a hook
+    /// panics, which is [`contained`].
     fn end(&mut self) {
         let Some(owner) = self.owner.take() else {
             return;
         };
         // The table is gone when the thread is ending.
         let _ = LIVES.try_with(|lives| lives.borrow_mut().remove(&self.id));
+        let _ending = (self.tasks == Tasks::Park).then(EndingParked::enter);
+        drop(std::mem::take(self.parked.get_mut()));
         let _restore = RestoreOwner::capture();
         owner.set();
         contained([|| owner.unset_with_forced_cleanup()]);
@@ -599,17 +655,29 @@ impl<F: ?Sized> Drop for Unowned<F> {
     }
 }
 
-/// Spawns `task` on the ntex runtime of this thread. It is polled and
-/// destroyed as an [`Unowned`] future. A panic of a poll ends the task; when
-/// `life` is a running life that contains its panics, it stops `life` and is
-/// reported as [`Life`]'s stop reports it, at [`Boundary::Task`], and
-/// otherwise it is reported at [`Boundary::Task`]. The task holds `life`
-/// weakly.
+/// Starts `task` for `life`, as an [`Unowned`] future, which is destroyed
+/// as such:
+///
+/// - While a life with [`Tasks::Park`] ends on this thread, `task` is
+///   destroyed at once.
+/// - Otherwise, when `life` has [`Tasks::Park`], the life keeps `task`.
+/// - Otherwise `task` is spawned on the ntex runtime of this thread and
+///   polled there. A panic of a poll ends the task; when `life` is a running
+///   life that contains its panics, it stops `life` and is reported as
+///   [`Life`]'s stop reports it, at [`Boundary::Task`], and otherwise it is
+///   reported at [`Boundary::Task`]. The task holds `life` weakly.
 pub(crate) fn spawn(task: Pin<Box<dyn Future<Output = ()>>>, life: Option<&Life>) {
-    ntex::rt::spawn(TaskShell {
-        task: Unowned(Some(task)),
-        life: life.map_or_else(Weak::new, |life| Rc::downgrade(&life.0)),
-    });
+    let task = Unowned(Some(task));
+    match life {
+        _ if ENDING_PARKED.get() > 0 => drop(task),
+        Some(life) if life.0.tasks == Tasks::Park => life.0.parked.borrow_mut().push(task),
+        _ => {
+            ntex::rt::spawn(TaskShell {
+                task,
+                life: life.map_or_else(Weak::new, |life| Rc::downgrade(&life.0)),
+            });
+        }
+    }
 }
 
 /// A task that [`spawn`] started.

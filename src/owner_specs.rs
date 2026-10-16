@@ -83,7 +83,7 @@ fn nesting(release: ParentRelease, end: StreamEnd) -> Nesting {
         let cleanups = cleanups.clone();
         move || cleanups.lock().unwrap().push(name)
     };
-    let parent = Life::root(OnPanic::Contain);
+    let parent = Life::root(OnPanic::Contain, Tasks::Run, None);
     let parent_hook = hook("parent");
     parent
         .enter(|| {
@@ -155,7 +155,7 @@ enum Polled {
 /// its panics, whose body yields two chunks.
 fn polls_of_a_body(stop: Stop) -> Vec<Polled> {
     use ntex::http::body::MessageBody as _;
-    let life = Life::root(OnPanic::Contain);
+    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
     if let Stop::BeforeTheFirstPoll = stop {
         let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
     }
@@ -200,7 +200,7 @@ impl std::task::Wake for Wakes {
 /// whether the next poll of the value returns the cause.
 fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
     use ntex::http::body::MessageBody as _;
-    let life = Life::root(OnPanic::Contain);
+    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
     let wakes = Arc::new(Wakes(std::sync::atomic::AtomicUsize::new(0)));
     let waker = std::task::Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
@@ -300,7 +300,7 @@ impl Drop for Recorder {
 /// `destroyed` says: it is polled once, and then dropped.
 fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
     use ntex::http::body::MessageBody as _;
-    let life = Life::root(OnPanic::Contain);
+    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
     life.enter(|| provide_context(Marker(42)))
         .expect("the life runs");
     let seen = Rc::new(RefCell::new(Vec::new()));
