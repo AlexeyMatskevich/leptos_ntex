@@ -7,6 +7,7 @@ use super::*;
 use futures::{Stream, StreamExt};
 use leptos::prelude::{on_cleanup, provide_context, use_context};
 use lets_expect::lets_expect;
+use ntex::http::body::ResponseBody;
 
 #[derive(Clone, Copy)]
 struct Marker(u8);
@@ -137,7 +138,8 @@ fn nesting(release: ParentRelease, end: StreamEnd) -> Nesting {
 enum Stop {
     /// It does not stop.
     Never,
-    /// Application code of the life panicked before the body was polled.
+    /// Application code of the life panicked after the body was attached
+    /// and before it was polled.
     BeforeTheFirstPoll,
     /// The body panicked in its second poll.
     InTheSecondPoll,
@@ -156,16 +158,20 @@ enum Polled {
 fn polls_of_a_body(stop: Stop) -> Vec<Polled> {
     use ntex::http::body::MessageBody as _;
     let life = Life::root(OnPanic::Contain, Tasks::Run, None);
-    if let Stop::BeforeTheFirstPoll = stop {
-        let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
-    }
+    let application = Life(life.0.clone());
     let chunks = futures::stream::iter(1..=2).map(move |chunk| {
         if chunk == 2 && matches!(stop, Stop::InTheSecondPoll) {
             std::panic::resume_unwind(Box::new("the body fails"));
         }
         Ok::<_, std::io::Error>(Bytes::from_static(b"chunk"))
     });
-    let mut response = life.attach(HttpResponse::Ok().streaming(chunks));
+    let mut response = life
+        .attach(HttpResponse::Ok().streaming(chunks))
+        .expect("the life runs");
+    if let Stop::BeforeTheFirstPoll = stop {
+        let _ = application.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+    }
+    drop(application);
     let mut body = response.take_body();
     let mut cx = Context::from_waker(std::task::Waker::noop());
     (0..3)
@@ -176,6 +182,65 @@ fn polls_of_a_body(stop: Stop) -> Vec<Polled> {
             Poll::Pending => unreachable!("the chunks of the fixture are ready"),
         })
         .collect()
+}
+
+/// What happens to the life of a body before and while [`Life::attach`]
+/// asks the body for its size.
+#[derive(Clone, Copy)]
+enum Sizing {
+    /// The body answers.
+    Answers,
+    /// The body panics.
+    Panics,
+    /// Application code of the life panicked before the body was attached.
+    StoppedBefore,
+}
+
+/// A body of four bytes that counts the calls of its `size`, and panics in
+/// them when `panics`.
+struct Counted {
+    calls: Rc<std::cell::Cell<usize>>,
+    panics: bool,
+}
+
+impl MessageBody for Counted {
+    fn size(&self) -> BodySize {
+        self.calls.set(self.calls.get() + 1);
+        if self.panics {
+            std::panic::resume_unwind(Box::new("the size fails"));
+        }
+        BodySize::Sized(4)
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        Poll::Ready(None)
+    }
+}
+
+/// The sizes that the body of the response that [`Life::attach`] made for
+/// a [`Counted`] body reports when it is asked three times, the calls of
+/// `size` of the [`Counted`] body, and whether the life was stopped
+/// afterwards.
+fn sizes_of_an_attached_body(sizing: Sizing) -> (Result<Vec<BodySize>, Stopped>, usize, bool) {
+    use ntex::http::body::MessageBody as _;
+    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let observer = Life(life.0.clone());
+    if let Sizing::StoppedBefore = sizing {
+        let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+    }
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let attached = life.attach(HttpResponse::Ok().body(Body::from_message(Counted {
+        calls: calls.clone(),
+        panics: matches!(sizing, Sizing::Panics),
+    })));
+    let sizes = attached.map(|mut response| {
+        let body = response.take_body();
+        (0..3).map(|_| body.size()).collect()
+    });
+    (sizes, calls.get(), observer.0.stopped.get().is_some())
 }
 
 /// What a life holds, which a task polls.
@@ -199,7 +264,6 @@ impl std::task::Wake for Wakes {
 /// `polled`, after a panic of a task stops the life that holds it, and
 /// whether the next poll of the value returns the cause.
 fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
-    use ntex::http::body::MessageBody as _;
     let life = Life::root(OnPanic::Contain, Tasks::Run, None);
     let wakes = Arc::new(Wakes(std::sync::atomic::AtomicUsize::new(0)));
     let waker = std::task::Waker::from(wakes.clone());
@@ -217,7 +281,7 @@ fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
             .poll_next(cx)
             .map(|item| matches!(item, Some(Err(_)))),
         Held::Body => body
-            .poll_next_chunk(cx)
+            .poll_chunk(cx)
             .map(|chunk| matches!(chunk, Some(Err(_)))),
     };
     if polled {
@@ -299,7 +363,6 @@ impl Drop for Recorder {
 /// `Marker(42)` and contains its panics, read when it was destroyed as
 /// `destroyed` says: it is polled once, and then dropped.
 fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
-    use ntex::http::body::MessageBody as _;
     let life = Life::root(OnPanic::Contain, Tasks::Run, None);
     life.enter(|| provide_context(Marker(42)))
         .expect("the life runs");
@@ -329,7 +392,7 @@ fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
                 None,
                 None,
             );
-            let _ = body.poll_next_chunk(&mut cx);
+            let _ = body.poll_chunk(&mut cx);
         }
     }
     seen.take()
@@ -405,6 +468,19 @@ lets_expect! {
                 let destroyed = Destroyed::ByAStopBeforeItsPoll;
                 to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
             }
+        }
+    }
+
+    expect(sizes_of_an_attached_body(sizing)) as the_size_of_the_body_of_a_life {
+        let sizing = Sizing::Answers;
+        to is_asked_once_and_then_reported_from_memory { equal((Ok(vec![BodySize::Sized(4); 3]), 1, false)) }
+        when the_body_panics_while_it_is_asked {
+            let sizing = Sizing::Panics;
+            to stops_the_life_and_is_its_cause { equal((Err(Stopped::Panicked), 1, true)) }
+        }
+        when its_life_stopped_before_the_body_was_attached {
+            let sizing = Sizing::StoppedBefore;
+            to is_not_asked_and_is_the_cause_of_the_stop { equal((Err(Stopped::Panicked), 0, true)) }
         }
     }
 

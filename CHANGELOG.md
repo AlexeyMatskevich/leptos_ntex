@@ -739,9 +739,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `render_app_to_stream_with_context` renders, in a resource loader under
   `<Suspense>` of such a page, in the shell of
   `file_and_error_handler_with_context` or in its `additional_context`
-  callback for a file that it serves, in a server function, and in the `layer`
+  callback for a file that it serves, in a server function, in the `layer`
   or the `run` of a server-function middleware, including a middleware that
-  panics after the function returned when it answers a WebSocket handshake.
+  panics after the function returned when it answers a WebSocket handshake,
+  and in the `size` of a response body that a server-function middleware
+  answers with.
   When the panic begins after the headers of the response were sent, as in a
   `<Suspense>` of an out-of-order stream, the body of the response ends with
   an error, and the client reads a response that ends early. Each such panic

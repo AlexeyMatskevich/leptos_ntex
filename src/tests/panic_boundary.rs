@@ -22,6 +22,10 @@
 //! `crate::server_fn::handlers::dispatch_server_fn`, and its response keeps
 //! that life in its body, so the rows of a task that panics while that body
 //! is sent go through a server function whose response streams its body.
+//! The rows of [`PanicCase::BodySize`] answer with a body that a middleware
+//! made, for a function called with POST, with GET and with HEAD; the
+//! function of the HEAD row uses [`HeadOnly`], a protocol whose method is
+//! HEAD.
 //! Pruned:
 //! - The in-order stream: its headers wait for the same resources as the
 //!   async render does in the rows of resources before their first await,
@@ -122,6 +126,10 @@ enum PanicCase {
     /// The `layer` of a server-function middleware, which wraps the
     /// function before it runs.
     MiddlewareLayer,
+    /// The `size` of the body of the response that a server-function
+    /// middleware answers with in place of a function that requests with
+    /// this method call.
+    BodySize(Verb),
     /// The shell of `file_and_error_handler_with_context` for a path
     /// without a file.
     FallbackShell,
@@ -158,6 +166,14 @@ enum PanicCase {
     /// `file_and_error_handler_with_context` spawns through `Server::spawn`
     /// for a file that it serves.
     FileHitServerSpawnTask,
+}
+
+/// The method of the requests that call a server function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verb {
+    Get,
+    Post,
+    Head,
 }
 
 impl PanicCase {
@@ -511,8 +527,85 @@ async fn panic_boundary_layer() -> Result<(), ServerFnError> {
     Ok(())
 }
 
+#[server(name = PanicBoundarySizePost, prefix = "/panic_boundary", endpoint = "size_post", server = crate::NtexServerFnBackend)]
+#[middleware(Panics(PanicCase::BodySize(Verb::Post)))]
+async fn panic_boundary_size_post() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+#[server(name = PanicBoundarySizeGet, prefix = "/panic_boundary", endpoint = "size_get", input = server_fn::codec::GetUrl, server = crate::NtexServerFnBackend)]
+#[middleware(Panics(PanicCase::BodySize(Verb::Get)))]
+async fn panic_boundary_size_get() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+#[server(name = PanicBoundarySizeHead, prefix = "/panic_boundary", endpoint = "size_head", protocol = HeadOnly, server = crate::NtexServerFnBackend)]
+#[middleware(Panics(PanicCase::BodySize(Verb::Head)))]
+async fn panic_boundary_size_head() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+/// A protocol whose requests use HEAD. Its function does not run in the
+/// rows: their middleware answers in its place.
+struct HeadOnly;
+
+impl<Input, Output, Client, Server, E> server_fn::Protocol<Input, Output, Client, Server, E>
+    for HeadOnly
+where
+    Client: server_fn::client::Client<E>,
+    Server: server_fn::server::Server<E>,
+    E: server_fn::error::FromServerFnError + Send,
+{
+    const METHOD: ntex::http::Method = ntex::http::Method::HEAD;
+
+    fn run_server<F, Fut>(
+        _: Server::Request,
+        _: F,
+    ) -> impl std::future::Future<Output = Result<Server::Response, E>> + Send
+    where
+        F: Fn(Input) -> Fut + Send,
+        Fut: std::future::Future<Output = Result<Output, E>> + Send,
+    {
+        std::future::ready(Err(E::from_server_fn_error(
+            server_fn::error::ServerFnErrorErr::ServerError(
+                "the middleware answers in place of the function".to_owned(),
+            ),
+        )))
+    }
+
+    fn run_client(
+        _: &str,
+        _: Input,
+    ) -> impl std::future::Future<Output = Result<Output, E>> + Send {
+        let refused = E::from_server_fn_error(server_fn::error::ServerFnErrorErr::Request(
+            "no client in these rows".to_owned(),
+        ));
+        async move { Err(refused) }
+    }
+}
+
+/// A body whose `size` panics with the payload of its case, and which has
+/// no chunks.
+struct SizePanics(PanicCase);
+
+impl ntex::http::body::MessageBody for SizePanics {
+    fn size(&self) -> ntex::http::body::BodySize {
+        fail(self.0)
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<ntex::util::Bytes, std::rc::Rc<dyn std::error::Error>>>>
+    {
+        std::task::Poll::Ready(None)
+    }
+}
+
 /// A server-function middleware that panics where its case says: in
-/// `layer`, or in the `run` of the service that `layer` makes.
+/// `layer`, or in the `run` of the service that `layer` makes, or, for
+/// [`PanicCase::BodySize`], whose service answers with a [`SizePanics`]
+/// body in place of the function.
 struct Panics(PanicCase);
 
 struct PanicsInRun(PanicCase);
@@ -524,7 +617,14 @@ impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerRespons
         _: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::NtexServerResponse> + Send>>
     {
-        fail(self.0)
+        match self.0 {
+            case @ PanicCase::BodySize(_) => Box::pin(async move {
+                crate::NtexServerResponse::from(
+                    HttpResponse::Ok().body(ntex::http::body::Body::from_message(SizePanics(case))),
+                )
+            }),
+            case => fail(case),
+        }
     }
 }
 
@@ -584,7 +684,8 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
         | PanicCase::ServerFnStreamExecutorTask
         | PanicCase::ServerFnStreamServerSpawnTask
         | PanicCase::MiddlewareRun
-        | PanicCase::MiddlewareLayer => {
+        | PanicCase::MiddlewareLayer
+        | PanicCase::BodySize(_) => {
             let path = match case {
                 PanicCase::ServerFnBody => PanicBoundaryBody::PATH,
                 PanicCase::ServerFnExecutorTask => PanicBoundaryTask::PATH,
@@ -592,6 +693,9 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
                 PanicCase::ServerFnStreamExecutorTask => PanicBoundaryStreamTask::PATH,
                 PanicCase::ServerFnStreamServerSpawnTask => PanicBoundaryStreamKept::PATH,
                 PanicCase::MiddlewareRun => PanicBoundaryRun::PATH,
+                PanicCase::BodySize(Verb::Post) => PanicBoundarySizePost::PATH,
+                PanicCase::BodySize(Verb::Get) => PanicBoundarySizeGet::PATH,
+                PanicCase::BodySize(Verb::Head) => PanicBoundarySizeHead::PATH,
                 _ => PanicBoundaryLayer::PATH,
             };
             (
@@ -685,8 +789,13 @@ fn call(target: &str, case: Option<PanicCase>) -> Call {
             | PanicCase::ServerFnStreamExecutorTask
             | PanicCase::ServerFnStreamServerSpawnTask
             | PanicCase::MiddlewareRun
-            | PanicCase::MiddlewareLayer,
+            | PanicCase::MiddlewareLayer
+            | PanicCase::BodySize(Verb::Post),
         ) => Call::post(target).header("content-type", "application/x-www-form-urlencoded"),
+        Some(PanicCase::BodySize(Verb::Head)) => Call {
+            method: "HEAD",
+            ..Call::get(target)
+        },
         _ => Call::get(target),
     };
     call.header("host", "example.test")
@@ -701,6 +810,9 @@ fn panic_outcome(case: PanicCase) -> Outcome {
     crate::register_explicit::<PanicBoundaryStreamKept>();
     crate::register_explicit::<PanicBoundaryRun>();
     crate::register_explicit::<PanicBoundaryLayer>();
+    crate::register_explicit::<PanicBoundarySizePost>();
+    crate::register_explicit::<PanicBoundarySizeGet>();
+    crate::register_explicit::<PanicBoundarySizeHead>();
     support::runtime::run(move || async move {
         let root = support::root::TempRoot::new("panic_boundary");
         std::fs::write(root.path().join("hello.txt"), "world").unwrap();
@@ -1199,6 +1311,27 @@ lets_expect! {
             let case = PanicCase::MiddlewareRun;
             to is_answered_with_500_and_reported_once_by_the_life_of_the_request {
                 equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Life], cleanups: 1 })
+            }
+        }
+
+        when it_begins_in_the_size_of_a_body_that_a_server_function_middleware_answers_with {
+            let case = PanicCase::BodySize(Verb::Post);
+            to is_answered_with_500_and_reported_once_by_the_life_of_the_request {
+                equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Life], cleanups: 1 })
+            }
+
+            when the_function_is_called_with_get {
+                let case = PanicCase::BodySize(Verb::Get);
+                to is_answered_with_500_and_reported_once_by_the_life_of_the_request {
+                    equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Life], cleanups: 1 })
+                }
+            }
+
+            when the_function_is_called_with_head {
+                let case = PanicCase::BodySize(Verb::Head);
+                to is_answered_with_500_and_reported_once_by_the_life_of_the_request {
+                    equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Life], cleanups: 1 })
+                }
             }
         }
 

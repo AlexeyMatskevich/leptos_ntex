@@ -59,11 +59,18 @@ impl Reply {
 
     /// The response that ntex sends for this reply to `req`: the response
     /// of the content, whose body runs inside the life of the reply, when
-    /// it has one, and inside [`Contained`] around that.
+    /// it has one, and inside [`Contained`] around that. When
+    /// [`Life::attach`] returns `Err`, the response is that of
+    /// [`Refusal::ApplicationPanic`](super::Refusal::ApplicationPanic).
     pub(super) fn finish(self, req: &HttpRequest) -> HttpResponse {
         let Content::Assembled(response) = self.content;
         let response = match self.life {
-            Some(life) => life.attach(response),
+            Some(life) => {
+                life.attach(response)
+                    .unwrap_or_else(|crate::owner::Stopped::Panicked| {
+                        super::Refusal::ApplicationPanic.response()
+                    })
+            }
             None => response,
         };
         contain(

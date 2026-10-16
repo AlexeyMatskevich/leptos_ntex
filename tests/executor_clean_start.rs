@@ -7,7 +7,9 @@
 //! `try_init_executor`, and prints the two outcomes.
 //!
 //! A start is a name of the class `Start` of `support::surface`, or a route
-//! builder of [`ROUTE_BUILDERS`] that serves one request.
+//! builder of [`ROUTE_BUILDERS`] that serves one request. The start
+//! `get_server_fn_service` looks up a path without a server function; the
+//! lookup of a registered one is a start of its own.
 
 mod support;
 
@@ -75,11 +77,26 @@ fn static_generation() {
     let _ = on_ntex(async move { generator.try_generate(&options).await });
 }
 
+#[server(name = Registered, prefix = "/executor_clean_start", endpoint = "registered", server = adapter::NtexServerFnBackend)]
+async fn registered() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+/// Looks up the service of a path without a server function.
 fn server_function_service() {
     let _ = adapter::get_server_fn_service(
         "/executor_clean_start/unregistered",
         &ntex::http::Method::POST,
     );
+}
+
+/// Looks up the service of [`Registered`].
+fn registered_server_function_service() {
+    let _ = adapter::get_server_fn_service(
+        <Registered as server_fn::ServerFn>::PATH,
+        &ntex::http::Method::POST,
+    )
+    .expect("the function is registered");
 }
 
 fn no_stream(
@@ -138,6 +155,7 @@ fn start(name: &str) -> Option<fn()> {
         }
         "StaticRouteGenerator" => static_generation,
         "get_server_fn_service" => server_function_service,
+        "get_server_fn_service of a registered function" => registered_server_function_service,
         "handle_response_inner" => response_of_an_application_handler,
         "render_app_async" => request_to_a_rendered_route,
         _ => return None,
@@ -235,6 +253,11 @@ lets_expect! {
         when the_service_of_a_server_function_is_looked_up {
             let name = "get_server_fn_service";
             to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+
+            when a_function_is_registered_at_the_path {
+                let name = "get_server_fn_service of a registered function";
+                to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
+            }
         }
 
         when an_application_handler_renders_a_response {

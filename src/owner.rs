@@ -7,7 +7,7 @@ use leptos::IntoView;
 use leptos::reactive::graph::AnySubscriber;
 use leptos::reactive::owner::Owner;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream, build_response};
-use ntex::http::body::{Body, BodySize, MessageBody, ResponseBody};
+use ntex::http::body::{Body, BodySize, MessageBody};
 use ntex::util::Bytes;
 use ntex::web::HttpResponse;
 use std::{
@@ -328,11 +328,17 @@ impl Life {
     }
 
     /// Moves the life into the body of `response`, which is then polled and
-    /// destroyed under the root Owner of the life.
-    pub(crate) fn attach(self, response: HttpResponse) -> HttpResponse {
-        response.map_body(|_, body| {
-            ResponseBody::Body(Body::from_message(self.in_life(Box::pin(body), None, None)))
-        })
+    /// destroyed under the root Owner of the life. The body is asked for its
+    /// size once, here, under the same Owner, and reports that size from then
+    /// on: the HTTP/1 dispatcher of ntex 3.12.3 asks for it after the handler
+    /// returned the response. `Err` when the life is stopped already, or when
+    /// that call panics, which stops the life as a panic in a poll of the
+    /// body does.
+    pub(crate) fn attach(self, response: HttpResponse) -> Result<HttpResponse, Stopped> {
+        let (response, body) = response.into_parts();
+        let mut body = self.in_life(Box::pin(body), None, None);
+        let size = body.measure()?;
+        Ok(response.set_body(Body::from_message(Measured { body, size })))
     }
 
     /// `inner` in this life, under `scope` and `observer`, with a holder
@@ -526,17 +532,20 @@ impl<S: futures::Stream + ?Sized> futures::Stream for InLife<S> {
     }
 }
 
-impl<B: MessageBody + Unpin + ?Sized> MessageBody for InLife<B> {
-    fn size(&self) -> BodySize {
-        self.inner
-            .as_ref()
-            .map_or(BodySize::None, |body| body.size())
+impl<B: MessageBody + Unpin + ?Sized> InLife<B> {
+    /// The size of the body, from a call of its `size` under its scope; the
+    /// cause when the life is stopped or the call panics.
+    fn measure(&mut self) -> Result<BodySize, Stopped> {
+        if let Some(cause) = self.stopped() {
+            return Err(cause);
+        }
+        self.poll_in(|body| body.size())
     }
 
-    fn poll_next_chunk(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+    /// The next chunk of the body, from a poll under its scope. Once the
+    /// life is stopped, or the poll panics, the body is destroyed, the cause
+    /// is yielded once, and then the body ends.
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
         if self.inner.is_none() {
             return Poll::Ready(None);
         }
@@ -548,6 +557,27 @@ impl<B: MessageBody + Unpin + ?Sized> MessageBody for InLife<B> {
             Ok(poll) => poll,
             Err(cause) => Poll::Ready(Some(Err(Rc::new(cause)))),
         }
+    }
+}
+
+/// The body that [`Life::attach`] gives a response: a body in a life, with
+/// the size that [`Life::attach`] measured. The chunks of the body come
+/// from [`InLife::poll_chunk`].
+struct Measured<B: ?Sized> {
+    body: InLife<B>,
+    size: BodySize,
+}
+
+impl<B: MessageBody + Unpin + ?Sized> MessageBody for Measured<B> {
+    fn size(&self) -> BodySize {
+        self.size
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+        self.body.poll_chunk(cx)
     }
 }
 

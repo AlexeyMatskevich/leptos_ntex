@@ -1,0 +1,18 @@
+about = "Life::attach leaves the size of the body to the calls of ntex, which ask the body of the application after the handler returned and outside guarded, so a panic of that size leaves the dispatcher of the connection"
+spec = "src/tests/panic_boundary.rs"
+target = "lib"
+fails = [
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_the_size_of_a_body_that_a_server_function_middleware_answers_with::to_is_answered_with_500_and_reported_once_by_the_life_of_the_request",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_the_size_of_a_body_that_a_server_function_middleware_answers_with::when_the_function_is_called_with_get::to_is_answered_with_500_and_reported_once_by_the_life_of_the_request",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_the_size_of_a_body_that_a_server_function_middleware_answers_with::when_the_function_is_called_with_head::to_is_answered_with_500_and_reported_once_by_the_life_of_the_request",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let size = body.measure()?;\n"
+replace = "        let size = BodySize::None;\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "    fn size(&self) -> BodySize {\n        self.size\n    }\n"
+replace = "    fn size(&self) -> BodySize {\n        let _ = self.size;\n        self.body.inner.as_ref().map_or(BodySize::None, |body| body.size())\n    }\n"

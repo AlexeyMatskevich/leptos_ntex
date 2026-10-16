@@ -1,0 +1,17 @@
+about = "The body that Life::attach makes asks the body of the application for its size at each call, and Life::attach asks it also when the life is stopped already"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_size_of_the_body_of_a_life::to_is_asked_once_and_then_reported_from_memory",
+    "owner::specs::expect_the_size_of_the_body_of_a_life::when_its_life_stopped_before_the_body_was_attached::to_is_not_asked_and_is_the_cause_of_the_stop",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    fn size(&self) -> BodySize {\n        self.size\n    }\n"
+replace = "    fn size(&self) -> BodySize {\n        self.body.inner.as_ref().map_or(self.size, |body| body.size())\n    }\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "        if let Some(cause) = self.stopped() {\n            return Err(cause);\n        }\n        self.poll_in(|body| body.size())\n"
+replace = "        self.poll_in(|body| body.size())\n"

@@ -1,0 +1,13 @@
+about = "Life::attach asks the body for its size without the Owner of the life and without stopping it, so a panic of that size is reported by the handler and the life of the request keeps running"
+spec = "src/tests/panic_boundary.rs"
+target = "lib"
+fails = [
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_the_size_of_a_body_that_a_server_function_middleware_answers_with::to_is_answered_with_500_and_reported_once_by_the_life_of_the_request",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_the_size_of_a_body_that_a_server_function_middleware_answers_with::when_the_function_is_called_with_get::to_is_answered_with_500_and_reported_once_by_the_life_of_the_request",
+    "tests::panic_boundary::expect_a_panic_of_application_code_while_a_request_is_answered::when_it_begins_in_the_size_of_a_body_that_a_server_function_middleware_answers_with::when_the_function_is_called_with_head::to_is_answered_with_500_and_reported_once_by_the_life_of_the_request",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        self.poll_in(|body| body.size())\n"
+replace = "        Ok(self.inner.as_ref().expect(\"present while the life runs\").size())\n"
