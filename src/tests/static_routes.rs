@@ -2905,9 +2905,10 @@ struct GeneratorScope {
 /// fixture tells it to, with the generator from `entry` under `creator`.
 /// Each call into the application records what it reads of its Owner, and
 /// the calls outside the render of a page register an `on_cleanup` hook.
-/// After `try_generate` has returned, the fixture tells the stream to end and
-/// waits for the hooks that have not run until [`HOOK_WAIT`] has passed. The
-/// creator's Owner lives until then.
+/// After `try_generate` has returned, the fixture waits for
+/// [`READY_TASK_ROUNDS`] empty tasks on its thread, then tells the stream to
+/// end and waits for the hooks that have not run until
+/// [`HOOK_WAIT`] has passed. The creator's Owner lives until then.
 fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorScope {
     use futures::channel::{mpsc, oneshot};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3039,6 +3040,9 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
             .await
             .expect("static generation");
         phase.store(Phase::Returned as usize, Ordering::SeqCst);
+        for _ in 0..READY_TASK_ROUNDS {
+            let _ = ntex::rt::spawn(async {}).await;
+        }
         let mut ran: Vec<(GeneratorCall, Phase, bool)> =
             std::iter::from_fn(|| hooks.try_recv().ok()).collect();
         phase.store(Phase::StreamToldToEnd as usize, Ordering::SeqCst);
@@ -3065,6 +3069,12 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
         }
     })
 }
+
+/// How many times [`generator_scope`] starts an empty task on its thread and
+/// waits for it after `try_generate` has returned, so that a cleanup hook
+/// that a task on that thread runs soon after the return is seen in
+/// [`Phase::Returned`].
+const READY_TASK_ROUNDS: usize = 8;
 
 /// The calls outside the render of a page, under an Owner where the
 /// `CreatorMarker` reads `creator_context` and the shared context is
@@ -3481,35 +3491,35 @@ const HOOK_WAIT: ntex::time::Millis = ntex::time::Millis(5_000);
 lets_expect::lets_expect! {
     expect(regeneration_run(render)) as the_reactive_scopes_of_the_regeneration_functions_of_a_page {
         let render = InstallingRender::Startup;
-        let scopes_of_their_own_in_the_render = vec![
+        let in_the_scope_of_the_render = vec![
             FunctionScope { render_context: Some(3), earlier_function_context: None },
-            FunctionScope { render_context: Some(3), earlier_function_context: None },
+            FunctionScope { render_context: Some(3), earlier_function_context: Some(1) },
         ];
-        let after_its_own_stream_while_the_other_runs = vec![
-            (HookSite::Function, HookTiming { ran_while_its_stream_ran: false, ran_while_the_other_stream_ran: true }),
-            (HookSite::StreamPoll, HookTiming { ran_while_its_stream_ran: false, ran_while_the_other_stream_ran: true }),
+        let kept_while_the_other_stream_runs = vec![
+            (HookSite::Function, HookTiming { ran_while_its_stream_ran: false, ran_while_the_other_stream_ran: false }),
+            (HookSite::StreamPoll, HookTiming { ran_while_its_stream_ran: false, ran_while_the_other_stream_ran: false }),
         ];
         let without_an_owner = vec![
             (HookSite::Function, Some(false)),
             (HookSite::StreamPoll, Some(false)),
         ];
 
-        to read_the_contexts_of_the_render_but_not_the_context_of_an_earlier_function {
-            have(scopes) equal(scopes_of_their_own_in_the_render)
+        to read_the_contexts_of_the_render_and_of_the_functions_called_before_it {
+            have(scopes) equal(in_the_scope_of_the_render)
         }
-        to run_the_cleanup_hooks_of_a_function_once_its_own_stream_is_dropped {
-            have(hook_timings) equal(after_its_own_stream_while_the_other_runs)
+        to keep_the_cleanup_hooks_of_a_function_while_another_stream_of_the_page_runs {
+            have(hook_timings) equal(kept_while_the_other_stream_runs)
         }
         to run_the_cleanup_hooks_of_a_function_without_an_owner {
             have(owner_in_hooks) equal(without_an_owner)
         }
         when a_cache_miss_renders_the_page {
             let render = InstallingRender::CacheMiss;
-            to read_the_contexts_of_the_render_but_not_the_context_of_an_earlier_function {
-                have(scopes) equal(scopes_of_their_own_in_the_render)
+            to read_the_contexts_of_the_render_and_of_the_functions_called_before_it {
+                have(scopes) equal(in_the_scope_of_the_render)
             }
-            to run_the_cleanup_hooks_of_a_function_once_its_own_stream_is_dropped {
-                have(hook_timings) equal(after_its_own_stream_while_the_other_runs)
+            to keep_the_cleanup_hooks_of_a_function_while_another_stream_of_the_page_runs {
+                have(hook_timings) equal(kept_while_the_other_stream_runs)
             }
             to run_the_cleanup_hooks_of_a_function_without_an_owner {
                 have(owner_in_hooks) equal(without_an_owner)

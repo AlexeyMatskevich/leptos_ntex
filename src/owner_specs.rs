@@ -1,5 +1,4 @@
-//! A life made by [`Life::child`] keeps the life it is nested in, and the
-//! body of a life that stops yields one error, and stopping a life wakes
+//! A stream held in a life keeps the life, and the body of a life that stops yields one error, and stopping a life wakes
 //! the tasks that wait on what it holds, and what a life holds is destroyed
 //! in the scope of the life.
 
@@ -20,17 +19,17 @@ fn caller_marker() -> Option<u8> {
     use_context::<CallerMarker>().map(|marker| marker.0)
 }
 
-/// When the last handle of the parent, other than the one the child holds,
-/// drops.
+/// When the last handle of the life, other than the one that the stream
+/// holds, drops.
 #[derive(Clone, Copy)]
-enum ParentRelease {
-    /// Before the first poll of the stream of the child.
+enum LifeRelease {
+    /// Before the first poll of the stream.
     BeforeTheFirstPoll,
     /// After the first poll and before the second.
     BetweenPolls,
 }
 
-/// How the stream of the child ends.
+/// How the stream ends.
 #[derive(Clone, Copy)]
 enum StreamEnd {
     /// The stream ends and is then dropped.
@@ -39,11 +38,11 @@ enum StreamEnd {
     DroppedWhileWaiting,
 }
 
-/// What a stream held in a child life saw, and when the two lives ended.
+/// What a stream held in a life saw, and when the life ended.
 #[derive(Debug, PartialEq)]
-struct Nesting {
-    /// The marker of the parent that each of two polls of the stream read.
-    parent_marker_in_polls: Vec<Option<u8>>,
+struct Holding {
+    /// The marker of the life that each of two polls of the stream read.
+    marker_in_polls: Vec<Option<u8>>,
     /// The marker of the caller that is readable after each of the two
     /// polls, and after the stream was dropped.
     caller_marker_after: Vec<Option<u8>>,
@@ -73,7 +72,7 @@ impl Stream for MarkerStream {
     }
 }
 
-fn nesting(release: ParentRelease, end: StreamEnd) -> Nesting {
+fn holding(release: LifeRelease, end: StreamEnd) -> Holding {
     let caller = Owner::new_root(None);
     caller.with(|| provide_context(CallerMarker(7)));
     caller.set();
@@ -84,38 +83,31 @@ fn nesting(release: ParentRelease, end: StreamEnd) -> Nesting {
         let cleanups = cleanups.clone();
         move || cleanups.lock().unwrap().push(name)
     };
-    let parent = Life::root(OnPanic::Contain, Tasks::Run, None);
-    let parent_hook = hook("parent");
-    parent
-        .enter(|| {
-            provide_context(Marker(42));
-            on_cleanup(parent_hook);
-        })
-        .expect("the parent runs");
-    let child = parent.child().expect("the parent is not stopped");
-    let child_hook = hook("child");
-    child
-        .enter(|| on_cleanup(child_hook))
-        .expect("the child runs");
-    let mut stream = child.work_pinned(Box::pin(MarkerStream {
+    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let life_hook = hook("life");
+    life.enter(|| {
+        provide_context(Marker(42));
+        on_cleanup(life_hook);
+    })
+    .expect("the life runs");
+    let mut stream = life.work_pinned(Box::pin(MarkerStream {
         polls: polls.clone(),
         ends: matches!(end, StreamEnd::Ends),
     }) as Pin<Box<dyn Stream<Item = ()>>>);
-    drop(child);
     let mut cx = Context::from_waker(std::task::Waker::noop());
     let mut poll = || {
         let _ = Pin::new(&mut stream).poll_next(&mut cx);
         caller_marker_after.push(caller_marker());
     };
     match release {
-        ParentRelease::BeforeTheFirstPoll => {
-            drop(parent);
+        LifeRelease::BeforeTheFirstPoll => {
+            drop(life);
             poll();
             poll();
         }
-        ParentRelease::BetweenPolls => {
+        LifeRelease::BetweenPolls => {
             poll();
-            drop(parent);
+            drop(life);
             poll();
         }
     }
@@ -123,10 +115,10 @@ fn nesting(release: ParentRelease, end: StreamEnd) -> Nesting {
     drop(stream);
     caller_marker_after.push(caller_marker());
     caller.unset();
-    let parent_marker_in_polls = polls.borrow().clone();
+    let marker_in_polls = polls.borrow().clone();
     let cleanups_after = cleanups.lock().unwrap().clone();
-    Nesting {
-        parent_marker_in_polls,
+    Holding {
+        marker_in_polls,
         caller_marker_after,
         cleanups_while_held,
         cleanups_after,
@@ -497,48 +489,34 @@ lets_expect! {
         }
     }
 
-    expect(nesting(release, end)) as a_stream_held_in_a_child_life {
-        let release = ParentRelease::BeforeTheFirstPoll;
+    expect(holding(release, end)) as a_stream_held_in_a_life {
+        let release = LifeRelease::BeforeTheFirstPoll;
         let end = StreamEnd::Ends;
+        let kept_until_the_stream_is_gone = Holding {
+            marker_in_polls: vec![Some(42), Some(42)],
+            caller_marker_after: vec![Some(7), Some(7), Some(7)],
+            cleanups_while_held: vec![],
+            cleanups_after: vec!["life"],
+        };
 
-        to reads_the_parent_restores_the_caller_and_ends_both_lives_after_the_stream_child_first {
-            equal(Nesting {
-                parent_marker_in_polls: vec![Some(42), Some(42)],
-                caller_marker_after: vec![Some(7), Some(7), Some(7)],
-                cleanups_while_held: vec![],
-                cleanups_after: vec!["child", "parent"],
-            })
+        to reads_the_life_restores_the_caller_and_ends_the_life_after_the_stream {
+            equal(kept_until_the_stream_is_gone)
         }
         when the_stream_is_dropped_while_it_waits {
             let end = StreamEnd::DroppedWhileWaiting;
-            to reads_the_parent_restores_the_caller_and_ends_both_lives_after_the_stream_child_first {
-                equal(Nesting {
-                    parent_marker_in_polls: vec![Some(42), Some(42)],
-                    caller_marker_after: vec![Some(7), Some(7), Some(7)],
-                    cleanups_while_held: vec![],
-                    cleanups_after: vec!["child", "parent"],
-                })
+            to reads_the_life_restores_the_caller_and_ends_the_life_after_the_stream {
+                equal(kept_until_the_stream_is_gone)
             }
         }
-        when the_parent_is_released_between_polls {
-            let release = ParentRelease::BetweenPolls;
-            to reads_the_parent_restores_the_caller_and_ends_both_lives_after_the_stream_child_first {
-                equal(Nesting {
-                    parent_marker_in_polls: vec![Some(42), Some(42)],
-                    caller_marker_after: vec![Some(7), Some(7), Some(7)],
-                    cleanups_while_held: vec![],
-                    cleanups_after: vec!["child", "parent"],
-                })
+        when the_other_handle_of_the_life_drops_between_polls {
+            let release = LifeRelease::BetweenPolls;
+            to reads_the_life_restores_the_caller_and_ends_the_life_after_the_stream {
+                equal(kept_until_the_stream_is_gone)
             }
             when the_stream_is_dropped_while_it_waits {
                 let end = StreamEnd::DroppedWhileWaiting;
-                to reads_the_parent_restores_the_caller_and_ends_both_lives_after_the_stream_child_first {
-                    equal(Nesting {
-                        parent_marker_in_polls: vec![Some(42), Some(42)],
-                        caller_marker_after: vec![Some(7), Some(7), Some(7)],
-                        cleanups_while_held: vec![],
-                        cleanups_after: vec!["child", "parent"],
-                    })
+                to reads_the_life_restores_the_caller_and_ends_the_life_after_the_stream {
+                    equal(kept_until_the_stream_is_gone)
                 }
             }
         }

@@ -16,8 +16,8 @@ use super::{
 use crate::owner::{InLife, Life};
 use crate::response::ResponseOptions;
 
-/// The regeneration streams of a generation, each held in a life nested in
-/// the life of the render that installed it.
+/// The regeneration streams of a generation, each held in the life of the
+/// render that installed it.
 type Subscriptions = futures::stream::SelectAll<InLife<dyn futures::Stream<Item = ()>>>;
 
 /// The generation task behind one static work: it renders while the work
@@ -278,13 +278,12 @@ impl Generation {
     }
 
     /// Installs the regeneration streams of the render of `life`, each with
-    /// the marker that ends its share of the work. Each factory and its
-    /// stream run in a life of their own, nested in `life`, so they read the
-    /// contexts on the root Owner of the render but not those that an earlier
-    /// factory provides, and the render ends after its last stream. The Owner
-    /// of the life of a factory is cleaned up after its stream is dropped, as
-    /// when the stream ends, without waiting for the other streams of the
-    /// render, and its `on_cleanup` hooks then run without a current Owner.
+    /// the marker that ends its share of the work. The factories are called,
+    /// in their order, and their streams polled under the root Owner of the
+    /// render, so a factory reads the contexts of the render and those that
+    /// the factories called before it provide. Each stream holds `life`, so
+    /// the render ends, and the `on_cleanup` hooks registered on its root
+    /// Owner run, after its last stream is dropped.
     fn subscribe(
         life: &Life,
         params: &leptos_router::params::ParamsMap,
@@ -294,11 +293,10 @@ impl Generation {
     ) -> Result<(), Closed> {
         let ends = seat.streams_installed()?;
         streams.extend(regenerate.iter().zip(ends).filter_map(|(regenerate, end)| {
-            let child = life.child().ok()?;
-            let stream = child.enter(|| regenerate(params)).ok()?;
+            let stream = life.enter(|| regenerate(params)).ok()?;
             let stream = Ending { stream, _end: end };
             Some(
-                child.work_pinned(
+                life.work_pinned(
                     Box::pin(stream) as std::pin::Pin<Box<dyn futures::Stream<Item = ()>>>
                 ),
             )

@@ -704,36 +704,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stderr line that starts with `error: `, and a failed write to stderr is
   ignored; 0.8.0 wrote it without a prefix through `eprintln!`.
 - Run without a current reactive Owner the `on_cleanup` hooks that the
-  `additional_context` callback registers when `handle_response_inner`
-  renders a page, when `file_and_error_handler_with_context` renders its
-  shell, when it serves a file, when `handle_server_fns_with_context`
-  dispatches a server function, and when a static route renders a page. In
-  0.8.0 such a hook of a page, of the shell or of a served
-  file ran under the Owner that was current where the response body was
-  dropped or where the file was served, and without one when the future of
-  `handle_response_inner` was dropped before its response existed; a hook of
-  a server function whose response body was the last to hold its scope ran
-  under the Owner that was current where that body was dropped; a hook of a
-  static render that completed ran, unless the static generation of the page
-  panicked, under the Owner that was current where that generation started,
-  or under an Owner of its own when none was. The `additional_context`
-  callback for a served file and for a server function now runs under a
-  root Owner; in 0.8.0 its Owner was a child of the Owner that was current
-  in the handler, whose contexts the callback could read.
-- Call each regeneration function of a static page under a reactive Owner of
-  its own, a child of the root Owner of the render that installs the
-  regeneration: the function reads the contexts on that root Owner, such as
-  those that the `additional_context` callback provides, and a context that
-  it provides is not visible to the regeneration functions called after it.
-  The Owner of the function is cleaned up after its stream is dropped, as
-  when the stream ends, without waiting for the other regeneration streams
-  of the page; the `on_cleanup` hooks that the function registers, and those
-  that a poll of its stream registers, then run without a current Owner. In
-  0.8.0 the regeneration functions of a page and their streams ran under the
-  Owner of that render itself, and such a hook ran, unless the static
-  generation of the page panicked, when that generation ended, under the
-  Owner that was current where it started, or under an Owner of its own when
-  none was.
+  `additional_context` callback registers when `handle_response_inner` renders
+  a page, when `file_and_error_handler_with_context` renders its shell, when
+  it serves a file, when `handle_server_fns_with_context` dispatches a server
+  function, and when a static route renders a page, and those that the
+  regeneration functions of a static page and the polls of their streams
+  register. In 0.8.0 such a hook of a page, of the shell or of a served file
+  ran under the Owner that was current where the response body was dropped or
+  where the file was served, and without one when the future of
+  `handle_response_inner` was dropped before its response existed; a hook of a
+  server function whose response body was the last to hold its scope ran under
+  the Owner that was current where that body was dropped; a hook of a static
+  render that completed, or of its regeneration functions and their streams,
+  ran, unless the static generation of the page panicked, under the Owner that
+  was current where that generation started, or under an Owner of its own when
+  none was. The `additional_context` callback for a served file and for a
+  server function now runs under a root Owner; in 0.8.0 its Owner was a child
+  of the Owner that was current in the handler, whose contexts the callback
+  could read.
 - Answer a request with `500 Internal Server Error` when application code
   panics while the adapter prepares its response, instead of letting the panic
   unwind out of the handler into the ntex runtime, as 0.8.0 did. This holds

@@ -1,0 +1,14 @@
+about = "a value that a life holds keeps a new life instead of that life, so the life ends when its other handles drop while a stream that it holds still runs: the stream no longer reads the contexts of the life, and the hooks of the life run before the stream ends"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_stream_held_in_a_life::to_reads_the_life_restores_the_caller_and_ends_the_life_after_the_stream",
+    "owner::specs::expect_a_stream_held_in_a_life::when_the_stream_is_dropped_while_it_waits::to_reads_the_life_restores_the_caller_and_ends_the_life_after_the_stream",
+    "owner::specs::expect_a_stream_held_in_a_life::when_the_other_handle_of_the_life_drops_between_polls::to_reads_the_life_restores_the_caller_and_ends_the_life_after_the_stream",
+    "owner::specs::expect_a_stream_held_in_a_life::when_the_other_handle_of_the_life_drops_between_polls::when_the_stream_is_dropped_while_it_waits::to_reads_the_life_restores_the_caller_and_ends_the_life_after_the_stream",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            life: Life(self.0.clone()),\n"
+replace = "            life: Life::root(self.0.on_panic, self.0.tasks, None),\n"

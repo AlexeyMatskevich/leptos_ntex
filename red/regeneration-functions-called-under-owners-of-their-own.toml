@@ -1,0 +1,14 @@
+about = "each regeneration function of a static page is called under an Owner of its own, a child of the root Owner of the render, which its stream keeps, so a context that one function provides is not visible to the functions called after it, and a cleanup hook that a function registers runs once its own stream is dropped, while the other regeneration streams of the page still run"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::to_read_the_contexts_of_the_render_and_of_the_functions_called_before_it",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::when_a_cache_miss_renders_the_page::to_read_the_contexts_of_the_render_and_of_the_functions_called_before_it",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::to_keep_the_cleanup_hooks_of_a_function_while_another_stream_of_the_page_runs",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::when_a_cache_miss_renders_the_page::to_keep_the_cleanup_hooks_of_a_function_while_another_stream_of_the_page_runs",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "            let stream = life.enter(|| regenerate(params)).ok()?;\n"
+replace = "            let own = life.enter(leptos::prelude::Owner::new).ok()?;\n            let stream = own.with(|| regenerate(params));\n            let stream = stream.map(move |event| {\n                let _ = &own;\n                event\n            });\n"

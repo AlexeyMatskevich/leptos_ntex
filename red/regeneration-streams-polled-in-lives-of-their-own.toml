@@ -1,0 +1,12 @@
+about = "each regeneration stream of a static page is polled in a life of its own instead of the life of the render that installs it, so the render ends once its streams are installed, and the cleanup hooks that a regeneration function and a poll of its stream register run before the other regeneration streams of the page end"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::to_keep_the_cleanup_hooks_of_a_function_while_another_stream_of_the_page_runs",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::when_a_cache_miss_renders_the_page::to_keep_the_cleanup_hooks_of_a_function_while_another_stream_of_the_page_runs",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "                life.work_pinned(\n"
+replace = "                Life::root(crate::owner::OnPanic::Resume, crate::owner::Tasks::Run, None).work_pinned(\n"

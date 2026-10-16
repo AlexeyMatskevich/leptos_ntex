@@ -97,7 +97,7 @@ impl Boundary {
 /// The reactive scope of one unit of application work: the render of a page
 /// or of the shell of the file fallback, the context of a file that the
 /// fallback serves, the dispatch of a server function, the render of a
-/// static page, a regeneration stream of a static page, the calls of
+/// static page with its regeneration streams, the calls of
 /// `StaticRouteGenerator::try_generate` into the application outside the
 /// render of a page, or the route walk of `generate_route_list*`.
 ///
@@ -108,11 +108,9 @@ impl Boundary {
 /// [`Life::hold`] and the body that [`Life::attach`] wraps, and its
 /// `on_cleanup` hooks when the life ends. The life ends when its last handle
 /// drops, on the thread that created it, since it is not `Send`; its cleanup
-/// is `LifeInner::end`. A life made by [`Life::child`] holds a handle on its
-/// parent, so the parent ends after it, and takes its [`OnPanic`].
+/// is `LifeInner::end`.
 ///
-/// The tasks that [`spawn`] is given for the life go as its [`Tasks`] says;
-/// a life made by [`Life::child`] takes the [`Tasks`] of its parent.
+/// The tasks that [`spawn`] is given for the life go as its [`Tasks`] says.
 ///
 /// A panic in [`Life::enter`] or in a poll of an [`InLife`] stops the life,
 /// which then goes on as its [`OnPanic`] says; a panic of a task that
@@ -138,9 +136,6 @@ struct LifeInner {
     stopped: Cell<Option<Stopped>>,
     /// The wakers of the tasks that last polled the [`InLife`]s of the life.
     holders: RefCell<Vec<Weak<Holder>>>,
-    /// The life that [`Life::child`] nested this one in. Fields drop after
-    /// `Drop::drop`, which ends this life, so the parent ends after it.
-    _parent: Option<Life>,
 }
 
 /// The waker of the task that last polled one [`InLife`].
@@ -201,7 +196,7 @@ impl Life {
             let _restore = RestoreOwner::capture();
             build_response(app_fn, additional_context, stream_builder, supports_ooo)
         };
-        (Life::install(owner, on_panic, Tasks::Run, None), stream)
+        (Life::install(owner, on_panic, Tasks::Run), stream)
     }
 
     /// A life over a new root Owner with the shared context `shared`.
@@ -214,36 +209,18 @@ impl Life {
             let _restore = RestoreOwner::capture();
             Owner::new_root(shared)
         };
-        Life::install(owner, on_panic, tasks, None)
+        Life::install(owner, on_panic, tasks)
     }
 
     /// A life over `owner`, which the caller created and no other life
     /// holds. `owner` keeps its parent and its shared context.
     pub(crate) fn over(owner: Owner, on_panic: OnPanic) -> Life {
-        Life::install(owner, on_panic, Tasks::Run, None)
+        Life::install(owner, on_panic, Tasks::Run)
     }
 
-    /// A life nested in this one, over a child of its root Owner, whose
-    /// contexts it reads. It holds a handle on this life.
-    ///
-    /// # Errors
-    ///
-    /// The cause when this life is stopped.
-    pub(crate) fn child(&self) -> Result<Life, Stopped> {
-        if let Some(cause) = self.0.stopped.get() {
-            return Err(cause);
-        }
-        Ok(Life::install(
-            self.owner().child(),
-            self.0.on_panic,
-            self.0.tasks,
-            Some(Life(self.0.clone())),
-        ))
-    }
-
-    /// Registers a life over `owner`, nested in `parent`, in `LIVES` and
-    /// provides its key on `owner`.
-    fn install(owner: Owner, on_panic: OnPanic, tasks: Tasks, parent: Option<Life>) -> Life {
+    /// Registers a life over `owner` in `LIVES` and provides its key on
+    /// `owner`.
+    fn install(owner: Owner, on_panic: OnPanic, tasks: Tasks) -> Life {
         let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
         {
             let _restore = RestoreOwner::capture();
@@ -258,7 +235,6 @@ impl Life {
             parked: RefCell::default(),
             stopped: Cell::new(None),
             holders: RefCell::default(),
-            _parent: parent,
         });
         LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));
         Life(inner)
