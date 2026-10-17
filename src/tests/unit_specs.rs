@@ -2,6 +2,7 @@ use super::*;
 use lets_expect::lets_expect;
 use ntex::http::{StatusCode, header};
 use ntex::web::test;
+use support::collection::contain_exactly;
 
 // Builder fields are independent axes; each context overrides one field.
 fn configured_limits(
@@ -296,23 +297,11 @@ lets_expect! {
             let incoming = &["gzip", "identity"];
             to applies_the_complete_override { equal(vec!["gzip".to_string(), "identity".to_string()]) }
         }
-        when the_field_is_transfer_encoding {
-            let key = header::TRANSFER_ENCODING;
-            let existing = &["identity"];
-            let incoming = &["gzip", "chunked"];
-            to applies_the_complete_override { equal(vec!["gzip".to_string(), "chunked".to_string()]) }
-        }
         when the_field_is_accept_ranges {
             let key = header::ACCEPT_RANGES;
             let existing = &["none"];
             let incoming = &["bytes", "custom"];
             to applies_the_complete_override { equal(vec!["bytes".to_string(), "custom".to_string()]) }
-        }
-        when the_field_is_content_length {
-            let key = header::CONTENT_LENGTH;
-            let existing = &["1"];
-            let incoming = &["2", "3"];
-            to applies_the_complete_override { equal(vec!["3".to_string()]) }
         }
         when the_field_is_content_type {
             let key = header::CONTENT_TYPE;
@@ -377,8 +366,88 @@ lets_expect! {
         when the_field_is_content_digest {
             let key = header::HeaderName::from_static("content-digest");
             let existing = &["sha-256=:old:"];
-            let incoming = &["sha-256=:one:", "sha-256=:two:"];
-            to applies_the_complete_override { equal(vec!["sha-256=:two:".to_string()]) }
+            let incoming = &["sha-256=:one:", "sha-512=:two:"];
+            to applies_the_complete_override { equal(vec!["sha-256=:one:".to_string(), "sha-512=:two:".to_string()]) }
+        }
+        when the_field_is_repr_digest {
+            let key = header::HeaderName::from_static("repr-digest");
+            let existing = &["sha-256=:old:"];
+            let incoming = &["sha-256=:one:", "sha-512=:two:"];
+            to applies_the_complete_override { equal(vec!["sha-256=:one:".to_string(), "sha-512=:two:".to_string()]) }
+        }
+        when the_field_is_digest {
+            let key = header::HeaderName::from_static("digest");
+            let existing = &["sha-256=old"];
+            let incoming = &["sha-256=one", "sha-512=two"];
+            to applies_the_complete_override { equal(vec!["sha-256=one".to_string(), "sha-512=two".to_string()]) }
+        }
+        when the_field_is_referrer_policy {
+            let key = header::REFERRER_POLICY;
+            let existing = &["no-referrer"];
+            let incoming = &["origin", "strict-origin"];
+            to applies_the_complete_override { equal(vec!["origin".to_string(), "strict-origin".to_string()]) }
+        }
+        when the_field_is_an_unknown_content_field {
+            let key = header::HeaderName::from_static("content-x-unknown");
+            let existing = &["old"];
+            let incoming = &["one", "two"];
+            to applies_the_complete_override { equal(vec!["one".to_string(), "two".to_string()]) }
+        }
+        when the_field_is_a_content_security_policy {
+            let key = header::CONTENT_SECURITY_POLICY;
+            let existing = &["default-src 'self'"];
+            let incoming = &["img-src *", "script-src 'none'"];
+            to applies_the_complete_override { equal(vec!["default-src 'self'".to_string(), "img-src *".to_string(), "script-src 'none'".to_string()]) }
+        }
+        when the_field_is_access_control_allow_origin {
+            let key = header::ACCESS_CONTROL_ALLOW_ORIGIN;
+            let existing = &["https://one.test"];
+            let incoming = &["https://two.test", "https://three.test"];
+            to applies_the_complete_override { equal(vec!["https://three.test".to_string()]) }
+        }
+        when the_field_belongs_to_the_transport {
+            let existing = &["framework"];
+            let incoming = &["one", "two"];
+            when it_is_connection {
+                let key = header::CONNECTION;
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_keep_alive {
+                let key = header::HeaderName::from_static("keep-alive");
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_proxy_connection {
+                let key = header::HeaderName::from_static("proxy-connection");
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_te {
+                let key = header::TE;
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_trailer {
+                let key = header::TRAILER;
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_transfer_encoding {
+                let key = header::TRANSFER_ENCODING;
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_upgrade {
+                let key = header::UPGRADE;
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_content_length {
+                let key = header::CONTENT_LENGTH;
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_a_websocket_field {
+                let key = header::SEC_WEBSOCKET_VERSION;
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
+            when it_is_an_unknown_websocket_field {
+                let key = header::HeaderName::from_static("sec-websocket-x");
+                to keeps_the_frameworks_value { equal(vec!["framework".to_string()]) }
+            }
         }
         when the_field_is_set_cookie {
             let key = header::SET_COOKIE;
@@ -810,13 +879,11 @@ fn active_paths_after_excluding(excluded: &[&str]) -> Vec<String> {
     } else {
         Some(excluded.iter().map(|s| s.to_string()).collect())
     };
-    let mut paths = gen_route_list_with_exclusions(StaticApp, excluded)
+    gen_route_list_with_exclusions(StaticApp, excluded)
         .into_iter()
         .filter(|listing| !listing.exclude)
         .map(|listing| listing.path().to_string())
-        .collect::<Vec<_>>();
-    paths.sort();
-    paths
+        .collect()
 }
 
 lets_expect! {
@@ -824,13 +891,13 @@ lets_expect! {
         let excluded: &[&str] = &[];
 
         to lists_every_route_with_a_leading_slash {
-            equal(vec!["/".to_string(), "/about".to_string()])
+            contain_exactly(&["/", "/about"])
         }
 
         when a_route_is_excluded {
             let excluded: &[&str] = &["/about"];
             to drops_the_excluded_route_from_the_active_set {
-                equal(vec!["/".to_string()])
+                contain_exactly(&["/"])
             }
         }
     }
@@ -895,31 +962,26 @@ fn segment_kind_route_paths(kind: SegmentKind) -> Vec<String> {
         SegmentKind::Splat => gen_route_list(SplatRouteApp),
         SegmentKind::OptionalParam => gen_route_list(OptionalParamRouteApp),
     };
-    let mut paths = listings
-        .into_iter()
-        .map(|r| r.path().to_string())
-        .collect::<Vec<_>>();
-    paths.sort();
-    paths
+    listings.into_iter().map(|r| r.path().to_string()).collect()
 }
 
 lets_expect! {
     expect(segment_kind_route_paths(kind)) as the_segment_kind_route_paths {
         let kind = SegmentKind::Param;
 
-        to renders_a_param_as_a_brace_segment { equal(vec!["/users/{id}".to_string()]) }
+        to renders_a_param_as_a_brace_segment { contain_exactly(&["/users/{id}"]) }
 
         when the_segment_is_a_splat {
             let kind = SegmentKind::Splat;
             to renders_a_splat_as_an_ntex_tail_match {
-                equal(vec!["/files/{any}*".to_string()])
+                contain_exactly(&["/files/{any}*"])
             }
         }
 
         when the_segment_is_an_optional_param {
             let kind = SegmentKind::OptionalParam;
             to expands_into_a_listing_with_and_without_the_segment {
-                equal(vec!["/users".to_string(), "/users/{id}".to_string()])
+                contain_exactly(&["/users", "/users/{id}"])
             }
         }
     }

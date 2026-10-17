@@ -220,9 +220,11 @@ handling. A lazy response can therefore end without any response bytes or with
 an incomplete original response. Clients must treat a truncated body as a
 failed response.
 
-Application headers supplied through `ResponseOptions` survive handshake and
+Application headers supplied through `ResponseOptions` reach handshake and
 payload-limit errors detected after context setup. These errors retain their
-own status, representation metadata and supported WebSocket version header.
+own status and supported WebSocket version header; the section "Header fields"
+of the rustdoc of `ResponseOptions` gives which headers set through it they
+carry and how a header set through it joins a response.
 Rejections before context setup, including an oversized declared
 `Content-Length`, do not run the context callback.
 
@@ -284,9 +286,8 @@ symlinks remain usable.
 The directory form preserves the captured status and response
 headers, including an explicitly selected media type, across process restarts.
 When serving a file, an invalid media type falls back to the type inferred from
-its name. Conditional and partial responses preserve `Content-Location`;
-`Content-Language` is omitted from `304` and from `206` responses to `If-Range`
-requests, where the client already has the representation metadata.
+its name. The section "Header fields" of the rustdoc of `ResponseOptions` gives
+which of the captured header fields a page served from its file carries.
 The per-directory publication and scratch bucket lock files may be omitted
 from an immutable deployment. The root's `.leptos-static-policy.lock` stores
 an installed budget and must be retained if publication may resume. Readers also support complete pairs on read-only storage without

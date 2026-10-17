@@ -1,11 +1,14 @@
 //! What the adapter does around application code: the installation of
 //! `NtexExecutor` on `any_spawner`, the start of application work that
 //! does not arrive through a route, the binding of the handlers of its
-//! routes, and the way from the answer of a handler to the response that
-//! ntex sends.
+//! routes, the way from the answer of a handler to the response that ntex
+//! sends, and the rule of the header fields that the application sets
+//! through `ResponseOptions`.
 
+mod fields;
 mod reply;
 
+pub(crate) use fields::{FieldClass, FieldRule, Merge, field_rule, leave_out};
 pub(crate) use reply::{Reply, terminating};
 
 use crate::owner::{Life, OnPanic, OwnerContextFuture, Tasks};

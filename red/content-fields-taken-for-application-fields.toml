@@ -1,0 +1,12 @@
+about = "a field whose name begins with content- and that no row names is an application field whose values follow the values of the response"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = [
+    "entry::fields::specs::expect_the_rules_of_header_fields::when_the_fields_are_defined_to_join_a_response::to_have_the_class_and_the_merge_of_their_definitions",
+    "entry::fields::specs::expect_the_rules_of_header_fields::when_the_names_begin_with_content_and_no_row_names_them::to_are_content_fields_that_keep_each_value",
+]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "        _ if name.starts_with(\"content-\") => captured(Content, ReplaceList),\n"
+replace = "        _ if name.starts_with(\"content-\") => captured(Application, Append),\n"

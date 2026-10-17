@@ -1,4 +1,4 @@
-about = "the 101 of a WebSocket upgrade takes each header field of the application, also the fields of the handshake, of the connection and of a representation"
+about = "the 101 of a WebSocket upgrade takes each header field of the response of the function, also the fields of the handshake, of the transport, of the content, of the selection and of freshness"
 spec = "src/tests/websocket.rs"
 target = "lib"
 fails = [
@@ -24,6 +24,10 @@ fails = [
     "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_language::to_keeps_the_handshake_fields",
     "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_location::to_keeps_the_handshake_fields",
     "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_repr_digest::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_disposition::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_an_unknown_content_field::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_cache_control::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_expires::to_keeps_the_handshake_fields",
 ]
 
 [[edit]]

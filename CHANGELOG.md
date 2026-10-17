@@ -153,9 +153,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Accept: text/html`; the rustdoc of `try_into_websocket` gives the rule. The
   `101` now carries the header fields that the application sets through
   `ResponseOptions` and on the response of the function, except the fields that
-  the same rustdoc lists, such as `Upgrade`, `Sec-WebSocket-Accept`,
-  `Content-Type` and `ETag`. Fields that an ntex middleware adds to the response
-  of the handler are not part of the `101`. Since the connection is read only
+  the section "Header fields" of the rustdoc of `ResponseOptions` does not make
+  application fields, such as `Upgrade`, `Sec-WebSocket-Accept`, `Content-Type`
+  and `ETag`. Fields that an ntex middleware adds to the response of the handler
+  are not part of the `101`. Since the connection is read only
   after the `101`, a function that waits for a message of its input stream
   before it returns its output stream now does not return; the rustdoc of
   `try_into_websocket` gives the response that decides whether the service
@@ -802,6 +803,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   current on its thread when it was polled. A future that makes its own Owner
   current when it is polled, as the future of `leptos::task::spawn` does,
   still runs under that Owner.
+- Treat each header field set through `ResponseOptions` by one rule of its
+  name: its class, which says which responses leave it out, and the way its
+  values join the values that the response already has. The section "Header
+  fields" of the rustdoc of `ResponseOptions` gives the rule. The changes from
+  0.8.0:
+  - `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`,
+    `Transfer-Encoding`, `Upgrade`, `Content-Length` and the fields whose names
+    begin with `Sec-WebSocket-` are no longer copied into a response, and the
+    first of them in a process is reported once. 0.8.0 merged them into a
+    response as it merged the other fields.
+  - A static page served from its published file, and the `413` and the
+    WebSocket handshake errors of the server-function handlers, also leave out
+    the content fields whose names begin with `Content-` and that 0.8.0 did
+    not name, such as `Content-MD5`; the `413` and the handshake errors also
+    leave out `Content-Disposition`.
+  - In a response that carries them, the values set for `Content-Digest`,
+    `Repr-Digest`, `Digest`, `Referrer-Policy` and for the content fields
+    whose names begin with `Content-` and that 0.8.0 did not name replace the
+    values of the response, and each of them is sent. When 0.8.0 merged them,
+    it kept only the last value set for the first four, and added the values
+    set for the others beside the values of the response.
+  - The last value set for `Access-Control-Allow-Origin`,
+    `Access-Control-Allow-Credentials`, `Access-Control-Max-Age`,
+    `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy` and
+    `Cross-Origin-Resource-Policy` replaces the values of the response. When
+    0.8.0 merged them, it added each value set beside the values of the
+    response.
 
 ### Removed
 

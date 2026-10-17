@@ -1,0 +1,9 @@
+about = "Digest leaves the content fields and becomes an application field whose values follow the values of the response"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = ["entry::fields::specs::expect_the_rules_of_header_fields::when_the_fields_are_defined_to_join_a_response::to_have_the_class_and_the_merge_of_their_definitions"]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "        \"accept-ranges\" | \"digest\" => captured(Content, ReplaceList),\n"
+replace = "        \"accept-ranges\" => captured(Content, ReplaceList),\n"

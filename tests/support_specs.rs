@@ -1,7 +1,8 @@
 //! Specifications of the test support module: the temporary directories of
 //! `support::root`, the runs and named steps of `support::runtime`, the
 //! gates of `support::gate`, the requests and snapshots of `support::http`,
-//! the peers of `support::wire` and the WebSocket frames of `support::ws`.
+//! the assertion over unordered collections of `support::collection`, the
+//! peers of `support::wire` and the WebSocket frames of `support::ws`.
 
 mod support;
 
@@ -2422,6 +2423,63 @@ lets_expect! {
                 let assertion = Assertion::Omits("world");
                 to fails_with_the_body {
                     equal(Ended::Returned(Err(vec!["expected the body to omit \"world\", got \"hello world\"".to_owned()])))
+                }
+            }
+        }
+    }
+}
+
+/// The verdict of `support::collection::contain_exactly(expected)` over a
+/// subject of the items `actual`, in their order.
+fn unordered_verdict(
+    actual: &'static [&'static str],
+    expected: &'static [&'static str],
+) -> Result<(), Vec<String>> {
+    let actual: Vec<String> = actual.iter().map(|item| (*item).to_owned()).collect();
+    support::collection::contain_exactly(expected)(&actual).map_err(|error| error.message)
+}
+
+lets_expect! {
+    expect(unordered_verdict(actual, expected)) as an_assertion_over_an_unordered_collection {
+        let actual: &'static [&'static str] = &["origin", "accept"];
+        let expected: &'static [&'static str] = &["origin", "accept"];
+        to holds_for_the_same_items_in_the_same_order { equal(Ok(())) }
+        when the_items_are_in_another_order {
+            let expected: &'static [&'static str] = &["accept", "origin"];
+            to holds_for_them { equal(Ok(())) }
+        }
+        when the_subject_lacks_an_item {
+            let expected: &'static [&'static str] = &["origin", "accept", "vary"];
+            to fails_naming_the_missing_item {
+                equal(Err(vec!["expected [\"origin\", \"accept\", \"vary\"] in any order, got [\"origin\", \"accept\"]: missing [\"vary\"], extra []".to_owned()]))
+            }
+        }
+        when the_subject_has_an_item_more {
+            let expected: &'static [&'static str] = &["origin"];
+            to fails_naming_the_extra_item {
+                equal(Err(vec!["expected [\"origin\"] in any order, got [\"origin\", \"accept\"]: missing [], extra [\"accept\"]".to_owned()]))
+            }
+        }
+        when the_subject_repeats_an_item {
+            let actual: &'static [&'static str] = &["origin", "accept", "origin"];
+            to fails_naming_the_repetition_as_extra {
+                equal(Err(vec!["expected [\"origin\", \"accept\"] in any order, got [\"origin\", \"accept\", \"origin\"]: missing [], extra [\"origin\"]".to_owned()]))
+            }
+        }
+        when the_expected_items_repeat_an_item {
+            let expected: &'static [&'static str] = &["accept", "origin", "accept"];
+            to fails_naming_the_repetition_as_missing {
+                equal(Err(vec!["expected [\"accept\", \"origin\", \"accept\"] in any order, got [\"origin\", \"accept\"]: missing [\"accept\"], extra []".to_owned()]))
+            }
+        }
+        when an_item_is_empty {
+            let actual: &'static [&'static str] = &["", "accept"];
+            let expected: &'static [&'static str] = &["accept", ""];
+            to holds_with_the_empty_item { equal(Ok(())) }
+            when the_expected_items_lack_it {
+                let expected: &'static [&'static str] = &["accept"];
+                to fails_naming_the_empty_item_as_extra {
+                    equal(Err(vec!["expected [\"accept\"] in any order, got [\"\", \"accept\"]: missing [], extra [\"\"]".to_owned()]))
                 }
             }
         }

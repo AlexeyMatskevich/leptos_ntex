@@ -36,6 +36,7 @@ fn StaticFramingHeaderApp() -> impl IntoView {
                                     (ntex::http::header::ACCEPT_RANGES, "none"),
                                     (ntex::http::header::ETAG, "\"bogus-etag\""),
                                     (ntex::http::header::LAST_MODIFIED, "Thu, 01 Jan 1970 00:00:00 GMT"),
+                                    (ntex::http::header::HeaderName::from_static("content-x-unknown"), "1"),
                                 ] {
                                     res.insert_header(
                                         name,
@@ -184,6 +185,7 @@ struct StaticObservation {
     etag: Option<String>,
     modified: Option<String>,
     marker: Option<String>,
+    unknown_content: Option<String>,
     location: Option<String>,
     rendered_on_request: usize,
     disk_exists: bool,
@@ -296,6 +298,7 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
         },
     ));
     let location = value(header::LOCATION);
+    let unknown_content = value(header::HeaderName::from_static("content-x-unknown"));
     let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
     StaticObservation {
         status,
@@ -309,6 +312,7 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
         etag,
         modified,
         marker,
+        unknown_content,
         location,
         rendered_on_request,
         disk_exists: file.exists(),
@@ -531,6 +535,7 @@ lets_expect::lets_expect! {
         to advertises_actual_range_support { have(ranges) equal(Some("bytes".to_owned())) }
         to uses_the_file_validator { have(etag.clone()) be_some, have(etag) not_equal(Some("\"bogus-etag\"".to_owned())) }
         to uses_the_file_modification_time { have(modified.clone()) be_some, have(modified) not_equal(Some("Thu, 01 Jan 1970 00:00:00 GMT".to_owned())) }
+        to does_not_use_an_unknown_content_field { have(unknown_content) be_none }
     }
 }
 

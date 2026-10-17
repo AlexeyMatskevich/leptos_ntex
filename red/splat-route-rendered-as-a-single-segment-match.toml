@@ -1,0 +1,9 @@
+about = "a splat segment of a route is rendered as a regex that matches one segment instead of the tail match of ntex"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = ["tests::unit_specs::expect_the_segment_kind_route_paths::when_the_segment_is_a_splat::to_renders_a_splat_as_an_ntex_tail_match"]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                    path.push_str(\"}*\");\n"
+replace = "                    path.push_str(\":.*}\");\n"

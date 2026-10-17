@@ -24,7 +24,7 @@ use leptos::prelude::ReadValue;
 use leptos::{IntoView, PrefetchLazyFn, WasmSplitManifest};
 use leptos_meta::{Link, ServerMetaContextOutput};
 
-use crate::entry::{Refusal, Reply};
+use crate::entry::{FieldRule, Merge, Refusal, Reply};
 use crate::owner::{Life, OnPanic, Stopped, StreamBuilder};
 use crate::request::Request;
 
@@ -41,7 +41,9 @@ pub struct ResponseParts {
     /// When set, overrides the response status, except for adapter-generated
     /// WebSocket handshake and payload-limit errors.
     pub status: Option<StatusCode>,
-    /// Extra headers to add to the response.
+    /// Header fields for the response; the section "Header fields" of the
+    /// rustdoc of [`ResponseOptions`] gives which of them a response carries
+    /// and with which values.
     pub headers: header::HeaderMap,
 }
 
@@ -63,9 +65,60 @@ impl ResponseParts {
 /// user code can change the status and headers of the response.
 ///
 /// Adapter-generated WebSocket handshake and payload-limit errors retain their
-/// own status, representation metadata and supported-version advertisement.
-/// Other supplied headers (including repeated cookies) survive when context
-/// setup preceded the rejection. Preflight rejection does not set up context.
+/// own status and supported-version advertisement; the section below gives
+/// which header fields set here they carry. Preflight rejection does not set
+/// up context.
+///
+/// # Header fields
+///
+/// What becomes of a header field set here depends on its name.
+///
+/// The fields of the HTTP transport and of the WebSocket handshake,
+/// `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`,
+/// `Transfer-Encoding`, `Upgrade`, `Content-Length` and each field whose
+/// name begins with `Sec-WebSocket-`, join no response. The first such
+/// field in a process is reported once. So setting `Connection: close`
+/// here does not close an HTTP/1.1 connection after a page that
+/// [`render_app_to_stream`](crate::render_app_to_stream) renders or after
+/// the successful response of a server function: the next request on it is
+/// answered.
+///
+/// Each other field is of one class:
+///
+/// | Class | Fields |
+/// |---|---|
+/// | content | `ETag`, `Last-Modified`, `Accept-Ranges`, `Digest`, and each field whose name begins with `Content-` and that neither the paragraph above nor another row of this table names |
+/// | selection | `Content-Language`, `Content-Location`, `Content-Disposition`, `Repr-Digest` |
+/// | freshness | `Cache-Control`, `Expires` |
+/// | application | each other field, `Content-Security-Policy` and `Content-Security-Policy-Report-Only` among them |
+///
+/// Of the fields set here, a static page that the adapter serves from its
+/// published file leaves out the content fields, except that a valid
+/// `Content-Type` selects the media type of the file, and leaves out
+/// `Content-Language` from a `304` and from a `206` to a request with
+/// `If-Range`; the `413` and the WebSocket handshake errors of the
+/// server-function handlers leave out the content and the selection fields;
+/// and the `101` of a WebSocket server function carries only the
+/// application fields.
+///
+/// A field set here that joins a response is sent in one of three ways,
+/// whether or not the response has values of its own for that field:
+///
+/// - the last value set, in place of the values of the response:
+///   `Content-Type`, `Content-Range`, `ETag`, `Last-Modified`,
+///   `Content-Location`, `Content-Disposition`, `Expires`, `Location`,
+///   `Retry-After`, `Age`, `Date`, `Server`, `Strict-Transport-Security`,
+///   `X-Frame-Options`, `X-Content-Type-Options`,
+///   `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials`,
+///   `Access-Control-Max-Age`, `Cross-Origin-Opener-Policy`,
+///   `Cross-Origin-Embedder-Policy` and `Cross-Origin-Resource-Policy`;
+/// - each value set, in the order in which they were set, in place of the
+///   values of the response: `Content-Language`, `Repr-Digest`, `Accept-Ranges`, `Digest`,
+///   `Cache-Control`, `Referrer-Policy`, and the other content fields whose
+///   names begin with `Content-`, `Content-Encoding` and `Content-Digest`
+///   among them;
+/// - each value set, in the order in which they were set, after the values
+///   of the response: each other field, such as `Set-Cookie` and `Vary`.
 ///
 /// In the handshake of a WebSocket server function, the status set here is an
 /// input of the rule by which the service of the function decides whether it
@@ -109,25 +162,41 @@ impl NtexResponse {
         self.0
     }
 
+    /// Merges `parts` into the response: each header field by its
+    /// [`field_rule`](crate::entry::field_rule), and the status when it is
+    /// set. The first field of [`FieldRule::Protocol`] in a process is
+    /// reported once.
     pub(crate) fn extend_response_parts(&mut self, parts: ResponseParts) {
+        static PROTOCOL_FIELD: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
         let headers = self.0.headers_mut();
         for key in parts.headers.keys() {
+            let merge = match crate::entry::field_rule(key) {
+                FieldRule::Protocol => {
+                    PROTOCOL_FIELD.report(crate::diag::Level::Warn, || {
+                        format!(
+                            "leptos_ntex_unofficial: `ResponseOptions` set the header field \
+                             `{key}`, which belongs to the HTTP transport or to the WebSocket \
+                             handshake; the adapter does not copy such fields into a response"
+                        )
+                    });
+                    continue;
+                }
+                FieldRule::Captured { merge, .. } => merge,
+            };
             let values = parts.headers.get_all(key);
-            match header_merge(key) {
-                HeaderMerge::ReplaceOne => {
-                    // Preserve last-wins compatibility for duplicate singleton fields.
+            match merge {
+                Merge::ReplaceOne => {
                     if let Some(value) = values.last() {
                         headers.insert(key.clone(), value.clone());
                     }
                 }
-                HeaderMerge::ReplaceList => {
-                    // Replace the old set once; every incoming list member survives.
+                Merge::ReplaceList => {
                     headers.remove(key);
                     for value in values {
                         headers.append(key.clone(), value.clone());
                     }
                 }
-                HeaderMerge::Append => {
+                Merge::Append => {
                     for value in values {
                         headers.append(key.clone(), value.clone());
                     }
@@ -137,78 +206,6 @@ impl NtexResponse {
         if let Some(status) = parts.status {
             *self.0.status_mut() = status;
         }
-    }
-}
-
-/// Fields that describe the entity bytes a response carries. When the adapter
-/// produces those bytes itself (a served file, an error it generated), captured
-/// application values for these fields are dropped: they describe a
-/// representation the response does not carry.
-pub(crate) static REPRESENTATION_HEADERS: std::sync::LazyLock<[HeaderName; 10]> =
-    std::sync::LazyLock::new(|| {
-        [
-            header::CONTENT_LENGTH,
-            header::CONTENT_TYPE,
-            header::CONTENT_ENCODING,
-            header::CONTENT_RANGE,
-            header::TRANSFER_ENCODING,
-            header::ACCEPT_RANGES,
-            header::ETAG,
-            header::LAST_MODIFIED,
-            HeaderName::from_static("content-digest"),
-            HeaderName::from_static("digest"),
-        ]
-    });
-
-/// Fields that identify the selected representation as a whole, dropped in
-/// addition to [`REPRESENTATION_HEADERS`] when an adapter error replaces the
-/// intended response: neither its language, location, digest nor handshake
-/// version fields can describe a response that failed to complete.
-pub(crate) static FAILED_REPRESENTATION_HEADERS: std::sync::LazyLock<[HeaderName; 4]> =
-    std::sync::LazyLock::new(|| {
-        [
-            header::CONTENT_LANGUAGE,
-            header::CONTENT_LOCATION,
-            HeaderName::from_static("repr-digest"),
-            header::SEC_WEBSOCKET_VERSION,
-        ]
-    });
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HeaderMerge {
-    ReplaceOne,
-    ReplaceList,
-    Append,
-}
-
-/// How a captured application header joins the framework's own: single-valued
-/// fields (RFC 9110 §5.3 non-list fields) and list fields that describe the
-/// representation replace the framework value; every other field, including
-/// unknown ones, appends so that repeated application members survive.
-pub(crate) fn header_merge(key: &HeaderName) -> HeaderMerge {
-    if REPRESENTATION_HEADERS.contains(key) || FAILED_REPRESENTATION_HEADERS.contains(key) {
-        return match key {
-            &header::CONTENT_ENCODING
-            | &header::TRANSFER_ENCODING
-            | &header::ACCEPT_RANGES
-            | &header::CONTENT_LANGUAGE => HeaderMerge::ReplaceList,
-            _ => HeaderMerge::ReplaceOne,
-        };
-    }
-    match key {
-        &header::LOCATION
-        | &header::EXPIRES
-        | &header::CONTENT_DISPOSITION
-        | &header::RETRY_AFTER
-        | &header::AGE
-        | &header::DATE
-        | &header::SERVER
-        | &header::STRICT_TRANSPORT_SECURITY
-        | &header::X_FRAME_OPTIONS
-        | &header::X_CONTENT_TYPE_OPTIONS
-        | &header::REFERRER_POLICY => HeaderMerge::ReplaceOne,
-        &header::CACHE_CONTROL => HeaderMerge::ReplaceList,
-        _ => HeaderMerge::Append,
     }
 }
 
@@ -837,30 +834,6 @@ mod tests {
                 let request_present = false;
                 to completes_without_any_request_context { equal(()) }
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod header_ownership_specs {
-    use super::*;
-    use lets_expect::*;
-
-    /// Every field the adapter strips from its own representations is also a
-    /// field whose captured value replaces the framework's; a header added to
-    /// one list without the other would surface here.
-    fn appended_owned_headers() -> Vec<String> {
-        REPRESENTATION_HEADERS
-            .iter()
-            .chain(FAILED_REPRESENTATION_HEADERS.iter())
-            .filter(|name| header_merge(name) == HeaderMerge::Append)
-            .map(|name| name.as_str().to_owned())
-            .collect()
-    }
-
-    lets_expect! {
-        expect(appended_owned_headers()) as adapter_owned_headers {
-            to never_append_to_the_frameworks_value { equal(Vec::<String>::new()) }
         }
     }
 }

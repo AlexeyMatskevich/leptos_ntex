@@ -9,6 +9,7 @@
 
 use super::adapter;
 
+pub mod collection;
 pub mod gate;
 pub mod http;
 pub mod ntex_family;

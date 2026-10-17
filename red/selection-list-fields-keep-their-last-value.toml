@@ -1,0 +1,9 @@
+about = "Content-Language and Repr-Digest keep only the last value that the application set"
+spec = "src/entry/fields_specs.rs"
+target = "lib"
+fails = ["entry::fields::specs::expect_the_rules_of_header_fields::when_the_fields_are_defined_to_join_a_response::to_have_the_class_and_the_merge_of_their_definitions"]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "        \"content-language\" | \"repr-digest\" => captured(Selection, ReplaceList),\n"
+replace = "        \"content-language\" | \"repr-digest\" => captured(Selection, ReplaceOne),\n"

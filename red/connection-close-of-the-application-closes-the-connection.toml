@@ -1,0 +1,12 @@
+about = "a Connection: close that ResponseOptions holds makes ntex close the HTTP/1.1 connection after the response"
+spec = "src/tests/response_fields.rs"
+target = "lib"
+fails = [
+    "tests::response_fields::expect_two_calls_on_one_http_1_1_connection::when_the_page_sets_connection_close::to_are_both_answered",
+    "tests::response_fields::expect_two_calls_on_one_http_1_1_connection::when_they_go_to_a_server_function::when_it_sets_connection_close::to_are_both_answered",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        static PROTOCOL_FIELD: crate::diag::ReportOnce = crate::diag::ReportOnce::new();\n"
+replace = "        static PROTOCOL_FIELD: crate::diag::ReportOnce = crate::diag::ReportOnce::new();\n        if parts.headers.get(header::CONNECTION).is_some_and(|value| value == \"close\") {\n            self.0.head_mut().set_connection_type(ntex::http::ConnectionType::Close);\n        }\n"

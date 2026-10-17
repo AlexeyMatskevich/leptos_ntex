@@ -1673,9 +1673,9 @@ where
                     {
                         parts.headers.remove(header::CONTENT_LANGUAGE);
                     }
-                    for name in crate::response::REPRESENTATION_HEADERS.iter() {
-                        parts.headers.remove(name);
-                    }
+                    crate::entry::leave_out(&mut parts.headers, |class| {
+                        class == crate::entry::FieldClass::Content
+                    });
                 }
                 response.extend_response_parts(parts);
             }

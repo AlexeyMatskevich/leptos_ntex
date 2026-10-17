@@ -175,18 +175,19 @@ pub(crate) async fn dispatch_server_fn(
     }
 }
 
-/// Preserve application headers while a new adapter-owned error replaces the
-/// intended response. Its status, body metadata and handshake version fields
-/// cannot describe the response that failed to complete.
+/// `response`, an error of the adapter that replaces the intended response,
+/// with the header fields of `options` other than the content and the
+/// selection fields, and without the status of `options`: these describe
+/// the response that failed to complete.
 fn finalize_error_response(response: HttpResponse, options: &ResponseOptions) -> HttpResponse {
     let mut parts = std::mem::take(&mut *options.0.write().or_poisoned());
     parts.status = None;
-    for name in crate::response::REPRESENTATION_HEADERS
-        .iter()
-        .chain(crate::response::FAILED_REPRESENTATION_HEADERS.iter())
-    {
-        parts.headers.remove(name);
-    }
+    crate::entry::leave_out(&mut parts.headers, |class| {
+        matches!(
+            class,
+            crate::entry::FieldClass::Content | crate::entry::FieldClass::Selection
+        )
+    });
     let mut response = NtexResponse(response);
     response.extend_response_parts(parts);
     response.take()
@@ -380,11 +381,12 @@ where
 /// Variant of [`handle_server_fns`] that injects additional values into the
 /// reactive context before dispatching the server function.
 ///
-/// Headers supplied through [`ResponseOptions`] also survive a rejected
+/// Headers supplied through [`ResponseOptions`] also reach a rejected
 /// WebSocket handshake or a payload overflow detected after context setup.
-/// Those adapter-generated errors retain their status, representation metadata
-/// and handshake version advertisement. The `101` of a WebSocket upgrade
-/// carries them as `try_into_websocket` of [`NtexRequest`] describes.
+/// Those adapter-generated errors retain their status and handshake version
+/// advertisement; the rustdoc of [`ResponseOptions`] gives which of these
+/// headers they carry. The `101` of a WebSocket upgrade carries them as
+/// `try_into_websocket` of [`NtexRequest`] describes.
 /// Rejections before dispatch (including a declared oversized
 /// `Content-Length`) do not run `additional_context`.
 ///

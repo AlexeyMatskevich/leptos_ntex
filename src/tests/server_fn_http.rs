@@ -640,6 +640,21 @@ fn rejected_response_context() {
         (header::LAST_MODIFIED, "Wed, 21 Oct 2015 07:28:00 GMT"),
         (header::ACCEPT_RANGES, "bytes"),
         (header::SEC_WEBSOCKET_VERSION, "999"),
+        (header::CONTENT_DISPOSITION, "attachment"),
+        (
+            header::HeaderName::from_static("content-digest"),
+            "sha-256=:aGVsbG8=:",
+        ),
+        (
+            header::HeaderName::from_static("repr-digest"),
+            "sha-256=:aGVsbG8=:",
+        ),
+        (
+            header::HeaderName::from_static("digest"),
+            "sha-256=aGVsbG8=",
+        ),
+        (header::HeaderName::from_static("content-x-unknown"), "1"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'self'"),
     ] {
         options.insert_header(name, header::HeaderValue::from_static(value));
     }
@@ -708,9 +723,15 @@ fn completed_rejection(rejection: Rejection) -> impl Fn(&ResponseSnapshot) -> As
             "etag",
             "last-modified",
             "accept-ranges",
+            "content-disposition",
+            "content-digest",
+            "repr-digest",
+            "digest",
+            "content-x-unknown",
         ] {
             have_header(name, None)(response)?;
         }
+        have_header("content-security-policy", Some("default-src 'self'"))(response)?;
         have_header("cache-control", Some("private, no-store"))(response)?;
         have_header("location", Some("/account"))(response)?;
         let values = |name| {

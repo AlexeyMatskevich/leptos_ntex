@@ -383,6 +383,8 @@ enum Layer {
     Passes,
     /// Appends the line `x-app: layer`.
     SetsAField,
+    /// Appends the line of the name and the value that it holds.
+    SetsALine(&'static str, &'static str),
     /// Sets the status `403` on the response it got.
     SetsAStatus,
     /// Answers a response with status `500` with `200` and the body
@@ -587,6 +589,12 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped
                     response.0.headers_mut().append(
                         ntex::http::header::HeaderName::from_static(APPLICATION_FIELD),
                         ntex::http::header::HeaderValue::from_static("layer"),
+                    );
+                }
+                Layer::SetsALine(name, value) => {
+                    response.0.headers_mut().append(
+                        ntex::http::header::HeaderName::from_static(name),
+                        ntex::http::header::HeaderValue::from_static(value),
                     );
                 }
                 Layer::SetsAStatus => *response.0.status_mut() = ntex::http::StatusCode::FORBIDDEN,
@@ -1056,101 +1064,121 @@ lets_expect! {
             }
             when the_field_belongs_to_the_handshake {
                 when it_is_upgrade {
-                    let callback_field = Some(("upgrade", "h2c"));
+                    let layer = Layer::SetsALine("upgrade", "h2c");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_connection {
-                    let callback_field = Some(("connection", "close"));
+                    let layer = Layer::SetsALine("connection", "close");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_keep_alive {
-                    let callback_field = Some(("keep-alive", "timeout=5"));
+                    let layer = Layer::SetsALine("keep-alive", "timeout=5");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_proxy_connection {
-                    let callback_field = Some(("proxy-connection", "keep-alive"));
+                    let layer = Layer::SetsALine("proxy-connection", "keep-alive");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_te {
-                    let callback_field = Some(("te", "trailers"));
+                    let layer = Layer::SetsALine("te", "trailers");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_trailer {
-                    let callback_field = Some(("trailer", "expires"));
+                    let layer = Layer::SetsALine("trailer", "expires");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_sec_websocket_accept {
-                    let callback_field = Some(("sec-websocket-accept", "forged"));
+                    let layer = Layer::SetsALine("sec-websocket-accept", "forged");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_sec_websocket_protocol {
-                    let callback_field = Some(("sec-websocket-protocol", "chat"));
+                    let layer = Layer::SetsALine("sec-websocket-protocol", "chat");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_sec_websocket_extensions {
-                    let callback_field = Some(("sec-websocket-extensions", "permessage-deflate"));
+                    let layer = Layer::SetsALine("sec-websocket-extensions", "permessage-deflate");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_sec_websocket_version {
-                    let callback_field = Some(("sec-websocket-version", "13"));
+                    let layer = Layer::SetsALine("sec-websocket-version", "13");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_an_unknown_sec_websocket_field {
-                    let callback_field = Some(("sec-websocket-x", "1"));
+                    let layer = Layer::SetsALine("sec-websocket-x", "1");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_content_length {
-                    let callback_field = Some(("content-length", "5"));
+                    let layer = Layer::SetsALine("content-length", "5");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_content_type {
-                    let callback_field = Some(("content-type", "text/plain"));
+                    let layer = Layer::SetsALine("content-type", "text/plain");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_content_encoding {
-                    let callback_field = Some(("content-encoding", "gzip"));
+                    let layer = Layer::SetsALine("content-encoding", "gzip");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_content_range {
-                    let callback_field = Some(("content-range", "bytes 0-4/5"));
+                    let layer = Layer::SetsALine("content-range", "bytes 0-4/5");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_accept_ranges {
-                    let callback_field = Some(("accept-ranges", "bytes"));
+                    let layer = Layer::SetsALine("accept-ranges", "bytes");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_etag {
-                    let callback_field = Some(("etag", "\"tag\""));
+                    let layer = Layer::SetsALine("etag", "\"tag\"");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_last_modified {
-                    let callback_field = Some(("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT"));
+                    let layer = Layer::SetsALine("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_content_digest {
-                    let callback_field = Some(("content-digest", "sha-256=:aGVsbG8=:"));
+                    let layer = Layer::SetsALine("content-digest", "sha-256=:aGVsbG8=:");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_digest {
-                    let callback_field = Some(("digest", "sha-256=aGVsbG8="));
+                    let layer = Layer::SetsALine("digest", "sha-256=aGVsbG8=");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_content_language {
-                    let callback_field = Some(("content-language", "en"));
+                    let layer = Layer::SetsALine("content-language", "en");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_content_location {
-                    let callback_field = Some(("content-location", "/elsewhere"));
+                    let layer = Layer::SetsALine("content-location", "/elsewhere");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_repr_digest {
-                    let callback_field = Some(("repr-digest", "sha-256=:aGVsbG8=:"));
+                    let layer = Layer::SetsALine("repr-digest", "sha-256=:aGVsbG8=:");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
                 when it_is_transfer_encoding {
-                    let callback_field = Some(("transfer-encoding", "chunked"));
+                    let layer = Layer::SetsALine("transfer-encoding", "chunked");
                     to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
                 }
+                when it_is_content_disposition {
+                    let layer = Layer::SetsALine("content-disposition", "attachment");
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_an_unknown_content_field {
+                    let layer = Layer::SetsALine("content-x-unknown", "1");
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_cache_control {
+                    let layer = Layer::SetsALine("cache-control", "no-store");
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+                when it_is_expires {
+                    let layer = Layer::SetsALine("expires", "Wed, 21 Oct 2015 07:28:00 GMT");
+                    to keeps_the_handshake_fields { have(status) equal(101), have(lines) equal(handshake_lines()) }
+                }
+            }
+            when the_field_is_a_content_security_policy {
+                let layer = Layer::SetsALine("content-security-policy", "default-src 'self'");
+                to sends_it_with_the_101 { have(status) equal(101), have(lines) equal(handshake_lines_with(&[("content-security-policy", "default-src 'self'")])) }
             }
         }
         when the_body_redirects {

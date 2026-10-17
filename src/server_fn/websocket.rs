@@ -34,9 +34,8 @@ use crate::{
     LeptosServerFnConfig,
     config::{server_fn_config, ws_channel_capacity},
     diag::{self, Level},
-    response::{
-        FAILED_REPRESENTATION_HEADERS, NtexResponse, REPRESENTATION_HEADERS, ResponseOptions,
-    },
+    entry::{FieldClass, FieldRule, field_rule},
+    response::{NtexResponse, ResponseOptions},
     server_fn::{NtexRequest, NtexServerResponse},
 };
 
@@ -582,41 +581,18 @@ fn switching_protocols(
     response
 }
 
-/// Fields of the connection that the `101` of a handshake leaves out when
-/// the application sets them.
-static CONNECTION_FIELDS: std::sync::LazyLock<[header::HeaderName; 6]> =
-    std::sync::LazyLock::new(|| {
-        [
-            header::CONNECTION,
-            header::HeaderName::from_static("keep-alive"),
-            header::HeaderName::from_static("proxy-connection"),
-            header::TE,
-            header::TRAILER,
-            header::UPGRADE,
-        ]
-    });
-
-/// The start of the names of the fields of the WebSocket protocol, which
-/// the `101` of a handshake leaves out when the application sets them.
-const HANDSHAKE_FIELD_PREFIX: &str = "sec-websocket-";
-
-/// The fields that the `101` of a handshake leaves out when the application
-/// sets them, besides those whose names begin with
-/// [`HANDSHAKE_FIELD_PREFIX`].
-fn handshake_fields() -> impl Iterator<Item = &'static header::HeaderName> {
-    REPRESENTATION_HEADERS
-        .iter()
-        .chain(FAILED_REPRESENTATION_HEADERS.iter())
-        .chain(CONNECTION_FIELDS.iter())
-}
-
 /// Whether the `101` of a handshake leaves out the field `name` that the
-/// application set: whether `name` is one of [`handshake_fields`] or begins
-/// with [`HANDSHAKE_FIELD_PREFIX`]. The rustdoc of
-/// `NtexRequest::try_into_websocket` lists these fields.
+/// application set: whether `name` is not a field of
+/// [`FieldClass::Application`] by [`field_rule`]. The rustdoc of
+/// `NtexRequest::try_into_websocket` states this rule.
 fn belongs_to_the_handshake(name: &header::HeaderName) -> bool {
-    handshake_fields().any(|field| field == name)
-        || name.as_str().starts_with(HANDSHAKE_FIELD_PREFIX)
+    !matches!(
+        field_rule(name),
+        FieldRule::Captured {
+            class: FieldClass::Application,
+            ..
+        }
+    )
 }
 
 /// What the task of one upgraded connection needs besides the transport.

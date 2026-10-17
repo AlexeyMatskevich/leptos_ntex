@@ -750,6 +750,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::support::collection::contain_exactly;
     use lets_expect::lets_expect;
 
     // ----- ensure_precompressed_headers: Vary dedup --------------------
@@ -762,7 +763,8 @@ mod tests {
     // Vary header LINES (not one comma-joined value) — `.header()` on the
     // builder appends, so this also exercises `get_all`'s cross-line
     // iteration, matching how multiple middlewares each calling `.append`
-    // would show up on the wire.
+    // would show up on the wire. The leaves compare the members in any order:
+    // what they check is how many times each member occurs.
     fn vary_after_precompress(existing_vary: &'static [&'static str]) -> Vec<String> {
         let mut builder = ntex::web::HttpResponse::Ok();
         for v in existing_vary {
@@ -785,20 +787,20 @@ mod tests {
             let existing: &'static [&'static str] = &[];
 
             to appends_accept_encoding_once {
-                equal(vec!["Accept-Encoding".to_string()])
+                contain_exactly(&["Accept-Encoding"])
             }
 
             when accept_encoding_is_already_advertised {
                 let existing: &'static [&'static str] = &["Accept-Encoding"];
                 to is_not_duplicated {
-                    equal(vec!["Accept-Encoding".to_string()])
+                    contain_exactly(&["Accept-Encoding"])
                 }
             }
 
             when a_wildcard_vary_is_present {
                 let existing: &'static [&'static str] = &["*"];
                 to leaves_the_wildcard_untouched {
-                    equal(vec!["*".to_string()])
+                    contain_exactly(&["*"])
                 }
             }
 
@@ -808,14 +810,14 @@ mod tests {
             when accept_encoding_is_already_advertised_in_lowercase {
                 let existing: &'static [&'static str] = &["accept-encoding"];
                 to is_not_duplicated_case_insensitively {
-                    equal(vec!["accept-encoding".to_string()])
+                    contain_exactly(&["accept-encoding"])
                 }
             }
 
             when accept_encoding_is_one_token_in_a_comma_list {
                 let existing: &'static [&'static str] = &["Origin, Accept-Encoding"];
                 to is_not_duplicated_within_the_list {
-                    equal(vec!["Origin".to_string(), "Accept-Encoding".to_string()])
+                    contain_exactly(&["Origin", "Accept-Encoding"])
                 }
             }
 
@@ -828,14 +830,14 @@ mod tests {
             when the_existing_vary_value_is_empty {
                 let existing: &'static [&'static str] = &[""];
                 to still_appends_accept_encoding {
-                    equal(vec!["".to_string(), "Accept-Encoding".to_string()])
+                    contain_exactly(&["", "Accept-Encoding"])
                 }
             }
 
             when the_existing_vary_value_is_whitespace_only {
                 let existing: &'static [&'static str] = &["   "];
                 to still_appends_accept_encoding {
-                    equal(vec!["".to_string(), "Accept-Encoding".to_string()])
+                    contain_exactly(&["", "Accept-Encoding"])
                 }
             }
 
@@ -847,7 +849,7 @@ mod tests {
             when accept_encoding_is_already_advertised_on_a_separate_vary_line {
                 let existing: &'static [&'static str] = &["Origin", "Accept-Encoding"];
                 to is_not_duplicated_across_lines {
-                    equal(vec!["Origin".to_string(), "Accept-Encoding".to_string()])
+                    contain_exactly(&["Origin", "Accept-Encoding"])
                 }
             }
         }

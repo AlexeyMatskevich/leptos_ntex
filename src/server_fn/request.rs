@@ -177,13 +177,9 @@ where
     /// connection when that response carries the upgrade, its status is `200`
     /// and no status was set through the
     /// [`ResponseOptions`](crate::ResponseOptions) of the context. The `101`
-    /// then carries the header fields of that response and of
-    /// `ResponseOptions`, except `Accept-Ranges`, `Connection`,
-    /// `Content-Digest`, `Content-Encoding`, `Content-Language`,
-    /// `Content-Length`, `Content-Location`, `Content-Range`, `Content-Type`,
-    /// `Digest`, `ETag`, `Keep-Alive`, `Last-Modified`, `Proxy-Connection`,
-    /// `Repr-Digest`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and the
-    /// fields whose names begin with `Sec-WebSocket-`. Otherwise the service
+    /// then carries those header fields of that response and of
+    /// `ResponseOptions` that the section "Header fields" of the rustdoc of
+    /// `ResponseOptions` makes application fields. Otherwise the service
     /// returns that response without the upgrade, for example when that
     /// response does not carry the upgrade, as the error of the function does
     /// not, when a status was set through `ResponseOptions`, and when a

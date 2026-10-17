@@ -1,0 +1,9 @@
+about = "a field of the HTTP transport that ResponseOptions holds is left out of the response without a report"
+spec = "tests/transport_field_report.rs"
+target = "transport_field_report"
+fails = ["expect_two_pages_that_set_a_header_field::when_each_field_belongs_to_the_transport::to_report_the_first_field_once"]
+
+[[edit]]
+file = "src/response.rs"
+find = "                    PROTOCOL_FIELD.report(crate::diag::Level::Warn, || {\n"
+replace = "                    let _ = &PROTOCOL_FIELD;\n                    let _ = Some(()).map(|()| {\n"
