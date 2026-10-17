@@ -118,9 +118,11 @@ enum Methods {
     /// WebSocket handshake.
     Only(&'static str),
     /// The answer of the entry is a refusal of `handle_server_fns` by the
-    /// path or the method of the request itself: a path without a function,
-    /// or a method that the function does not take.
-    Every,
+    /// path or the method of the request itself, so the entry is defined for
+    /// the methods that no server function at the path of the request takes:
+    /// each method at a path without a function, and each method other than
+    /// that of the function at its path.
+    NotTakenByAFunction,
 }
 
 /// The methods for which `entry` is defined, as the variant of [`Methods`]
@@ -152,7 +154,7 @@ fn method(entry: Entry) -> Methods {
         | Entry::DeclaredTooLarge
         | Entry::ReadTooLarge => Methods::Only("POST"),
         Entry::RefusedHandshake => Methods::Only("GET"),
-        Entry::CatchAllWithoutFunction | Entry::CatchAllWrongMethod => Methods::Every,
+        Entry::CatchAllWithoutFunction | Entry::CatchAllWrongMethod => Methods::NotTakenByAFunction,
     }
 }
 
@@ -745,7 +747,8 @@ fn heads_unlike_get(entries: &[Entry]) -> Vec<(Entry, String)> {
 /// bytes, each with those bytes as text.
 ///
 /// In the process the body is the one that the route hands to ntex; the
-/// HTTP/1 service of ntex, which writes no body for HEAD, is not involved.
+/// HTTP/1 service of `ntex` 3.12.3, which writes no body for HEAD, is not
+/// involved.
 fn heads_with_a_body(entries: &[Entry]) -> Vec<(Entry, String)> {
     entries
         .iter()

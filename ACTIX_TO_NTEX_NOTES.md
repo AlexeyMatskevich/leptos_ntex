@@ -159,13 +159,16 @@ not stylistic:
   abstracts all three backends and keeps the spawned task on the same
   arbiter that handles the request. The tasks of the route walk that the
   rustdoc of `generate_route_list` defines are the exception, as it says.
-  Installed idempotently (guarded
-  by a `std::sync::Once`) from every public entry point; the
-  `try_init_executor()` helper lets apps that mix runtimes fail fast
+  `tests/executor_clean_start.rs` checks that each public name of the
+  classes `Start` and `ApplicationRoute` of `tests/support/surface.rs`
+  installs `NtexExecutor`, and the rustdoc of `try_init_executor` says what
+  repeated calls of that helper do; it lets apps that mix runtimes fail fast
   at startup with `ExecutorError::AlreadySet`. Installation does not check
-  whether the caller is currently inside a compatible runtime. When the fallback fires, the warning is sent
-  to both `tracing::warn!` (when the feature is on) and `eprintln!`
-  so the conflict is never silent.
+  whether the caller is currently inside a compatible runtime. When another
+  executor was installed first, `try_init_executor` returns that error; the
+  other functions that install the executor go through `entry::process` in
+  `src/entry.rs`, whose rustdoc says when it warns, and the header of
+  `src/diag.rs` says where the diagnostics of the adapter go.
 
 ## State threading
 
@@ -387,7 +390,7 @@ request-specific private data or nonce values.
 
 Response-body I/O errors preserve their original error and terminate an HTTP/1
 connection before ntex's error handler can serialize a second HTTP response.
-HTTP/2 retains native stream-error handling instead of closing a shared socket.
+HTTP/2 retains ntex's native stream-error handling.
 Remove this containment, the `NamedFile` request projection and extra WS checks
 only after supported dependency versions satisfy the corresponding wire and
 lifecycle regressions.
@@ -405,10 +408,11 @@ islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
 - `cookie` enables ntex's cookie support (`ntex/cookie`), giving
   `HttpRequest::cookie(...)` for cookie-reading `FromRequest` extractors.
   Required to build `examples/auth_extractor.rs`.
-- `tracing` enables `#[tracing::instrument(...)]` on the public route
-  functions and `tracing::warn!/error!` inside the redirect path and
-  the `OptionalParam` branch. Without the feature those warnings still
-  hit stderr via `eprintln!`.
+- `tracing` adds the `tracing` dependency and compiles the code that the
+  sources condition on `feature = "tracing"`, including code that opens
+  `tracing` spans and records `tracing` events; the code under
+  `cfg(not(feature = "tracing"))` is compiled only without it. Where the
+  diagnostics of the adapter go is said by the header of `src/diag.rs`.
 - `islands-router` switches the stream builders to the
   `*_branching()` variants and activates header-based
   island-navigation detection. It forwards to `leptos/islands-router`,

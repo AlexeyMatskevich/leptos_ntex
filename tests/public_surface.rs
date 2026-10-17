@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 use support::surface::SURFACE;
-use syn::{Attribute, Item, Meta, UseTree, Visibility};
+use syn::{Attribute, Item, Meta, Token, UseTree, Visibility, punctuated::Punctuated};
 
 /// What [`walk`] reads in the sources of a crate.
 #[derive(Debug, Default, PartialEq)]
@@ -26,12 +26,18 @@ struct Walk {
     outside: Vec<String>,
 }
 
-/// Whether an item is built for an application, by its `cfg` attributes.
+/// The attributes that [`walk`] interprets where it finds them, by the rule
+/// of [`walk`].
+const INTERPRETED: [&str; 4] = ["cfg", "cfg_attr", "path", "macro_export"];
+
+/// Whether an item, or a file, is built for an application, by its
+/// attributes, as [`walk`] reads them.
 enum Built {
     Yes,
-    /// Under `#[cfg(test)]` or `#[cfg(doctest)]`.
-    No,
-    /// Under another `cfg`, written as the tokens of its predicate.
+    /// Under `#[cfg(test)]` or `#[cfg(doctest)]`, written as the attribute.
+    No(String),
+    /// Under an attribute that [`walk`] lists in `outside`, written as the
+    /// attribute.
     Under(String),
 }
 
@@ -49,16 +55,28 @@ enum Built {
 /// `impl` blocks, and with them the methods of types, the modules themselves,
 /// and item macros without the token `pub`.
 ///
+/// The walk interprets the attributes of [`INTERPRETED`] where an item or a
+/// file holds them itself: `cfg` on a public item and as an inner attribute
+/// of a file, `path` on a `pub mod`, and `macro_export` on a macro. It reads
+/// one level of `cfg_attr`: a `cfg_attr` whose attributes after its
+/// predicate hold none of [`INTERPRETED`] is read as not there.
+///
 /// It lists in `outside` what it does not read: a public item under another
-/// `cfg`; a glob, `self` or renamed `pub use`; a `pub mod` written inline,
-/// with `#[path]`, or in a module file; an exported macro; an item macro with
-/// the token `pub`; an item of another kind, public or not, which includes
-/// what `syn` does not parse into a kind; and a public name of a module file
-/// that `src/lib.rs` does not export, since the surface table names items at
-/// the crate root.
+/// `cfg`; a public item or a macro with a `cfg_attr` that applies an
+/// attribute of [`INTERPRETED`]; a file with an inner `cfg`, or with an inner
+/// `cfg_attr` that applies an attribute of [`INTERPRETED`], whose items it
+/// reads as if the attribute were not there; a glob, `self` or renamed `pub
+/// use`; a `pub mod` written inline, with `#[path]`, or in a module file; an
+/// exported macro; an item macro with the token `pub`; an item of another
+/// kind, public or not, which includes what `syn` does not parse into a
+/// kind; and a public name of a module file that `src/lib.rs` does not
+/// export, since the surface table names items at the crate root.
 ///
 /// Panics when `read` gives no file for `src/lib.rs` or for a module that it
-/// declares with `pub mod`, or when `syn` cannot parse a file.
+/// declares with `pub mod`, when `syn` cannot parse a file, when a public item
+/// or a file has a `cfg` attribute without a list, or when `syn` cannot parse
+/// the arguments of a `cfg_attr` attribute of a public item, a macro or a
+/// file as a list of attributes.
 fn walk(read: impl Fn(&str) -> Option<String>) -> Walk {
     let mut walk = Walk::default();
     let mut modules = Vec::new();
@@ -66,7 +84,7 @@ fn walk(read: impl Fn(&str) -> Option<String>) -> Walk {
     let text = read(root).unwrap_or_else(|| panic!("no file {root}"));
     walk.names = public_names(
         root,
-        &items(root, &text),
+        &items(root, &text, &mut walk.outside),
         Some(&mut modules),
         &mut walk.outside,
     );
@@ -75,7 +93,8 @@ fn walk(read: impl Fn(&str) -> Option<String>) -> Walk {
             .into_iter()
             .find_map(|path| read(&path).map(|text| (path, text)))
             .unwrap_or_else(|| panic!("no file for the module `{module}` of {root}"));
-        for name in public_names(&path, &items(&path, &text), None, &mut walk.outside) {
+        let items = items(&path, &text, &mut walk.outside);
+        for name in public_names(&path, &items, None, &mut walk.outside) {
             if !walk.names.contains(&name) {
                 walk.outside.push(format!(
                     "{path}: `{name}` is public only through module `{module}`"
@@ -86,10 +105,18 @@ fn walk(read: impl Fn(&str) -> Option<String>) -> Walk {
     walk
 }
 
-fn items(path: &str, text: &str) -> Vec<Item> {
-    syn::parse_file(text)
-        .unwrap_or_else(|error| panic!("syn cannot parse {path}: {error}"))
-        .items
+/// The items of the file `path`, whose text is `text`, after its inner
+/// attributes, by the rule of [`walk`].
+fn items(path: &str, text: &str, outside: &mut Vec<String>) -> Vec<Item> {
+    let file =
+        syn::parse_file(text).unwrap_or_else(|error| panic!("syn cannot parse {path}: {error}"));
+    match built(&file.attrs) {
+        Built::Yes => {}
+        Built::No(attribute) | Built::Under(attribute) => {
+            outside.push(format!("{path}: the file under #![{attribute}]"));
+        }
+    }
+    file.items
 }
 
 /// The public names that the top level of the file `path` declares, by the
@@ -117,13 +144,7 @@ fn public_names(
             Item::Mod(item) => (&item.attrs, &item.vis, item.ident.to_string()),
             Item::Impl(_) => continue,
             Item::Macro(item) => {
-                if has(&item.attrs, "macro_export") {
-                    let name = item
-                        .ident
-                        .as_ref()
-                        .map_or_else(String::new, ToString::to_string);
-                    outside.push(format!("{path}: exported macro `{name}`"));
-                } else if holds_pub(&item.mac.tokens) {
+                let invoked = || {
                     let segments: Vec<String> = item
                         .mac
                         .path
@@ -131,9 +152,24 @@ fn public_names(
                         .iter()
                         .map(|segment| segment.ident.to_string())
                         .collect();
+                    format!("{}!", segments.join("::"))
+                };
+                if let Some(attribute) = applied_by_cfg_attr(&item.attrs) {
+                    let name = item
+                        .ident
+                        .as_ref()
+                        .map_or_else(invoked, ToString::to_string);
+                    outside.push(format!("{path}: macro `{name}` under #[{attribute}]"));
+                } else if has(&item.attrs, "macro_export") {
+                    let name = item
+                        .ident
+                        .as_ref()
+                        .map_or_else(String::new, ToString::to_string);
+                    outside.push(format!("{path}: exported macro `{name}`"));
+                } else if holds_pub(&item.mac.tokens) {
                     outside.push(format!(
-                        "{path}: item macro `{}!` with the token `pub`",
-                        segments.join("::")
+                        "{path}: item macro `{}` with the token `pub`",
+                        invoked()
                     ));
                 }
                 continue;
@@ -150,9 +186,9 @@ fn public_names(
         }
         match built(attrs) {
             Built::Yes => {}
-            Built::No => continue,
-            Built::Under(predicate) => {
-                outside.push(format!("{path}: `{name}` under #[cfg({predicate})]"));
+            Built::No(_) => continue,
+            Built::Under(attribute) => {
+                outside.push(format!("{path}: `{name}` under #[{attribute}]"));
                 continue;
             }
         }
@@ -198,23 +234,51 @@ fn imported(path: &str, tree: &UseTree, names: &mut BTreeSet<String>, outside: &
     }
 }
 
+/// Whether `attrs` hold the attribute `name`, which is one of
+/// [`INTERPRETED`].
 fn has(attrs: &[Attribute], name: &str) -> bool {
+    assert!(
+        INTERPRETED.contains(&name),
+        "`{name}` is not an attribute that the walk interprets"
+    );
     attrs.iter().any(|attr| attr.path().is_ident(name))
 }
 
+/// Whether the item or the file whose attributes are `attrs` is built, by
+/// the rule of [`walk`].
 fn built(attrs: &[Attribute]) -> Built {
-    let mut built = Built::Yes;
+    let mut built = applied_by_cfg_attr(attrs).map_or(Built::Yes, Built::Under);
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("cfg")) {
         let predicate = match &attr.meta {
             Meta::List(list) => list.tokens.to_string(),
             meta => panic!("a cfg attribute without a list: {meta:?}"),
         };
         if predicate == "test" || predicate == "doctest" {
-            return Built::No;
+            return Built::No(format!("cfg({predicate})"));
         }
-        built = Built::Under(predicate);
+        built = Built::Under(format!("cfg({predicate})"));
     }
     built
+}
+
+/// The last `cfg_attr` attribute of `attrs` that applies an attribute of
+/// [`INTERPRETED`], written as the attribute.
+fn applied_by_cfg_attr(attrs: &[Attribute]) -> Option<String> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg_attr"))
+        .filter(|attr| {
+            attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+                .unwrap_or_else(|error| panic!("syn cannot parse a cfg_attr attribute: {error}"))
+                .iter()
+                .skip(1)
+                .any(|meta| INTERPRETED.iter().any(|name| meta.path().is_ident(name)))
+        })
+        .map(|attr| match &attr.meta {
+            Meta::List(list) => format!("cfg_attr({})", list.tokens),
+            meta => unreachable!("the arguments of the attribute were parsed: {meta:?}"),
+        })
+        .next_back()
 }
 
 fn holds_pub(tokens: &TokenStream) -> bool {
@@ -323,6 +387,57 @@ lets_expect! {
                 }
             }
         }
+        when a_public_module_item_has_a_cfg_attr {
+            when it_applies_a_cfg {
+                let module = "pub struct Alpha;\npub fn beta() {}\n#[cfg_attr(all(), cfg(unix))]\npub fn gamma() {}\n";
+                to lists_it_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m.rs: `gamma` under #[cfg_attr(all () , cfg (unix))]"]))
+                }
+            }
+            when it_applies_no_attribute_that_the_walk_interprets {
+                let lib = "pub mod m;\npub use m::{Alpha, beta, gamma};\n";
+                let module = "pub struct Alpha;\npub fn beta() {}\n#[cfg_attr(all(), doc(cfg(unix)))]\npub fn gamma() {}\n";
+                to reads_it { equal(found(&["Alpha", "beta", "gamma"], &[])) }
+            }
+            when it_applies_another_cfg_attr {
+                when that_one_applies_a_cfg {
+                    let module = "pub struct Alpha;\npub fn beta() {}\n#[cfg_attr(all(), cfg_attr(all(), cfg(unix)))]\npub fn gamma() {}\n";
+                    to lists_it_outside_the_walk {
+                        equal(found(&["Alpha", "beta"], &["src/m.rs: `gamma` under #[cfg_attr(all () , cfg_attr (all () , cfg (unix)))]"]))
+                    }
+                }
+                when that_one_applies_no_cfg {
+                    let module = "pub struct Alpha;\npub fn beta() {}\n#[cfg_attr(all(), cfg_attr(all(), doc(cfg(unix))))]\npub fn gamma() {}\n";
+                    to lists_it_outside_the_walk {
+                        equal(found(&["Alpha", "beta"], &["src/m.rs: `gamma` under #[cfg_attr(all () , cfg_attr (all () , doc (cfg (unix))))]"]))
+                    }
+                }
+            }
+        }
+        when the_file_of_a_public_module_has_an_inner_attribute {
+            when it_is_a_cfg_whose_predicate_is_test {
+                let module = "#![cfg(test)]\npub struct Alpha;\npub fn beta() {}\n";
+                to lists_the_file_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m.rs: the file under #![cfg(test)]"]))
+                }
+            }
+            when it_is_a_cfg_whose_predicate_is_another {
+                let module = "#![cfg(unix)]\npub struct Alpha;\npub fn beta() {}\n";
+                to lists_the_file_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m.rs: the file under #![cfg(unix)]"]))
+                }
+            }
+            when it_is_a_cfg_attr_that_applies_a_cfg {
+                let module = "#![cfg_attr(all(), cfg(unix))]\npub struct Alpha;\npub fn beta() {}\n";
+                to lists_the_file_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m.rs: the file under #![cfg_attr(all () , cfg (unix))]"]))
+                }
+            }
+            when it_is_a_cfg_attr_that_applies_no_attribute_that_the_walk_interprets {
+                let module = "#![cfg_attr(all(), allow(dead_code))]\npub struct Alpha;\npub fn beta() {}\n";
+                to reads_the_file { equal(found(&["Alpha", "beta"], &[])) }
+            }
+        }
         when a_public_module_item_is_not_exported_by_the_root {
             let module = "pub struct Alpha;\npub fn beta() {}\npub fn gamma() {}\n";
             to lists_it_outside_the_walk {
@@ -370,6 +485,12 @@ lets_expect! {
                 equal(found(&["Alpha", "beta"], &["src/lib.rs: public module `m` written inline, with #[path] or in a module file"]))
             }
         }
+        when a_public_module_is_declared_with_a_path_that_cfg_attr_applies {
+            let lib = "#[cfg_attr(all(), path = \"m.rs\")]\npub mod m;\npub use m::{Alpha, beta};\n";
+            to lists_it_outside_the_walk {
+                equal(found(&["Alpha", "beta"], &["src/lib.rs: `m` under #[cfg_attr(all () , path = \"m.rs\")]"]))
+            }
+        }
         when a_module_file_declares_a_public_module {
             let module = "pub struct Alpha;\npub fn beta() {}\npub mod inner;\n";
             to lists_it_outside_the_walk {
@@ -382,6 +503,12 @@ lets_expect! {
                 let module = "pub struct Alpha;\npub fn beta() {}\n#[macro_export]\nmacro_rules! gamma { () => {} }\n";
                 to lists_it_outside_the_walk {
                     equal(found(&["Alpha", "beta"], &["src/m.rs: exported macro `gamma`"]))
+                }
+            }
+            when the_export_is_applied_by_cfg_attr {
+                let module = "pub struct Alpha;\npub fn beta() {}\n#[cfg_attr(all(), macro_export)]\nmacro_rules! gamma { () => {} }\n";
+                to lists_it_outside_the_walk {
+                    equal(found(&["Alpha", "beta"], &["src/m.rs: macro `gamma` under #[cfg_attr(all () , macro_export)]"]))
                 }
             }
             when the_macro_is_local {

@@ -1,5 +1,5 @@
-//! The public surface of the adapter: each name of the crate root with a
-//! class that says what of the application runs through it.
+//! The public surface of the adapter: each name of the crate root with its
+//! class, [`Runs`].
 //!
 //! The table [`SURFACE`] imports each of its names from the crate root, so a
 //! name that the root stops exporting fails to compile; the specification
@@ -9,22 +9,28 @@
 
 use super::adapter;
 
-/// What of the application runs through a public name.
+/// The class of a public name, by two things that the code of the adapter
+/// does through it: whether it installs the executor of the adapter, that
+/// is calls `entry::install`, directly or through `entry::process`, and
+/// whether a request is answered through `entry::serve`, in a route built by
+/// `entry::route` or otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Runs {
-    /// Builds a route or a request handler that answers a request by running
-    /// the application, or runs the application itself inside a request
-    /// handler of the application.
+    /// Installs the executor of the adapter, and builds routes whose requests
+    /// are answered through `entry::serve`, or, as `handle_response_inner`,
+    /// answers through `entry::serve` a request that a handler of the
+    /// application passes to it.
     ApplicationRoute,
-    /// Builds a route or a service that answers requests without running
-    /// the application.
+    /// Builds a route whose requests are answered through `entry::serve`,
+    /// without installing the executor of the adapter.
     PlainRoute,
-    /// Runs the application, or a server function of it, outside a route or
-    /// a request handler that the adapter builds, or installs the executor
-    /// that the application runs on.
+    /// Installs the executor of the adapter, and answers no request through
+    /// `entry::serve`.
     Start,
-    /// Runs nothing of the application and answers no request: settings,
-    /// types, and functions that the application calls while it runs.
+    /// None of the other classes: neither installs the executor of the
+    /// adapter nor answers a request through `entry::serve`, such as
+    /// settings, types, and functions that the application calls while it
+    /// runs.
     No,
 }
 
@@ -100,8 +106,10 @@ surface! {
 }
 
 /// Moves out the public field `.0` of [`adapter::ResponseOptions`],
-/// [`adapter::NtexRequest`] and [`adapter::NtexServerResponse`], so that this
-/// module compiles only while these fields are public.
+/// [`adapter::NtexRequest`] and [`adapter::NtexServerResponse`], so that an
+/// integration test target, where `adapter` is another crate, compiles only
+/// while these fields are public. In the unit tests of the library `adapter`
+/// is the crate itself, and a field visible in the crate is enough.
 fn public_fields(
     options: adapter::ResponseOptions,
     request: adapter::NtexRequest,

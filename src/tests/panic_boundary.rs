@@ -9,16 +9,16 @@
 //! and read over TCP until the server ends the connection.
 //!
 //! The rows are the places where the panic begins, [`PanicCase`]. The pages
-//! of `handle_response_inner`, `render_app_async_with_context` and
-//! `render_app_to_stream_with_context` get their life in one place,
-//! `crate::response::render_page`, and `build_response` of
-//! `leptos_integration_utils` 0.8.8 calls the `additional_context` callback
-//! and `app_fn` before the stream builder of the route. So the rows of a
-//! page go through `render_app_async_with_context`, whose headers wait for
-//! everything that the page renders, and the rows of a panic after the
-//! headers through the out-of-order stream of
-//! `render_app_to_stream_with_context`; [`InnerPanic`] adds the future that
-//! `handle_response_inner` returns. A server function gets its life in
+//! of `handle_response_inner` and of the routes of the `render_app_*`
+//! functions get their life in one place, `crate::response::render_page`,
+//! and `build_response` of `leptos_integration_utils` 0.8.8 calls the
+//! `additional_context` callback and `app_fn` before the stream builder of
+//! the route. So the rows of a page go through
+//! `render_app_async_with_context`, whose headers wait for everything that
+//! the page renders, and the rows of a panic after the headers through the
+//! out-of-order stream of `render_app_to_stream_with_context`;
+//! [`InnerPanic`] adds the future that `handle_response_inner` returns. A
+//! server function gets its life in
 //! `crate::server_fn::handlers::dispatch_server_fn`, and its response keeps
 //! that life in its body, so the rows of a poll of that body that panics, and
 //! of a task that panics while that body is sent, go through a server

@@ -560,14 +560,17 @@ same wrapper supports ntex's default Neon backend and its Tokio backend; enable
 `RequestRuntime` preserves that selection and does not install a Tokio executor.
 
 A panic of application code while the adapter answers a request does not
-unwind into the ntex runtime. That covers the render of a page by
-`handle_response_inner`, `render_app_async_with_context` and
-`render_app_to_stream_with_context`, the render of a page of a static route
-for the cache misses that wait for its generation, server functions and their
-middleware, also in the service that `get_server_fn_service` returns, and the
-shell of the file fallback and the context callback of a file that it serves.
-The request is answered as the documentation of `PanicResponse` says, and
-another request in progress on the same worker is still answered. State that
+unwind into the ntex runtime. That covers what the handler of a route that a
+function of this crate builds runs, what the future that
+`handle_response_inner` returns runs, the reactive scopes of a request that
+the documentation of `NtexExecutor` lists, with the `on_cleanup` hooks that
+run when such a scope ends, the tasks spawned through `NtexExecutor` or the
+`Server::spawn` of `NtexServerFnBackend`, as their documentation says, the
+render of a page of a static route for the cache misses that wait for its
+generation, and the service that `get_server_fn_service` returns, as the
+documentation of that function says. The request is answered as the
+documentation of `PanicResponse` says,
+and another request in progress on the same worker is still answered. State that
 the application shares between requests may be left inconsistent by the
 panic; report the failure from the application's own code if the process must
 stop. The documentation of `NtexExecutor` says under which reactive Owner the

@@ -169,7 +169,8 @@ pub(crate) fn options(req: &HttpRequest) -> Result<LeptosOptions, Refusal> {
 /// through [`serve`].
 ///
 /// The handler receives the request and its body. A handler that does not
-/// read the body holds it until its reply is ready.
+/// read the body is to hold it until its reply is ready; `route` does not
+/// hold the body for it.
 pub(crate) fn route<Err, H, Fut>(handler: H) -> Route<Err>
 where
     Err: ErrorRenderer,

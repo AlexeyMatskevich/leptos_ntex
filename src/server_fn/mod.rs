@@ -24,11 +24,12 @@ pub use registry::{get_server_fn_service, register_explicit, server_fn_paths};
 pub use request::NtexRequest;
 pub use response::NtexServerResponse;
 
-/// `any_spawner::CustomExecutor` impl that delegates task spawning to
-/// `ntex::rt`.
+/// `any_spawner::CustomExecutor` impl that spawns tasks on `ntex::rt`, other
+/// than the tasks of the route walk that the documentation of
+/// [`generate_route_list`](crate::generate_route_list) defines.
 ///
-/// This makes Leptos's reactive tasks run on whatever ntex runtime the app
-/// was compiled against (tokio / compio / default neon), so Suspense work
+/// The tasks that it spawns on `ntex::rt` run on whatever ntex runtime the
+/// app was compiled against (tokio / compio / default neon), so Suspense work
 /// and router navigations stay on the same arbiter as the request that
 /// triggered them instead of bouncing onto a separate thread pool.
 ///
@@ -56,11 +57,10 @@ pub use response::NtexServerResponse;
 /// that hold it; the scope exists while one of them holds it:
 ///
 /// - The scope of a page that
-///   [`handle_response_inner`](crate::handle_response_inner),
-///   [`render_app_async_with_context`](crate::render_app_async_with_context)
-///   or
-///   [`render_app_to_stream_with_context`](crate::render_app_to_stream_with_context)
-///   renders, or of the shell that
+///   [`handle_response_inner`](crate::handle_response_inner) renders, or
+///   that a route built by one of the `render_app_*` functions, such as
+///   [`render_app_to_stream`](crate::render_app_to_stream), renders, or of
+///   the shell that
 ///   [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
 ///   renders: the response while the adapter builds it, and its body while
 ///   it is sent.
@@ -116,11 +116,9 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// argument on the `#[server]` attribute so that the server function is
 /// dispatched through the ntex runtime.
 ///
-/// A task that the backend's `Server::spawn` starts while
-/// [`handle_response_inner`](crate::handle_response_inner) renders a page,
-/// while [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-/// renders its shell or serves a file, in a dispatch of a server function by
-/// the handlers of this crate, while a static route renders a page, while
+/// A task that the backend's `Server::spawn` starts in one of the reactive
+/// scopes of a request that [`NtexExecutor`] lists, while a static route
+/// renders a page, while
 /// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
 /// calls the `additional_context` callback outside the render of a page, or
 /// while a regeneration function of a static page is called runs inside the

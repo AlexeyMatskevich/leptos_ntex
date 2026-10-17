@@ -39,9 +39,6 @@
 //!   headers exist, since that code does not wait. The cancellation before
 //!   the headers is a row of the page, whose stream builder waits, and of the
 //!   server function, which waits.
-//! - The scope can end inside the poll that spawned the task only through a
-//!   future that the fixture polls itself, which `handle_response_inner`
-//!   returns; the other rows go through an ntex service.
 //! - A `HEAD` request ends a body without polling it, as the row of a body
 //!   dropped before its end does.
 //! - The response of a static route does not hold the scope of the render
@@ -409,7 +406,10 @@ async fn end_response(
 /// spawned in it waits, then lets the task finish.
 fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
     run_ntex(async move {
-        let (probe, mut events) = TaskProbe::new(api, matches!(end, End::CancelledBeforeHeaders));
+        let (probe, mut events) = TaskProbe::new(
+            api,
+            matches!(end, End::CancelledBeforeHeaders | End::EndedBeforeFirstPoll),
+        );
         let context = probe.clone();
         let mut caller = None;
         match kind {
@@ -632,6 +632,12 @@ lets_expect! {
             }
             when the_dispatch_is_cancelled_before_its_headers {
                 let end = End::CancelledBeforeHeaders;
+                to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
+                }
+            }
+            when the_dispatch_is_cancelled_before_the_task_is_first_polled {
+                let end = End::EndedBeforeFirstPoll;
                 to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                     equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
                 }

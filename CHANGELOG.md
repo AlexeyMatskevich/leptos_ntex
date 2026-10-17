@@ -218,20 +218,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every later attempt panicked as well. Both are now emitted under a panic
   guard, and a failed write to stderr is ignored.
 - Keep a panic of an `on_cleanup` hook registered on the reactive Owner of a
-  page that `handle_response_inner`, `render_app_async_with_context` or
-  `render_app_to_stream_with_context` renders inside the cleanup of that
-  Owner, and keep it from aborting the process when the hook panics while
-  another panic unwinds. 0.8.0 cleaned up
-  that Owner without catching a panic, so when the page's `app_fn` panicked
-  as well, the hook's panic left a destructor during that unwind and the
-  process aborted. The hook's panic is now reported once and does not leave
-  the cleanup, and the response keeps its status: `200` for a page that
-  rendered, and the status of the response to a panic of application code
-  for a page whose `app_fn` panicked (see the entry about panics of
-  application code under Changed). A panic in the destructor of
-  the rest of the stream of a page whose response is dropped before the end
-  of its body does not leave the drop of the response either, also while
-  another panic unwinds.
+  page whose reactive scope the documentation of `NtexExecutor` lists inside
+  the cleanup of that Owner, and keep it from aborting the process when the
+  hook panics while another panic unwinds. 0.8.0 cleaned up that Owner without
+  catching a panic, so when the page's `app_fn` panicked as well, the hook's
+  panic left a destructor during that unwind and the process aborted. The
+  hook's panic is now reported once and does not leave the cleanup, and the
+  response keeps its status: `200` for a page that rendered, and the status of
+  the response to a panic of application code for a page whose `app_fn`
+  panicked (see the entry about panics of application code under Changed). A
+  panic in the destructor of the rest of the stream of a page whose response
+  is dropped before the end of its body does not leave the drop of the
+  response either, also while another panic unwinds.
 - Do not render a page with the callbacks of a cache miss that was cancelled
   before a render began for it, when no other caller of the page's generation
   waits. When such a miss joined the generation of a page with a regeneration
@@ -471,19 +469,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExtendResponse::from_app` is removed once `leptos_integration_utils` ships
   a `Drop`-based cleanup. 0.8.0 made its removal depend on further
   guarantees, such as restoring the caller's context.
-- Run a task that `Server::spawn` of `NtexServerFnBackend` starts while
-  `handle_response_inner` renders a page, while
-  `file_and_error_handler_with_context` renders its shell or serves a file,
-  while a static route renders a page, while
-  `StaticRouteGenerator::try_generate` calls the `additional_context`
-  callback outside the render of a page, or while a regeneration function of
-  a static page is called, inside the reactive scope of that request, render
-  or call, and keep that scope until the task ends, as in a dispatch of a
-  server function. In 0.8.0 such a task ran under the Owner that was current
-  on the thread when it was polled, and `Server::spawn` did not keep the
-  scope of the request, render or call for the task, although the rustdoc of
-  `NtexServerFnBackend` said that `Server::spawn` retained the request
-  context until the task finished.
+- Run a task that `Server::spawn` of `NtexServerFnBackend` starts in a
+  reactive scope of a request that the documentation of `NtexExecutor` lists,
+  other than the dispatch of a server function, while a static route renders a
+  page, while `StaticRouteGenerator::try_generate` calls the
+  `additional_context` callback outside the render of a page, or while a
+  regeneration function of a static page is called, inside the reactive scope
+  of that request, render or call, and keep that scope until the task ends, as
+  in a dispatch of a server function. In 0.8.0 such a task ran under the Owner
+  that was current on the thread when it was polled, and `Server::spawn` did
+  not keep the scope of the request, render or call for the task, although the
+  rustdoc of `NtexServerFnBackend` said that `Server::spawn` retained the
+  request context until the task finished.
 - Answer HEAD without polling the body of the response on the shell that
   `file_and_error_handler` and `file_and_error_handler_with_context` render
   for a path without a file. 0.8.0 handed this body to ntex as it was, and
@@ -715,18 +712,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it with the target `leptos_ntex_unofficial::routes`. Without it, it is a
   stderr line that starts with `error: `, and a failed write to stderr is
   ignored; 0.8.0 wrote it without a prefix through `eprintln!`.
-- Run without a current reactive Owner the `on_cleanup` hooks that the
-  `additional_context` callback registers when `handle_response_inner` renders
-  a page, when `file_and_error_handler_with_context` renders its shell, when
-  it serves a file, when `handle_server_fns_with_context` dispatches a server
-  function, and when a static route renders a page, and those that the
-  regeneration functions of a static page and the polls of their streams
-  register. In 0.8.0 such a hook of a page, of the shell or of a served file
-  ran under the Owner that was current where the response body was dropped or
-  where the file was served, and without one when the future of
-  `handle_response_inner` was dropped before its response existed; a hook of a
-  server function whose response body was the last to hold its scope ran under
-  the Owner that was current where that body was dropped; a hook of a static
+- Run without a current reactive Owner the `on_cleanup` hooks that run when
+  the adapter ends a reactive scope of a request that the documentation of
+  `NtexExecutor` lists, or the reactive scope in which a static route renders
+  a page, whichever code registered them, such as the `additional_context`
+  callback, the `app_fn` of a page, the shell or a server function, and those
+  that the regeneration functions of a static page and the polls of their
+  streams register. In 0.8.0 such a hook of a page, of the shell or of a
+  served file ran under the Owner that was current where the response body was
+  dropped or where the file was served, and without one when the future that
+  rendered a page was dropped before its response existed; a hook of a server
+  function whose response body was the last to hold its scope ran under the
+  Owner that was current where that body was dropped; a hook of a static
   render that completed, or of its regeneration functions and their streams,
   ran, unless the static generation of the page panicked, under the Owner that
   was current where that generation started, or under an Owner of its own when
@@ -736,19 +733,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could read.
 - Answer a request with `500 Internal Server Error`, or with the response of
   the `PanicResponse` that the application registered (see Added), when
-  application code panics while the adapter prepares its response, instead of
-  letting the panic unwind out of the handler into the ntex runtime, as 0.8.0
-  did. This holds
-  for a panic in the `app_fn` or the `additional_context` callback of a page
-  that `handle_response_inner`, `render_app_async_with_context` or
-  `render_app_to_stream_with_context` renders, in a resource loader under
-  `<Suspense>` of such a page, in the shell of
-  `file_and_error_handler_with_context` or in its `additional_context`
-  callback for a file that it serves, in a server function, in the `layer`
-  or the `run` of a server-function middleware, including a middleware that
-  panics after the function returned when it answers a WebSocket handshake,
-  and in the `size` of a response body that a server-function middleware
-  answers with.
+  application code panics in the handler of a route of the adapter or in the
+  future of `handle_response_inner` while the adapter prepares its response,
+  as [README.md](README.md) says, instead of letting the panic unwind out of
+  the handler into the ntex runtime, as 0.8.0 did.
   When the panic begins after the headers of the response were sent, as in a
   `<Suspense>` of an out-of-order stream, the body of the response ends with
   an error, and the client reads a response that ends early. Each such panic
