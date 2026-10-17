@@ -1506,7 +1506,7 @@ pub(crate) mod test_hooks {
         }
         Ok(())
     }
-    pub(super) fn on_publication(path: PathBuf, hook: PublicationHook) -> HookRegistration {
+    pub(crate) fn on_publication(path: PathBuf, hook: PublicationHook) -> HookRegistration {
         register(&PUBLICATION, path, hook)
     }
     static REOPEN: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =

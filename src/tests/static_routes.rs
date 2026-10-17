@@ -2905,10 +2905,11 @@ struct GeneratorScope {
 /// fixture tells it to, with the generator from `entry` under `creator`.
 /// Each call into the application records what it reads of its Owner, and
 /// the calls outside the render of a page register an `on_cleanup` hook.
-/// After `try_generate` has returned, the fixture waits for
-/// [`READY_TASK_ROUNDS`] empty tasks on its thread, then tells the stream to
-/// end and waits for the hooks that have not run until
-/// [`super::step_deadline`] has passed. The creator's Owner lives until then.
+/// After `try_generate` has returned, the fixture lets the other tasks of
+/// its thread run, with `support::runtime::settle`, reads the hooks that
+/// ran, then tells the stream to end and waits for the hooks that have not
+/// run until [`super::step_deadline`] has passed. The creator's Owner lives
+/// until then.
 fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorScope {
     use futures::channel::{mpsc, oneshot};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3040,9 +3041,7 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
             .await
             .expect("static generation");
         phase.store(Phase::Returned as usize, Ordering::SeqCst);
-        for _ in 0..READY_TASK_ROUNDS {
-            let _ = ntex::rt::spawn(async {}).await;
-        }
+        super::support::runtime::settle().await;
         let mut ran: Vec<(GeneratorCall, Phase, bool)> =
             std::iter::from_fn(|| hooks.try_recv().ok()).collect();
         phase.store(Phase::StreamToldToEnd as usize, Ordering::SeqCst);
@@ -3071,12 +3070,6 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
         }
     })
 }
-
-/// How many times [`generator_scope`] starts an empty task on its thread and
-/// waits for it after `try_generate` has returned, so that a cleanup hook
-/// that a task on that thread runs soon after the return is seen in
-/// [`Phase::Returned`].
-const READY_TASK_ROUNDS: usize = 8;
 
 /// The calls outside the render of a page, under an Owner where the
 /// `CreatorMarker` reads `creator_context` and the shared context is
@@ -3346,10 +3339,12 @@ struct RegenerationRun {
 /// by `render`. The parent route `/regen` declares the first function,
 /// which provides a `FunctionMarker` and registers a cleanup hook, as its
 /// stream does at its first poll; the child route `/:id` declares the
-/// second, whose stream waits without an event. The fixture tells the first
-/// stream to end, waits until it is dropped, and then lets the second stream
-/// end; it waits for a hook that has not run by then until
-/// [`super::step_deadline`] has passed.
+/// second, whose stream waits without an event. Once the first stream was
+/// polled, and again once it was told to end and was dropped, the fixture
+/// lets the other tasks of its thread run, with `support::runtime::settle`,
+/// and reads the hooks that ran; then it lets the second stream end and
+/// waits for a hook that has not run by then until [`super::step_deadline`]
+/// has passed.
 fn regeneration_run(render: InstallingRender) -> RegenerationRun {
     use futures::channel::{mpsc, oneshot};
     run_ntex(async move {
@@ -3436,6 +3431,7 @@ fn regeneration_run(render: InstallingRender) -> RegenerationRun {
         )
         .await
         .expect("the stream reports its first poll");
+        super::support::runtime::settle().await;
         let mut ran = Vec::new();
         ran.extend(std::iter::from_fn(|| hooks.try_recv().ok()));
         let ran_while_its_stream_ran = ran.len();
@@ -3446,6 +3442,7 @@ fn regeneration_run(render: InstallingRender) -> RegenerationRun {
         )
         .await
         .expect("the stream reports its drop");
+        super::support::runtime::settle().await;
         ran.extend(std::iter::from_fn(|| hooks.try_recv().ok()));
         let ran_while_the_other_stream_ran = ran.len();
         let _ = release_second.send(());

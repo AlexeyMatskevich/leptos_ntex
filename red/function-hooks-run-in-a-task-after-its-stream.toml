@@ -1,0 +1,12 @@
+about = "each regeneration function of a static page is called under an Owner of its own, which is dropped, and its cleanup hooks run, in a task spawned on the thread once the stream of the function is dropped, while the other regeneration streams of the page still run"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::to_keep_the_cleanup_hooks_of_a_function_while_another_stream_of_the_page_runs",
+    "tests::static_routes::expect_the_reactive_scopes_of_the_regeneration_functions_of_a_page::when_a_cache_miss_renders_the_page::to_keep_the_cleanup_hooks_of_a_function_while_another_stream_of_the_page_runs",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "            let stream = life.enter(|| regenerate(params)).ok()?;\n"
+replace = "            let own = life.enter(leptos::prelude::Owner::new).ok()?;\n            let stream = own.with(|| regenerate(params));\n            struct Deferred(Option<leptos::prelude::Owner>);\n            impl Drop for Deferred {\n                fn drop(&mut self) {\n                    let own = self.0.take();\n                    let _ = ntex::rt::spawn(async move { drop(own) });\n                }\n            }\n            let deferred = Deferred(Some(own));\n            let stream = stream.map(move |event| {\n                let _ = &deferred;\n                event\n            });\n"

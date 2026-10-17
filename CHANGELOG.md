@@ -472,15 +472,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run a task that `Server::spawn` of `NtexServerFnBackend` starts in a
   reactive scope of a request that the documentation of `NtexExecutor` lists,
   other than the dispatch of a server function, while a static route renders a
-  page, while `StaticRouteGenerator::try_generate` calls the
-  `additional_context` callback outside the render of a page, or while a
-  regeneration function of a static page is called, inside the reactive scope
-  of that request, render or call, and keep that scope until the task ends, as
-  in a dispatch of a server function. In 0.8.0 such a task ran under the Owner
-  that was current on the thread when it was polled, and `Server::spawn` did
-  not keep the scope of the request, render or call for the task, although the
-  rustdoc of `NtexServerFnBackend` said that `Server::spawn` retained the
-  request context until the task finished.
+  page, or while `StaticRouteGenerator::try_generate` calls the
+  `additional_context` callback outside the render of a page, inside the
+  reactive scope of that request, render or call, and a task that it starts in
+  the scope of a regeneration function of a static page that the documentation
+  of `NtexExecutor` defines under the reactive Owner of the render that
+  installed the function, and keep the scope in which it started until the task
+  ends, as in a dispatch of a server function. In 0.8.0 such a task ran under
+  the Owner that was current on the thread when it was polled, and
+  `Server::spawn` did not keep the Owner that was current where it was called
+  for the task, although the rustdoc of `NtexServerFnBackend` said that
+  `Server::spawn` retained the request context until the task finished.
 - Answer HEAD without polling the body of the response on the shell that
   `file_and_error_handler` and `file_and_error_handler_with_context` render
   for a path without a file. 0.8.0 handed this body to ntex as it was, and
@@ -755,9 +757,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scopes of a request, what holds each of them and what sees its stop, and
   that of `NtexServerFnBackend` what a stop does to its tasks. Such a panic
   of a task spawned in the reactive scope of the render of a page of a static
-  route, or of the calls of `StaticRouteGenerator::try_generate` into the
-  application, stops that scope as well, and the documentation of
-  `NtexExecutor` says what sees that stop. A panic of a task that
+  route, in the scope of a regeneration function of a static page that the
+  documentation of `NtexExecutor` defines, or in the reactive scope of the
+  calls of `StaticRouteGenerator::try_generate` into the application, stops
+  that scope as well, and the documentation of `NtexExecutor` says what sees
+  that stop; the stop of the scope of a regeneration function ends the stream
+  of that function, while the other regeneration streams of the page go on.
+  A panic of a task that
   `leptos::task::spawn_local` or `Server::spawn` started outside the reactive
   scopes in which the adapter runs application code is reported once and ends
   the task, and the runtime goes on. A panic in the destructor of the

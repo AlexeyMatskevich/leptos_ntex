@@ -127,12 +127,25 @@ impl Boundary {
 /// [`InLife`] of the life destroys its value instead of polling it; each
 /// returns [`Stopped`]. Stopping a life wakes the tasks that last polled
 /// its [`InLife`]s.
+///
+/// A life that [`Life::branch`] makes is a branch of the life that it was
+/// made from, its trunk: a `Life` that runs application code under the root
+/// Owner of its trunk, with the [`OnPanic`] and the [`Tasks`] of its trunk,
+/// and is stopped on its own. It holds its trunk, so the trunk ends after
+/// it, and it ends no Owner itself. What the paragraph above says of a life
+/// holds for a branch: a panic in its [`Life::enter`], in a poll of its
+/// [`InLife`]s or in a task that [`spawn`] started for it stops the branch
+/// and nothing else, and a stop of its trunk or of another branch of that
+/// trunk does not stop it. [`Life::current`] is the branch in each call of
+/// its [`Life::enter`], poll of its [`InLife`]s and destruction of their
+/// values, so a task that the executor of the adapter or `Server::spawn`
+/// starts there is spawned for the branch.
 pub(crate) struct Life(Rc<LifeInner>);
 
 struct LifeInner {
-    /// The key of the life in `LIVES`.
+    /// The key of the life in `LIVES`; for a branch, that of its trunk.
     id: u64,
-    /// The root Owner, `Some` until `end`.
+    /// The root Owner, `Some` until `end`; `None` for a branch.
     owner: Option<Owner>,
     /// What a panic of application code in the life does.
     on_panic: OnPanic,
@@ -144,6 +157,10 @@ struct LifeInner {
     stopped: Cell<Option<Stopped>>,
     /// The wakers of the tasks that last polled the [`InLife`]s of the life.
     holders: RefCell<Vec<Weak<Holder>>>,
+    /// The trunk of a branch; `None` for a life that is not a branch. Fields
+    /// drop after `Drop::drop`, which ends this life, so the trunk ends
+    /// after it.
+    trunk: Option<Life>,
 }
 
 /// The waker of the task that last polled one [`InLife`].
@@ -166,6 +183,22 @@ thread_local! {
     /// How many [`EndingParked`] are held on this thread now; [`spawn`]
     /// reads it.
     static ENDING_PARKED: Cell<usize> = const { Cell::new(0) };
+    /// The life of the innermost call of [`Life::enter`], poll of an
+    /// [`InLife`] or destruction of its value on this thread; a [`Running`]
+    /// sets it. [`Life::current`] reads it.
+    static RUNNING: RefCell<Option<Rc<LifeInner>>> = const { RefCell::new(None) };
+}
+
+/// The life in [`RUNNING`] while it is held; the life that was there
+/// before is there again when it drops, also on an unwind.
+struct Running(Option<Rc<LifeInner>>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        // The table is gone when the thread is ending.
+        let _ = RUNNING.try_with(|running| running.replace(previous));
+    }
 }
 
 /// One count of `ENDING_PARKED`, held on the thread of a life with
@@ -243,25 +276,63 @@ impl Life {
             parked: RefCell::default(),
             stopped: Cell::new(None),
             holders: RefCell::default(),
+            trunk: None,
         });
         LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));
         Life(inner)
     }
 
+    /// A new branch of the trunk of this life: of this life, or, when this
+    /// life is a branch, of its trunk. The branch runs whether or not the
+    /// trunk is stopped.
+    pub(crate) fn branch(&self) -> Life {
+        let trunk = self.0.trunk.as_ref().unwrap_or(self);
+        Life(Rc::new(LifeInner {
+            id: trunk.0.id,
+            owner: None,
+            on_panic: trunk.0.on_panic,
+            tasks: trunk.0.tasks,
+            parked: RefCell::default(),
+            stopped: Cell::new(None),
+            holders: RefCell::default(),
+            trunk: Some(Life(trunk.0.clone())),
+        }))
+    }
+
     /// The life whose root Owner is the current Owner or an ancestor of it,
-    /// when that life runs on this thread, is not stopped, and has not been
-    /// removed from `LIVES` by `LifeInner::end`.
+    /// when that life runs on this thread and has not been removed from
+    /// `LIVES` by `LifeInner::end`; a branch of it instead, when the
+    /// innermost call, poll or destruction that [`RUNNING`] names runs in
+    /// that branch. `None` when the life or the branch is stopped.
     pub(crate) fn current() -> Option<Life> {
         let LifeId(id) = leptos::context::use_context::<LifeId>()?;
-        let inner = LIVES.with(|lives| lives.borrow().get(&id).and_then(Weak::upgrade))?;
+        let inner = RUNNING
+            .with(|running| {
+                running
+                    .borrow()
+                    .as_ref()
+                    .filter(|running| running.id == id && running.trunk.is_some())
+                    .cloned()
+            })
+            .or_else(|| LIVES.with(|lives| lives.borrow().get(&id).and_then(Weak::upgrade)))?;
         inner.stopped.get().is_none().then_some(Life(inner))
     }
 
     fn owner(&self) -> &Owner {
-        self.0
-            .owner
-            .as_ref()
-            .expect("a life keeps its Owner until its last handle drops")
+        match &self.0.trunk {
+            Some(trunk) => trunk.owner(),
+            None => self
+                .0
+                .owner
+                .as_ref()
+                .expect("a life keeps its Owner until its last handle drops"),
+        }
+    }
+
+    /// Makes this life the one that [`RUNNING`] names, until the result
+    /// drops.
+    fn running(&self) -> Running {
+        Running(RUNNING.with(|running| running.replace(Some(self.0.clone()))))
     }
 
     /// Runs `work` under the root Owner of the life.
@@ -275,6 +346,7 @@ impl Life {
         if let Some(cause) = self.0.stopped.get() {
             return Err(cause);
         }
+        let _running = self.running();
         run_app(Scope::In(self.owner(), None), work).map_err(|payload| self.0.panicked(payload))
     }
 
@@ -396,15 +468,20 @@ impl LifeInner {
     /// `unset_with_forced_cleanup`, which removes it as the current Owner
     /// first, so `on_cleanup` hooks run without a current Owner. The Owner
     /// that was current before is current again afterwards, also when a hook
-    /// panics, which is [`contained`].
+    /// panics, which is [`contained`]. A branch has no root Owner of its own:
+    /// its cleanup only destroys the tasks that it keeps.
     fn end(&mut self) {
-        let Some(owner) = self.owner.take() else {
-            return;
-        };
-        // The table is gone when the thread is ending.
-        let _ = LIVES.try_with(|lives| lives.borrow_mut().remove(&self.id));
+        let owner = self.owner.take();
+        if owner.is_some() {
+            // The table is gone when the thread is ending.
+            let _ = LIVES.try_with(|lives| lives.borrow_mut().remove(&self.id));
+        }
         let _ending = (self.tasks == Tasks::Park).then(EndingParked::enter);
         drop(std::mem::take(self.parked.get_mut()));
+        // A branch ends no Owner; its trunk, which it holds, does.
+        let Some(owner) = owner else {
+            return;
+        };
         let _restore = RestoreOwner::capture();
         owner.set();
         contained([|| owner.unset_with_forced_cleanup()]);
@@ -458,6 +535,7 @@ impl<T: ?Sized> InLife<T> {
     /// Polls the value under its scope; on a panic, stops the life as its
     /// [`OnPanic`] says and destroys the value.
     fn poll_in<R>(&mut self, poll: impl FnOnce(Pin<&mut T>) -> R) -> Result<R, Stopped> {
+        let _running = self.life.running();
         let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());
         let observer = self.observer.as_ref();
         let inner = self.inner.as_mut().expect("present while the life runs");
@@ -474,6 +552,7 @@ impl<T: ?Sized> InLife<T> {
     /// Destroys the value under its scope, as a [`contained`] step.
     fn destroy(&mut self) {
         if let Some(inner) = self.inner.take() {
+            let _running = self.life.running();
             let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());
             let observer = self.observer.as_ref();
             contained([|| {

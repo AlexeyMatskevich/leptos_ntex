@@ -16,8 +16,8 @@ use super::{
 use crate::owner::{InLife, Life};
 use crate::response::ResponseOptions;
 
-/// The regeneration streams of a generation, each held in the life of the
-/// render that installed it.
+/// The regeneration streams of a generation, each held in a branch of the
+/// life of the render that installed it.
 type Subscriptions = futures::stream::SelectAll<InLife<dyn futures::Stream<Item = ()>>>;
 
 /// The generation task behind one static work: it renders while the work
@@ -196,9 +196,8 @@ impl Generation {
     /// `life` is the life of that render, and `page_published` says whether
     /// the page is on disk after it. True when the streams could not be
     /// installed: the render provided no route parameters, and the stream
-    /// units of the work return. A render whose `life` is stopped installs
-    /// nothing and leaves the streams to a later render, as a publication
-    /// that [`installs`] does not accept does.
+    /// units of the work return. The parameters are read in a branch of
+    /// `life`, and the streams installed as [`Self::subscribe`] says.
     fn install_regeneration(
         &mut self,
         life: &Life,
@@ -221,7 +220,7 @@ impl Generation {
         // Leptos 0.8.13 RawParamsMap is an alias of this public ArcMemo type.
         // Keep this integration lookup aligned with ResolvedStaticPath::build
         // when updating Leptos.
-        let params = life.enter(|| {
+        let params = life.branch().enter(|| {
             leptos::prelude::Owner::current().and_then(|owner| {
                 owner.use_context_bidirectional::<leptos::prelude::ArcMemo<leptos_router::params::ParamsMap>>()
             })
@@ -282,9 +281,11 @@ impl Generation {
     /// the marker that ends its share of the work. The factories are called,
     /// in their order, and their streams polled under the root Owner of the
     /// render, so a factory reads the contexts of the render and those that
-    /// the factories called before it provide. Each stream holds `life`, so
-    /// the render ends, and the `on_cleanup` hooks registered on its root
-    /// Owner run, after its last stream is dropped.
+    /// the factories called before it provide. Each factory is called, and
+    /// its stream held, in a branch of `life` of its own, which is stopped as
+    /// the documentation of [`Life`] says for a branch. Each branch holds
+    /// `life`, so the render ends, and the `on_cleanup` hooks registered on
+    /// its root Owner run, after its last stream is dropped.
     fn subscribe(
         life: &Life,
         params: &leptos_router::params::ParamsMap,
@@ -294,6 +295,7 @@ impl Generation {
     ) -> Result<(), Closed> {
         let ends = seat.streams_installed()?;
         streams.extend(regenerate.iter().zip(ends).filter_map(|(regenerate, end)| {
+            let life = life.branch();
             let stream = life.enter(|| regenerate(params)).ok()?;
             let stream = Ending { stream, _end: end };
             Some(

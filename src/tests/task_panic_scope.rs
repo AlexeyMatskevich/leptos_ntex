@@ -25,6 +25,17 @@
 //!   how `try_generate` ends then.
 //!
 //! A run that ends with a panic is observed as [`Ended::TheRunPanicked`].
+//!
+//! A third subject is what such a panic does to the regeneration of a static
+//! page with two regeneration functions, once the render that installs the
+//! regeneration, [`Installer`], has ended: whether the next event of each
+//! stream renders the page again. The rows are the application code that
+//! spawns the task, [`Spawner`], through each [`Origin`] that spawns a task,
+//! and the moment of the panic, [`Moment`]. A render of the regeneration is
+//! the boundary row: the regeneration does not hold the scope of that
+//! render. Pruned: a task spawned by a regeneration function or by a poll of
+//! its stream panicking while the page is published: the functions are
+//! called and their streams polled after the page is published.
 
 use super::*;
 use crate::owner::{Boundary, journal::reports_of};
@@ -391,6 +402,514 @@ lets_expect! {
         let origin = Origin::ThePlaceItself;
         to answers_the_cache_miss_with_500_and_is_reported_by_the_task {
             equal(Outcome { ended: Ended::Answered(500), reports: vec![Boundary::Task] })
+        }
+    }
+}
+
+/// Which application code spawns the task that panics, in the rows of the
+/// page `/regen/1` of a static route with two regeneration functions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spawner {
+    /// The render of the page that installs its regeneration.
+    TheRender,
+    /// The call of the first regeneration function of the page.
+    TheFirstFunction,
+    /// The first poll of the stream of the first regeneration function.
+    TheFirstStream,
+    /// The render of the page that an event of the first stream starts.
+    ARenderOfTheRegeneration,
+}
+
+/// When the task panics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moment {
+    /// While the page that the installing render made is published, before
+    /// the regeneration streams of the page are installed.
+    WhileThePageIsPublished,
+    /// Once both regeneration streams of the page were polled, after the
+    /// render that the spawner made when it is a render.
+    OnceTheStreamsRun,
+}
+
+/// The render that installs the regeneration of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Installer {
+    /// `try_generate` renders the page.
+    Startup,
+    /// A request for the page, which is not on disk, renders it.
+    CacheMiss,
+}
+
+/// What the next event of a regeneration stream does after the panic.
+#[derive(Debug, PartialEq, Eq)]
+enum NextEvent {
+    /// A render of the page that the event started began within the wait of
+    /// the leaf.
+    RendersThePage,
+    /// The stream was dropped before the event.
+    StreamDropped,
+    /// The stream was not polled within the wait of the leaf.
+    StreamNotInstalled,
+    /// No render of the page that the event started began within the wait
+    /// of the leaf.
+    NoRenderWithinTheWait,
+}
+
+/// An event that the fixture sends to a regeneration stream. A render of
+/// the page names the events that its streams yielded before it began, so a
+/// wait for the render that an event started is not met by a render with
+/// another cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    /// The event of the first stream that starts the render of
+    /// [`Spawner::ARenderOfTheRegeneration`].
+    TheBoundary,
+    /// The event of the first stream after the panic.
+    OfTheFirstStream,
+    /// The event of the second stream after the panic.
+    OfTheSecondStream,
+}
+
+/// What a leaf of the regeneration observes.
+#[derive(Debug, PartialEq, Eq)]
+struct Regenerated {
+    /// The page is on disk once the installing render has ended.
+    published: bool,
+    /// The next event of the stream of the first regeneration function.
+    first: NextEvent,
+    /// The next event of the stream of the second regeneration function.
+    second: NextEvent,
+    /// The boundaries at which the adapter reported the panic.
+    reports: Vec<Boundary>,
+}
+
+/// The task of a row: it waits for its gate, says that it panics, and
+/// panics with its payload, without the panic hook.
+struct PanickingTask {
+    gate: futures::channel::oneshot::Receiver<()>,
+    to_the_fixture: futures::channel::oneshot::Sender<()>,
+    to_the_publication: std::sync::mpsc::Sender<()>,
+    payload: String,
+}
+
+impl PanickingTask {
+    fn spawn(self, origin: Origin) {
+        let task = async move {
+            if self.gate.await.is_ok() {
+                let _ = self.to_the_fixture.send(());
+                let _ = self.to_the_publication.send(());
+                std::panic::resume_unwind(Box::new(self.payload))
+            }
+        };
+        match origin {
+            Origin::Executor => leptos::task::spawn_local(task),
+            Origin::ServerSpawn => {
+                <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(task)
+                    .expect("the backend spawns the task");
+            }
+            Origin::ThePlaceItself => unreachable!("the rows of the regeneration spawn a task"),
+        }
+    }
+}
+
+/// What the application code of a row shares with its fixture.
+struct Probe {
+    spawner: Spawner,
+    origin: Origin,
+    /// The task, until its spawner takes it.
+    task: std::sync::Mutex<Option<PanickingTask>>,
+    /// The renders of the page so far.
+    renders_so_far: std::sync::atomic::AtomicUsize,
+    /// The events that the streams yielded since the last render began.
+    yielded: std::sync::Mutex<Vec<Event>>,
+    /// Each render of the page, with the events that its streams yielded
+    /// before it began and after the render before it began.
+    renders: futures::channel::mpsc::UnboundedSender<Vec<Event>>,
+    /// The streams of the first and the second function, until each
+    /// function takes its own.
+    streams: [std::sync::Mutex<Option<EventStream>>; 2],
+}
+
+impl Probe {
+    /// Spawns the task when `spawner` is the spawner of the row.
+    fn spawn_from(&self, spawner: Spawner) {
+        if spawner == self.spawner
+            && let Some(task) = self.task.lock().unwrap().take()
+        {
+            task.spawn(self.origin);
+        }
+    }
+
+    /// One render of the page; the first spawns the task for
+    /// [`Spawner::TheRender`], the second for
+    /// [`Spawner::ARenderOfTheRegeneration`].
+    fn render(&self) {
+        use std::sync::atomic::Ordering;
+        match self.renders_so_far.fetch_add(1, Ordering::SeqCst) {
+            0 => self.spawn_from(Spawner::TheRender),
+            1 => self.spawn_from(Spawner::ARenderOfTheRegeneration),
+            _ => {}
+        }
+        let started_by = std::mem::take(&mut *self.yielded.lock().unwrap());
+        let _ = self.renders.unbounded_send(started_by);
+    }
+
+    /// The stream of the function `index`, which takes it once; the first
+    /// function spawns the task for [`Spawner::TheFirstFunction`].
+    fn function(self: &std::sync::Arc<Self>, index: usize) -> EventStream {
+        if index == 0 {
+            self.spawn_from(Spawner::TheFirstFunction);
+        }
+        self.streams[index]
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the page installs its regeneration once")
+    }
+}
+
+/// A regeneration stream that yields an event for each event of the
+/// fixture and tells the probe which, says when it is first polled and when
+/// it is dropped, and whose first poll spawns the task for
+/// [`Spawner::TheFirstStream`].
+struct EventStream {
+    probe: std::sync::Weak<Probe>,
+    spawns: bool,
+    events: futures::channel::mpsc::UnboundedReceiver<Event>,
+    polled: Option<futures::channel::oneshot::Sender<()>>,
+    _dropped: futures::channel::oneshot::Sender<()>,
+}
+
+impl futures::Stream for EventStream {
+    type Item = ();
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<()>> {
+        let this = self.get_mut();
+        if let Some(polled) = this.polled.take() {
+            let _ = polled.send(());
+            if this.spawns
+                && let Some(probe) = this.probe.upgrade()
+            {
+                probe.spawn_from(Spawner::TheFirstStream);
+            }
+        }
+        futures::StreamExt::poll_next_unpin(&mut this.events, cx).map(|event| {
+            event.map(|event| {
+                if let Some(probe) = this.probe.upgrade() {
+                    probe.yielded.lock().unwrap().push(event);
+                }
+            })
+        })
+    }
+}
+
+/// The app of the regeneration rows: the static page `/regen/1`, a child
+/// route `/:id` with the second function in a parent route `/regen` with
+/// the first.
+fn regenerating_app(probe: std::sync::Arc<Probe>) -> impl IntoView {
+    use leptos_router::components::{Outlet, ParentRoute};
+    let parent = {
+        let probe = probe.clone();
+        StaticRoute::new()
+            .prerender_params(|| async {
+                let mut params = StaticParamsMap::new();
+                params.insert("id", vec!["1".to_owned()]);
+                params
+            })
+            .regenerate(move |_| probe.function(0))
+    };
+    let child = {
+        let probe = probe.clone();
+        StaticRoute::new().regenerate(move |_| probe.function(1))
+    };
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <ParentRoute path=path!("/regen") ssr=SsrMode::Static(parent) view=Outlet>
+                    <Route
+                        path=path!("/:id")
+                        ssr=SsrMode::Static(child)
+                        view=move || {
+                            probe.render();
+                            "regen"
+                        }
+                    />
+                </ParentRoute>
+            </Routes>
+        </Router>
+    }
+}
+
+/// Whether `event` happens within the wait of the leaf.
+async fn happens_within(event: impl std::future::Future) -> bool {
+    matches!(
+        futures::future::select(
+            std::pin::pin!(event),
+            std::pin::pin!(ntex::time::sleep(wait())),
+        )
+        .await,
+        futures::future::Either::Left(_)
+    )
+}
+
+/// Whether a render of the page that `event` started begins within the
+/// wait of the leaf; the renders with other causes are skipped.
+async fn rendered_by(
+    renders: &mut futures::channel::mpsc::UnboundedReceiver<Vec<Event>>,
+    event: Event,
+) -> bool {
+    happens_within(async {
+        while let Some(started_by) = futures::StreamExt::next(renders).await {
+            if started_by.contains(&event) {
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    })
+    .await
+}
+
+/// Installs the regeneration of `/regen/1` by `installer`, makes the task
+/// of the row panic at `moment`, and then sends an event to each stream
+/// that was polled and is not dropped, the first stream first, and waits for
+/// the render that it starts.
+fn regenerated_after(
+    spawner: Spawner,
+    moment: Moment,
+    origin: Origin,
+    installer: Installer,
+) -> Regenerated {
+    use futures::channel::{mpsc, oneshot};
+    let payload = format!("task panic scope: {spawner:?} {moment:?} {origin:?} {installer:?}");
+    let panicking = payload.clone();
+    let (published, first, second) = run_ntex(async move {
+        let root = temp_site_root("task_panic_scope_regeneration");
+        let options = LeptosOptions::builder()
+            .output_name("task_panic_scope")
+            .site_root(root.to_string_lossy().into_owned())
+            .site_pkg_dir("pkg")
+            .build();
+        let (gate, gate_receiver) = oneshot::channel();
+        let (to_the_fixture, panicked) = oneshot::channel();
+        let (to_the_publication, panicked_in_the_publication) = std::sync::mpsc::channel();
+        let (renders_sender, mut renders) = mpsc::unbounded();
+        let mut events = Vec::new();
+        let mut polled = Vec::new();
+        let mut dropped = Vec::new();
+        let probe = std::sync::Arc::new_cyclic(|probe: &std::sync::Weak<Probe>| {
+            let streams = [0, 1].map(|index| {
+                let (event_sender, event_receiver) = mpsc::unbounded();
+                let (polled_sender, polled_receiver) = oneshot::channel();
+                let (dropped_sender, dropped_receiver) = oneshot::channel::<()>();
+                events.push(event_sender);
+                polled.push(polled_receiver);
+                dropped.push(dropped_receiver);
+                std::sync::Mutex::new(Some(EventStream {
+                    probe: probe.clone(),
+                    spawns: index == 0,
+                    events: event_receiver,
+                    polled: Some(polled_sender),
+                    _dropped: dropped_sender,
+                }))
+            });
+            Probe {
+                spawner,
+                origin,
+                task: std::sync::Mutex::new(Some(PanickingTask {
+                    gate: gate_receiver,
+                    to_the_fixture,
+                    to_the_publication,
+                    payload: panicking,
+                })),
+                renders_so_far: std::sync::atomic::AtomicUsize::new(0),
+                yielded: std::sync::Mutex::default(),
+                renders: renders_sender,
+                streams,
+            }
+        });
+        let app_fn = {
+            let probe = probe.clone();
+            move || regenerating_app(probe.clone())
+        };
+        let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+        probe
+            .renders_so_far
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut gate = Some(gate);
+        let _publication = (moment == Moment::WhileThePageIsPublished).then(|| {
+            let gate = gate.take().expect("the gate is opened once");
+            crate::static_routes::test_hooks::on_publication(
+                root.join("regen/1.html"),
+                Box::new(move || {
+                    let _ = gate.send(());
+                    let _ = panicked_in_the_publication.recv_timeout(crate::tests::step_deadline());
+                    Ok(())
+                }),
+            )
+        });
+        let installed = async {
+            match installer {
+                Installer::Startup => {
+                    let _ = generator.try_generate(&options).await;
+                }
+                Installer::CacheMiss => {
+                    let app = test::init_service(NtexApp::new().state(options.clone()).configure(
+                        |cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone()),
+                    ))
+                    .await;
+                    let _ = test::call_service(
+                        &app,
+                        test::TestRequest::with_uri("/regen/1").to_request(),
+                    )
+                    .await;
+                }
+            }
+        };
+        happens_within(installed).await;
+        let published = root.join("regen/1.html").is_file();
+        let mut running = Vec::new();
+        for polled in polled {
+            running.push(happens_within(polled).await);
+        }
+        if spawner == Spawner::ARenderOfTheRegeneration {
+            let _ = events[0].unbounded_send(Event::TheBoundary);
+            rendered_by(&mut renders, Event::TheBoundary).await;
+        }
+        if let Some(gate) = gate.take() {
+            let _ = gate.send(());
+        }
+        happens_within(panicked).await;
+        support::runtime::settle().await;
+        let mut next = Vec::new();
+        let after_the_panic = [Event::OfTheFirstStream, Event::OfTheSecondStream];
+        for (((events, mut dropped), running), event) in
+            events.iter().zip(dropped).zip(running).zip(after_the_panic)
+        {
+            next.push(if !running {
+                NextEvent::StreamNotInstalled
+            } else if dropped.try_recv().is_err() || events.unbounded_send(event).is_err() {
+                NextEvent::StreamDropped
+            } else if rendered_by(&mut renders, event).await {
+                NextEvent::RendersThePage
+            } else {
+                NextEvent::NoRenderWithinTheWait
+            });
+        }
+        drop(routes);
+        let mut next = next.into_iter();
+        (published, next.next().unwrap(), next.next().unwrap())
+    });
+    Regenerated {
+        published,
+        first,
+        second,
+        reports: reports_of(&payload),
+    }
+}
+
+lets_expect! {
+    expect(regenerated_after(spawner, moment, origin, installer)) as a_panic_of_a_task_spawned_for_a_static_page_with_regeneration {
+        let moment = Moment::OnceTheStreamsRun;
+        let origin = Origin::Executor;
+        let installer = Installer::Startup;
+        let both_streams_render_the_page = Regenerated {
+            published: true,
+            first: NextEvent::RendersThePage,
+            second: NextEvent::RendersThePage,
+            reports: vec![Boundary::Task],
+        };
+        let only_the_second_stream_renders_the_page = Regenerated {
+            published: true,
+            first: NextEvent::StreamDropped,
+            second: NextEvent::RendersThePage,
+            reports: vec![Boundary::Task],
+        };
+
+        when the_render_that_installs_the_regeneration_spawned_it {
+            let spawner = Spawner::TheRender;
+            to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+            when the_task_was_spawned_through_the_server_function_backend {
+                let origin = Origin::ServerSpawn;
+                to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+            }
+            when a_cache_miss_rendered_the_page {
+                let installer = Installer::CacheMiss;
+                to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+                when the_task_was_spawned_through_the_server_function_backend {
+                    let origin = Origin::ServerSpawn;
+                    to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+                }
+            }
+            when it_panics_while_the_page_is_published {
+                let moment = Moment::WhileThePageIsPublished;
+                to installs_both_streams_and_keeps_them_rendering_the_page { equal(both_streams_render_the_page) }
+                when the_task_was_spawned_through_the_server_function_backend {
+                    let origin = Origin::ServerSpawn;
+                    to installs_both_streams_and_keeps_them_rendering_the_page { equal(both_streams_render_the_page) }
+                }
+                when a_cache_miss_rendered_the_page {
+                    let installer = Installer::CacheMiss;
+                    to installs_both_streams_and_keeps_them_rendering_the_page { equal(both_streams_render_the_page) }
+                    when the_task_was_spawned_through_the_server_function_backend {
+                        let origin = Origin::ServerSpawn;
+                        to installs_both_streams_and_keeps_them_rendering_the_page { equal(both_streams_render_the_page) }
+                    }
+                }
+            }
+        }
+
+        when the_call_of_the_first_regeneration_function_spawned_it {
+            let spawner = Spawner::TheFirstFunction;
+            to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+            when the_task_was_spawned_through_the_server_function_backend {
+                let origin = Origin::ServerSpawn;
+                to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+            }
+            when a_cache_miss_rendered_the_page {
+                let installer = Installer::CacheMiss;
+                to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+                when the_task_was_spawned_through_the_server_function_backend {
+                    let origin = Origin::ServerSpawn;
+                    to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+                }
+            }
+        }
+
+        when the_first_poll_of_the_first_stream_spawned_it {
+            let spawner = Spawner::TheFirstStream;
+            to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+            when the_task_was_spawned_through_the_server_function_backend {
+                let origin = Origin::ServerSpawn;
+                to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+            }
+            when a_cache_miss_rendered_the_page {
+                let installer = Installer::CacheMiss;
+                to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+                when the_task_was_spawned_through_the_server_function_backend {
+                    let origin = Origin::ServerSpawn;
+                    to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+                }
+            }
+        }
+
+        when a_render_that_an_event_of_the_first_stream_started_spawned_it {
+            let spawner = Spawner::ARenderOfTheRegeneration;
+            to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+            when the_task_was_spawned_through_the_server_function_backend {
+                let origin = Origin::ServerSpawn;
+                to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+            }
+            when a_cache_miss_rendered_the_page {
+                let installer = Installer::CacheMiss;
+                to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+                when the_task_was_spawned_through_the_server_function_backend {
+                    let origin = Origin::ServerSpawn;
+                    to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+                }
+            }
         }
     }
 }

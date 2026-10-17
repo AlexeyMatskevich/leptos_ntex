@@ -574,8 +574,8 @@ and another request in progress on the same worker is still answered. State that
 the application shares between requests may be left inconsistent by the
 panic; report the failure from the application's own code if the process must
 stop. The documentation of `NtexExecutor` says under which reactive Owner the
-tasks spawned through it run and, for each reactive scope that it names, that
-a panic of such a task spawned in the scope stops it, and what sees that stop. The documentation of
+tasks spawned through it run and, for each scope that it names, that a panic
+of such a task spawned in the scope stops it, and what sees that stop. The documentation of
 `NtexServerFnBackend` says when a panic of a task of its `Server::spawn` stops
 such a scope, and what the stop of the reactive scope of a request does to the
 tasks that keep it.

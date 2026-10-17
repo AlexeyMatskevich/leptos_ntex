@@ -47,7 +47,8 @@ pub use response::NtexServerResponse;
 ///
 /// A panic of the task ends the task and is reported once. When the task was
 /// spawned in one of the reactive scopes of a request listed below, in the
-/// reactive scope of the render of a page of a static route, or in the
+/// reactive scope of the render of a page of a static route, in the scope of
+/// a regeneration function of a static page defined below, or in the
 /// reactive scope of the calls of
 /// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
 /// into the application outside the render of a page, the panic also stops
@@ -87,7 +88,22 @@ pub use response::NtexServerResponse;
 /// that render fails the render: each cache miss that waits for the
 /// generation is answered with the response that
 /// [`PanicResponse`](crate::PanicResponse) gives, and `try_generate` lists the
-/// path of the page among its failures. While `try_generate` runs, a stop of
+/// path of the page among its failures. A stop of that scope after the
+/// render reaches neither the publication of the page nor its regeneration.
+///
+/// The regeneration functions of a static page are called, and their streams
+/// polled, under the reactive Owner of the render that installed them, so
+/// they read its contexts and register their `on_cleanup` hooks on it. Each
+/// function has a scope of its own, though, for the stop above: the scope of
+/// a regeneration function, which the call of the function and the polls of
+/// its stream run in, and which exists while its stream, or a task of the
+/// `Server::spawn` of [`NtexServerFnBackend`] that keeps the scope, holds it.
+/// A stop of that scope drops the stream, so its events no longer render the
+/// page again, and the other regeneration streams of the page go on. A stop
+/// of the scope of the render or of another regeneration function does not
+/// stop it.
+///
+/// While `try_generate` runs, a stop of
 /// the scope of its calls into the application makes it list each static
 /// route whose paths it has not resolved yet, and each path whose generation
 /// it has not waited for, among its failures, as
@@ -118,22 +134,25 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 ///
 /// A task that the backend's `Server::spawn` starts in one of the reactive
 /// scopes of a request that [`NtexExecutor`] lists, while a static route
-/// renders a page, while
+/// renders a page, or while
 /// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
-/// calls the `additional_context` callback outside the render of a page, or
-/// while a regeneration function of a static page is called runs inside the
-/// reactive scope of that request, render or call. It keeps that scope, with
-/// its contexts and `on_cleanup` hooks, until the task ends, also after the
-/// response was completed or dropped, `try_generate` returned or the stream
-/// of the regeneration function was dropped. A task of the route walk that
-/// the documentation of [`generate_route_list`](crate::generate_route_list)
-/// defines goes as that documentation says. A panic of any other task that
-/// `Server::spawn` started outside the reactive scopes above ends the task
-/// and is reported once.
+/// calls the `additional_context` callback outside the render of a page runs
+/// inside the reactive scope of that request, render or call. A task that it
+/// starts in the scope of a regeneration function of a static page that
+/// [`NtexExecutor`] defines runs under the reactive Owner of the render that
+/// installed the function, inside the scope of the function. The task keeps
+/// its scope, with its contexts and `on_cleanup` hooks, until the task ends,
+/// also after the response was completed or dropped, `try_generate` returned
+/// or the stream of the regeneration function was dropped. A task of the
+/// route walk that the documentation of
+/// [`generate_route_list`](crate::generate_route_list) defines goes as that
+/// documentation says. A panic of any other task that `Server::spawn` started
+/// outside the scopes above ends the task and is reported once.
 ///
 /// A panic of the task while it keeps one of the reactive scopes that
-/// [`NtexExecutor`] names is reported once and stops that scope, and
-/// [`NtexExecutor`] says what sees the stop.
+/// [`NtexExecutor`] names, or the scope of a regeneration function that it
+/// defines, is reported once and stops that scope, and [`NtexExecutor`] says
+/// what sees the stop.
 ///
 /// When a panic stops the reactive scope of a request that the task keeps,
 /// the task is cancelled: its future is dropped at the next poll of the task
