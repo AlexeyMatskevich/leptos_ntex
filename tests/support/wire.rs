@@ -615,7 +615,21 @@ impl MemoryPeer {
         S::Response: Into<Response<B>>,
         B: MessageBody + 'static,
     {
-        let (client, server) = IoTest::create();
+        let [peer] = Self::serve_each(app).await;
+        peer
+    }
+
+    /// [`MemoryPeer::serve`] with `N` peers, each over a transport of its
+    /// own, that one HTTP/1 service of `app` serves.
+    pub async fn serve_each<const N: usize, U, S, B>(app: U) -> [Self; N]
+    where
+        U: IntoServiceFactory<S, Request, SharedCfg>,
+        S: ServiceFactory<Request, SharedCfg> + 'static,
+        S::Error: ResponseError,
+        S::InitError: std::fmt::Debug,
+        S::Response: Into<Response<B>>,
+        B: MessageBody + 'static,
+    {
         let factory = HttpService::h1(app);
         let service = Pipeline::new(
             factory
@@ -623,11 +637,15 @@ impl MemoryPeer {
                 .await
                 .expect("the HTTP/1 service starts"),
         );
-        let io = Io::new(server, SharedCfg::default());
-        ntex::rt::spawn(async move {
-            let _ = service.call(io).await;
-        });
-        Self::over(client)
+        std::array::from_fn(|_| {
+            let (client, server) = IoTest::create();
+            let io = Io::new(server, SharedCfg::default());
+            let service = service.clone();
+            ntex::rt::spawn(async move {
+                let _ = service.call(io).await;
+            });
+            Self::over(client)
+        })
     }
 
     /// A peer over `client`, the client half of a transport whose server

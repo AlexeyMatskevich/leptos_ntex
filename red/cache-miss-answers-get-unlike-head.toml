@@ -1,0 +1,19 @@
+about = "a cache miss of a static page that GET requested adds a vary line to the response that it reads from the published page, so the response to GET of a cache miss differs from the response to HEAD of a cache miss in a header field that HEAD repeats"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get"]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            let mut inline = None;\n"
+replace = "            let mut inline = None;\n            let mut missed_get = false;\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        stored = open_static_response(&runtime, &page, root, file_path).await;\n"
+replace = "                        stored = open_static_response(&runtime, &page, root, file_path).await;\n                        missed_get = req.method() == ntex::http::Method::GET;\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            Reply::assembled(response.take())\n"
+replace = "            let mut response = response.take();\n            if missed_get {\n                response\n                    .headers_mut()\n                    .insert(header::VARY, header::HeaderValue::from_static(\"x-cache-miss\"));\n            }\n            Reply::assembled(response)\n"

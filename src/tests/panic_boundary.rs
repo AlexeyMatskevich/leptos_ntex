@@ -20,8 +20,9 @@
 //! `render_app_to_stream_with_context`; [`InnerPanic`] adds the future that
 //! `handle_response_inner` returns. A server function gets its life in
 //! `crate::server_fn::handlers::dispatch_server_fn`, and its response keeps
-//! that life in its body, so the rows of a task that panics while that body
-//! is sent go through a server function whose response streams its body.
+//! that life in its body, so the rows of a poll of that body that panics, and
+//! of a task that panics while that body is sent, go through a server
+//! function whose response streams its body.
 //! The rows of [`PanicCase::BodySize`] answer with a body that a middleware
 //! made, for a function called with POST, with GET and with HEAD; the
 //! function of the HEAD row uses [`HeadOnly`], a protocol whose method is
@@ -162,6 +163,10 @@ enum PanicCase {
     CleanupHook,
     /// The body of a server function.
     ServerFnBody,
+    /// A poll of the body of the response of a server function that
+    /// streams its body, once the client has read the first bytes of the
+    /// answer.
+    ServerFnStreamBody,
     /// The `run` of a server-function middleware.
     MiddlewareRun,
     /// The `layer` of a server-function middleware, which wraps the
@@ -327,6 +332,10 @@ enum Answer {
     /// Bytes that are not a whole response, then the end of the
     /// connection: a response whose body ended early.
     Truncated,
+    /// Bytes that are not a whole response, then neither more bytes nor the
+    /// end of the connection within the wait of the leaf: a response whose
+    /// body stalled.
+    Stalled,
     /// The end of the connection without a byte.
     Disconnected,
     /// Nothing within the wait of the leaf.
@@ -446,7 +455,8 @@ impl Probe {
             provide_context(Case(case));
             match case {
                 PanicCase::AdditionalContext | PanicCase::FileHitContext => fail::<()>(case),
-                PanicCase::ServerFnStreamExecutorTask
+                PanicCase::ServerFnStreamBody
+                | PanicCase::ServerFnStreamExecutorTask
                 | PanicCase::ServerFnStreamServerSpawnTask => {
                     provide_context(FirstBytesRead(probe.read.clone()));
                 }
@@ -692,6 +702,21 @@ fn first_chunk_until(ended: futures::channel::oneshot::Receiver<()>) -> TextStre
             .filter_map(|()| async { None::<String> }),
         ),
     )
+}
+
+#[server(name = PanicBoundaryStreamBody, prefix = "/panic_boundary", endpoint = "stream_body", output = server_fn::codec::StreamingText, server = crate::NtexServerFnBackend)]
+async fn panic_boundary_stream_body() -> Result<TextStream, ServerFnError> {
+    use futures::StreamExt;
+    let case = PanicCase::ServerFnStreamBody;
+    let FirstBytesRead(read) = expect_context();
+    Ok(TextStream::from(
+        futures::stream::once(async { "first".to_owned() }).chain(futures::stream::once(
+            async move {
+                let _ = read.await;
+                fail::<String>(case)
+            },
+        )),
+    ))
 }
 
 #[server(name = PanicBoundaryStreamTask, prefix = "/panic_boundary", endpoint = "stream_task", output = server_fn::codec::StreamingText, server = crate::NtexServerFnBackend)]
@@ -1106,6 +1131,7 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
             "/page".to_owned(),
         ),
         PanicCase::ServerFnBody
+        | PanicCase::ServerFnStreamBody
         | PanicCase::ServerFnExecutorTask
         | PanicCase::ServerFnServerSpawnTask
         | PanicCase::ServerFnStreamExecutorTask
@@ -1116,6 +1142,7 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
         | PanicCase::NestedService(_) => {
             let path = match case {
                 PanicCase::ServerFnBody => PanicBoundaryBody::PATH,
+                PanicCase::ServerFnStreamBody => PanicBoundaryStreamBody::PATH,
                 PanicCase::ServerFnExecutorTask => PanicBoundaryTask::PATH,
                 PanicCase::ServerFnServerSpawnTask => PanicBoundaryKept::PATH,
                 PanicCase::ServerFnStreamExecutorTask => PanicBoundaryStreamTask::PATH,
@@ -1190,10 +1217,7 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
 /// The wait for one answer: a quarter of the step deadline, so that two
 /// waits that end without an answer stay within the limit of the run.
 fn wait() -> Duration {
-    let limits = support::runtime::limits_from(
-        std::env::var_os(support::runtime::DEADLINE_VARIABLE).as_deref(),
-    );
-    Duration::from_millis(limits.step_ms / 4)
+    super::step_deadline() / 4
 }
 
 /// Sends `call` with `connection: close` on a new connection to `address`
@@ -1257,9 +1281,16 @@ fn answer_and_body(
             },
             Some(response.head),
         ),
-        None if !bytes.is_empty() => (Answer::Truncated, None, None),
-        None if timed_out => (Answer::Timeout, None, None),
-        None => (Answer::Disconnected, None, None),
+        None => (
+            match (bytes.is_empty(), timed_out) {
+                (false, false) => Answer::Truncated,
+                (false, true) => Answer::Stalled,
+                (true, false) => Answer::Disconnected,
+                (true, true) => Answer::Timeout,
+            },
+            None,
+            None,
+        ),
     }
 }
 
@@ -1268,6 +1299,7 @@ fn call(target: &str, case: Option<PanicCase>) -> Call {
     let call = match case {
         Some(
             PanicCase::ServerFnBody
+            | PanicCase::ServerFnStreamBody
             | PanicCase::ServerFnExecutorTask
             | PanicCase::ServerFnServerSpawnTask
             | PanicCase::ServerFnStreamExecutorTask
@@ -1861,10 +1893,12 @@ lets_expect! {
             }
         }
 
-        when it_begins_in_a_task_spawned_through_the_executor_by_a_server_function_while_the_function_waits {
-            let case = PanicCase::ServerFnExecutorTask;
-            to is_answered_with_500_and_reported_once_by_the_task {
-                equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Task], cleanups: 1 })
+        when it_begins_in_a_task_spawned_through_the_executor_by_a_server_function {
+            when the_function_waits_for_something_else {
+                let case = PanicCase::ServerFnExecutorTask;
+                to is_answered_with_500_and_reported_once_by_the_task {
+                    equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Task], cleanups: 1 })
+                }
             }
 
             when the_function_streams_its_body_and_the_task_panics_while_the_body_is_sent {
@@ -1882,10 +1916,12 @@ lets_expect! {
             }
         }
 
-        when it_begins_in_a_task_spawned_through_the_server_function_backend_by_a_server_function_while_the_function_waits {
-            let case = PanicCase::ServerFnServerSpawnTask;
-            to is_answered_with_500_and_reported_once_by_the_life_of_the_request {
-                equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Life], cleanups: 1 })
+        when it_begins_in_a_task_spawned_through_the_server_function_backend_by_a_server_function {
+            when the_function_waits_for_something_else {
+                let case = PanicCase::ServerFnServerSpawnTask;
+                to is_answered_with_500_and_reported_once_by_the_life_of_the_request {
+                    equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Life], cleanups: 1 })
+                }
             }
 
             when the_function_streams_its_body_and_the_task_panics_while_the_body_is_sent {
@@ -1928,6 +1964,13 @@ lets_expect! {
             let case = PanicCase::ServerFnBody;
             to is_answered_with_500_and_reported_once_by_the_life_of_the_request {
                 equal(Outcome { own: Answer::Status(500), bystander: Answer::Status(200), reports: vec![Boundary::Life], cleanups: 1 })
+            }
+
+            when it_begins_in_the_body_of_its_response_after_the_headers {
+                let case = PanicCase::ServerFnStreamBody;
+                to ends_the_body_after_the_headers_and_is_reported_once_by_the_life_of_the_request {
+                    equal(Outcome { own: Answer::Truncated, bystander: Answer::Status(200), reports: vec![Boundary::Life], cleanups: 1 })
+                }
             }
         }
 

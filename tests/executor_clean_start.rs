@@ -6,8 +6,11 @@
 //! start, then installs an executor of its own, [`Probe`], then calls
 //! `try_init_executor`, and prints the two outcomes.
 //!
-//! A start is a name of the class `Start` of `support::surface`, or a route
-//! builder of [`ROUTE_BUILDERS`] that serves one request. The start
+//! A start is a name of the class `Start` of `support::surface`, or a name of
+//! its class `ApplicationRoute` with one request that runs the application
+//! through it: a route of a page renders the page, a route of server
+//! functions calls one, and `handle_response_inner` is called as a request
+//! handler calls it, without a poll of its response. The start
 //! `get_server_fn_service` looks up a path without a server function; the
 //! lookup of a registered one is a start of its own.
 
@@ -17,7 +20,7 @@ use leptos_ntex_unofficial as adapter;
 
 use leptos::prelude::*;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
-use leptos_router::{Method, RouteList};
+use leptos_router::{Method, RouteList, SsrMode};
 use lets_expect::*;
 use ntex::web::{App, DefaultError, test};
 use support::surface::{Runs, SURFACE};
@@ -25,9 +28,6 @@ use support::surface::{Runs, SURFACE};
 /// The child's outcomes when the start installed the executor of the
 /// adapter: [`Probe`] is refused and `try_init_executor` succeeds.
 const ADAPTER_EXECUTOR: &str = "(AlreadySet, Installed)";
-
-/// The route builders whose start is a request that they serve.
-const ROUTE_BUILDERS: [&str; 2] = ["handle_response_inner", "render_app_async"];
 
 /// The outcome of an attempt to install an executor.
 #[derive(Debug)]
@@ -130,6 +130,59 @@ fn request_to_a_rendered_route() {
     });
 }
 
+/// Serves `request` with an App over the options of a new site root that
+/// `routes` gives its routes.
+macro_rules! serve_one {
+    ($routes:expr, $request:expr) => {{
+        let root = support::root::TempRoot::new("executor_clean_start");
+        let options = LeptosOptions::builder()
+            .output_name("executor_clean_start")
+            .site_root(root.path().to_string_lossy().into_owned())
+            .build();
+        on_ntex(async move {
+            let app = test::init_service(($routes)(App::new().state(options))).await;
+            let _ = test::read_body(test::call_service(&app, $request.to_request()).await).await;
+        });
+    }};
+}
+
+/// The page `/` of a route list built without the route walk, which would
+/// install the executor itself.
+fn page_listing() -> Vec<adapter::NtexRouteListing> {
+    vec![adapter::NtexRouteListing::new(
+        "/".to_owned(),
+        SsrMode::Async,
+        [Method::Get],
+        vec![],
+    )]
+}
+
+/// A GET of `/` to the route that `route` builds.
+fn page_request(route: fn() -> ntex::web::Route<DefaultError>) {
+    serve_one!(
+        |app: App<_, _, DefaultError>| app.route("/", route()),
+        test::TestRequest::get().uri("/")
+    );
+}
+
+/// A GET of a path without a file to the route that `route` builds.
+fn fallback_request(route: fn() -> ntex::web::Route<DefaultError>) {
+    serve_one!(
+        |app: App<_, _, DefaultError>| app.route("/{tail}*", route()),
+        test::TestRequest::get().uri("/missing")
+    );
+}
+
+/// A POST that calls [`Registered`] to the route that `route` builds.
+fn function_request(route: fn() -> ntex::web::Route<DefaultError>) {
+    serve_one!(
+        |app: App<_, _, DefaultError>| app.route("/executor_clean_start/{tail}*", route()),
+        test::TestRequest::post()
+            .uri(<Registered as server_fn::ServerFn>::PATH)
+            .header("content-type", "application/x-www-form-urlencoded")
+    );
+}
+
 /// What the child performs for the start `name`; `None` for a name that this
 /// specification does not know.
 fn start(name: &str) -> Option<fn()> {
@@ -158,6 +211,59 @@ fn start(name: &str) -> Option<fn()> {
         "get_server_fn_service of a registered function" => registered_server_function_service,
         "handle_response_inner" => response_of_an_application_handler,
         "render_app_async" => request_to_a_rendered_route,
+        "render_app_async_with_context" => {
+            || page_request(|| adapter::render_app_async_with_context(|| {}, Page, Method::Get))
+        }
+        "render_app_to_stream" => {
+            || page_request(|| adapter::render_app_to_stream(Page, Method::Get))
+        }
+        "render_app_to_stream_in_order" => {
+            || page_request(|| adapter::render_app_to_stream_in_order(Page, Method::Get))
+        }
+        "render_app_to_stream_in_order_with_context" => || {
+            page_request(|| {
+                adapter::render_app_to_stream_in_order_with_context(|| {}, Page, Method::Get)
+            })
+        },
+        "render_app_to_stream_with_context" => {
+            || page_request(|| adapter::render_app_to_stream_with_context(|| {}, Page, Method::Get))
+        }
+        "render_app_to_stream_with_context_and_replace_blocks" => || {
+            page_request(|| {
+                adapter::render_app_to_stream_with_context_and_replace_blocks(
+                    || {},
+                    Page,
+                    Method::Get,
+                    true,
+                )
+            })
+        },
+        "file_and_error_handler" => {
+            || fallback_request(|| adapter::file_and_error_handler(|_: LeptosOptions| Page()))
+        }
+        "file_and_error_handler_with_context" => || {
+            fallback_request(|| {
+                adapter::file_and_error_handler_with_context(|| {}, |_: LeptosOptions| Page())
+            })
+        },
+        "handle_server_fns" => || function_request(adapter::handle_server_fns),
+        "handle_server_fns_with_context" => {
+            || function_request(|| adapter::handle_server_fns_with_context(|| {}))
+        }
+        "LeptosRoutes" => || {
+            use adapter::LeptosRoutes;
+            serve_one!(
+                |app: App<_, _, DefaultError>| app.leptos_routes(page_listing(), Page),
+                test::TestRequest::get().uri("/")
+            );
+        },
+        "register_leptos_routes" => || {
+            serve_one!(
+                |app: App<_, _, DefaultError>| app
+                    .configure(|cfg| adapter::register_leptos_routes(cfg, page_listing(), Page)),
+                test::TestRequest::get().uri("/")
+            );
+        },
         _ => return None,
     })
 }
@@ -190,14 +296,14 @@ fn after(name: &str) -> Result<String, String> {
     }
 }
 
-/// Each start of the class `Start` of the surface and of [`ROUTE_BUILDERS`]
-/// that does not install the executor of the adapter, with what it did.
+/// Each name of the classes `Start` and `ApplicationRoute` of the surface
+/// whose start does not install the executor of the adapter, with what it
+/// did.
 fn starts_without_the_adapter_executor() -> Vec<String> {
     SURFACE
         .iter()
-        .filter(|(_, runs)| *runs == Runs::Start)
+        .filter(|(_, runs)| matches!(runs, Runs::Start | Runs::ApplicationRoute))
         .map(|(name, _)| *name)
-        .chain(ROUTE_BUILDERS)
         .filter_map(|name| match start(name) {
             None => Some(format!("{name}: no start in this spec")),
             Some(_) => match after(name) {

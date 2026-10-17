@@ -44,6 +44,13 @@ enum Start {
     StaticGenerator,
     /// Installs an executor first, then lists the routes twice.
     RouteListingAfterForeignExecutor,
+    /// Installs an executor first, then, under a request scope, generates
+    /// the static pages of two generators that `StaticRouteGenerator::new`
+    /// built, one after the other.
+    StaticGenerationAfterForeignExecutor,
+    /// Installs an executor first, then looks up the service of a path
+    /// without a server function twice with `get_server_fn_service`.
+    ServerFnServiceAfterForeignExecutor,
     /// Generates the static paths `/docs/plain` and `/docs/index` under a
     /// request scope; the second cannot name the file of a page.
     StaticPathNeverAdmitted,
@@ -177,6 +184,8 @@ fn child() -> ! {
         "PageHandler" => page_handler(),
         "StaticGenerator" => static_generator(),
         "RouteListingAfterForeignExecutor" => route_listing_after_foreign_executor(),
+        "StaticGenerationAfterForeignExecutor" => static_generation_after_foreign_executor(),
+        "ServerFnServiceAfterForeignExecutor" => server_fn_service_after_foreign_executor(),
         "StaticPathNeverAdmitted" => static_path_never_admitted(),
         other => panic!("this spec has no start named {other}"),
     };
@@ -265,6 +274,50 @@ fn route_listing_after_foreign_executor() -> String {
     let first = generate_route_list(two_static_paths).len();
     let second = generate_route_list(two_static_paths).len();
     format!("{first} and {second} routes listed")
+}
+
+fn static_generation_after_foreign_executor() -> String {
+    any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor)
+        .expect("the first executor installs");
+    ntex::rt::System::new(
+        "scoped",
+        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
+    )
+    .block_on(async {
+        let root = site_root("foreign_executor");
+        let options = LeptosOptions::builder()
+            .output_name("diag")
+            .site_root(root.clone())
+            .build();
+        let mut generated = 0;
+        for _ in 0..2 {
+            let generator = leptos_ntex_unofficial::StaticRouteGenerator::new(
+                &leptos_router::RouteList::default(),
+                two_static_paths,
+                || {},
+            );
+            if generator.try_generate(&options).await.is_ok() {
+                generated += 1;
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+        format!("{generated} generations finished")
+    })
+}
+
+fn server_fn_service_after_foreign_executor() -> String {
+    any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor)
+        .expect("the first executor installs");
+    let missing = (0..2)
+        .filter(|_| {
+            leptos_ntex_unofficial::get_server_fn_service(
+                "/diagnostic_sink_failure/unregistered",
+                &ntex::http::Method::POST,
+            )
+            .is_none()
+        })
+        .count();
+    format!("{missing} lookups found no function")
 }
 
 fn docs() -> impl IntoView {
@@ -393,7 +446,8 @@ lets_expect! {
         }
     }
 
-    expect(observe(Start::RouteListingAfterForeignExecutor, sink)) as the_foreign_executor_warning {
+    expect(observe(start, sink)) as the_foreign_executor_warning {
+        let start = Start::RouteListingAfterForeignExecutor;
         let sink = Sink::Unobserved;
 
         to is_written_to_stderr_once_as_a_warning {
@@ -403,6 +457,30 @@ lets_expect! {
         }
         to lets_both_route_listings_finish {
             have(outcome) equal(Some("2 and 2 routes listed".to_owned()))
+        }
+
+        when a_generator_built_from_a_route_list_generates_static_pages_twice {
+            let start = Start::StaticGenerationAfterForeignExecutor;
+            to is_written_to_stderr_once_as_a_warning {
+                have(stderr) equal(vec![
+                    "warning: leptos_ntex_unofficial: an async executor was installed outside".to_owned(),
+                ])
+            }
+            to lets_both_generations_finish {
+                have(outcome) equal(Some("2 generations finished".to_owned()))
+            }
+        }
+
+        when the_service_of_a_server_function_is_looked_up_twice {
+            let start = Start::ServerFnServiceAfterForeignExecutor;
+            to is_written_to_stderr_once_as_a_warning {
+                have(stderr) equal(vec![
+                    "warning: leptos_ntex_unofficial: an async executor was installed outside".to_owned(),
+                ])
+            }
+            to lets_both_lookups_finish {
+                have(outcome) equal(Some("2 lookups found no function".to_owned()))
+            }
         }
 
         when a_write_to_stderr_fails {

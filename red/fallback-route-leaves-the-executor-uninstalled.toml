@@ -1,0 +1,9 @@
+about = "file_and_error_handler_with_context does not install the executor when it builds its route, so the context callback and the shell of a request to it run without the executor of the adapter"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = ["expect_each_start_of_the_surface::to_installs_the_executor_of_the_adapter"]
+
+[[edit]]
+file = "src/files.rs"
+find = "    crate::entry::process();\n    crate::request::check_registration_scope();\n    // Cache the opened site root"
+replace = "    crate::request::check_registration_scope();\n    // Cache the opened site root"

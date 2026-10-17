@@ -501,6 +501,29 @@ where
     })
 }
 
+/// [`exchanged`] with two peers of one service of the application, whose
+/// first two cache misses of a static page wait for each other.
+fn exchanged_by_two_misses<T, F>(
+    entry: Entry,
+    exchange: impl FnOnce([MemoryPeer; 2]) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    on_stand(entry, move || async move {
+        let site = site(entry).await;
+        let root = site.root.clone();
+        let _misses = crate::static_routes::test_hooks::two_misses(std::path::PathBuf::from(
+            &*site.options.site_root,
+        ));
+        let peers = MemoryPeer::serve_each(application!(entry, site)).await;
+        let outcome = exchange(peers).await;
+        drop(root);
+        outcome
+    })
+}
+
 /// Calls the application of `entry` with `call` in the process, without
 /// the HTTP/1 service of ntex, on the stand of `entry`, and reads the
 /// response whole with `support::http::call`, as [`on_stand`] runs a
@@ -613,14 +636,63 @@ fn unrepeated(get: &Head, head: &Head) -> Vec<String> {
     found
 }
 
+/// How [`heads_unlike_get`] sends HEAD and GET of an entry, so that the
+/// site answers each in the state that the entry names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pairing {
+    /// HEAD and then GET on one connection at once: the answer to HEAD
+    /// leaves the state of the site as it was.
+    OneConnection,
+    /// HEAD and GET on two connections, as two cache misses of a static
+    /// page that wait for each other and then for one generation: the
+    /// answer to a cache miss publishes the page, so a second request on
+    /// one connection would read a published page.
+    TwoCacheMisses,
+}
+
+/// The [`Pairing`] of `entry`.
+fn pairing(entry: Entry) -> Pairing {
+    match entry {
+        Entry::StaticMiss => Pairing::TwoCacheMisses,
+        Entry::RenderedOutOfOrder
+        | Entry::RenderedInOrder
+        | Entry::RenderedAsync
+        | Entry::RenderedForPost
+        | Entry::UnsupportedMode
+        | Entry::FallbackShell
+        | Entry::FallbackFile
+        | Entry::FallbackRefusedCoding
+        | Entry::FallbackFailedPrecondition
+        | Entry::PackageAsset
+        | Entry::PackageMiss
+        | Entry::StaticHit
+        | Entry::StaticError
+        | Entry::StaticSpelling
+        | Entry::FunctionResult
+        | Entry::FunctionStream
+        | Entry::FunctionError
+        | Entry::FunctionMiddleware
+        | Entry::FunctionFormRedirect
+        | Entry::FunctionAtItsPath
+        | Entry::CatchAllWithoutFunction
+        | Entry::CatchAllWrongMethod
+        | Entry::DeclaredTooLarge
+        | Entry::ReadTooLarge
+        | Entry::RefusedHandshake
+        | Entry::WithoutRequestScope => Pairing::OneConnection,
+    }
+}
+
 /// The entries among `entries` whose method is [`Methods::GetAndHead`] and
 /// whose response to HEAD does not repeat the response to GET, each with
 /// what differs.
 ///
-/// HEAD and then GET of the target of the entry are sent on one connection
-/// at once. The response to GET is read from the bytes that follow the
-/// head of the response to HEAD, so bytes after that head make the read of
-/// the second response fail.
+/// HEAD and GET of the target of the entry are sent as its [`Pairing`]
+/// says. On one connection the response to GET is read from the bytes that
+/// follow the head of the response to HEAD, so bytes after that head make
+/// the read of the second response fail; on two connections the bytes that
+/// the server writes after that head while the runtime settles are among
+/// what differs.
 fn heads_unlike_get(entries: &[Entry]) -> Vec<(Entry, String)> {
     entries
         .iter()
@@ -631,17 +703,35 @@ fn heads_unlike_get(entries: &[Entry]) -> Vec<(Entry, String)> {
                 method: "HEAD",
                 ..get.clone()
             };
-            let observed = exchanged(entry, move |mut peer| async move {
-                let mut bytes = wire::request(&head, Version::Http11, framing);
-                bytes.extend(wire::request(&get, Version::Http11, framing));
-                peer.send(&bytes);
-                let of_head = peer.response(&head).await.head;
-                let of_get = peer.response(&get).await.head;
-                (of_get, of_head)
-            });
+            let observed = match pairing(entry) {
+                Pairing::OneConnection => exchanged(entry, move |mut peer| async move {
+                    let mut bytes = wire::request(&head, Version::Http11, framing);
+                    bytes.extend(wire::request(&get, Version::Http11, framing));
+                    peer.send(&bytes);
+                    let of_head = peer.response(&head).await.head;
+                    let of_get = peer.response(&get).await.head;
+                    (of_get, of_head, Vec::new())
+                }),
+                Pairing::TwoCacheMisses => {
+                    exchanged_by_two_misses(entry, move |[mut for_head, mut for_get]| async move {
+                        for_head.send(&wire::request(&head, Version::Http11, framing));
+                        for_get.send(&wire::request(&get, Version::Http11, framing));
+                        let of_head = for_head.response(&head).await.head;
+                        let after_head = for_head.written_while_settling().await;
+                        let of_get = for_get.response(&get).await.head;
+                        (of_get, of_head, after_head)
+                    })
+                }
+            };
             match observed {
-                Ok((of_get, of_head)) => {
-                    let found = unrepeated(&of_get, &of_head);
+                Ok((of_get, of_head, after_head)) => {
+                    let mut found = unrepeated(&of_get, &of_head);
+                    if !after_head.is_empty() {
+                        found.push(format!(
+                            "bytes after the head of the response to HEAD: {:?}",
+                            String::from_utf8_lossy(&after_head)
+                        ));
+                    }
                     (!found.is_empty()).then(|| (entry, found.join("; ")))
                 }
                 Err(failure) => Some((entry, failure)),

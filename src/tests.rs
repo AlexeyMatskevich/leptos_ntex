@@ -670,6 +670,17 @@ pub(crate) fn run_ntex_expecting_panics<T: 'static>(
     })
 }
 
+/// The step deadline that `support::runtime::limits_from` gives for the
+/// value of its `DEADLINE_VARIABLE` in the environment: the ceiling of a wait
+/// whose end without its event the leaf reports as part of its outcome rather
+/// than as a failed step.
+pub(crate) fn step_deadline() -> std::time::Duration {
+    let limits = support::runtime::limits_from(
+        std::env::var_os(support::runtime::DEADLINE_VARIABLE).as_deref(),
+    );
+    std::time::Duration::from_millis(limits.step_ms)
+}
+
 #[derive(Clone)]
 pub(crate) struct TempSiteRoot(std::sync::Arc<TempSiteRootInner>);
 struct TempSiteRootInner(std::path::PathBuf);

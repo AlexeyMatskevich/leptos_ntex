@@ -1,9 +1,10 @@
-about = "the handler of a route runs under the Owner that is current on the thread, and the end of a reactive scope cleans up its Owner without making it current first, so the `on_cleanup` hooks of a scope that ends inside the handler, such as a page cancelled before its headers or a file that the fallback serves, run under that Owner"
+about = "the handler of a route runs under the Owner that is current on the thread, and the end of a reactive scope cleans up its Owner without making it current first, so the `on_cleanup` hooks of a scope that ends inside the handler, such as a page or the shell of the file fallback cancelled before its headers, or a file that the fallback serves, run under that Owner"
 spec = "src/tests/owner_lifecycle.rs"
 target = "lib"
 fails = [
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_page_is_cancelled_before_its_headers::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_fallback_serves_a_file::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_fallback_is_cancelled_before_the_headers_of_its_shell::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
 ]
 
 [[edit]]

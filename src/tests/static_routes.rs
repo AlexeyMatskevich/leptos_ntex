@@ -2908,7 +2908,7 @@ struct GeneratorScope {
 /// After `try_generate` has returned, the fixture waits for
 /// [`READY_TASK_ROUNDS`] empty tasks on its thread, then tells the stream to
 /// end and waits for the hooks that have not run until
-/// [`HOOK_WAIT`] has passed. The creator's Owner lives until then.
+/// [`super::step_deadline`] has passed. The creator's Owner lives until then.
 fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorScope {
     use futures::channel::{mpsc, oneshot};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3050,7 +3050,9 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
             .send(())
             .expect("the regeneration stream waits for its end");
         while ran.len() < 2 {
-            match ntex::time::timeout(HOOK_WAIT, futures::StreamExt::next(&mut hooks)).await {
+            match ntex::time::timeout(super::step_deadline(), futures::StreamExt::next(&mut hooks))
+                .await
+            {
                 Ok(Some(hook)) => ran.push(hook),
                 _ => break,
             }
@@ -3346,8 +3348,8 @@ struct RegenerationRun {
 /// stream does at its first poll; the child route `/:id` declares the
 /// second, whose stream waits without an event. The fixture tells the first
 /// stream to end, waits until it is dropped, and then lets the second stream
-/// end; it waits for a hook that has not run by then until [`HOOK_WAIT`]
-/// has passed.
+/// end; it waits for a hook that has not run by then until
+/// [`super::step_deadline`] has passed.
 fn regeneration_run(render: InstallingRender) -> RegenerationRun {
     use futures::channel::{mpsc, oneshot};
     run_ntex(async move {
@@ -3428,23 +3430,29 @@ fn regeneration_run(render: InstallingRender) -> RegenerationRun {
                 );
             }
         }
-        ntex::time::timeout(HOOK_WAIT, polled)
-            .await
-            .expect("the stream of the first function must be polled once installed")
-            .expect("the stream reports its first poll");
+        super::support::runtime::within(
+            "the stream of the first function is polled once installed",
+            polled,
+        )
+        .await
+        .expect("the stream reports its first poll");
         let mut ran = Vec::new();
         ran.extend(std::iter::from_fn(|| hooks.try_recv().ok()));
         let ran_while_its_stream_ran = ran.len();
         let _ = end_first.send(());
-        ntex::time::timeout(HOOK_WAIT, dropped)
-            .await
-            .expect("the stream of the first function must be dropped once it ends")
-            .expect("the stream reports its drop");
+        super::support::runtime::within(
+            "the stream of the first function is dropped once it ends",
+            dropped,
+        )
+        .await
+        .expect("the stream reports its drop");
         ran.extend(std::iter::from_fn(|| hooks.try_recv().ok()));
         let ran_while_the_other_stream_ran = ran.len();
         let _ = release_second.send(());
         while ran.len() < 2 {
-            match ntex::time::timeout(HOOK_WAIT, futures::StreamExt::next(&mut hooks)).await {
+            match ntex::time::timeout(super::step_deadline(), futures::StreamExt::next(&mut hooks))
+                .await
+            {
                 Ok(Some(hook)) => ran.push(hook),
                 _ => break,
             }
@@ -3483,10 +3491,6 @@ fn regeneration_run(render: InstallingRender) -> RegenerationRun {
         }
     })
 }
-
-/// How long [`regeneration_run`] waits for one event of a stream or of a
-/// hook.
-const HOOK_WAIT: ntex::time::Millis = ntex::time::Millis(5_000);
 
 lets_expect::lets_expect! {
     expect(regeneration_run(render)) as the_reactive_scopes_of_the_regeneration_functions_of_a_page {

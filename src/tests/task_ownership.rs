@@ -49,19 +49,16 @@
 //!   that scope, so one row covers the ends of the response.
 
 use super::run_ntex;
+use super::support::runtime::within;
 use crate::handle_response_inner;
 use leptos::prelude::*;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use lets_expect::lets_expect;
-use ntex::time::{Millis, timeout};
 use ntex::web::test;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-
-/// How long the fixture waits for one event of the task or of the scope.
-const WAIT: Millis = Millis(5_000);
 
 #[derive(Clone, Copy)]
 struct Marker(u8);
@@ -360,10 +357,12 @@ fn ready_body(
 }
 
 async fn started(events: &mut Events) {
-    timeout(WAIT, &mut events.started)
-        .await
-        .expect("the task must be polled while its scope runs")
-        .expect("the task reports its first poll");
+    within(
+        "the task is polled while its scope runs",
+        &mut events.started,
+    )
+    .await
+    .expect("the task reports its first poll");
 }
 
 /// Ends a response of `end` that `response` produces.
@@ -387,10 +386,7 @@ async fn end_response(
         }
         End::CancelledBeforeHeaders => {
             let first = futures::future::select(response.as_mut(), &mut events.started);
-            match timeout(WAIT, first)
-                .await
-                .expect("the task must be polled while the request runs")
-            {
+            match within("the task is polled while the request runs", first).await {
                 futures::future::Either::Left(_) => {
                     panic!("the fixture must stop before a response exists")
                 }
@@ -532,10 +528,12 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                     .try_generate(&options)
                     .await
                     .expect("static generation");
-                timeout(WAIT, dropped)
-                    .await
-                    .expect("the stream of the function must be dropped once it ends")
-                    .expect("the stream reports its drop");
+                within(
+                    "the stream of the function is dropped once it ends",
+                    dropped,
+                )
+                .await
+                .expect("the stream reports its drop");
                 started(&mut events).await;
             }
             LifeKind::ServerFn => {
@@ -557,14 +555,13 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
         }
         let cleanups_while_task_runs = probe.cleanups.load(Ordering::SeqCst);
         let _ = events.release.send(());
-        let resumed_after_end = timeout(WAIT, events.done)
+        let resumed_after_end = within("the task finishes once it is released", events.done)
             .await
-            .expect("the task must finish once it is released")
             .expect("the task reports its end");
         if let Some(caller) = caller {
             caller.unset_with_forced_cleanup();
         }
-        let _ = timeout(WAIT, events.cleaned).await;
+        let _ = ntex::time::timeout(super::step_deadline(), events.cleaned).await;
         TaskFate {
             first_poll: *probe.first_poll.lock().unwrap(),
             resumed_after_end,

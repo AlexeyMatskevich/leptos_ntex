@@ -1,0 +1,17 @@
+about = "try_generate and get_server_fn_service for a path without a server function do not try to install the executor, so after an executor that the application installed first they write no warning about it"
+spec = "tests/diagnostic_sink_failure.rs"
+target = "diagnostic_sink_failure"
+fails = [
+    "expect_the_foreign_executor_warning::when_a_generator_built_from_a_route_list_generates_static_pages_twice::to_is_written_to_stderr_once_as_a_warning",
+    "expect_the_foreign_executor_warning::when_the_service_of_a_server_function_is_looked_up_twice::to_is_written_to_stderr_once_as_a_warning",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    process();\n    OwnerContextFuture::new(work)\n"
+replace = "    OwnerContextFuture::new(work)\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    crate::entry::process();\n    let server_fn = lookup_server_fn(path, method)?;\n"
+replace = "    let server_fn = lookup_server_fn(path, method)?;\n    crate::entry::process();\n"

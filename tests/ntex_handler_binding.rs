@@ -9,6 +9,11 @@
 //! area; [`item_macros`] names the macros written there as items, and its
 //! leaf fails when those names change, since the rule then has to be checked
 //! against what a new macro declares.
+//!
+//! The public functions among them that take a handler or a service that
+//! answers requests are compared with the `disallowed-methods` of
+//! ci/clippy-production/clippy.toml, which [`disallowed_methods`] reads with
+//! `toml`.
 
 use lets_expect::*;
 use serde::Deserialize;
@@ -189,8 +194,49 @@ fn quote_type(ty: &Type) -> String {
     }
 }
 
-/// What a function with `bounds` takes.
-fn takes(bounds: &BTreeMap<String, Vec<&syn::Path>>) -> Vec<Takes> {
+/// Whether `bound` is `ServiceFactory` with a `WebRequest` as its first type
+/// argument.
+fn serves_web_requests(bound: &syn::Path) -> bool {
+    last(bound) == "ServiceFactory"
+        && type_arguments(bound)
+            .first()
+            .map(|ty| type_name(ty))
+            .as_deref()
+            == Some("WebRequest")
+}
+
+/// What a function with `bounds` and `inputs` takes.
+///
+/// The area of this reading: a parameter takes a service of a `WebRequest`
+/// through a type bound by `IntoServiceFactory<S, WebRequest<..>>`, where `S`
+/// is bound by `ServiceFactory<.., Response = ..>`. A parameter whose own
+/// type is bound by `ServiceFactory<WebRequest<..>, ..>` is outside it, and
+/// the reading panics for it, so that the rule is revisited.
+fn takes<'a>(
+    bounds: &BTreeMap<String, Vec<&syn::Path>>,
+    inputs: impl IntoIterator<Item = &'a FnArg>,
+) -> Vec<Takes> {
+    for (index, input) in inputs.into_iter().enumerate() {
+        let FnArg::Typed(input) = input else {
+            continue;
+        };
+        let key = match &*input.ty {
+            Type::ImplTrait(_) => format!("impl argument {index}"),
+            ty => quote_type(ty),
+        };
+        if !key.is_empty()
+            && bounds
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .any(|bound| serves_web_requests(bound))
+        {
+            panic!(
+                "the rule reads a service of a WebRequest that a parameter takes through \
+                 IntoServiceFactory, not a parameter bound by ServiceFactory itself; revisit it"
+            );
+        }
+    }
     let mut found = Vec::new();
     for path in bounds.values().flatten() {
         match last(path).as_str() {
@@ -244,19 +290,47 @@ fn visibility(vis: &syn::Visibility) -> &'static str {
     }
 }
 
-/// Each function of `items` in `file` that takes `kind`, as
-/// `<file> <owner>::<name> (<visibility>)`.
-fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<String>) {
+/// A function declared in src/web of `ntex`.
+struct Function {
+    /// The path of its file, relative to src/web.
+    file: String,
+    /// The type of its impl block, `<Type as Trait>` for an impl of a trait,
+    /// or its trait; `None` for a function outside both.
+    owner: Option<String>,
+    name: String,
+    /// `pub`, `pub(..)` or `private` as [`visibility`] writes it, or `trait`
+    /// for a function of a trait.
+    visibility: &'static str,
+}
+
+impl Function {
+    /// `<owner>::<name>`, or `<name>` without an owner.
+    fn path(&self) -> String {
+        match &self.owner {
+            Some(owner) => format!("{owner}::{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// `<file> <path> (<visibility>)`.
+    fn listed(&self) -> String {
+        format!("{} {} ({})", self.file, self.path(), self.visibility)
+    }
+}
+
+/// Each function of `items` in `file` that takes `kind`.
+fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<Function>) {
     for item in items {
         match item {
             Item::Fn(function) => {
                 let bounds = bounds([&function.sig.generics], &function.sig.inputs);
-                if takes(&bounds).contains(&kind) {
-                    found.push(format!(
-                        "{file} {} ({})",
-                        function.sig.ident,
-                        visibility(&function.vis)
-                    ));
+                if takes(&bounds, &function.sig.inputs).contains(&kind) {
+                    found.push(Function {
+                        file: file.to_owned(),
+                        owner: None,
+                        name: function.sig.ident.to_string(),
+                        visibility: visibility(&function.vis),
+                    });
                 }
             }
             Item::Impl(block) => {
@@ -272,12 +346,13 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<String>) {
                             [&block.generics, &function.sig.generics],
                             &function.sig.inputs,
                         );
-                        if takes(&bounds).contains(&kind) {
-                            found.push(format!(
-                                "{file} {owner}::{} ({})",
-                                function.sig.ident,
-                                visibility(&function.vis)
-                            ));
+                        if takes(&bounds, &function.sig.inputs).contains(&kind) {
+                            found.push(Function {
+                                file: file.to_owned(),
+                                owner: Some(owner.clone()),
+                                name: function.sig.ident.to_string(),
+                                visibility: visibility(&function.vis),
+                            });
                         }
                     }
                 }
@@ -289,11 +364,13 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<String>) {
                             [&definition.generics, &function.sig.generics],
                             &function.sig.inputs,
                         );
-                        if takes(&bounds).contains(&kind) {
-                            found.push(format!(
-                                "{file} {}::{} (trait)",
-                                definition.ident, function.sig.ident
-                            ));
+                        if takes(&bounds, &function.sig.inputs).contains(&kind) {
+                            found.push(Function {
+                                file: file.to_owned(),
+                                owner: Some(definition.ident.to_string()),
+                                name: function.sig.ident.to_string(),
+                                visibility: "trait",
+                            });
                         }
                     }
                 }
@@ -313,11 +390,111 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<String>) {
 /// files and of the declarations. The area of the walk is in the module
 /// documentation.
 fn functions_taking(kind: Takes) -> Vec<String> {
+    declared_functions_taking(kind)
+        .iter()
+        .map(Function::listed)
+        .collect()
+}
+
+/// Each function declared in src/web of the resolved `ntex` that takes
+/// `kind`.
+fn declared_functions_taking(kind: Takes) -> Vec<Function> {
     let mut found = Vec::new();
     for (file, source) in web_sources() {
         walk(&file, &source.items, kind, &mut found);
     }
     found
+}
+
+/// The functions of `source`, the text of a file, that take `kind`, as
+/// [`functions_taking`] lists them for a file named `declared.rs`.
+fn functions_of(source: &str, kind: Takes) -> Vec<String> {
+    let file = syn::parse_file(source).expect("syn parses the source");
+    let mut found = Vec::new();
+    walk("declared.rs", &file.items, kind, &mut found);
+    found.iter().map(Function::listed).collect()
+}
+
+/// The part of ci/clippy-production/clippy.toml read here.
+#[derive(Deserialize)]
+struct ClippyConfig {
+    #[serde(rename = "disallowed-methods")]
+    disallowed_methods: Vec<Disallowed>,
+}
+
+#[derive(Deserialize)]
+struct Disallowed {
+    path: String,
+}
+
+/// The function that each `disallowed-methods` entry of
+/// ci/clippy-production/clippy.toml names, as [`Function::path`] writes it:
+/// `<Owner>::<name>`, or `<name>`.
+///
+/// The area of this reading: paths `ntex::web::<name>`,
+/// `ntex::web::<Owner>::<name>` and `ntex::web::dev::<Owner>::<name>`,
+/// parsed by `syn`. It panics for any other path, so that the rule is
+/// revisited.
+fn disallowed_methods() -> BTreeSet<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ci/clippy-production/clippy.toml");
+    let text = std::fs::read_to_string(&path).expect("read the clippy configuration");
+    let config: ClippyConfig = toml::from_str(&text).expect("the clippy configuration is TOML");
+    config
+        .disallowed_methods
+        .iter()
+        .map(|disallowed| {
+            let parsed: syn::Path = syn::parse_str(&disallowed.path)
+                .unwrap_or_else(|error| panic!("syn parses {}: {error}", disallowed.path));
+            let segments: Vec<String> = parsed
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect();
+            let names: Vec<&str> = segments.iter().map(String::as_str).collect();
+            match names.as_slice() {
+                ["ntex", "web", name] => (*name).to_owned(),
+                ["ntex", "web", "dev", owner, name] | ["ntex", "web", owner, name] => {
+                    format!("{owner}::{name}")
+                }
+                _ => panic!(
+                    "the rule reads disallowed methods of the forms ntex::web::<name>, \
+                     ntex::web::<Owner>::<name> and ntex::web::dev::<Owner>::<name>; \
+                     revisit it for {}",
+                    disallowed.path
+                ),
+            }
+        })
+        .collect()
+}
+
+/// The public functions declared in src/web of the resolved `ntex` that
+/// take a handler or a service that answers requests, as
+/// [`Function::path`] writes them.
+fn public_binding_functions() -> BTreeSet<String> {
+    [Takes::Handler, Takes::AnsweringService]
+        .into_iter()
+        .flat_map(declared_functions_taking)
+        .filter(|function| function.visibility == "pub")
+        .map(|function| function.path())
+        .collect()
+}
+
+/// The public functions of [`public_binding_functions`] that no
+/// `disallowed-methods` entry names.
+fn binding_functions_allowed() -> Vec<String> {
+    public_binding_functions()
+        .difference(&disallowed_methods())
+        .cloned()
+        .collect()
+}
+
+/// The `disallowed-methods` entries that name no function of
+/// [`public_binding_functions`].
+fn disallowed_methods_binding_nothing() -> Vec<String> {
+    disallowed_methods()
+        .difference(&public_binding_functions())
+        .cloned()
+        .collect()
 }
 
 /// The macros written as items in `items` and in the impl blocks, traits and
@@ -404,6 +581,29 @@ lets_expect! {
                     "scope.rs Scope::filter (pub)".to_owned(),
                 ])
             }
+        }
+    }
+
+    expect(binding_functions_allowed()) as the_public_functions_of_ntex_web_that_take_a_handler_or_an_answering_service {
+        to are_each_a_disallowed_method_of_the_production_lint { equal(Vec::<String>::new()) }
+    }
+
+    expect(disallowed_methods_binding_nothing()) as the_disallowed_methods_of_the_production_lint {
+        to name_each_a_public_function_of_ntex_web_that_takes_a_handler_or_an_answering_service {
+            equal(Vec::<String>::new())
+        }
+    }
+
+    expect(functions_of(source, Takes::AnsweringService)) as a_declared_function_that_takes_a_service_of_a_web_request {
+        let source = "pub fn service<F, S, Err>(service: F) where F: IntoServiceFactory<S, WebRequest<Err>>, S: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
+
+        to is_read_through_its_into_service_factory_bound {
+            equal(vec!["declared.rs service (pub)".to_owned()])
+        }
+
+        when its_parameter_is_bound_by_service_factory_itself {
+            let source = "pub fn service<S, Err>(service: S) where S: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
+            to panic
         }
     }
 

@@ -533,6 +533,9 @@ enum Stage {
     BodyDroppedEarly,
     /// The body of a page from `handle_response_inner` is read to its end.
     BodyCompleted,
+    /// The future of the file fallback is dropped while the shell that it
+    /// renders on a miss waits for a resource, before a response exists.
+    ShellCancelledBeforeHeaders,
     /// The body of the shell that the file fallback renders on a miss is
     /// dropped before its end.
     ShellBodyDroppedEarly,
@@ -680,7 +683,10 @@ async fn end_request(
                 }
             }
         }
-        Stage::ShellBodyDroppedEarly | Stage::ShellBodyCompleted | Stage::FileHit => {
+        Stage::ShellCancelledBeforeHeaders
+        | Stage::ShellBodyDroppedEarly
+        | Stage::ShellBodyCompleted
+        | Stage::FileHit => {
             let root = super::support::root::TempRoot::new("cleanup_hook_scope");
             std::fs::write(root.path().join("hello.txt"), "world").unwrap();
             let options = LeptosOptions::builder()
@@ -689,11 +695,31 @@ async fn end_request(
                 .site_pkg_dir("")
                 .build();
             let context = probe.clone();
+            let (waits, shell_waits) = futures::channel::oneshot::channel::<()>();
+            let waits = Arc::new(Mutex::new(Some(waits)));
             let app = test::init_service(ntex::web::App::new().state(options).route(
                 "/{tail}*",
                 crate::file_and_error_handler_with_context::<_, ntex::web::DefaultError>(
                     move || context.context(),
-                    |_| view! { <p>"missing"</p> },
+                    move |_| match stage {
+                        Stage::ShellCancelledBeforeHeaders => {
+                            let waits = waits.clone();
+                            let loaded = Resource::new(
+                                || (),
+                                move |_| {
+                                    let waits = waits.lock().unwrap().take();
+                                    async move {
+                                        if let Some(waits) = waits {
+                                            let _ = waits.send(());
+                                        }
+                                        futures::future::pending::<u8>().await
+                                    }
+                                },
+                            );
+                            view! { <Suspense fallback=|| "loading">{move || Suspend::new(async move { loaded.await })}</Suspense> }.into_any()
+                        }
+                        _ => view! { <p>"missing"</p> }.into_any(),
+                    },
                 ),
             ))
             .await;
@@ -701,13 +727,28 @@ async fn end_request(
                 Stage::FileHit => "/hello.txt",
                 _ => "/missing.txt",
             };
-            let response =
-                test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
-            match stage {
-                Stage::ShellBodyDroppedEarly => drop(response),
-                _ => {
-                    let body = test::read_body(response).await;
-                    assert!(!body.is_empty(), "the response must have a body");
+            let request = test::TestRequest::with_uri(uri).to_request();
+            if let Stage::ShellCancelledBeforeHeaders = stage {
+                let call = std::pin::pin!(test::call_service(&app, request));
+                let first = futures::future::select(call, shell_waits);
+                match super::support::runtime::within("the shell waits for its resource", first)
+                    .await
+                {
+                    futures::future::Either::Left(_) => {
+                        panic!("the fixture must stop before a response exists")
+                    }
+                    futures::future::Either::Right((waits, _)) => {
+                        waits.expect("the shell reports its wait");
+                    }
+                }
+            } else {
+                let response = test::call_service(&app, request).await;
+                match stage {
+                    Stage::ShellBodyDroppedEarly => drop(response),
+                    _ => {
+                        let body = test::read_body(response).await;
+                        assert!(!body.is_empty(), "the response must have a body");
+                    }
                 }
             }
         }
@@ -774,10 +815,12 @@ async fn end_request(
                 end_subscription
                     .send(())
                     .expect("the regeneration stream waits for its end");
-                ntex::time::timeout(ntex::time::Millis(5_000), hook_ran)
-                    .await
-                    .expect("the hook must run once the regeneration stream ends")
-                    .expect("the hook reports its run");
+                super::support::runtime::within(
+                    "the hook runs once the regeneration stream ends",
+                    hook_ran,
+                )
+                .await
+                .expect("the hook reports its run");
             }
         }
         Stage::RouteWalkEnded => {
@@ -855,6 +898,12 @@ lets_expect! {
                 equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
             }
         }
+        when the_fallback_is_cancelled_before_the_headers_of_its_shell {
+            let stage = Stage::ShellCancelledBeforeHeaders;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
         when the_fallback_serves_a_file {
             let stage = Stage::FileHit;
             to runs_the_hook_once_without_an_owner_and_restores_the_caller {
@@ -912,6 +961,12 @@ lets_expect! {
             }
             when the_fallback_shell_body_is_dropped_before_its_end {
                 let stage = Stage::ShellBodyDroppedEarly;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_fallback_is_cancelled_before_the_headers_of_its_shell {
+                let stage = Stage::ShellCancelledBeforeHeaders;
                 to runs_the_hook_once_without_an_owner_and_leaves_none {
                     equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
                 }
