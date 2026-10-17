@@ -36,6 +36,21 @@
 //! render. Pruned: a task spawned by a regeneration function or by a poll of
 //! its stream panicking while the page is published: the functions are
 //! called and their streams polled after the page is published.
+//!
+//! A fourth subject is a panic of a task spawned by a task that the first
+//! regeneration function spawned through `leptos::task::spawn`, directly or
+//! through one more such task, [`Depth`], while a task that the installing
+//! render spawned through `Server::spawn` waits: whether that waiting task
+//! runs to its end and whether the next event of each stream renders the
+//! page again. The rows are how the panicking task is spawned, [`Last`], and
+//! what became of the scope of the first function before it was spawned,
+//! [`FirstScope`]. Pruned:
+//! - A first task of `leptos::task::spawn_local`: no reactive Owner is
+//!   current in its polls, so a task spawned there is in no scope.
+//! - A first task of `Server::spawn`: it runs inside the scope of the
+//!   function, as the documentation of `NtexServerFnBackend` says.
+//! - A cache miss as the installing render: the scope of the function is the
+//!   same, as the third subject shows.
 
 use super::*;
 use crate::owner::{Boundary, journal::reports_of};
@@ -528,6 +543,11 @@ struct Probe {
     /// The streams of the first and the second function, until each
     /// function takes its own.
     streams: [std::sync::Mutex<Option<EventStream>>; 2],
+    /// The task that the first render spawns, until it takes it.
+    waiting: std::sync::Mutex<Option<WaitingTask>>,
+    /// The tasks that the call of the first function spawns, until it takes
+    /// them.
+    chain: std::sync::Mutex<Option<Chain>>,
 }
 
 impl Probe {
@@ -546,7 +566,12 @@ impl Probe {
     fn render(&self) {
         use std::sync::atomic::Ordering;
         match self.renders_so_far.fetch_add(1, Ordering::SeqCst) {
-            0 => self.spawn_from(Spawner::TheRender),
+            0 => {
+                self.spawn_from(Spawner::TheRender);
+                if let Some(waiting) = self.waiting.lock().unwrap().take() {
+                    waiting.spawn();
+                }
+            }
             1 => self.spawn_from(Spawner::ARenderOfTheRegeneration),
             _ => {}
         }
@@ -555,10 +580,14 @@ impl Probe {
     }
 
     /// The stream of the function `index`, which takes it once; the first
-    /// function spawns the task for [`Spawner::TheFirstFunction`].
+    /// function spawns the task for [`Spawner::TheFirstFunction`], and then
+    /// the first task of the chain.
     fn function(self: &std::sync::Arc<Self>, index: usize) -> EventStream {
         if index == 0 {
             self.spawn_from(Spawner::TheFirstFunction);
+            if let Some(chain) = self.chain.lock().unwrap().take() {
+                chain.spawn();
+            }
         }
         self.streams[index]
             .lock()
@@ -604,6 +633,45 @@ impl futures::Stream for EventStream {
             })
         })
     }
+}
+
+/// The ends that the fixture keeps of the two streams of a probe: the
+/// senders of their events, and the receivers that say when each stream is
+/// first polled and when it is dropped.
+struct StreamEnds {
+    events: Vec<futures::channel::mpsc::UnboundedSender<Event>>,
+    polled: Vec<futures::channel::oneshot::Receiver<()>>,
+    dropped: Vec<futures::channel::oneshot::Receiver<()>>,
+}
+
+/// The streams of the first and the second function of `probe`, the first
+/// of which spawns the task for [`Spawner::TheFirstStream`], with their
+/// ends.
+fn event_streams(
+    probe: &std::sync::Weak<Probe>,
+) -> ([std::sync::Mutex<Option<EventStream>>; 2], StreamEnds) {
+    use futures::channel::{mpsc, oneshot};
+    let mut ends = StreamEnds {
+        events: Vec::new(),
+        polled: Vec::new(),
+        dropped: Vec::new(),
+    };
+    let streams = [0, 1].map(|index| {
+        let (event_sender, event_receiver) = mpsc::unbounded();
+        let (polled_sender, polled_receiver) = oneshot::channel();
+        let (dropped_sender, dropped_receiver) = oneshot::channel::<()>();
+        ends.events.push(event_sender);
+        ends.polled.push(polled_receiver);
+        ends.dropped.push(dropped_receiver);
+        std::sync::Mutex::new(Some(EventStream {
+            probe: probe.clone(),
+            spawns: index == 0,
+            events: event_receiver,
+            polled: Some(polled_sender),
+            _dropped: dropped_sender,
+        }))
+    });
+    (streams, ends)
 }
 
 /// The app of the regeneration rows: the static page `/regen/1`, a child
@@ -696,25 +764,10 @@ fn regenerated_after(
         let (to_the_fixture, panicked) = oneshot::channel();
         let (to_the_publication, panicked_in_the_publication) = std::sync::mpsc::channel();
         let (renders_sender, mut renders) = mpsc::unbounded();
-        let mut events = Vec::new();
-        let mut polled = Vec::new();
-        let mut dropped = Vec::new();
+        let mut ends = None;
         let probe = std::sync::Arc::new_cyclic(|probe: &std::sync::Weak<Probe>| {
-            let streams = [0, 1].map(|index| {
-                let (event_sender, event_receiver) = mpsc::unbounded();
-                let (polled_sender, polled_receiver) = oneshot::channel();
-                let (dropped_sender, dropped_receiver) = oneshot::channel::<()>();
-                events.push(event_sender);
-                polled.push(polled_receiver);
-                dropped.push(dropped_receiver);
-                std::sync::Mutex::new(Some(EventStream {
-                    probe: probe.clone(),
-                    spawns: index == 0,
-                    events: event_receiver,
-                    polled: Some(polled_sender),
-                    _dropped: dropped_sender,
-                }))
-            });
+            let (streams, made) = event_streams(probe);
+            ends = Some(made);
             Probe {
                 spawner,
                 origin,
@@ -728,8 +781,15 @@ fn regenerated_after(
                 yielded: std::sync::Mutex::default(),
                 renders: renders_sender,
                 streams,
+                waiting: std::sync::Mutex::default(),
+                chain: std::sync::Mutex::default(),
             }
         });
+        let StreamEnds {
+            events,
+            polled,
+            dropped,
+        } = ends.expect("the probe makes its streams");
         let app_fn = {
             let probe = probe.clone();
             move || regenerating_app(probe.clone())
@@ -908,6 +968,350 @@ lets_expect! {
                 when the_task_was_spawned_through_the_server_function_backend {
                     let origin = Origin::ServerSpawn;
                     to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
+                }
+            }
+        }
+    }
+}
+
+/// How many tasks of `leptos::task::spawn` lie between the call of the first
+/// regeneration function and the task that panics: the call spawns the
+/// first, and each spawns the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Depth {
+    /// The task that the call spawned spawns the task that panics.
+    One,
+    /// That task spawns another, which spawns the task that panics.
+    Two,
+}
+
+/// How the task that panics is spawned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Last {
+    /// Through `leptos::task::spawn_local`.
+    SpawnLocal,
+    /// Through `leptos::task::spawn`.
+    Spawn,
+    /// Through `Server::spawn` of `NtexServerFnBackend`.
+    ServerSpawn,
+}
+
+/// What became of the scope of the first regeneration function before the
+/// task that panics was spawned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstScope {
+    /// It runs: the stream of the function is installed.
+    Runs,
+    /// A panic of another task that the call of the function spawned stopped
+    /// it, and its stream was dropped.
+    StoppedByAnotherTask,
+    /// The stream of the function ended and was dropped.
+    EndedWithItsStream,
+}
+
+/// What became of the task that the render that installed the regeneration
+/// spawned through `Server::spawn`, once the fixture let it end.
+#[derive(Debug, PartialEq, Eq)]
+enum WaitingTaskFate {
+    /// It ran to its end.
+    RanToItsEnd,
+    /// Its future was dropped before its end.
+    Cancelled,
+    /// It did not end within the wait of the leaf.
+    NotWithinTheWait,
+}
+
+/// The task that the render that installs the regeneration spawns through
+/// `Server::spawn`: it waits for its gate and then says that it ran to its
+/// end; a drop of its future drops `done` unsent.
+struct WaitingTask {
+    gate: futures::channel::oneshot::Receiver<()>,
+    done: futures::channel::oneshot::Sender<()>,
+}
+
+impl WaitingTask {
+    fn spawn(self) {
+        let task = async move {
+            if self.gate.await.is_ok() {
+                let _ = self.done.send(());
+            }
+        };
+        <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(task)
+            .expect("the backend spawns the task");
+    }
+}
+
+/// The tasks that the call of the first regeneration function spawns: the
+/// first through `leptos::task::spawn`, and from there, as `depth` says,
+/// the task that spawns the task that panics. That task says that the chain
+/// is built and waits for `go` before it spawns, as `last` says, the task
+/// that panics, which says so and panics with `payload`, without the panic
+/// hook.
+struct Chain {
+    depth: Depth,
+    last: Last,
+    built: futures::channel::oneshot::Sender<()>,
+    go: futures::channel::oneshot::Receiver<()>,
+    panicked: futures::channel::oneshot::Sender<()>,
+    payload: String,
+}
+
+impl Chain {
+    fn spawn(self) {
+        let Chain {
+            depth,
+            last,
+            built,
+            go,
+            panicked,
+            payload,
+        } = self;
+        let spawns_the_last = async move {
+            let _ = built.send(());
+            if go.await.is_ok() {
+                let task = async move {
+                    let _ = panicked.send(());
+                    std::panic::resume_unwind(Box::new(payload))
+                };
+                match last {
+                    Last::SpawnLocal => leptos::task::spawn_local(task),
+                    Last::Spawn => leptos::task::spawn(task),
+                    Last::ServerSpawn => {
+                        <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(task)
+                            .expect("the backend spawns the task");
+                    }
+                }
+            }
+        };
+        match depth {
+            Depth::One => leptos::task::spawn(spawns_the_last),
+            Depth::Two => leptos::task::spawn(async move { leptos::task::spawn(spawns_the_last) }),
+        }
+    }
+}
+
+/// What a leaf of a nested task observes.
+#[derive(Debug, PartialEq, Eq)]
+struct AfterTheNestedPanic {
+    /// The task that the installing render spawned through `Server::spawn`.
+    waiting: WaitingTaskFate,
+    /// The next event of the stream of the first regeneration function.
+    first: NextEvent,
+    /// The next event of the stream of the second regeneration function.
+    second: NextEvent,
+    /// The boundaries at which the adapter reported the panic.
+    reports: Vec<Boundary>,
+}
+
+/// Installs the regeneration of `/regen/1` through `try_generate`, with the
+/// task of the first render waiting and the chain built; brings the scope of
+/// the first function to `first_scope`; makes the chain spawn the task that
+/// panics; then lets the waiting task end, and sends an event to each stream
+/// that is not dropped, the first stream first, and waits for the render that
+/// it starts.
+fn after_a_nested_panic(depth: Depth, last: Last, first_scope: FirstScope) -> AfterTheNestedPanic {
+    use futures::channel::{mpsc, oneshot};
+    let payload = format!("task panic scope: nested {depth:?} {last:?} {first_scope:?}");
+    let panicking = payload.clone();
+    let (waiting, first, second) = run_ntex(async move {
+        let root = temp_site_root("task_panic_scope_nested");
+        let options = LeptosOptions::builder()
+            .output_name("task_panic_scope")
+            .site_root(root.to_string_lossy().into_owned())
+            .site_pkg_dir("pkg")
+            .build();
+        let (waiting_gate, waiting_gate_receiver) = oneshot::channel();
+        let (waiting_done_sender, waiting_done) = oneshot::channel();
+        let (built_sender, built) = oneshot::channel();
+        let (go, go_receiver) = oneshot::channel();
+        let (panicked_sender, panicked) = oneshot::channel();
+        let (other_gate, other_gate_receiver) = oneshot::channel();
+        let (other_panicked_sender, other_panicked) = oneshot::channel();
+        let (renders_sender, mut renders) = mpsc::unbounded();
+        let other = (first_scope == FirstScope::StoppedByAnotherTask).then(|| PanickingTask {
+            gate: other_gate_receiver,
+            to_the_fixture: other_panicked_sender,
+            to_the_publication: std::sync::mpsc::channel().0,
+            payload: format!("{panicking} (another task)"),
+        });
+        let mut ends = None;
+        let probe = std::sync::Arc::new_cyclic(|probe: &std::sync::Weak<Probe>| {
+            let (streams, made) = event_streams(probe);
+            ends = Some(made);
+            Probe {
+                spawner: Spawner::TheFirstFunction,
+                origin: Origin::Executor,
+                task: std::sync::Mutex::new(other),
+                renders_so_far: std::sync::atomic::AtomicUsize::new(0),
+                yielded: std::sync::Mutex::default(),
+                renders: renders_sender,
+                streams,
+                waiting: std::sync::Mutex::new(Some(WaitingTask {
+                    gate: waiting_gate_receiver,
+                    done: waiting_done_sender,
+                })),
+                chain: std::sync::Mutex::new(Some(Chain {
+                    depth,
+                    last,
+                    built: built_sender,
+                    go: go_receiver,
+                    panicked: panicked_sender,
+                    payload: panicking,
+                })),
+            }
+        });
+        let StreamEnds {
+            events,
+            polled,
+            mut dropped,
+        } = ends.expect("the probe makes its streams");
+        let app_fn = {
+            let probe = probe.clone();
+            move || regenerating_app(probe.clone())
+        };
+        let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+        probe
+            .renders_so_far
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        happens_within(generator.try_generate(&options)).await;
+        let mut running = Vec::new();
+        for polled in polled {
+            running.push(happens_within(polled).await);
+        }
+        happens_within(built).await;
+        match first_scope {
+            FirstScope::Runs => {}
+            FirstScope::StoppedByAnotherTask => {
+                let _ = other_gate.send(());
+                happens_within(other_panicked).await;
+                happens_within(&mut dropped[0]).await;
+            }
+            FirstScope::EndedWithItsStream => {
+                events[0].close_channel();
+                happens_within(&mut dropped[0]).await;
+            }
+        }
+        let _ = go.send(());
+        happens_within(panicked).await;
+        support::runtime::settle().await;
+        let _ = waiting_gate.send(());
+        let waiting =
+            match futures::future::select(waiting_done, std::pin::pin!(ntex::time::sleep(wait())))
+                .await
+            {
+                futures::future::Either::Left((Ok(()), _)) => WaitingTaskFate::RanToItsEnd,
+                futures::future::Either::Left((Err(_), _)) => WaitingTaskFate::Cancelled,
+                futures::future::Either::Right(_) => WaitingTaskFate::NotWithinTheWait,
+            };
+        let mut next = Vec::new();
+        let after_the_panic = [Event::OfTheFirstStream, Event::OfTheSecondStream];
+        for (((events, mut dropped), running), event) in
+            events.iter().zip(dropped).zip(running).zip(after_the_panic)
+        {
+            next.push(if !running {
+                NextEvent::StreamNotInstalled
+            } else if dropped.try_recv().is_err() || events.unbounded_send(event).is_err() {
+                NextEvent::StreamDropped
+            } else if rendered_by(&mut renders, event).await {
+                NextEvent::RendersThePage
+            } else {
+                NextEvent::NoRenderWithinTheWait
+            });
+        }
+        drop(routes);
+        let mut next = next.into_iter();
+        (waiting, next.next().unwrap(), next.next().unwrap())
+    });
+    AfterTheNestedPanic {
+        waiting,
+        first,
+        second,
+        reports: reports_of(&payload),
+    }
+}
+
+lets_expect! {
+    expect(after_a_nested_panic(depth, last, first_scope)) as a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function {
+        let depth = Depth::One;
+        let last = Last::SpawnLocal;
+        let ends_only_the_scope_of_the_first_function = AfterTheNestedPanic {
+            waiting: WaitingTaskFate::RanToItsEnd,
+            first: NextEvent::StreamDropped,
+            second: NextEvent::RendersThePage,
+            reports: vec![Boundary::Task],
+        };
+
+        when the_scope_of_the_first_function_runs {
+            let first_scope = FirstScope::Runs;
+            to drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            when it_was_spawned_through_leptos_task_spawn {
+                let last = Last::Spawn;
+                to drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            }
+            when it_was_spawned_through_the_server_function_backend {
+                let last = Last::ServerSpawn;
+                to drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            }
+            when one_more_task_lies_between {
+                let depth = Depth::Two;
+                to drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+                when it_was_spawned_through_leptos_task_spawn {
+                    let last = Last::Spawn;
+                    to drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+                }
+                when it_was_spawned_through_the_server_function_backend {
+                    let last = Last::ServerSpawn;
+                    to drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+                }
+            }
+        }
+
+        when the_scope_of_the_first_function_was_stopped_by_another_task {
+            let first_scope = FirstScope::StoppedByAnotherTask;
+            to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            when it_was_spawned_through_leptos_task_spawn {
+                let last = Last::Spawn;
+                to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            }
+            when it_was_spawned_through_the_server_function_backend {
+                let last = Last::ServerSpawn;
+                to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            }
+            when one_more_task_lies_between {
+                let depth = Depth::Two;
+                to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+                when it_was_spawned_through_leptos_task_spawn {
+                    let last = Last::Spawn;
+                    to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+                }
+                when it_was_spawned_through_the_server_function_backend {
+                    let last = Last::ServerSpawn;
+                    to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+                }
+            }
+        }
+
+        when the_stream_of_the_first_function_ended {
+            let first_scope = FirstScope::EndedWithItsStream;
+            to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            when it_was_spawned_through_leptos_task_spawn {
+                let last = Last::Spawn;
+                to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            }
+            when it_was_spawned_through_the_server_function_backend {
+                let last = Last::ServerSpawn;
+                to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+            }
+            when one_more_task_lies_between {
+                let depth = Depth::Two;
+                to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+                when it_was_spawned_through_leptos_task_spawn {
+                    let last = Last::Spawn;
+                    to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
+                }
+                when it_was_spawned_through_the_server_function_backend {
+                    let last = Last::ServerSpawn;
+                    to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
                 }
             }
         }

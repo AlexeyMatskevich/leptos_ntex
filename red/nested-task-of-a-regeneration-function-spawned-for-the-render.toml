@@ -1,0 +1,28 @@
+about = "a task that the executor of the adapter started in the scope of a regeneration function of a static page is polled without that scope as the place of the code that runs, so a task that it spawns under the reactive Owner of the render belongs to the scope of the render, also when the scope of the function was stopped or ended before: its panic stops the render, which cancels a task of Server::spawn that keeps the render, and, while the scope of the function runs, leaves the stream of the function going on"
+spec = "src/tests/task_panic_scope.rs"
+target = "lib"
+fails = [
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_it_was_spawned_through_leptos_task_spawn::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_it_was_spawned_through_the_server_function_backend::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_one_more_task_lies_between::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_one_more_task_lies_between::when_it_was_spawned_through_leptos_task_spawn::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_runs::when_one_more_task_lies_between::when_it_was_spawned_through_the_server_function_backend::to_drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_was_stopped_by_another_task::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_was_stopped_by_another_task::when_it_was_spawned_through_leptos_task_spawn::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_was_stopped_by_another_task::when_it_was_spawned_through_the_server_function_backend::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_was_stopped_by_another_task::when_one_more_task_lies_between::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_was_stopped_by_another_task::when_one_more_task_lies_between::when_it_was_spawned_through_leptos_task_spawn::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_scope_of_the_first_function_was_stopped_by_another_task::when_one_more_task_lies_between::when_it_was_spawned_through_the_server_function_backend::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_stream_of_the_first_function_ended::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_stream_of_the_first_function_ended::when_it_was_spawned_through_leptos_task_spawn::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_stream_of_the_first_function_ended::when_it_was_spawned_through_the_server_function_backend::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_stream_of_the_first_function_ended::when_one_more_task_lies_between::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_stream_of_the_first_function_ended::when_one_more_task_lies_between::when_it_was_spawned_through_leptos_task_spawn::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+    "tests::task_panic_scope::expect_a_panic_of_a_task_spawned_by_a_task_of_a_regeneration_function::when_the_stream_of_the_first_function_ended::when_one_more_task_lies_between::when_it_was_spawned_through_the_server_function_backend::to_stops_nothing_and_keeps_the_render_task_and_the_second_stream",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let _running = Running::name(this.place.clone());\n        match this.task.poll(cx) {\n"
+replace = "        match this.task.poll(cx) {\n"

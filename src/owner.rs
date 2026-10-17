@@ -136,10 +136,8 @@ impl Boundary {
 /// holds for a branch: a panic in its [`Life::enter`], in a poll of its
 /// [`InLife`]s or in a task that [`spawn`] started for it stops the branch
 /// and nothing else, and a stop of its trunk or of another branch of that
-/// trunk does not stop it. [`Life::current`] is the branch in each call of
-/// its [`Life::enter`], poll of its [`InLife`]s and destruction of their
-/// values, so a task that the executor of the adapter or `Server::spawn`
-/// starts there is spawned for the branch.
+/// trunk does not stop it. [`Life::here`] says when a task that the executor
+/// of the adapter or `Server::spawn` starts is spawned for a branch.
 pub(crate) struct Life(Rc<LifeInner>);
 
 struct LifeInner {
@@ -166,7 +164,7 @@ struct LifeInner {
 /// The waker of the task that last polled one [`InLife`].
 type Holder = RefCell<Option<Waker>>;
 
-/// The context value by which [`Life::current`] finds the life of the
+/// The context value by which [`Life::here`] finds the life of the
 /// current Owner. A context value is `Send` and `Sync`, and a [`Life`] is
 /// neither, so the root Owner carries the key of the life in `LIVES`.
 #[derive(Clone, Copy)]
@@ -183,15 +181,44 @@ thread_local! {
     /// How many [`EndingParked`] are held on this thread now; [`spawn`]
     /// reads it.
     static ENDING_PARKED: Cell<usize> = const { Cell::new(0) };
-    /// The life of the innermost call of [`Life::enter`], poll of an
-    /// [`InLife`] or destruction of its value on this thread; a [`Running`]
-    /// sets it. [`Life::current`] reads it.
-    static RUNNING: RefCell<Option<Rc<LifeInner>>> = const { RefCell::new(None) };
+    /// The place that a [`Running`] names on this thread now; [`Life::here`]
+    /// says which and reads it.
+    static RUNNING: RefCell<Option<Place>> = const { RefCell::new(None) };
 }
 
-/// The life in [`RUNNING`] while it is held; the life that was there
+/// A life held weakly, with its key in `LIVES`: where code runs, as
+/// [`Life::here`] says. It names a life after that life has ended.
+#[derive(Clone)]
+pub(crate) struct Place {
+    id: u64,
+    inner: Weak<LifeInner>,
+}
+
+impl Place {
+    /// The life, when it exists and is not stopped.
+    pub(crate) fn life(&self) -> Option<Life> {
+        let inner = self.inner.upgrade()?;
+        inner.stopped.get().is_none().then_some(Life(inner))
+    }
+}
+
+/// The place in [`RUNNING`] while it is held; the place that was there
 /// before is there again when it drops, also on an unwind.
-struct Running(Option<Rc<LifeInner>>);
+struct Running(Option<Place>);
+
+impl Running {
+    /// Makes `place` the one that [`RUNNING`] names, until the result drops;
+    /// `None` names no place.
+    fn name(place: Option<Place>) -> Self {
+        // The table is gone when the thread is ending.
+        Self(
+            RUNNING
+                .try_with(|running| running.replace(place))
+                .ok()
+                .flatten(),
+        )
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -299,23 +326,48 @@ impl Life {
         }))
     }
 
-    /// The life whose root Owner is the current Owner or an ancestor of it,
-    /// when that life runs on this thread and has not been removed from
-    /// `LIVES` by `LifeInner::end`; a branch of it instead, when the
-    /// innermost call, poll or destruction that [`RUNNING`] names runs in
-    /// that branch. `None` when the life or the branch is stopped.
-    pub(crate) fn current() -> Option<Life> {
+    /// Where the code that runs now runs, when the current Owner is the
+    /// root Owner of a life that runs on this thread, or a descendant of it:
+    ///
+    /// - The place that [`RUNNING`] names, when it is that life or a branch
+    ///   of it, also after it has ended. [`RUNNING`] names the life or the
+    ///   branch of each call of [`Life::enter`], poll of an [`InLife`] and
+    ///   destruction of its value, and, in each poll of a task that
+    ///   [`spawn`] started and its destruction, the place that [`spawn`] was
+    ///   given for the task, or no place when it was given none.
+    /// - Otherwise that life, while `LifeInner::end` has not removed it from
+    ///   `LIVES`.
+    ///
+    /// `None` without such an Owner.
+    pub(crate) fn here() -> Option<Place> {
         let LifeId(id) = leptos::context::use_context::<LifeId>()?;
-        let inner = RUNNING
+        RUNNING
             .with(|running| {
                 running
                     .borrow()
                     .as_ref()
-                    .filter(|running| running.id == id && running.trunk.is_some())
+                    .filter(|running| running.id == id)
                     .cloned()
             })
-            .or_else(|| LIVES.with(|lives| lives.borrow().get(&id).and_then(Weak::upgrade)))?;
-        inner.stopped.get().is_none().then_some(Life(inner))
+            .or_else(|| {
+                LIVES.with(|lives| {
+                    let inner = lives.borrow().get(&id)?.clone();
+                    Some(Place { id, inner })
+                })
+            })
+    }
+
+    /// The life of [`Life::here`], when it exists and is not stopped.
+    pub(crate) fn current() -> Option<Life> {
+        Life::here()?.life()
+    }
+
+    /// This life, held weakly.
+    pub(crate) fn place(&self) -> Place {
+        Place {
+            id: self.0.id,
+            inner: Rc::downgrade(&self.0),
+        }
     }
 
     fn owner(&self) -> &Owner {
@@ -332,7 +384,7 @@ impl Life {
     /// Makes this life the one that [`RUNNING`] names, until the result
     /// drops.
     fn running(&self) -> Running {
-        Running(RUNNING.with(|running| running.replace(Some(self.0.clone()))))
+        Running::name(Some(self.place()))
     }
 
     /// Runs `work` under the root Owner of the life.
@@ -923,45 +975,45 @@ impl<F: ?Sized> Drop for Unowned<F> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Refused;
 
-/// Starts `task` for `life`, as an [`Unowned`] future, which is destroyed
-/// as such:
+/// Starts `task` in `place`, as an [`Unowned`] future, which is destroyed
+/// as such; `life` is the life of `place`, when it exists and is not
+/// stopped:
 ///
 /// - While an [`EndingParked`] is held on this thread, `task` is destroyed
 ///   at once.
 /// - Otherwise, when `life` has [`Tasks::Park`], the life keeps `task`.
 /// - Otherwise `task` is spawned on the ntex runtime of this thread and
-///   polled there. A panic of a poll ends the task and is reported once, at
-///   [`Boundary::Task`]; while `life` exists, the panic also stops it,
-///   whatever its [`OnPanic`]. The task holds `life` weakly.
+///   polled there. Each poll of `task` and its destruction run in `place`,
+///   as [`Life::here`] says. A panic of a poll ends the task and is reported
+///   once, at [`Boundary::Task`]; while the life of `place` exists, the
+///   panic also stops it, whatever its [`OnPanic`]. The task holds that life
+///   weakly.
 ///
 /// # Errors
 ///
 /// [`Refused`] in the first case above.
 pub(crate) fn spawn(
     task: Pin<Box<dyn Future<Output = ()>>>,
-    life: Option<&Life>,
+    place: Option<Place>,
 ) -> Result<(), Refused> {
     let task = Unowned::new(Bare::Ownerless, task);
-    match life {
+    match place.as_ref().and_then(Place::life) {
         _ if ENDING_PARKED.get() > 0 => {
             drop(task);
             return Err(Refused);
         }
         Some(life) if life.0.tasks == Tasks::Park => life.0.parked.borrow_mut().push(task),
         _ => {
-            ntex::rt::spawn(TaskShell {
-                task,
-                life: life.map_or_else(Weak::new, |life| Rc::downgrade(&life.0)),
-            });
+            ntex::rt::spawn(TaskShell { task, place });
         }
     }
     Ok(())
 }
 
-/// A task that [`spawn`] started.
+/// A task that [`spawn`] started in `place`.
 struct TaskShell {
     task: Unowned<dyn Future<Output = ()>>,
-    life: Weak<LifeInner>,
+    place: Option<Place>,
 }
 
 impl Future for TaskShell {
@@ -969,6 +1021,7 @@ impl Future for TaskShell {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
+        let _running = Running::name(this.place.clone());
         match this.task.poll(cx) {
             Ok(Poll::Pending) => Poll::Pending,
             Ok(Poll::Ready(())) => {
@@ -976,7 +1029,7 @@ impl Future for TaskShell {
                 Poll::Ready(())
             }
             Err(payload) => {
-                match this.life.upgrade() {
+                match this.place.as_ref().and_then(|place| place.inner.upgrade()) {
                     Some(life) => life.stop(Boundary::Task, payload),
                     None => report_panic(Boundary::Task, &*payload),
                 }
@@ -984,6 +1037,13 @@ impl Future for TaskShell {
                 Poll::Ready(())
             }
         }
+    }
+}
+
+impl Drop for TaskShell {
+    fn drop(&mut self) {
+        let _running = Running::name(self.place.clone());
+        self.task.destroy();
     }
 }
 

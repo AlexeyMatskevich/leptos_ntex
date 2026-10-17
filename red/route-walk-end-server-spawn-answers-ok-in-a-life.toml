@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/mod.rs"
-find = "                    Some(&life),\n                )\n"
-replace = "                    Some(&life),\n                )\n                .or(Ok(()))\n"
+find = "                    Some(life.place()),\n                )\n"
+replace = "                    Some(life.place()),\n                )\n                .or(Ok(()))\n"

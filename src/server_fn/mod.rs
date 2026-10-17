@@ -101,7 +101,11 @@ pub use response::NtexServerResponse;
 /// A stop of that scope drops the stream, so its events no longer render the
 /// page again, and the other regeneration streams of the page go on. A stop
 /// of the scope of the render or of another regeneration function does not
-/// stop it.
+/// stop it. The polls of a task that this executor starts in the scope of a
+/// regeneration function run in that scope as well while they run under the
+/// Owner of the render, as the polls of the future of `leptos::task::spawn`
+/// do; a panic of a task spawned there after the scope ended stops neither
+/// the scope of the render nor that of another regeneration function.
 ///
 /// While `try_generate` runs, a stop of
 /// the scope of its calls into the application makes it list each static
@@ -115,11 +119,11 @@ pub struct NtexExecutor;
 // `crate::owner::spawn` refuses is only destroyed, as that function says.
 impl any_spawner::CustomExecutor for NtexExecutor {
     fn spawn(&self, fut: any_spawner::PinnedFuture<()>) {
-        let _refused = crate::owner::spawn(fut, crate::owner::Life::current().as_ref());
+        let _refused = crate::owner::spawn(fut, crate::owner::Life::here());
     }
 
     fn spawn_local(&self, fut: any_spawner::PinnedLocalFuture<()>) {
-        let _refused = crate::owner::spawn(fut, crate::owner::Life::current().as_ref());
+        let _refused = crate::owner::spawn(fut, crate::owner::Life::here());
     }
 
     fn poll_local(&self) {}
@@ -203,10 +207,10 @@ where
                     Box::pin(async move {
                         let _ = held.await;
                     }),
-                    Some(&life),
+                    Some(life.place()),
                 )
             }
-            None => crate::owner::spawn(Box::pin(future), None),
+            None => crate::owner::spawn(Box::pin(future), crate::owner::Life::here()),
         };
         started.map_err(|crate::owner::Refused| {
             Error::from_server_fn_error(ServerFnErrorErr::ServerError(

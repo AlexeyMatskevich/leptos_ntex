@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/mod.rs"
-find = "            None => crate::owner::spawn(Box::pin(future), None),\n"
-replace = "            None => crate::owner::spawn(Box::pin(future), None).or(Ok(())),\n"
+find = "            None => crate::owner::spawn(Box::pin(future), crate::owner::Life::here()),\n"
+replace = "            None => crate::owner::spawn(Box::pin(future), crate::owner::Life::here()).or(Ok(())),\n"
