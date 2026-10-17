@@ -1,0 +1,11 @@
+about = "the informational status in place of which the adapter answers 500 is reported for each response, not once in a process"
+spec = "tests/transport_field_report.rs"
+target = "transport_field_report"
+fails = [
+    "expect_two_pages_that_set_an_informational_status::to_report_the_first_status_once",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    INFORMATIONAL.report(crate::diag::Level::Error, || {\n"
+replace = "    let _ = &INFORMATIONAL;\n    crate::diag::ReportOnce::new().report(crate::diag::Level::Error, || {\n"

@@ -107,18 +107,66 @@ fn takes_the_status(authorship: Authorship) -> bool {
     }
 }
 
+/// The status of a response of `authorship` whose content has `status`,
+/// after the application set `set` through `ResponseOptions`: `set` where
+/// [`takes_the_status`] holds and `set` is a status, and else `status`.
+fn status_after(status: StatusCode, set: Option<StatusCode>, authorship: Authorship) -> StatusCode {
+    match set {
+        Some(set) if takes_the_status(authorship) => set,
+        Some(_) | None => status,
+    }
+}
+
 /// Applies `parts` to `response`, whose content `authorship` wrote: each
 /// header field by [`merge`] where [`applies`] holds for it, and the
-/// status where [`takes_the_status`] holds.
+/// status of [`status_after`].
 fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {
     merge(response.headers_mut(), &parts.headers, |name, class| {
         applies(name, class, authorship)
     });
-    if let Some(status) = parts.status
-        && takes_the_status(authorship)
-    {
-        *response.status_mut() = status;
+    *response.status_mut() = status_after(response.status(), parts.status, authorship);
+}
+
+/// `response`, whose content `authorship` wrote, with `selectors`, unless
+/// the status that [`status_after`] gives for it after `parts` is
+/// informational (`1xx`), which is not the status of a final response (RFC
+/// 9110, section 15.2). In that case the
+/// response of [`Refusal::InformationalStatus`](super::Refusal::InformationalStatus)
+/// to `req`, of [`Authorship::Refused`], with its [`selected_by`], is in
+/// its place: `response` is dropped under the root Owner of `life`, when the
+/// reply has one, without a poll of its body, and the first such status in
+/// a process is reported once.
+fn resolve(
+    response: HttpResponse,
+    authorship: Authorship,
+    selectors: &'static [Selector],
+    parts: Option<&ResponseParts>,
+    life: Option<&Life>,
+    req: &HttpRequest,
+) -> (HttpResponse, Authorship, &'static [Selector]) {
+    static INFORMATIONAL: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
+    let status = status_after(
+        response.status(),
+        parts.and_then(|parts| parts.status),
+        authorship,
+    );
+    if !status.is_informational() {
+        return (response, authorship, selectors);
     }
+    INFORMATIONAL.report(crate::diag::Level::Error, || {
+        format!(
+            "leptos_ntex_unofficial: the status of a response of the application is \
+             `{status}`, an informational status, which is not the status of a final \
+             response; the adapter answers `500` in its place"
+        )
+    });
+    match life {
+        Some(life) => drop(life.work_pinned(Box::pin(response))),
+        None => drop(response),
+    }
+    let refusal = super::Refusal::InformationalStatus;
+    let selectors = selected_by(&Content::Refused(refusal.clone()));
+    (refusal.response(req), Authorship::Refused, selectors)
 }
 
 /// A header field of a request by which the content of a [`Reply`] was
@@ -232,11 +280,12 @@ impl Reply {
     }
 
     /// The response that ntex sends for this reply to `req`, through
-    /// [`sent`]: the response of the content, with the parts of the reply
-    /// applied by [`apply`] for the [`Authorship`] of the content, with the
-    /// fields of [`selected_by`] named in its `Vary` by [`vary`], and with
-    /// its body run inside the life of the reply, when it has one. When
-    /// [`Life::attach`] returns `Err`, the response is that of
+    /// [`sent`]: the response of the content, or the response that
+    /// [`resolve`] puts in its place, with the parts of the reply applied by
+    /// [`apply`] for its [`Authorship`], with the fields of its
+    /// [`selected_by`] named in its `Vary` by [`vary`], and with its body run
+    /// inside the life of the reply, when it has one. When [`Life::attach`]
+    /// returns `Err`, the response is that of
     /// [`Refusal::ApplicationPanic`](super::Refusal::ApplicationPanic). For
     /// a [`Reply::detached`], it is a response with status `200`, no header
     /// fields and an empty body, and the life of the reply is dropped.
@@ -247,7 +296,7 @@ impl Reply {
             life,
         } = self;
         let selectors = selected_by(&content);
-        let (mut response, authorship, parts) = match content {
+        let (response, authorship, parts) = match content {
             Content::Page(body) => (body.into_response(), Authorship::Application, parts),
             Content::Inline(rendered) => {
                 let (response, parts) = rendered.into_response();
@@ -265,6 +314,14 @@ impl Reply {
             Content::Refused(refusal) => (refusal.response(req), Authorship::Refused, parts),
             Content::Detached => return HttpResponse::new(StatusCode::OK),
         };
+        let (mut response, authorship, selectors) = resolve(
+            response,
+            authorship,
+            selectors,
+            parts.as_ref(),
+            life.as_ref(),
+            req,
+        );
         if let Some(parts) = parts {
             apply(&mut response, parts, authorship);
         }
@@ -284,15 +341,40 @@ impl Reply {
     }
 }
 
-/// `response` as ntex sends it for `req`: with its body inside
+/// `response` as ntex sends it for `req`: with the body of
+/// [`without_content`] in place of its body, which is dropped without a
+/// poll, when that function gives one, and else with its body inside
 /// [`Contained`].
 fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
-    contain(
-        req.version(),
-        req.io().cloned(),
-        response,
-        req.method() == Method::HEAD,
-    )
+    let status = response.status();
+    let io = held(req.version(), req.io().cloned());
+    let head_only = req.method() == Method::HEAD;
+    response.map_body(|_, body| match without_content(status, body.size()) {
+        Some(bodiless) => ResponseBody::Other(bodiless),
+        None => contained(body, io, head_only),
+    })
+}
+
+/// The body without content of a response whose status is `status` and
+/// whose body has `size` (RFC 9110, sections 6.4.1, 8.6 and 15.3.6):
+///
+/// - `Body::None`, which ntex 3.12.3 sends without `Content-Length`, for
+///   `204` and `304`;
+/// - `Body::Empty`, which ntex 3.12.3 sends with `Content-Length: 0`, for
+///   `205`;
+/// - for another status, `Body::None` for the size `None` and `Body::Empty`
+///   for the size `Empty`, and `None` for a size `Sized` or `Stream`.
+///
+/// The `Compress` middleware of ntex 3.12.3 hands `ResponseBody::Other`
+/// of these two bodies on without an encoder.
+fn without_content(status: StatusCode, size: BodySize) -> Option<Body> {
+    match (status, size) {
+        (StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED, _) => Some(Body::None),
+        (StatusCode::RESET_CONTENT, _) => Some(Body::Empty),
+        (_, BodySize::None) => Some(Body::None),
+        (_, BodySize::Empty) => Some(Body::Empty),
+        (_, BodySize::Sized(_) | BodySize::Stream) => None,
+    }
 }
 
 /// `response` for `req` with its body inside [`Contained`], which yields
@@ -301,31 +383,41 @@ pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResp
     contain(req.version(), req.io().cloned(), response, false)
 }
 
-/// `response` with its body inside [`Contained`], which holds `io` only
-/// for HTTP/1.0 and HTTP/1.1.
+/// `response` with its body inside [`Contained`], which holds `io` as
+/// [`held`] gives it.
 fn contain(
     version: Version,
     io: Option<IoRef>,
     response: HttpResponse,
     head_only: bool,
 ) -> HttpResponse {
-    let io = if matches!(version, Version::HTTP_10 | Version::HTTP_11) {
+    let io = held(version, io);
+    response.map_body(|_, body| contained(body, io, head_only))
+}
+
+/// `io` for a request of `version`: `io` for HTTP/1.0 and HTTP/1.1, and
+/// else `None`.
+fn held(version: Version, io: Option<IoRef>) -> Option<IoRef> {
+    if matches!(version, Version::HTTP_10 | Version::HTTP_11) {
         io
     } else {
         None
-    };
-    response.map_body(|_, body| {
-        ResponseBody::Body(Body::from_message(Contained {
-            body,
-            io,
-            head_only,
-        }))
-    })
+    }
 }
 
-/// The body that ntex sends for every reply, and for the response of the
-/// service that `get_server_fn_service` returns ([`terminating`]), around
-/// the body of its content. It reports the size of that body and yields its chunks, except
+/// `body` inside [`Contained`].
+fn contained(body: ResponseBody<Body>, io: Option<IoRef>, head_only: bool) -> ResponseBody<Body> {
+    ResponseBody::Body(Body::from_message(Contained {
+        body,
+        io,
+        head_only,
+    }))
+}
+
+/// The body that ntex sends for a reply whose body has content, as
+/// [`sent`] gives it, and for the response of the service that
+/// `get_server_fn_service` returns ([`terminating`]), around the body of its
+/// content. It reports the size of that body and yields its chunks, except
 /// in two cases:
 ///
 /// - For HEAD (`head_only`) it ends at once and never polls that body.

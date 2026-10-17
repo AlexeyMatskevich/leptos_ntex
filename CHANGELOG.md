@@ -554,6 +554,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   members of `Vary` that its context sets, by the rule that the rustdoc of
   `site_pkg_dir_service` gives. 0.8.0 named `Accept-Encoding` there first,
   before the members that the context set, whatever they were.
+- Send a response whose status is `204`, `205` or `304` without content:
+  a page or a server function for which that status is set through
+  `ResponseOptions`, a static page whose render set it, and the `304` of a
+  file that the adapter serves. The body of such a page is dropped without
+  a poll. 0.8.0 sent such a response with the body that the page, the
+  server function or the static page had for it, a streamed body in
+  chunks, also after the head of a `204`, which carries no
+  `Transfer-Encoding`; and it sent the `304` of a file with
+  `Content-Length: 0`. The section "Status" of the rustdoc of
+  `ResponseOptions` gives the rule.
+- Answer `500` in place of a response whose status, set through
+  `ResponseOptions`, is informational (`1xx`), and report the first such
+  status in a process once. This `500` leaves out the content and the
+  selection fields set there, as the other refusals of the adapter do, and
+  the body of a page is dropped without a poll. 0.8.0 sent the response
+  with that status. The sections "Status" and "Header fields" of the
+  rustdoc of `ResponseOptions` give the rule.
 
 ### Changed
 

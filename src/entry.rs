@@ -146,6 +146,9 @@ pub(crate) enum Refusal {
     ApplicationPanic,
     /// The route of an `SsrMode` that the adapter does not render.
     UnsupportedSsrMode,
+    /// The status of the answer of the application, after what it set
+    /// through `ResponseOptions`, is informational (`1xx`).
+    InformationalStatus,
     /// No file or page is at the path of the request.
     NotFound,
     /// The request refuses each coding in which the file at its path is
@@ -196,9 +199,10 @@ impl Refusal {
                 response.extensions_mut().insert(PanicAnswer);
                 response
             }
-            Self::MissingOptions | Self::MissingScope | Self::StaticUnavailable => {
-                HttpResponse::InternalServerError().finish()
-            }
+            Self::MissingOptions
+            | Self::MissingScope
+            | Self::InformationalStatus
+            | Self::StaticUnavailable => HttpResponse::InternalServerError().finish(),
             Self::UnsupportedSsrMode => HttpResponse::InternalServerError()
                 .body("This rendering mode is not supported."),
             Self::NotFound => HttpResponse::NotFound().finish(),
@@ -248,6 +252,7 @@ enumerated! {
         MissingScope,
         ApplicationPanic,
         UnsupportedSsrMode,
+        InformationalStatus,
         NotFound,
         NotAcceptable,
         PreconditionFailed,
@@ -272,6 +277,7 @@ impl Refusal {
             Self::MissingScope => RefusalKind::MissingScope,
             Self::ApplicationPanic => RefusalKind::ApplicationPanic,
             Self::UnsupportedSsrMode => RefusalKind::UnsupportedSsrMode,
+            Self::InformationalStatus => RefusalKind::InformationalStatus,
             Self::NotFound => RefusalKind::NotFound,
             Self::NotAcceptable => RefusalKind::NotAcceptable,
             Self::File { refusal, .. } => match refusal {
@@ -306,6 +312,7 @@ impl RefusalKind {
             Self::MissingScope => Refusal::MissingScope,
             Self::ApplicationPanic => Refusal::ApplicationPanic,
             Self::UnsupportedSsrMode => Refusal::UnsupportedSsrMode,
+            Self::InformationalStatus => Refusal::InformationalStatus,
             Self::NotFound => Refusal::NotFound,
             Self::NotAcceptable => Refusal::NotAcceptable,
             Self::PreconditionFailed => file(FileRefusal::PreconditionFailed),

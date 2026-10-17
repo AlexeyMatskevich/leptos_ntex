@@ -1,0 +1,15 @@
+about = "the body of a response whose status is 204, 205 or 304 is handed to ntex as it is, so its bytes or its chunks follow the head, and the 304 of a file carries Content-Length: 0"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_204::to_carry_neither_content_nor_its_framing",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_205::to_carry_empty_content",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_304::to_carry_neither_content_nor_its_framing",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_copy_of_the_client_of_a_file_is_current::to_carry_neither_content_nor_its_framing",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_render_of_a_static_page_set_204::to_carry_neither_content_nor_its_framing",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    response.map_body(|_, body| match without_content(status, body.size()) {\n        Some(bodiless) => ResponseBody::Other(bodiless),\n        None => contained(body, io, head_only),\n    })\n"
+replace = "    let _ = without_content;\n    response.map_body(|_, body| contained(body, io, head_only))\n"

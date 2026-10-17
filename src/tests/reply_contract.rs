@@ -90,6 +90,8 @@ table! {
         StaticMiss,
         /// A static route whose render sets an error status.
         StaticError,
+        /// A static route whose render sets `204 No Content`.
+        StaticWithoutContent,
         /// A static route requested by another spelling of its path.
         StaticSpelling,
         /// `handle_server_fns` for a function that returns its value.
@@ -161,6 +163,7 @@ fn method(entry: Entry) -> Methods {
         | Entry::StaticFailedPrecondition
         | Entry::StaticMiss
         | Entry::StaticError
+        | Entry::StaticWithoutContent
         | Entry::StaticSpelling
         | Entry::WithoutRequestScope => Methods::GetAndHead,
         Entry::RenderedForPost
@@ -214,6 +217,7 @@ fn stand(entry: Entry) -> Stand {
         | Entry::StaticMalformedRange
         | Entry::StaticMiss
         | Entry::StaticError
+        | Entry::StaticWithoutContent
         | Entry::StaticSpelling
         | Entry::FunctionResult
         | Entry::FunctionStream
@@ -269,6 +273,7 @@ fn request(entry: Entry) -> (Call, Framing) {
         Entry::PackageMiss => (Call::get("/pkg/missing.js"), Framing::ContentLength),
         Entry::StaticHit | Entry::StaticMiss => (Call::get("/about"), Framing::ContentLength),
         Entry::StaticError => (Call::get("/gone"), Framing::ContentLength),
+        Entry::StaticWithoutContent => (Call::get("/empty"), Framing::ContentLength),
         Entry::StaticHitWithFields => (Call::get("/fields"), Framing::ContentLength),
         Entry::StaticFailedPrecondition => (
             Call::get("/fields").header("if-match", "\"another\""),
@@ -337,6 +342,7 @@ fn answer(entry: Entry) -> u16 {
         | Entry::FunctionResult
         | Entry::FunctionStream
         | Entry::FunctionAtItsPath => 200,
+        Entry::StaticWithoutContent => 204,
         Entry::FunctionMiddleware | Entry::FunctionFormRedirect => 302,
         Entry::CatchAllWithoutFunction
         | Entry::RefusedHandshake
@@ -367,8 +373,8 @@ async fn streamed_reply() -> Result<server_fn::codec::TextStream, ServerFnError>
 }
 
 /// Static routes `/about`, whose page renders, `/fields`, whose page sets
-/// the fields of [`Fields::File`], and `/gone`, whose render sets `410
-/// Gone`.
+/// the fields of [`Fields::File`], `/gone`, whose render sets `410 Gone`,
+/// and `/empty`, whose render sets `204 No Content`.
 #[component]
 fn StaticPages() -> impl IntoView {
     provide_meta_context();
@@ -396,6 +402,16 @@ fn StaticPages() -> impl IntoView {
                             response.set_status(StatusCode::GONE);
                         }
                         view! { <p>"Gone"</p> }
+                    }
+                />
+                <Route
+                    path=path!("/empty")
+                    ssr=SsrMode::Static(StaticRoute::new())
+                    view=|| {
+                        if let Some(response) = use_context::<crate::ResponseOptions>() {
+                            response.set_status(StatusCode::NO_CONTENT);
+                        }
+                        view! { <p>"Empty"</p> }
                     }
                 />
             </Routes>
@@ -432,6 +448,7 @@ async fn site(entry: Entry) -> Site {
             | Entry::StaticFailedPrecondition
             | Entry::StaticUnsatisfiableRange
             | Entry::StaticMalformedRange
+            | Entry::StaticWithoutContent
     );
     let pages = if generated
         || matches!(
@@ -519,6 +536,7 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         | Entry::StaticMalformedRange
         | Entry::StaticMiss
         | Entry::StaticError
+        | Entry::StaticWithoutContent
         | Entry::StaticSpelling => {
             crate::register_leptos_routes(cfg, site.pages, StaticPages);
         }
@@ -571,6 +589,14 @@ enum Fields {
     NoStatus,
     /// What [`set_file_fields`] sets.
     File,
+    /// The status `204 No Content`.
+    NoContent,
+    /// The status `205 Reset Content`.
+    ResetContent,
+    /// The status `304 Not Modified`.
+    NotModified,
+    /// The status `103 Early Hints`.
+    EarlyHints,
 }
 
 impl Fields {
@@ -582,6 +608,10 @@ impl Fields {
             Self::Success => "success",
             Self::NoStatus => "no-status",
             Self::File => "file",
+            Self::NoContent => "no-content",
+            Self::ResetContent => "reset-content",
+            Self::NotModified => "not-modified",
+            Self::EarlyHints => "early-hints",
         }
     }
 }
@@ -668,6 +698,10 @@ fn context() {
         Fields::Success,
         Fields::NoStatus,
         Fields::File,
+        Fields::NoContent,
+        Fields::ResetContent,
+        Fields::NotModified,
+        Fields::EarlyHints,
     ]
     .into_iter()
     .find(|fields| fields.value().as_bytes() == set.as_bytes());
@@ -695,6 +729,10 @@ fn context() {
         Some(Fields::Success) => options.set_status(StatusCode::OK),
         Some(Fields::NoStatus) => options.overwrite(crate::ResponseParts::default()),
         Some(Fields::File) => set_file_fields(&options),
+        Some(Fields::NoContent) => options.set_status(StatusCode::NO_CONTENT),
+        Some(Fields::ResetContent) => options.set_status(StatusCode::RESET_CONTENT),
+        Some(Fields::NotModified) => options.set_status(StatusCode::NOT_MODIFIED),
+        Some(Fields::EarlyHints) => options.set_status(StatusCode::from_u16(103).unwrap()),
         None => panic!(
             "the header {SET} names no fields of the context: {:?}",
             String::from_utf8_lossy(set.as_bytes())
@@ -747,6 +785,7 @@ fn context_of(entry: Entry) -> Context {
         | Entry::StaticMalformedRange
         | Entry::StaticMiss
         | Entry::StaticError
+        | Entry::StaticWithoutContent
         | Entry::StaticSpelling
         | Entry::CatchAllWithoutFunction
         | Entry::CatchAllWrongMethod
@@ -781,6 +820,7 @@ fn sets_the_file_fields(entry: Entry) -> bool {
         | Entry::StaticHit
         | Entry::StaticMiss
         | Entry::StaticError
+        | Entry::StaticWithoutContent
         | Entry::StaticSpelling
         | Entry::FunctionResult
         | Entry::FunctionStream
@@ -827,7 +867,8 @@ fn author(entry: Entry) -> Author {
         Entry::FallbackFile
         | Entry::PackageAsset
         | Entry::StaticHit
-        | Entry::StaticHitWithFields => Author::File,
+        | Entry::StaticHitWithFields
+        | Entry::StaticWithoutContent => Author::File,
         Entry::UnsupportedMode
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
@@ -864,8 +905,11 @@ fn lines(head: &Head, name: &str) -> Vec<String> {
 }
 
 /// The entries whose author is [`Author::Adapter`] and whose handler runs
-/// [`context`]: the refusals that the sections "Status" and "Header fields"
-/// of the rustdoc of `ResponseOptions` name.
+/// [`context`]: the refusals among the entries that the sections "Status"
+/// and "Header fields" of the rustdoc of `ResponseOptions` name. The
+/// sections also name the `500` in place of an informational status, which
+/// no entry provokes; `crate::entry::reply::specs`
+/// `the_fields_of_the_application` holds what they say of it.
 const NAMED_REFUSALS: [Entry; 6] = [
     Entry::FallbackRefusedCoding,
     Entry::FallbackFailedPrecondition,
@@ -899,8 +943,9 @@ fn refusals_with_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, Str
                     entry,
                     format!(
                         "the sections \"Status\" and \"Header fields\" of the rustdoc of \
-                         ResponseOptions name the refusals {NAMED_REFUSALS:?}, and the refusals \
-                         after the context are {refusals:?}: revise them for this entry"
+                         ResponseOptions name the refusals {NAMED_REFUSALS:?} among the entries, \
+                         and the refusals after the context are {refusals:?}: revise them for \
+                         this entry"
                     ),
                 )
             })
@@ -1030,7 +1075,9 @@ fn content_type_source(entry: Entry) -> Option<ContentTypeSource> {
     match entry {
         Entry::FallbackFile => Some(ContentTypeSource::File("text/plain")),
         Entry::PackageAsset => Some(ContentTypeSource::File("text/javascript")),
-        Entry::StaticHit | Entry::StaticHitWithFields => Some(ContentTypeSource::Application),
+        Entry::StaticHit | Entry::StaticHitWithFields | Entry::StaticWithoutContent => {
+            Some(ContentTypeSource::Application)
+        }
         Entry::RenderedOutOfOrder
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
@@ -1404,6 +1451,7 @@ fn pairing(entry: Entry) -> Pairing {
         | Entry::StaticUnsatisfiableRange
         | Entry::StaticMalformedRange
         | Entry::StaticError
+        | Entry::StaticWithoutContent
         | Entry::StaticSpelling
         | Entry::FunctionResult
         | Entry::FunctionStream
@@ -1510,6 +1558,83 @@ fn heads_with_a_body(entries: &[Entry]) -> Vec<(Entry, String)> {
         .collect()
 }
 
+/// How a request of an entry is made to get a response whose status leaves
+/// it without content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Silenced {
+    /// The request of each entry whose author is [`Author::Application`]
+    /// and whose handler runs [`context`], with the header [`SET`] that
+    /// names these fields, each of which sets a status.
+    ByTheContext(Fields),
+    /// The request of each entry whose author is [`Author::File`], in
+    /// [`Form::CurrentCopy`].
+    CurrentCopy,
+    /// The request of each entry whose [`answer`] is `204`, `205` or `304`.
+    ByItsAnswer,
+}
+
+/// The status and the framing lines of a response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sent {
+    status: u16,
+    /// The values of its `content-length` lines.
+    content_length: Vec<String>,
+    /// The values of its `transfer-encoding` lines.
+    transfer_encoding: Vec<String>,
+}
+
+/// The entries that `silenced` names, each with what was observed, whose
+/// response to the request that `silenced` makes is not `sent`, or after
+/// which the request of the entry, sent next on the connection, is not
+/// answered with the status that [`answer`] names. Bytes that the server
+/// writes after the head of the first response make the read of the second
+/// fail.
+fn silenced_unlike(silenced: Silenced, sent: Sent) -> Vec<(Entry, String)> {
+    let entries = Entry::ALL.iter().copied().filter(|&entry| match silenced {
+        Silenced::ByTheContext(_) => {
+            author(entry) == Author::Application && context_of(entry) == Context::Runs
+        }
+        Silenced::CurrentCopy => author(entry) == Author::File,
+        Silenced::ByItsAnswer => matches!(answer(entry), 204 | 205 | 304),
+    });
+    entries
+        .filter_map(|entry| {
+            let (next, framing) = request(entry);
+            let first = match silenced {
+                Silenced::ByTheContext(fields) => next.clone().header(SET, fields.value()),
+                Silenced::CurrentCopy => Form::CurrentCopy.of(next.clone()),
+                Silenced::ByItsAnswer => next.clone(),
+            };
+            let observed = exchanged(entry, move |mut peer| async move {
+                let mut bytes = wire::request(&first, Version::Http11, framing);
+                bytes.extend(wire::request(&next, Version::Http11, framing));
+                peer.send(&bytes);
+                let first = peer.response(&first).await.head;
+                let next = peer.response(&next).await.head;
+                (
+                    Sent {
+                        status: first.status,
+                        content_length: lines(&first, "content-length"),
+                        transfer_encoding: lines(&first, "transfer-encoding"),
+                    },
+                    next.status,
+                )
+            });
+            match observed {
+                Ok((of_first, of_next)) if of_first == sent && of_next == answer(entry) => None,
+                Ok((of_first, of_next)) => Some((
+                    entry,
+                    format!(
+                        "{of_first:?}, then {of_next}; expected {sent:?}, then {}",
+                        answer(entry)
+                    ),
+                )),
+                Err(failure) => Some((entry, failure)),
+            }
+        })
+        .collect()
+}
+
 /// Where the specifications of this file provoke a refusal of the adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Provocation {
@@ -1530,6 +1655,10 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
             Provocation::UnitOnly("no application code of the entries panics")
         }
         RefusalKind::UnsupportedSsrMode => Provocation::Wire(Entry::UnsupportedMode),
+        RefusalKind::InformationalStatus => Provocation::UnitOnly(
+            "the contexts of the entries set an informational status only for a request \
+             that names it in the header x-set-fields",
+        ),
         RefusalKind::NotFound => Provocation::Wire(Entry::PackageMiss),
         RefusalKind::NotAcceptable => Provocation::Wire(Entry::FallbackRefusedCoding),
         RefusalKind::PreconditionFailed => Provocation::Wire(Entry::FallbackFailedPrecondition),
@@ -1603,6 +1732,38 @@ lets_expect! {
         when its_context_sets_another_status {
             let fields = Fields::Classes;
             to answers_with_that_status { equal(Ok(202)) }
+        }
+    }
+    expect(silenced_unlike(silenced, sent)) as the_responses_whose_status_leaves_them_without_content {
+        let sent = Sent { status: 204, content_length: vec![], transfer_encoding: vec![] };
+
+        when the_application_sets_204 {
+            let silenced = Silenced::ByTheContext(Fields::NoContent);
+            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, String)>::new()) }
+        }
+        when the_application_sets_304 {
+            let silenced = Silenced::ByTheContext(Fields::NotModified);
+            let sent = Sent { status: 304, content_length: vec![], transfer_encoding: vec![] };
+            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, String)>::new()) }
+        }
+        when the_application_sets_205 {
+            let silenced = Silenced::ByTheContext(Fields::ResetContent);
+            let sent = Sent { status: 205, content_length: vec!["0".to_owned()], transfer_encoding: vec![] };
+            to carry_empty_content { equal(Vec::<(Entry, String)>::new()) }
+        }
+        when the_application_sets_an_informational_status {
+            let silenced = Silenced::ByTheContext(Fields::EarlyHints);
+            let sent = Sent { status: 500, content_length: vec!["0".to_owned()], transfer_encoding: vec![] };
+            to are_answered_with_an_empty_500 { equal(Vec::<(Entry, String)>::new()) }
+        }
+        when the_copy_of_the_client_of_a_file_is_current {
+            let silenced = Silenced::CurrentCopy;
+            let sent = Sent { status: 304, content_length: vec![], transfer_encoding: vec![] };
+            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, String)>::new()) }
+        }
+        when the_render_of_a_static_page_set_204 {
+            let silenced = Silenced::ByItsAnswer;
+            to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, String)>::new()) }
         }
     }
     expect(provocations_answered_otherwise()) as the_entries_provoking_the_refusals {

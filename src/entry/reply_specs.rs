@@ -666,6 +666,10 @@ lets_expect! {
                 })
             }
         }
+        when the_status_of_the_application_is_informational {
+            let kind = RefusalKind::InformationalStatus;
+            to is_an_empty_500 { equal(bare(500)) }
+        }
         when nothing_is_at_the_path {
             let kind = RefusalKind::NotFound;
             to is_an_empty_404 { equal(bare(404)) }
@@ -1055,6 +1059,257 @@ lets_expect! {
             to is_not_duplicated_across_lines {
                 contain_exactly(&["Origin", "Accept-Encoding"])
             }
+        }
+    }
+}
+
+/// The body that [`Reply::finish`] hands to ntex, told apart as the
+/// `Compress` middleware of ntex tells bodies apart.
+#[derive(Debug, PartialEq)]
+enum Handed {
+    /// `ResponseBody::Other(Body::None)`.
+    None,
+    /// `ResponseBody::Other(Body::Empty)`.
+    Empty,
+    /// Another body, with its size.
+    Other(BodySize),
+}
+
+/// `body` as a [`Handed`].
+fn handed(body: &ResponseBody<Body>) -> Handed {
+    match body {
+        ResponseBody::Other(Body::None) => Handed::None,
+        ResponseBody::Other(Body::Empty) => Handed::Empty,
+        body => Handed::Other(body.size()),
+    }
+}
+
+/// What [`Reply::finish`] makes of a page.
+#[derive(Debug, PartialEq)]
+struct Finished {
+    /// The status of the response.
+    status: u16,
+    /// The body that it hands to ntex.
+    body: Handed,
+    /// The polls of the HTML of the page.
+    polls: usize,
+    /// The [`Marker`] under which the HTML of the page was dropped by the
+    /// time `finish` returned; `None` while it is not dropped.
+    dropped_in: Option<u8>,
+}
+
+/// Finishes, for GET, a reply of a page owned by a life whose root Owner
+/// provides `Marker(42)` and whose HTML a [`Producer`] yields, after the
+/// application set the status `status`, when it is set.
+async fn finished_page(status: Option<u16>) -> Finished {
+    let life = crate::owner::Life::root(
+        crate::owner::OnPanic::Contain,
+        crate::owner::Tasks::Run,
+        None,
+    );
+    life.enter(|| provide_context(Marker(42)))
+        .expect("the life runs");
+    let polls = Rc::new(Cell::new(0));
+    let dropped = Rc::new(RefCell::new(None));
+    let body = PageBody::of(Producer {
+        polls: polls.clone(),
+        dropped: dropped.clone(),
+    });
+    let parts = ResponseParts {
+        status: status.map(|status| StatusCode::from_u16(status).unwrap()),
+        ..Default::default()
+    };
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let response = Reply::page(body, parts).owned_by(life).finish(&request);
+    let finished = Finished {
+        status: response.status().as_u16(),
+        body: handed(response.body()),
+        polls: polls.get(),
+        dropped_in: *dropped.borrow(),
+    };
+    drop(response);
+    finished
+}
+
+/// The status and the body that [`Reply::finish`] hands to ntex for the six
+/// bytes `abcdef` of a file chosen as `coding` says, which
+/// [`serve`](crate::files::serve) evaluates from
+/// [`Base::Application`](crate::files::Base::Application) after the
+/// application set the status `status`, for a GET with `If-None-Match:
+/// if_none_match`, when it is set. A file of
+/// [`Coding::Precompressed`] is opened with its coding, as the files of a
+/// precompressed sibling are.
+fn finished_file(
+    status: u16,
+    coding: Coding,
+    if_none_match: Option<&'static str>,
+) -> (u16, Handed) {
+    let root = crate::tests::temp_site_root("finished_file");
+    let path = root.join("page.html");
+    std::fs::write(&path, "abcdef").unwrap();
+    let mut file =
+        ntex_files::NamedFile::from_file(std::fs::File::open(&path).unwrap(), &path).unwrap();
+    if let Coding::Precompressed(Precompressed::Gzip) = coding {
+        file = file.set_content_encoding(header::ContentEncoding::Gzip);
+    }
+    let mut request = ntex::web::test::TestRequest::default();
+    if let Some(if_none_match) = if_none_match {
+        request = request.header(header::IF_NONE_MATCH, if_none_match);
+    }
+    let request = request.to_http_request();
+    let parts = ResponseParts {
+        status: Some(StatusCode::from_u16(status).unwrap()),
+        ..Default::default()
+    };
+    let response = crate::files::serve(
+        file,
+        coding,
+        &request,
+        Some(parts),
+        crate::files::Base::Application,
+    )
+    .finish(&request);
+    (response.status().as_u16(), handed(response.body()))
+}
+
+/// The status and the body that [`Reply::finish`] hands to ntex for the
+/// [`RefusalKind::sample`] of `kind`.
+fn finished_refusal(kind: RefusalKind) -> (u16, Handed) {
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let response = Reply::refused(kind.sample(), None).finish(&request);
+    (response.status().as_u16(), handed(response.body()))
+}
+
+/// What [`Reply::finish`] makes, for a page that the application wrote, of
+/// parts that set the status `status` and `etag`, `content-language`,
+/// `cache-control` and `x-application`.
+fn finished_with_fields(status: u16) -> Applied {
+    let names = ["etag", "content-language", "cache-control", "x-application"];
+    let mut parts = ResponseParts {
+        status: Some(StatusCode::from_u16(status).unwrap()),
+        ..Default::default()
+    };
+    for name in names {
+        parts.insert_header(
+            HeaderName::from_static(name),
+            HeaderValue::from_static("x-app"),
+        );
+    }
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let page = PageBody::of(futures::stream::empty());
+    let response = Reply::page(page, parts).finish(&request);
+    Applied {
+        status: response.status().as_u16(),
+        fields: names
+            .into_iter()
+            .filter(|name| response.headers().contains_key(*name))
+            .collect(),
+    }
+}
+
+lets_expect! {
+    expect(crate::tests::run_ntex(finished_page(status))) as a_page_of_a_life {
+        let status = None;
+
+        to is_handed_to_ntex_as_its_stream_unpolled_and_alive {
+            equal(Finished { status: 200, body: Handed::Other(BodySize::Stream), polls: 0, dropped_in: None })
+        }
+
+        when the_application_set_another_status_with_content {
+            let status = Some(404);
+            to is_handed_to_ntex_as_its_stream_unpolled_and_alive {
+                equal(Finished { status: 404, body: Handed::Other(BodySize::Stream), polls: 0, dropped_in: None })
+            }
+        }
+        when the_application_set_204 {
+            let status = Some(204);
+            to is_sent_without_content_and_its_html_is_dropped_unpolled_in_its_life {
+                equal(Finished { status: 204, body: Handed::None, polls: 0, dropped_in: Some(42) })
+            }
+        }
+        when the_application_set_304 {
+            let status = Some(304);
+            to is_sent_without_content_and_its_html_is_dropped_unpolled_in_its_life {
+                equal(Finished { status: 304, body: Handed::None, polls: 0, dropped_in: Some(42) })
+            }
+        }
+        when the_application_set_205 {
+            let status = Some(205);
+            to is_sent_with_empty_content_and_its_html_is_dropped_unpolled_in_its_life {
+                equal(Finished { status: 205, body: Handed::Empty, polls: 0, dropped_in: Some(42) })
+            }
+        }
+        when the_application_set_100 {
+            let status = Some(100);
+            to is_answered_with_an_empty_500_and_its_html_is_dropped_unpolled_in_its_life {
+                equal(Finished { status: 500, body: Handed::Empty, polls: 0, dropped_in: Some(42) })
+            }
+        }
+        when the_application_set_101 {
+            let status = Some(101);
+            to is_answered_with_an_empty_500_and_its_html_is_dropped_unpolled_in_its_life {
+                equal(Finished { status: 500, body: Handed::Empty, polls: 0, dropped_in: Some(42) })
+            }
+        }
+        when the_application_set_103 {
+            let status = Some(103);
+            to is_answered_with_an_empty_500_and_its_html_is_dropped_unpolled_in_its_life {
+                equal(Finished { status: 500, body: Handed::Empty, polls: 0, dropped_in: Some(42) })
+            }
+        }
+    }
+
+    expect(finished_with_fields(status)) as the_fields_of_the_application {
+        when the_application_set_an_informational_status {
+            let status = 103;
+            to join_the_500_in_its_place_as_they_join_a_refusal {
+                equal(Applied { status: 500, fields: vec!["cache-control", "x-application"] })
+            }
+        }
+    }
+
+    expect(finished_file(status, coding, if_none_match)) as a_stored_file {
+        let status = 200;
+        let coding = Coding::NotNegotiated;
+        let if_none_match = None;
+
+        to is_handed_to_ntex_with_its_size { equal((200, Handed::Other(BodySize::Sized(6)))) }
+
+        when the_copy_of_the_client_is_current {
+            let if_none_match = Some("*");
+            to is_a_304_without_content { equal((304, Handed::None)) }
+
+            when the_file_is_a_gzip_sibling {
+                let coding = Coding::Precompressed(Precompressed::Gzip);
+                to is_a_304_without_content { equal((304, Handed::None)) }
+            }
+        }
+        when the_page_of_the_file_set_204 {
+            let status = 204;
+            to is_a_204_without_content { equal((204, Handed::None)) }
+        }
+        when the_page_of_the_file_set_304 {
+            let status = 304;
+            to is_a_304_without_content { equal((304, Handed::None)) }
+        }
+        when the_page_of_the_file_set_205 {
+            let status = 205;
+            to is_a_205_with_empty_content { equal((205, Handed::Empty)) }
+        }
+        when the_page_of_the_file_set_an_informational_status {
+            let status = 103;
+            to is_answered_with_an_empty_500 { equal((500, Handed::Empty)) }
+        }
+    }
+
+    expect(finished_refusal(kind)) as a_refusal {
+        when its_response_has_no_body {
+            let kind = RefusalKind::NotFound;
+            to is_handed_to_ntex_as_an_empty_body { equal((404, Handed::Empty)) }
+        }
+        when its_response_has_a_body {
+            let kind = RefusalKind::UnsupportedSsrMode;
+            to is_handed_to_ntex_with_its_size { equal((500, Handed::Other(BodySize::Sized(37)))) }
         }
     }
 }

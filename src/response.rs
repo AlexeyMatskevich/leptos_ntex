@@ -92,10 +92,26 @@ impl ResponseParts {
 /// the context of `file_and_error_handler_with_context` is not applied to
 /// the file that it serves.
 ///
+/// An informational status (`1xx`) that these rules make the status of a
+/// response is not the status of a final response: the adapter answers
+/// `500` in place of that response and reports the first such status in a
+/// process once.
+///
+/// A response whose status is `204`, `205` or `304`, set here or given by
+/// the evaluation of a stored file, carries no content: no byte of the body
+/// of the page, of the server function or of the file follows its head, and
+/// over HTTP/1.1 a `205` is sent with `Content-Length: 0` and a `204` or a
+/// `304` without `Content-Length`.
+///
+/// In both cases the adapter drops the body of a page without polling it,
+/// so a page that streams its HTML renders no more of it once its response
+/// is built.
+///
 /// The `413` and the WebSocket handshake errors of the server-function
-/// handlers, the `406` of `file_and_error_handler_with_context`, and the
-/// `400`, `412`, `416` and `500` that the adapter answers when the
-/// evaluation of a stored file refuses the request keep their own status.
+/// handlers, the `406` of `file_and_error_handler_with_context`, the `400`,
+/// `412`, `416` and `500` that the adapter answers when the evaluation of a
+/// stored file refuses the request, and the `500` in place of an
+/// informational status keep their own status.
 ///
 /// # Header fields
 ///
@@ -128,10 +144,11 @@ impl ResponseParts {
 /// WebSocket handshake errors of the server-function handlers, the `406`
 /// of
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context),
-/// and the `400`, `412`, `416` and `500` that the adapter answers when the
-/// evaluation of a stored file refuses the request leave out the content
-/// and the selection fields; and the `101` of a WebSocket server function
-/// carries only the application fields.
+/// the `400`, `412`, `416` and `500` that the adapter answers when the
+/// evaluation of a stored file refuses the request, and the `500` in place
+/// of an informational status leave out the content and the selection
+/// fields; and the `101` of a WebSocket server function carries only the
+/// application fields.
 ///
 /// A field set here that joins a response is sent in one of three ways,
 /// whether or not the response has values of its own for that field:

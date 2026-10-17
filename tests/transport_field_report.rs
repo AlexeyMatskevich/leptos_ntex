@@ -1,11 +1,11 @@
-//! What the adapter reports when a page sets a header field of the HTTP
-//! transport through `ResponseOptions`.
+//! What the adapter reports when a page sets through `ResponseOptions` a
+//! header field of the HTTP transport or an informational status.
 //!
-//! The report is made once per process, so each case runs in a fresh child
+//! Each report is made once per process, so each case runs in a fresh child
 //! process: the parent re-executes this binary with the role
 //! [`process_role`] and the name of the case, and the child requests two
-//! pages, each of which sets one field through `ResponseOptions`, and prints
-//! the status of each answer.
+//! pages, each of which sets one field or the status through
+//! `ResponseOptions`, and prints the status of each answer.
 
 mod support;
 
@@ -14,7 +14,10 @@ use leptos_ntex_unofficial as adapter;
 use leptos::prelude::*;
 use leptos_router::Method;
 use lets_expect::*;
-use ntex::http::header::{HeaderName, HeaderValue};
+use ntex::http::{
+    StatusCode,
+    header::{HeaderName, HeaderValue},
+};
 use ntex::web::{App, test};
 
 /// The line that the child writes to stderr for the field `upgrade`.
@@ -22,20 +25,35 @@ const UPGRADE_REPORTED: &str = "warning: leptos_ntex_unofficial: `ResponseOption
      header field `upgrade`, which belongs to the HTTP transport or to the WebSocket handshake; \
      the adapter does not copy such fields into a response";
 
-/// A route of `render_app_to_stream` whose page sets `name: value` through
+/// The line that the child writes to stderr for the status `103`.
+const EARLY_HINTS_REPORTED: &str = "error: leptos_ntex_unofficial: the status of a response of \
+     the application is `103 Early Hints`, an informational status, which is not the status of a \
+     final response; the adapter answers `500` in its place";
+
+/// What a page sets through `ResponseOptions`.
+#[derive(Clone, Copy)]
+enum Set {
+    /// The header field `name: value`.
+    Field(&'static str, &'static str),
+    /// The status of this code.
+    Status(u16),
+}
+
+/// A route of `render_app_to_stream` whose page sets `set` through
 /// `ResponseOptions`.
-fn page_setting(
-    name: &'static str,
-    value: &'static str,
-) -> ntex::web::Route<ntex::web::DefaultError> {
+fn page_setting(set: Set) -> ntex::web::Route<ntex::web::DefaultError> {
     adapter::render_app_to_stream(
         move || {
-            use_context::<adapter::ResponseOptions>()
-                .expect("a rendered page has ResponseOptions")
-                .insert_header(
+            let options = use_context::<adapter::ResponseOptions>()
+                .expect("a rendered page has ResponseOptions");
+            match set {
+                Set::Field(name, value) => options.insert_header(
                     HeaderName::from_static(name),
                     HeaderValue::from_static(value),
-                );
+                ),
+                Set::Status(code) => options
+                    .set_status(StatusCode::from_u16(code).expect("the code of a status is valid")),
+            }
             view! { <p>"page"</p> }
         },
         Method::Get,
@@ -44,7 +62,7 @@ fn page_setting(
 
 /// The statuses of the answers to `/first` and to `/second`, whose pages
 /// set `first` and `second`.
-fn answers(first: (&'static str, &'static str), second: (&'static str, &'static str)) -> Vec<u16> {
+fn answers(first: Set, second: Set) -> Vec<u16> {
     let options = LeptosOptions::builder()
         .output_name("transport_field_report")
         .build();
@@ -55,8 +73,8 @@ fn answers(first: (&'static str, &'static str), second: (&'static str, &'static 
             let app = test::init_service(
                 App::new()
                     .state(options)
-                    .route("/first", page_setting(first.0, first.1))
-                    .route("/second", page_setting(second.0, second.1)),
+                    .route("/first", page_setting(first))
+                    .route("/second", page_setting(second)),
             )
             .await;
             let mut statuses = Vec::new();
@@ -72,8 +90,12 @@ fn answers(first: (&'static str, &'static str), second: (&'static str, &'static 
 
 fn scenario(case: &str) {
     process::observed(match case {
-        "transport fields" => answers(("upgrade", "h2c"), ("keep-alive", "timeout=5")),
-        "application fields" => answers(("x-first", "1"), ("x-second", "2")),
+        "transport fields" => answers(
+            Set::Field("upgrade", "h2c"),
+            Set::Field("keep-alive", "timeout=5"),
+        ),
+        "application fields" => answers(Set::Field("x-first", "1"), Set::Field("x-second", "2")),
+        "informational statuses" => answers(Set::Status(103), Set::Status(100)),
         _ => panic!("this spec has no case named {case}"),
     });
 }
@@ -97,6 +119,11 @@ lets_expect! {
             to are_answered { have(observation) equal(format!("{:?}", [200, 200])) }
             to report_the_first_field_once { have(stderr_lines) equal(vec![UPGRADE_REPORTED.to_owned()]) }
         }
+    }
+
+    expect(process::fresh("process_role", "informational statuses")) as two_pages_that_set_an_informational_status {
+        to are_answered_with_500 { have(observation) equal(format!("{:?}", [500, 500])) }
+        to report_the_first_status_once { have(stderr_lines) equal(vec![EARLY_HINTS_REPORTED.to_owned()]) }
     }
 }
 

@@ -1,0 +1,19 @@
+about = "the body of a response whose status is 204, 205 or 304 is handed to ntex as it is, so its bytes or its chunks follow the head, and the 304 of a file carries Content-Length: 0"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_a_page_of_a_life::when_the_application_set_204::to_is_sent_without_content_and_its_html_is_dropped_unpolled_in_its_life",
+    "entry::reply::specs::expect_a_page_of_a_life::when_the_application_set_205::to_is_sent_with_empty_content_and_its_html_is_dropped_unpolled_in_its_life",
+    "entry::reply::specs::expect_a_page_of_a_life::when_the_application_set_304::to_is_sent_without_content_and_its_html_is_dropped_unpolled_in_its_life",
+    "entry::reply::specs::expect_a_refusal::when_its_response_has_no_body::to_is_handed_to_ntex_as_an_empty_body",
+    "entry::reply::specs::expect_a_stored_file::when_the_copy_of_the_client_is_current::to_is_a_304_without_content",
+    "entry::reply::specs::expect_a_stored_file::when_the_copy_of_the_client_is_current::when_the_file_is_a_gzip_sibling::to_is_a_304_without_content",
+    "entry::reply::specs::expect_a_stored_file::when_the_page_of_the_file_set_204::to_is_a_204_without_content",
+    "entry::reply::specs::expect_a_stored_file::when_the_page_of_the_file_set_205::to_is_a_205_with_empty_content",
+    "entry::reply::specs::expect_a_stored_file::when_the_page_of_the_file_set_304::to_is_a_304_without_content",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    response.map_body(|_, body| match without_content(status, body.size()) {\n        Some(bodiless) => ResponseBody::Other(bodiless),\n        None => contained(body, io, head_only),\n    })\n"
+replace = "    let _ = without_content;\n    response.map_body(|_, body| contained(body, io, head_only))\n"
