@@ -904,6 +904,49 @@ fn lines(head: &Head, name: &str) -> Vec<String> {
     texts(&head.values(name))
 }
 
+/// Whether the answer to the request of `entry` is a refusal of the range
+/// of that request, which the evaluation of a file gives only from the base
+/// status `200`: from another status that the application sets for the
+/// file, the evaluation does not read the range and the file answers.
+fn refuses_a_range(entry: Entry) -> bool {
+    match entry {
+        Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange => true,
+        Entry::RenderedOutOfOrder
+        | Entry::RenderedInOrder
+        | Entry::RenderedAsync
+        | Entry::RenderedForPost
+        | Entry::UnsupportedMode
+        | Entry::FallbackShell
+        | Entry::FallbackFile
+        | Entry::FallbackRefusedCoding
+        | Entry::FallbackFailedPrecondition
+        | Entry::PackageAsset
+        | Entry::PackageMiss
+        | Entry::StaticHit
+        | Entry::StaticHitWithFields
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticMiss
+        | Entry::StaticError
+        | Entry::StaticWithoutContent
+        | Entry::StaticSpelling
+        | Entry::FunctionResult
+        | Entry::FunctionStream
+        | Entry::FunctionError
+        | Entry::FunctionMiddleware
+        | Entry::FunctionFormRedirect
+        | Entry::FunctionAtItsPath
+        | Entry::CatchAllWithoutFunction
+        | Entry::CatchAllWrongMethod
+        | Entry::DeclaredTooLarge
+        | Entry::ReadTooLarge
+        | Entry::RefusedHandshake
+        | Entry::WithoutRequestScope => false,
+    }
+}
+
 /// The entries whose author is [`Author::Adapter`] and whose handler runs
 /// [`context`]: the refusals among the entries that the sections "Status"
 /// and "Header fields" of the rustdoc of `ResponseOptions` name. The
@@ -920,13 +963,20 @@ const NAMED_REFUSALS: [Entry; 6] = [
 ];
 
 /// The entries among `entries` whose author is [`Author::Adapter`] and
-/// whose handler runs [`context`], and whose response to a request for
+/// whose handler runs [`context`], other than those for which
+/// [`refuses_a_range`] holds, and whose response to a request for
 /// [`Fields::Classes`] carries a status other than [`answer`] names, a
 /// field of content or of selection that the context set, or lacks a field
 /// of freshness or of the application that the context set; each with what
-/// was observed. When those entries are not [`NAMED_REFUSALS`], the
-/// entries in which they differ, each with a message that the rustdoc is
-/// to be revised for it.
+/// was observed. When those entries, with those for which
+/// [`refuses_a_range`] holds, are not [`NAMED_REFUSALS`], the entries in
+/// which they differ, each with a message that the rustdoc is to be
+/// revised for it.
+///
+/// [`Fields::Classes`] sets the status `202`, from which the evaluation of a
+/// file reads no range, so an entry for which [`refuses_a_range`] holds is
+/// not a refusal under it; [`refusals_with_file_fields_of_the_application`],
+/// whose fields set `200`, holds the rule for those entries.
 fn refusals_with_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, String)> {
     let refusals = entries
         .iter()
@@ -953,6 +1003,7 @@ fn refusals_with_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, Str
     }
     refusals
         .into_iter()
+        .filter(|&entry| !refuses_a_range(entry))
         .filter_map(|entry| match head_with(entry, Fields::Classes) {
             Ok(head) => {
                 let mut found = Vec::new();
@@ -1073,11 +1124,11 @@ enum ContentTypeSource {
 /// `None` for an entry of another author.
 fn content_type_source(entry: Entry) -> Option<ContentTypeSource> {
     match entry {
-        Entry::FallbackFile => Some(ContentTypeSource::File("text/plain")),
         Entry::PackageAsset => Some(ContentTypeSource::File("text/javascript")),
-        Entry::StaticHit | Entry::StaticHitWithFields | Entry::StaticWithoutContent => {
-            Some(ContentTypeSource::Application)
-        }
+        Entry::FallbackFile
+        | Entry::StaticHit
+        | Entry::StaticHitWithFields
+        | Entry::StaticWithoutContent => Some(ContentTypeSource::Application),
         Entry::RenderedOutOfOrder
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
@@ -1563,8 +1614,8 @@ fn heads_with_a_body(entries: &[Entry]) -> Vec<(Entry, String)> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Silenced {
     /// The request of each entry whose author is [`Author::Application`]
-    /// and whose handler runs [`context`], with the header [`SET`] that
-    /// names these fields, each of which sets a status.
+    /// or [`Author::File`] and whose handler runs [`context`], with the
+    /// header [`SET`] that names these fields, each of which sets a status.
     ByTheContext(Fields),
     /// The request of each entry whose author is [`Author::File`], in
     /// [`Form::CurrentCopy`].
@@ -1592,7 +1643,8 @@ struct Sent {
 fn silenced_unlike(silenced: Silenced, sent: Sent) -> Vec<(Entry, String)> {
     let entries = Entry::ALL.iter().copied().filter(|&entry| match silenced {
         Silenced::ByTheContext(_) => {
-            author(entry) == Author::Application && context_of(entry) == Context::Runs
+            matches!(author(entry), Author::Application | Author::File)
+                && context_of(entry) == Context::Runs
         }
         Silenced::CurrentCopy => author(entry) == Author::File,
         Silenced::ByItsAnswer => matches!(answer(entry), 204 | 205 | 304),

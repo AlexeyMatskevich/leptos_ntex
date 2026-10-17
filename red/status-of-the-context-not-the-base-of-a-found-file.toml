@@ -1,0 +1,30 @@
+about = "a file that file_and_error_handler_with_context finds is evaluated from 200 and its media type is the one of its name, whatever status and Content-Type its context set"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::to_is_the_media_type_of_the_file",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::to_is_served_whole_with_that_status",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_a_precondition_fails::to_is_served_whole_with_that_status",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_a_range_is_requested::to_is_served_whole_without_a_part",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_copy_of_the_client_is_current::to_is_served_whole_with_that_status",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_method_is_head::to_answers_with_that_status_without_content",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_range_is_not_text::to_is_served_whole_with_that_status",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_status_is_304::to_answers_304_without_content",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_status_is_a_redirection::to_is_served_whole_with_that_status",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_status_is_a_redirection::when_a_range_is_requested::to_answers_with_that_status_without_content",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_status_is_a_redirection::when_the_copy_of_the_client_is_current::to_answers_with_that_status_without_content",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_status_is_another_success::to_is_served_whole_with_that_status",
+    "tests::file_fallback::expect_a_found_file_whose_context_set_a_status::when_the_status_is_another_success::when_a_range_is_requested::to_is_served_whole_without_a_part",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_with_content::to_is_sent_with_the_bytes_under_that_status",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_with_content::when_the_method_is_head::to_is_sent_with_the_head_under_that_status",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_with_content::when_the_status_is_a_redirection::to_is_sent_with_the_bytes_under_the_redirection",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_with_content::when_the_status_is_a_redirection::when_the_request_has_a_condition::to_is_not_sent_with_the_redirection_without_content",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_without_content::to_is_not_sent_with_that_304",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_without_content::when_the_status_is_204::to_is_not_sent_with_that_204",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_without_content::when_the_status_is_205::to_is_not_sent_with_that_205",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                        Ok(opened) => serve(\n                            opened.file,\n                            opened.coding,\n                            &req,\n                            Some(parts),\n                            Base::Application,\n                        ),\n"
+replace = "                        Ok(opened) => serve(\n                            opened.file,\n                            opened.coding,\n                            &req,\n                            Some(parts),\n                            Base::File,\n                        ),\n"

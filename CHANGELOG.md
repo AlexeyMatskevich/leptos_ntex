@@ -534,21 +534,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `416` that states the size in which it selected that range; 0.8.0 sent the
   `416` of `ntex-files` 3.2.0, which states the size of the file when it was
   opened.
-- Serve a file that `file_and_error_handler_with_context` finds with the
-  status and the content fields of its evaluation against the conditional
-  and range header fields of the request: the status and the content fields
-  set in its context, `Content-Type` and `ETag` among them, are no longer
-  applied to it, and a `Content-Language` set there is no longer sent with
-  its `304` and with its `206` to a request with `If-Range`. 0.8.0 applied
-  the status and each header field set there after the evaluation, so a
-  status set there replaced a `206` or a `304`, and an `ETag` set there
-  replaced the one of the file. The sections "Status" and "Header fields" of
-  the rustdoc of `ResponseOptions` give the rule.
-- Leave the `Content-Encoding` of a precompressed `.br` or `.gz` sibling out
-  of the `304` of the file and out of the `400`, `412`, `416` and `500` that
-  the adapter answers when the evaluation of the file refuses the request.
-  0.8.0 sent it with each response that it built from the evaluation of the
-  file. The rustdoc of `site_pkg_dir_service` gives the rule.
+- Evaluate a file that `file_and_error_handler_with_context` finds from the
+  status set in its context as its base status, and apply the header
+  fields set there to its responses, by the rules that the sections
+  "Status" and "Header fields" of the rustdoc of `ResponseOptions` give for
+  a stored file. 0.8.0 evaluated that file from `200` and the media type
+  of its name and then applied the status and each header field set in
+  its context to the response of that evaluation, so a status set there
+  replaced the status that the evaluation gave.
+- Send the `Content-Encoding` of a precompressed `.br` or `.gz` sibling only
+  with the responses for the file that the rustdoc of `site_pkg_dir_service`
+  names as carrying it. 0.8.0 sent it with each response that it built
+  from the evaluation of the file.
 - Name `Accept-Encoding` in the `Vary` of the responses for a file that
   `file_and_error_handler_with_context` finds and of its `406` after the
   members of `Vary` that its context sets, by the rule that the rustdoc of
@@ -556,14 +553,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the members that the context set, whatever they were.
 - Send a response whose status is `204`, `205` or `304` without content:
   a page or a server function for which that status is set through
-  `ResponseOptions`, a static page whose render set it, and the `304` of a
-  file that the adapter serves. The body of such a page is dropped without
-  a poll. 0.8.0 sent such a response with the body that the page, the
-  server function or the static page had for it, a streamed body in
-  chunks, also after the head of a `204`, which carries no
-  `Transfer-Encoding`; and it sent the `304` of a file with
-  `Content-Length: 0`. The section "Status" of the rustdoc of
-  `ResponseOptions` gives the rule.
+  `ResponseOptions`, a static page whose render set it, a file that
+  `file_and_error_handler_with_context` finds when its context sets it, and
+  the `304` of a file that the adapter serves. The body of such a page is
+  dropped without a poll. 0.8.0 sent such a response with the body that the
+  page, the server function or the static page had for it, a streamed body
+  in chunks, also after the head of a `204`, which carries no
+  `Transfer-Encoding`; for a file that `file_and_error_handler_with_context`
+  finds, it evaluated the file from `200` and then applied the status set
+  in its context; and it sent the `304` of a file with `Content-Length: 0`.
+  The section "Status" of the rustdoc of `ResponseOptions` gives the rule.
 - Answer `500` in place of a response whose status, set through
   `ResponseOptions`, is informational (`1xx`), and report the first such
   status in a process once. This `500` leaves out the content and the

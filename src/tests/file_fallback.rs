@@ -23,6 +23,12 @@ struct FileRequest {
     method: HttpMethod,
     headers: Vec<(&'static str, &'static str)>,
     context: bool,
+    /// The status that the context of the file fallback sets, when it sets
+    /// one.
+    set_status: Option<StatusCode>,
+    /// The `Content-Type` that the context of the file fallback sets, when
+    /// it sets one.
+    set_content_type: Option<&'static str>,
     package: bool,
 }
 
@@ -33,6 +39,8 @@ impl Default for FileRequest {
             method: HttpMethod::GET,
             headers: Vec::new(),
             context: false,
+            set_status: None,
+            set_content_type: None,
             package: false,
         }
     }
@@ -45,6 +53,15 @@ async fn file_request(request: FileRequest) -> FileObservation {
     std::fs::create_dir_all(root.join(".well-known/acme-challenge")).unwrap();
     std::fs::create_dir_all(root.join("subdir")).unwrap();
     std::fs::write(root.join("hello.txt"), "world!").unwrap();
+    // `hello.txt` was last modified at `Sun, 06 Nov 1994 08:49:37 GMT`, the
+    // date that the requests of the specs below compare it with.
+    std::fs::File::open(root.join("hello.txt"))
+        .unwrap()
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777)),
+        )
+        .unwrap();
     std::fs::write(root.join("assets/css/app.css"), "body{color:red}").unwrap();
     std::fs::write(root.join(".well-known/acme-challenge/token"), "acme-proof").unwrap();
     std::fs::write(root.join(".env"), "SECRET").unwrap();
@@ -63,6 +80,8 @@ async fn file_request(request: FileRequest) -> FileObservation {
         .site_pkg_dir("")
         .build();
     let add_context = request.context;
+    let set_status = request.set_status;
+    let set_content_type = request.set_content_type;
     let app = test::init_service(
         NtexApp::new()
             .state(options.clone())
@@ -77,6 +96,19 @@ async fn file_request(request: FileRequest) -> FileObservation {
                 "/{tail}*",
                 crate::file_and_error_handler_with_context(
                     move || {
+                        if let Some(status) = set_status {
+                            use_context::<crate::ResponseOptions>()
+                                .unwrap()
+                                .set_status(status);
+                        }
+                        if let Some(content_type) = set_content_type {
+                            use_context::<crate::ResponseOptions>()
+                                .unwrap()
+                                .insert_header(
+                                    header::CONTENT_TYPE,
+                                    header::HeaderValue::from_static(content_type),
+                                );
+                        }
                         if add_context {
                             let response_options = use_context::<crate::ResponseOptions>().unwrap();
                             response_options.append_header(
@@ -352,17 +384,23 @@ lets_expect! {
 }
 
 /// The request for `/app.js`, whose brotli and gzip siblings are stored,
-/// that accepts `encodings` and carries `condition`, to the file fallback or
-/// to the package scope when `package` is set.
+/// that accepts `encodings` and carries `condition`, to the file fallback,
+/// whose context sets `set_status` when it is set, or to the package scope
+/// when `package` is set.
 fn conditional_negotiated_request(
     encodings: &'static str,
     condition: Option<(&'static str, &'static str)>,
     method: HttpMethod,
+    set_status: Option<StatusCode>,
     package: bool,
 ) -> FileRequest {
     let mut request = negotiated_request(encodings, package);
     request.headers.extend(condition);
-    FileRequest { method, ..request }
+    FileRequest {
+        method,
+        set_status,
+        ..request
+    }
 }
 
 lets_expect! {
@@ -371,7 +409,8 @@ lets_expect! {
         let condition = None;
         let method = HttpMethod::GET;
         let package = false;
-        let request = conditional_negotiated_request(encodings, condition, method, package);
+        let set_status = None;
+        let request = conditional_negotiated_request(encodings, condition, method, set_status, package);
         to is_sent_with_the_representation { have(status) equal(StatusCode::OK), have(encoding) equal(Some("br".to_owned())) }
         when the_method_is_head {
             let method = HttpMethod::HEAD;
@@ -425,6 +464,194 @@ lets_expect! {
                 to is_not_sent_with_its_400 { have(status) equal(StatusCode::BAD_REQUEST), have(encoding) be_none }
             }
         }
+        when the_context_of_the_fallback_sets_a_status_with_content {
+            let set_status = Some(StatusCode::IM_A_TEAPOT);
+            to is_sent_with_the_bytes_under_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
+            when the_method_is_head {
+                let method = HttpMethod::HEAD;
+                to is_sent_with_the_head_under_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal(String::new()), have(encoding) equal(Some("br".to_owned())) }
+            }
+            when the_status_is_a_redirection {
+                let set_status = Some(StatusCode::FOUND);
+                to is_sent_with_the_bytes_under_the_redirection { have(status) equal(StatusCode::FOUND), have(body) equal("br-bytes".to_owned()), have(encoding) equal(Some("br".to_owned())) }
+                when the_request_has_a_condition {
+                    let condition = Some(("if-none-match", "*"));
+                    to is_not_sent_with_the_redirection_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()), have(encoding) be_none }
+                }
+            }
+        }
+        when the_context_of_the_fallback_sets_a_status_without_content {
+            let set_status = Some(StatusCode::NOT_MODIFIED);
+            to is_not_sent_with_that_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()), have(encoding) be_none }
+            when the_request_has_a_condition {
+                let condition = Some(("if-none-match", "*"));
+                to is_not_sent_with_that_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()), have(encoding) be_none }
+            }
+            when the_status_is_204 {
+                let set_status = Some(StatusCode::NO_CONTENT);
+                to is_not_sent_with_that_204 { have(status) equal(StatusCode::NO_CONTENT), have(body) equal(String::new()), have(encoding) be_none }
+            }
+            when the_status_is_205 {
+                let set_status = Some(StatusCode::RESET_CONTENT);
+                to is_not_sent_with_that_205 { have(status) equal(StatusCode::RESET_CONTENT), have(body) equal(String::new()), have(encoding) be_none }
+            }
+        }
+    }
+}
+
+/// The request for `/hello.txt`, the six bytes `world!` last modified at
+/// `Sun, 06 Nov 1994 08:49:37 GMT`, with `method` and `condition`, to the
+/// file fallback whose context sets `set_status`.
+fn request_after_a_status(
+    set_status: StatusCode,
+    method: HttpMethod,
+    condition: Option<(&'static str, &'static str)>,
+) -> FileRequest {
+    FileRequest {
+        method,
+        headers: condition.into_iter().collect(),
+        set_status: Some(set_status),
+        ..Default::default()
+    }
+}
+
+/// The request for `/hello.txt`, a file of the media type `text/plain`, to
+/// the file fallback whose context sets `content_type` as its
+/// `Content-Type`.
+fn request_after_a_content_type(content_type: &'static str) -> FileRequest {
+    FileRequest {
+        set_content_type: Some(content_type),
+        ..Default::default()
+    }
+}
+
+lets_expect! {
+    expect(run_ntex(file_request(request)).content_type) as the_content_type_that_the_context_sets_for_a_found_file {
+        let content_type = "text/x-app";
+        let request = request_after_a_content_type(content_type);
+
+        to is_the_media_type_of_the_file { equal(Some("text/x-app".to_owned())) }
+
+        when it_is_not_a_media_type {
+            let content_type = "not a media type";
+            to leaves_the_media_type_of_the_name_of_the_file { equal(Some("text/plain".to_owned())) }
+        }
+    }
+}
+
+lets_expect! {
+    expect(run_ntex(file_request(request))) as a_found_file_whose_context_set_a_status {
+        let set_status = StatusCode::IM_A_TEAPOT;
+        let method = HttpMethod::GET;
+        let condition = None;
+        let request = request_after_a_status(set_status, method, condition);
+
+        to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
+        when the_method_is_head {
+            let method = HttpMethod::HEAD;
+            to answers_with_that_status_without_content { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal(String::new()) }
+        }
+        when a_range_is_requested {
+            let condition = Some(("range", "bytes=1-2"));
+            to is_served_whole_without_a_part { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
+        }
+        when the_range_is_not_text {
+            let condition = Some(("range", "bytes=\u{e9}"));
+            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()), have(content_range) be_none }
+        }
+        when the_copy_of_the_client_is_current {
+            let condition = Some(("if-none-match", "*"));
+            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()) }
+        }
+        when a_precondition_fails {
+            let condition = Some(("if-match", "\"other\""));
+            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()) }
+        }
+        when the_copy_of_the_client_is_as_recent_as_the_file {
+            let condition = Some(("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"));
+            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()) }
+        }
+        when the_file_was_modified_after_the_date_of_a_precondition {
+            let condition = Some(("if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"));
+            to is_served_whole_with_that_status { have(status) equal(StatusCode::IM_A_TEAPOT), have(body) equal("world!".to_owned()) }
+        }
+
+        when the_status_is_200 {
+            let set_status = StatusCode::OK;
+            to is_served_whole_with_that_status { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()), have(content_range) be_none }
+            when a_range_is_requested {
+                let condition = Some(("range", "bytes=1-2"));
+                to is_served_as_the_part { have(status) equal(StatusCode::PARTIAL_CONTENT), have(body) equal("or".to_owned()), have(content_range) equal(Some("bytes 1-2/6".to_owned())) }
+            }
+            when the_copy_of_the_client_is_current {
+                let condition = Some(("if-none-match", "*"));
+                to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+            }
+            when a_precondition_fails {
+                let condition = Some(("if-match", "\"other\""));
+                to answers_412 { have(status) equal(StatusCode::PRECONDITION_FAILED) }
+            }
+            when the_copy_of_the_client_is_as_recent_as_the_file {
+                let condition = Some(("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"));
+                to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+            }
+            when the_file_was_modified_after_the_date_of_a_precondition {
+                let condition = Some(("if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"));
+                to answers_412 { have(status) equal(StatusCode::PRECONDITION_FAILED) }
+            }
+        }
+        when the_status_is_another_success {
+            let set_status = StatusCode::CREATED;
+            to is_served_whole_with_that_status { have(status) equal(StatusCode::CREATED), have(body) equal("world!".to_owned()) }
+            when a_range_is_requested {
+                let condition = Some(("range", "bytes=1-2"));
+                to is_served_whole_without_a_part { have(status) equal(StatusCode::CREATED), have(body) equal("world!".to_owned()), have(content_range) be_none }
+            }
+            when the_copy_of_the_client_is_current {
+                let condition = Some(("if-none-match", "*"));
+                to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+            }
+            when a_precondition_fails {
+                let condition = Some(("if-match", "\"other\""));
+                to answers_412 { have(status) equal(StatusCode::PRECONDITION_FAILED) }
+            }
+            when the_copy_of_the_client_is_as_recent_as_the_file {
+                let condition = Some(("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"));
+                to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+            }
+            when the_file_was_modified_after_the_date_of_a_precondition {
+                let condition = Some(("if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"));
+                to answers_412 { have(status) equal(StatusCode::PRECONDITION_FAILED) }
+            }
+        }
+        when the_status_is_a_redirection {
+            let set_status = StatusCode::FOUND;
+            to is_served_whole_with_that_status { have(status) equal(StatusCode::FOUND), have(body) equal("world!".to_owned()) }
+            when a_range_is_requested {
+                let condition = Some(("range", "bytes=1-2"));
+                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()), have(content_range) be_none }
+            }
+            when the_copy_of_the_client_is_current {
+                let condition = Some(("if-none-match", "*"));
+                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()) }
+            }
+            when a_precondition_fails {
+                let condition = Some(("if-match", "\"other\""));
+                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()) }
+            }
+            when the_copy_of_the_client_is_as_recent_as_the_file {
+                let condition = Some(("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"));
+                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()) }
+            }
+            when the_file_was_modified_after_the_date_of_a_precondition {
+                let condition = Some(("if-unmodified-since", "Sun, 06 Nov 1994 08:49:36 GMT"));
+                to answers_with_that_status_without_content { have(status) equal(StatusCode::FOUND), have(body) equal(String::new()) }
+            }
+        }
+        when the_status_is_304 {
+            let set_status = StatusCode::NOT_MODIFIED;
+            to answers_304_without_content { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+        }
     }
 }
 
@@ -434,7 +661,7 @@ lets_expect! {
         let condition = None;
         let method = HttpMethod::GET;
         let package = false;
-        let request = conditional_negotiated_request(encodings, condition, method, package);
+        let request = conditional_negotiated_request(encodings, condition, method, None, package);
         to names_accept_encoding_on_a_200 { contains_token("accept-encoding".to_owned()) }
         when the_method_is_head {
             let method = HttpMethod::HEAD;
@@ -460,7 +687,7 @@ lets_expect! {
         let encodings = "br";
         let condition = Some(("if-match", "\"not-current\""));
         let package = false;
-        let request = conditional_negotiated_request(encodings, condition, HttpMethod::GET, package);
+        let request = conditional_negotiated_request(encodings, condition, HttpMethod::GET, None, package);
         to names_accept_encoding_on_a_412 { contains_token("accept-encoding".to_owned()) }
         when the_range_is_unsatisfiable {
             let condition = Some(("range", "bytes=999-"));

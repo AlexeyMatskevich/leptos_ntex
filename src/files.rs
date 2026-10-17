@@ -40,17 +40,23 @@ use or_poisoned::OrPoisoned;
 /// streaming remain provided by `ntex-files`. The adapter evaluates request
 /// preconditions before ranges, including HEAD and If-Range semantics.
 ///
-/// The `Content-Encoding` of a sibling is sent with the `200` and the `206`
-/// that carry its bytes, and with the response to HEAD that stands for such
-/// a `200`. A `304`, and the `400`, `412`, `416` and `500` that the adapter
-/// answers in place of the file, do not carry it. [`file_and_error_handler`]
-/// and [`file_and_error_handler_with_context`] serve the files that they
-/// find by the same rules. The `Vary` of each of these responses, and of
-/// the `406` to a request that accepts neither the file nor a sibling,
-/// names `Accept-Encoding`, in any case, or `*`: the adapter names
-/// `Accept-Encoding` after the members of `Vary` that the context of
-/// `file_and_error_handler_with_context` sets for the response, unless one
-/// of those members is `Accept-Encoding`, in any case, or `*`.
+/// The `Content-Encoding` of a sibling is sent with a response for the file
+/// that carries the bytes of the sibling or a part of them, and with the
+/// response to HEAD that stands for such a response. The other responses
+/// for the file do not carry it: a response whose status is `204`, `205` or
+/// `304`, a redirection without content, and the `400`, `412`, `416` and
+/// `500` that the adapter answers in place of the file. The section
+/// "Status" of the rustdoc of [`ResponseOptions`] gives the statuses of the
+/// responses for a file that [`file_and_error_handler_with_context`] finds.
+/// [`file_and_error_handler`] and [`file_and_error_handler_with_context`]
+/// serve the files that they find by the same rules.
+///
+/// The `Vary` of each of these responses, and of the `406` to a request
+/// that accepts neither the file nor a sibling, names `Accept-Encoding`, in
+/// any case, or `*`: the adapter names `Accept-Encoding` after the members
+/// of `Vary` that the context of `file_and_error_handler_with_context` sets
+/// for the response, unless one of those members is `Accept-Encoding`, in
+/// any case, or `*`.
 pub fn site_pkg_dir_service<Err>(options: &LeptosOptions) -> ntex::web::Scope<Err>
 where
     Err: ErrorRenderer,
@@ -530,7 +536,9 @@ pub(crate) fn file_response(
 ) -> Result<Served, FileRefusal> {
     let response = match evaluate(file, req, base_status)? {
         Evaluation::Representation(mut response) => {
-            if let Coding::Precompressed(variant) = coding {
+            if let Coding::Precompressed(variant) = coding
+                && !crate::entry::forbids_content(response.status())
+            {
                 response.headers_mut().insert(
                     header::CONTENT_ENCODING,
                     HeaderValue::from_static(variant.header_value()),
@@ -862,9 +870,13 @@ where
 
                     let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
                     match opened {
-                        Ok(opened) => {
-                            serve(opened.file, opened.coding, &req, Some(parts), Base::File)
-                        }
+                        Ok(opened) => serve(
+                            opened.file,
+                            opened.coding,
+                            &req,
+                            Some(parts),
+                            Base::Application,
+                        ),
                         Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
                     }
                 });

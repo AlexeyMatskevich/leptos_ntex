@@ -87,10 +87,16 @@ impl ResponseParts {
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
 /// finds under the site root. The adapter serves a stored file by
 /// evaluating it against the conditional and range header fields of the
-/// request. The status set for a static page when it rendered is the status
-/// with which that evaluation answers in place of `200`; the status set in
-/// the context of `file_and_error_handler_with_context` is not applied to
-/// the file that it serves.
+/// request from a base status: the status set for a static page when it
+/// rendered, or the status set in the context of
+/// `file_and_error_handler_with_context` for the file that it finds, and
+/// `200` when none is set. The evaluation reads the `Range` of the request
+/// only from the base status `200`, and its `If-Match`, `If-None-Match`,
+/// `If-Modified-Since` and `If-Unmodified-Since` only from a base status of
+/// success (`2xx`). From a redirection status (`3xx`), it answers a request
+/// that has one of these five fields with that status and without content.
+/// Otherwise it answers as it does from `200` to the fields that it reads,
+/// with the base status in place of a `200`.
 ///
 /// An informational status (`1xx`) that these rules make the status of a
 /// response is not the status of a final response: the adapter answers
@@ -139,10 +145,11 @@ impl ResponseParts {
 /// Of the fields set here, a stored file, as the section "Status" defines
 /// it, leaves out the content fields, and leaves out
 /// `Content-Language` from a `304` and from a `206` to a request with
-/// `If-Range`; for a static page, a valid `Content-Type` set when it
-/// rendered selects the media type of its file. The `413` and the
-/// WebSocket handshake errors of the server-function handlers, the `406`
-/// of
+/// `If-Range`; a valid `Content-Type` set for a static page when it
+/// rendered, or in the context of `file_and_error_handler_with_context` for
+/// the file that it finds, selects the media type of the file. The `413`
+/// and the WebSocket handshake errors of the server-function handlers, the
+/// `406` of
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context),
 /// the `400`, `412`, `416` and `500` that the adapter answers when the
 /// evaluation of a stored file refuses the request, and the `500` in place

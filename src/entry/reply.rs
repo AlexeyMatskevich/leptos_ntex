@@ -355,13 +355,24 @@ fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
     })
 }
 
+/// Whether a response whose status is `status` has no content, whatever its
+/// body: `204`, `205` and `304` (RFC 9110, sections 6.4.1, 15.3.6 and
+/// 15.4.5).
+pub(crate) fn forbids_content(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
+    )
+}
+
 /// The body without content of a response whose status is `status` and
 /// whose body has `size` (RFC 9110, sections 6.4.1, 8.6 and 15.3.6):
 ///
-/// - `Body::None`, which ntex 3.12.3 sends without `Content-Length`, for
-///   `204` and `304`;
 /// - `Body::Empty`, which ntex 3.12.3 sends with `Content-Length: 0`, for
 ///   `205`;
+/// - `Body::None`, which ntex 3.12.3 sends without `Content-Length`, for
+///   the other statuses for which [`forbids_content`] holds, `204` and
+///   `304`;
 /// - for another status, `Body::None` for the size `None` and `Body::Empty`
 ///   for the size `Empty`, and `None` for a size `Sized` or `Stream`.
 ///
@@ -369,8 +380,8 @@ fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
 /// of these two bodies on without an encoder.
 fn without_content(status: StatusCode, size: BodySize) -> Option<Body> {
     match (status, size) {
-        (StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED, _) => Some(Body::None),
         (StatusCode::RESET_CONTENT, _) => Some(Body::Empty),
+        (status, _) if forbids_content(status) => Some(Body::None),
         (_, BodySize::None) => Some(Body::None),
         (_, BodySize::Empty) => Some(Body::Empty),
         (_, BodySize::Sized(_) | BodySize::Stream) => None,

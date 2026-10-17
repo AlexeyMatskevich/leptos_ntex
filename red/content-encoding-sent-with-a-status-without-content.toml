@@ -1,0 +1,13 @@
+about = "the Content-Encoding of a precompressed sibling is sent with each response that carries the representation of the file, also when its status is 204, 205 or 304, which carry none of its bytes"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_without_content::to_is_not_sent_with_that_304",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_without_content::when_the_status_is_204::to_is_not_sent_with_that_204",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_context_of_the_fallback_sets_a_status_without_content::when_the_status_is_205::to_is_not_sent_with_that_205",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            if let Coding::Precompressed(variant) = coding\n                && !crate::entry::forbids_content(response.status())\n            {\n"
+replace = "            if let Coding::Precompressed(variant) = coding {\n"

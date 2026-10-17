@@ -1,0 +1,15 @@
+about = "a file that file_and_error_handler_with_context finds is evaluated from 200 and its media type is the one of its name, whatever status and Content-Type its context set"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_responses_of_a_stored_file_after_the_file_fields_of_the_application::to_stored_fields_come_from_the_file",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_204::to_carry_neither_content_nor_its_framing",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_205::to_carry_empty_content",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_304::to_carry_neither_content_nor_its_framing",
+    "tests::reply_contract::expect_the_responses_whose_status_leaves_them_without_content::when_the_application_sets_an_informational_status::to_are_answered_with_an_empty_500",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                        Ok(opened) => serve(\n                            opened.file,\n                            opened.coding,\n                            &req,\n                            Some(parts),\n                            Base::Application,\n                        ),\n"
+replace = "                        Ok(opened) => serve(\n                            opened.file,\n                            opened.coding,\n                            &req,\n                            Some(parts),\n                            Base::File,\n                        ),\n"
