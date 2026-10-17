@@ -1,0 +1,11 @@
+about = "the future of bounded destroys the future that it wraps, once that future completes, as a destructor step after the poll instead of as a part of the poll, so the panic of its destructor is reported at the destructor and the service of get_server_fn_service answers with the response of its middleware instead of the answer to a panic"
+spec = "src/tests/answer_destruction.rs"
+target = "lib"
+fails = [
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_the_service_of_get_server_fn_service::when_it_is_destroyed_after_its_output::to_answers_the_panic_and_reports_it_once_at_the_service",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Ok(Poll::Ready(output)) => match this.task.end() {\n                Ok(()) => Poll::Ready(Ok(output)),\n                Err(payload) => {\n                    report_panic(this.boundary, &*payload);\n                    destroy_contained(this.task.bare, output);\n                    Poll::Ready(Err(Stopped::Panicked))\n                }\n            },\n"
+replace = "            Ok(Poll::Ready(output)) => {\n                this.task.destroy();\n                Poll::Ready(Ok(output))\n            }\n"

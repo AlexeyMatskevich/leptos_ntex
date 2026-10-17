@@ -1,0 +1,17 @@
+about = "the service of get_server_fn_service holds the future of its middleware unwrapped until its own first poll, so a caller that drops the future of the service before that poll destroys the future of the middleware outside the boundary of the service: the panic of its destructor leaves the drop and an Owner that it sets stays current"
+spec = "src/tests/answer_destruction.rs"
+target = "lib"
+fails = [
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_the_service_of_get_server_fn_service::when_it_is_destroyed_before_its_first_poll::to_reports_the_panic_once_inside_the_destruction",
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_the_service_of_get_server_fn_service::when_it_is_destroyed_before_its_first_poll::when_the_destructor_sets_another_owner::to_leaves_the_owner_of_the_caller_current",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "        })\n        .map(|run| bounded(Bare::Caller, Boundary::Service, run));\n"
+replace = "        });\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "                Ok(run) => run.await.and_then(|response| {\n"
+replace = "                Ok(run) => bounded(Bare::Caller, Boundary::Service, run).await.and_then(|response| {\n"

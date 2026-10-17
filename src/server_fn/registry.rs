@@ -165,7 +165,12 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// reported once, and the future of the service returns the response that
 /// [`PanicResponse`](crate::PanicResponse) gives, the answer to a panic. A
 /// panic in a poll of that body after the service returned its response is
-/// reported once and ends the body with an error.
+/// reported once and ends the body with an error. A panic in the destructor
+/// of a value of the application that the future of the service holds, when
+/// the caller drops that future before or after its first poll, or that the
+/// body of its response holds, when the caller drops that body, is reported
+/// once and does not leave the drop, and the reactive Owner that was current
+/// where the drop began is current again after it.
 ///
 /// The body of the response of the service holds the connection of the
 /// request for which the service runs, when that request came over HTTP/1.0
@@ -228,14 +233,13 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
                     self::chain(server_fn.clone(), &middleware)
                 })
                 .run(req)
-        });
+        })
+        .map(|run| bounded(Bare::Caller, Boundary::Service, run));
         Box::pin(SendWrapper::new(async move {
             let answered = match run {
-                Ok(run) => bounded(Bare::Caller, Boundary::Service, run)
-                    .await
-                    .and_then(|response| {
-                        bounded_body(Bare::Caller, Boundary::Service, response.take())
-                    }),
+                Ok(run) => run.await.and_then(|response| {
+                    bounded_body(Bare::Caller, Boundary::Service, response.take())
+                }),
                 Err(stopped) => Err(stopped),
             };
             let response = answered

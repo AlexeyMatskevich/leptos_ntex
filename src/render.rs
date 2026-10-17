@@ -168,6 +168,11 @@ where
 /// out-of-order / in-order / async. See the [`render_app_to_stream`] family
 /// for common choices.
 ///
+/// When the returned future is dropped before its first poll, a panic in the
+/// destructor of `additional_context` or of `app_fn` is reported once and
+/// does not leave the drop, and the reactive Owner that was current where the
+/// drop began is current again after it.
+///
 /// # Panics
 ///
 /// The returned future captures the non-[`Send`] ntex [`HttpRequest`] inside a

@@ -1,0 +1,16 @@
+about = "entry::serve builds the guarded future of its handler at its own first poll, so a caller that drops the future of entry::serve, or of handle_response_inner, before that poll destroys the handler and what it captured outside the boundary of the handler: the panic of a destructor leaves the drop and an Owner that it sets stays current"
+spec = "src/tests/answer_destruction.rs"
+target = "lib"
+fails = [
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_serve_with_a_handler_that_holds_it::when_it_is_destroyed_before_its_first_poll::to_reports_the_panic_once_inside_the_destruction",
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_serve_with_a_handler_that_holds_it::when_it_is_destroyed_before_its_first_poll::when_the_destructor_sets_another_owner::to_leaves_the_owner_of_the_caller_current",
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_handle_response_inner_through_its_app_fn::when_it_is_destroyed_before_its_first_poll::to_reports_the_panic_once_inside_the_destruction",
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_handle_response_inner_through_its_app_fn::when_it_is_destroyed_before_its_first_poll::when_the_destructor_sets_another_owner::to_leaves_the_owner_of_the_caller_current",
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_handle_response_inner_through_its_additional_context::when_it_is_destroyed_before_its_first_poll::to_reports_the_panic_once_inside_the_destruction",
+    "tests::answer_destruction::expect_an_answer_destroyed_with_a_value_of_the_application::when_it_is_the_future_of_handle_response_inner_through_its_additional_context::when_it_is_destroyed_before_its_first_poll::when_the_destructor_sets_another_owner::to_leaves_the_owner_of_the_caller_current",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    let answer = crate::owner::guarded(move || async move {\n        let reply = handler(req.clone(), payload).await;\n        reply.finish(&req)\n    });\n    async move {\n        answer\n"
+replace = "    async move {\n        crate::owner::guarded(move || async move {\n            let reply = handler(req.clone(), payload).await;\n            reply.finish(&req)\n        })\n"

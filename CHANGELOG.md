@@ -738,7 +738,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application code panics in the handler of a route of the adapter or in the
   future of `handle_response_inner` while the adapter prepares its response,
   as [README.md](README.md) says, instead of letting the panic unwind out of
-  the handler into the ntex runtime, as 0.8.0 did.
+  the handler into the ntex runtime, as 0.8.0 did. A panic in the destructor
+  of the `additional_context` callback or of the `app_fn` of
+  `handle_response_inner`, when the future that it returns is dropped before
+  its first poll, is reported once and does not leave the drop, as the
+  documentation of that function says; in 0.8.0 it left the drop.
   When the panic begins after the headers of the response were sent, as in a
   `<Suspense>` of an out-of-order stream, the body of the response ends with
   an error, and the client reads a response that ends early. Each such panic

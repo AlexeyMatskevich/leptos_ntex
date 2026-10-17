@@ -188,23 +188,26 @@ where
 /// which [`Reply::finish`] makes the response that ntex sends. `handler`
 /// and [`Reply::finish`] run in [`guarded`](crate::owner::guarded): when
 /// they panic, the answer is the reply of [`Refusal::ApplicationPanic`].
-pub(crate) async fn serve<Fut>(
+pub(crate) fn serve<Fut>(
     req: HttpRequest,
     payload: Payload,
     handler: impl FnOnce(HttpRequest, Payload) -> Fut,
-) -> HttpResponse
+) -> impl Future<Output = HttpResponse>
 where
     Fut: Future<Output = Reply>,
 {
     let request = req.clone();
-    crate::owner::guarded(move || async move {
+    let answer = crate::owner::guarded(move || async move {
         let reply = handler(req.clone(), payload).await;
         reply.finish(&req)
-    })
-    .await
-    .unwrap_or_else(|crate::owner::Stopped::Panicked| {
-        Reply::refused(Refusal::ApplicationPanic).finish(&request)
-    })
+    });
+    async move {
+        answer
+            .await
+            .unwrap_or_else(|crate::owner::Stopped::Panicked| {
+                Reply::refused(Refusal::ApplicationPanic).finish(&request)
+            })
+    }
 }
 
 /// Hands `handler` to ntex.

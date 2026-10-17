@@ -732,15 +732,16 @@ fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> std::thread::Result
 }
 
 /// The future that the handler of a route of the adapter answers with:
-/// `handler` is called at its first poll, and the future it makes is polled
-/// and destroyed, without a current Owner. A panic in any of these is
-/// reported once, at [`Boundary::Handler`], the future is destroyed as a
-/// [`contained`] step, and the result is [`Stopped::Panicked`]. Application
-/// code that the handler runs in a [`Life`] that contains its panics stops
-/// that life instead.
-pub(crate) async fn guarded<F: Future>(handler: impl FnOnce() -> F) -> Result<F::Output, Stopped> {
-    let made = caught(Bare::Ownerless, Boundary::Handler, handler)?;
-    bounded(Bare::Ownerless, Boundary::Handler, made).await
+/// [`bounded`], at [`Boundary::Handler`] and without a current Owner, of a
+/// future that calls `handler` at its first poll and then polls the future
+/// that `handler` makes. Application code that the handler runs in a
+/// [`Life`] that contains its panics stops that life instead.
+pub(crate) fn guarded<F: Future>(
+    handler: impl FnOnce() -> F,
+) -> Bounded<impl Future<Output = F::Output>> {
+    bounded(Bare::Ownerless, Boundary::Handler, async move {
+        handler().await
+    })
 }
 
 /// Calls `work` where `bare` says. A panic of the call is reported once, at
@@ -756,24 +757,52 @@ pub(crate) fn caught<R>(
     })
 }
 
-/// `future`, polled and destroyed where `bare` says. A panic of a poll is
-/// reported once, at `boundary`, the future is destroyed as a [`contained`]
-/// step, and the result is [`Stopped::Panicked`].
-pub(crate) async fn bounded<F: Future>(
-    bare: Bare,
+/// `future`, held from this call on as a value that belongs to no life:
+/// polled and destroyed where `bare` says.
+///
+/// - The poll in which `future` completes also destroys it. A panic of a
+///   poll, or of the destruction in the poll in which `future` completes, is
+///   reported once, at `boundary`, and the result is [`Stopped::Panicked`];
+///   what is left of `future` after a panic of a poll, and the output of
+///   `future` when its destruction panicked, are destroyed as [`contained`]
+///   steps.
+/// - When the returned future is dropped before `future` completes, also
+///   before its first poll, `future` is destroyed as a [`contained`] step.
+pub(crate) fn bounded<F: Future>(bare: Bare, boundary: Boundary, future: F) -> Bounded<F> {
+    Bounded {
+        task: Unowned::new(bare, Box::pin(future)),
+        boundary,
+    }
+}
+
+/// The future of [`bounded`].
+pub(crate) struct Bounded<F: ?Sized> {
+    task: Unowned<F>,
     boundary: Boundary,
-    future: F,
-) -> Result<F::Output, Stopped> {
-    let mut task = Unowned::new(bare, Box::pin(future));
-    std::future::poll_fn(|cx| match task.poll(cx) {
-        Ok(poll) => poll.map(Ok),
-        Err(payload) => {
-            report_panic(boundary, &*payload);
-            task.destroy();
-            Poll::Ready(Err(Stopped::Panicked))
+}
+
+impl<F: Future + ?Sized> Future for Bounded<F> {
+    type Output = Result<F::Output, Stopped>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match this.task.poll(cx) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(output)) => match this.task.end() {
+                Ok(()) => Poll::Ready(Ok(output)),
+                Err(payload) => {
+                    report_panic(this.boundary, &*payload);
+                    destroy_contained(this.task.bare, output);
+                    Poll::Ready(Err(Stopped::Panicked))
+                }
+            },
+            Err(payload) => {
+                report_panic(this.boundary, &*payload);
+                this.task.destroy();
+                Poll::Ready(Err(Stopped::Panicked))
+            }
         }
-    })
-    .await
+    }
 }
 
 /// `response` with its body asked for its size once, here, and then polled
@@ -829,7 +858,8 @@ impl<B: MessageBody + Unpin + ?Sized> Chunks for Loose<B> {
 }
 
 /// A value that belongs to no life: polled and destroyed where its [`Bare`]
-/// says, and destroyed as a [`contained`] step.
+/// says, and destroyed as a [`contained`] step unless [`Unowned::end`]
+/// destroys it.
 struct Unowned<F: ?Sized> {
     inner: Option<Pin<Box<F>>>,
     bare: Bare,
@@ -852,14 +882,28 @@ impl<F: ?Sized> Unowned<F> {
 
     fn destroy(&mut self) {
         if let Some(inner) = self.inner.take() {
-            let scope = self.bare.scope();
-            contained([|| {
-                if let Err(payload) = run_app(scope, || drop(inner)) {
-                    std::panic::resume_unwind(payload);
-                }
-            }]);
+            destroy_contained(self.bare, inner);
         }
     }
+
+    /// Destroys the value where its [`Bare`] says, as a part of the call
+    /// that asks for it; `Err` of the payload of the panic of its destructor.
+    fn end(&mut self) -> std::thread::Result<()> {
+        match self.inner.take() {
+            Some(inner) => run_app(self.bare.scope(), || drop(inner)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Destroys `value` where `bare` says, as a [`contained`] step.
+fn destroy_contained<T>(bare: Bare, value: T) {
+    let scope = bare.scope();
+    contained([|| {
+        if let Err(payload) = run_app(scope, || drop(value)) {
+            std::panic::resume_unwind(payload);
+        }
+    }]);
 }
 
 impl<F: Future + ?Sized> Unowned<F> {
