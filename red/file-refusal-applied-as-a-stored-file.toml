@@ -1,0 +1,12 @@
+about = "Reply::finish applies the parts that the application set to a refusal of the evaluation of a stored file as to the file, so the 400, 412 and 416 of a file carry the fields of selection that the application set"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_refusals_after_the_context_of_the_application::to_keep_their_status_and_leave_out_its_content_and_selection_fields",
+    "tests::reply_contract::expect_the_refusals_after_the_file_fields_of_the_application::to_keep_their_status_and_leave_out_its_content_and_selection_fields",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            Content::Refused(refusal) => (refusal.response(req), Authorship::Refused, parts),\n"
+replace = "            Content::Refused(refusal) => {\n                let authorship = if matches!(refusal, super::Refusal::File { .. }) {\n                    Authorship::Stored\n                } else {\n                    Authorship::Refused\n                };\n                (refusal.response(req), authorship, parts)\n            }\n"

@@ -1,0 +1,24 @@
+about = "the Content-Encoding of a precompressed sibling is sent with the 304 of the file and with the refusals of its evaluation, which carry none of its bytes"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_copy_of_the_client_is_current::to_is_not_sent_with_a_304",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_copy_of_the_client_is_current::when_the_service_is_the_package_scope::to_is_not_sent_with_its_304",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_precondition_fails::to_is_not_sent_with_a_412",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_precondition_fails::when_the_service_is_the_package_scope::to_is_not_sent_with_its_412",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::to_is_not_sent_with_a_416",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::when_the_service_is_the_package_scope::to_is_not_sent_with_its_416",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::when_gzip_is_selected::to_is_not_sent_with_the_416_of_gzip",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::to_is_not_sent_with_a_400",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::when_the_service_is_the_package_scope::to_is_not_sent_with_its_400",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        Evaluation::NotModified(response) => response,\n"
+replace = "        Evaluation::NotModified(mut response) => {\n            if let Coding::Precompressed(variant) = coding {\n                response.headers_mut().insert(\n                    header::CONTENT_ENCODING,\n                    HeaderValue::from_static(variant.header_value()),\n                );\n            }\n            response\n        }\n"
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            Content::Refused(refusal) => (refusal.response(req), Authorship::Refused, parts),\n"
+replace = "            Content::Refused(refusal) => {\n                let mut response = refusal.response(req);\n                if let super::Refusal::File {\n                    coding: crate::files::Coding::Precompressed(_),\n                    ..\n                } = refusal\n                {\n                    response\n                        .headers_mut()\n                        .insert(header::CONTENT_ENCODING, HeaderValue::from_static(\"br\"));\n                }\n                (response, Authorship::Refused, parts)\n            }\n"

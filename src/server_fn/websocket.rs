@@ -561,7 +561,7 @@ fn application_fields(
     let mut fields = response.0.headers().clone();
     if let Some(options) = options {
         let parts = std::mem::take(&mut *options.0.write().or_poisoned());
-        crate::entry::merge(&mut fields, &parts.headers, |_| true);
+        crate::entry::merge(&mut fields, &parts.headers, |_, _| true);
     }
     fields
 }

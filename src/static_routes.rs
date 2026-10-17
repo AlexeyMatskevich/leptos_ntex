@@ -1652,48 +1652,13 @@ where
                 // `open_static_response` reported the read.
                 Stored::Unreadable(_) => return Reply::refused(Refusal::StaticUnavailable, None),
             };
-            let mut file = file;
-            // MIME is application-selected representation metadata.
-            // Apply it before NamedFile evaluates HTTP conditions and
-            // ranges; the final header merge must not overwrite those
-            // derived responses. Malformed selected values retain the
-            // filename-derived default, like an absent override.
-            let media_type = parts.as_ref().and_then(|parts| {
-                parts
-                    .headers
-                    .get_all(header::CONTENT_TYPE)
-                    .last()
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse().ok())
-            });
-            if let Some(media_type) = media_type {
-                file = file.set_content_type(media_type);
-            }
-            let mut response = crate::files::file_response(
+            crate::files::serve(
                 file,
+                crate::files::Coding::NotNegotiated,
                 &req,
-                parts
-                    .as_ref()
-                    .and_then(|parts| parts.status)
-                    .unwrap_or(StatusCode::OK),
-            );
-            if let Some(mut parts) = parts {
-                // The file builder has already applied base status,
-                // preconditions and ranges to the selected representation.
-                // RFC 9110 §§15.3.7/15.4.5: Content-Location remains
-                // required, while redundant language metadata is omitted
-                // for revalidation and a range resumed with If-Range.
-                if response.status() == StatusCode::NOT_MODIFIED
-                    || (response.status() == StatusCode::PARTIAL_CONTENT
-                        && req.headers().contains_key(header::IF_RANGE))
-                {
-                    parts.headers.remove(header::CONTENT_LANGUAGE);
-                }
-                crate::entry::merge(response.headers_mut(), &parts.headers, |class| {
-                    class != crate::entry::FieldClass::Content
-                });
-            }
-            Reply::assembled(response)
+                parts,
+                crate::files::Base::Application,
+            )
         };
         async move {
             let reply = reply.await;

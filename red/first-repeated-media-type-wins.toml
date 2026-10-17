@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "                    .get_all(header::CONTENT_TYPE)\n                    .last()\n"
-replace = "                    .get_all(header::CONTENT_TYPE)\n                    .next()\n"
+file = "src/files.rs"
+find = "                .get_all(header::CONTENT_TYPE)\n                .last()\n"
+replace = "                .get_all(header::CONTENT_TYPE)\n                .next()\n"

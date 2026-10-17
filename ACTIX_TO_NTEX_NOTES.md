@@ -345,9 +345,11 @@ empty files do not enter ntex-files' zero-length range path. Unknown range units
 are ignored. Ranges only modify an otherwise 200 GET response; a captured 201
 is a complete 201. Conditional/range requests keep a captured redirect without
 range artifacts; ordinary redirects retain the existing HTML-body behavior.
-Repeated validators and negotiated encoding are handled consistently by both
-asset serving and generated static routes. Identity rejection can yield 406;
-negotiated file responses include `Vary: Accept-Encoding`.
+Asset serving, the files of `file_and_error_handler` and generated static
+routes serve a stored file through one function, so repeated validators are
+handled consistently by all three; the first two also negotiate the encoding.
+Identity rejection can yield 406; the rustdoc of `site_pkg_dir_service` gives
+the `Vary` of the negotiated file responses and of that 406.
 
 Generated HTML is accompanied by hidden digest/status/header metadata. Readers
 use the publication lock when present. If it is absent, they verify a pinned

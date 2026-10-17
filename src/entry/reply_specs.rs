@@ -1,7 +1,9 @@
 use super::*;
 use crate::entry::RefusalKind;
+use crate::files::{Coding, FileRefusal, Precompressed};
 use crate::tests::support::{
     self,
+    collection::contain_exactly,
     http::Call,
     wire::{self, Framing, MemoryPeer},
 };
@@ -95,18 +97,16 @@ struct Producer {
     polls: Rc<Cell<usize>>,
     dropped: Rc<RefCell<Option<u8>>>,
 }
-impl MessageBody for Producer {
-    fn size(&self) -> BodySize {
-        BodySize::Sized(4)
-    }
-    fn poll_next_chunk(
-        &mut self,
+impl futures::Stream for Producer {
+    type Item = std::io::Result<Bytes>;
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
         _: &mut Context<'_>,
-    ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
+    ) -> Poll<Option<std::io::Result<Bytes>>> {
         self.polls.set(self.polls.get() + 1);
-        Poll::Ready(Some(Err(Rc::new(std::io::Error::other(
+        Poll::Ready(Some(Err(std::io::Error::other(
             "body must not run for HEAD",
-        )))))
+        ))))
     }
 }
 impl Drop for Producer {
@@ -124,8 +124,9 @@ struct Lifetime {
     cleaned: usize,
     caller: Option<u8>,
 }
-/// Finishes, for HEAD, a reply owned by a life whose body is a [`Producer`]
-/// that the life holds, polls the body when `poll` is set, and drops it.
+/// Finishes, for HEAD, a reply of a page owned by a life whose HTML a
+/// [`Producer`] that the life holds yields, polls the body when `poll` is
+/// set, and drops it.
 async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     let caller = Owner::new();
     caller.set();
@@ -146,14 +147,16 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     .expect("the life runs");
     let polls = Rc::new(Cell::new(0));
     let dropped = Rc::new(RefCell::new(None));
-    let response = HttpResponse::Ok().body(Body::from_message(Producer {
+    let body = PageBody::of(Producer {
         polls: polls.clone(),
         dropped: dropped.clone(),
-    }));
+    });
     let request = ntex::web::test::TestRequest::default()
         .method(Method::HEAD)
         .to_http_request();
-    let mut response = Reply::assembled(response).owned_by(life).finish(&request);
+    let mut response = Reply::page(body, ResponseParts::default())
+        .owned_by(life)
+        .finish(&request);
     let mut body = response.take_body();
     let size = body.size();
     let eof = if poll {
@@ -179,7 +182,7 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
 fn preserves_lifetime(observed: &Lifetime) -> AssertionResult {
     equal(Lifetime {
         eof: true,
-        size: BodySize::Sized(4),
+        size: BodySize::Stream,
         polls: 0,
         retained_until_drop: true,
         drop_context: Some(42),
@@ -188,7 +191,7 @@ fn preserves_lifetime(observed: &Lifetime) -> AssertionResult {
     })(observed)
 }
 lets_expect! {
-    expect(crate::tests::run_ntex(head_reply_of_a_life(poll))) as the_head_body_of_a_life {
+    expect(crate::tests::run_ntex(head_reply_of_a_life(poll))) as the_head_page_body_of_a_life {
         let poll = true;
         to skips_producer_poll_and_preserves_its_lifetime { preserves_lifetime }
         when dropped_without_poll {
@@ -272,32 +275,61 @@ lets_expect! {
     }
 }
 
-/// The pairs of a class of header fields and an authorship whose fields
-/// join a response, as the section "Header fields" of the rustdoc of
-/// `ResponseOptions` states them.
-const JOINING: [(FieldClass, Authorship); 6] = [
-    (FieldClass::Content, Authorship::Application),
-    (FieldClass::Selection, Authorship::Application),
-    (FieldClass::Freshness, Authorship::Application),
-    (FieldClass::Application, Authorship::Application),
-    (FieldClass::Freshness, Authorship::Refused),
-    (FieldClass::Application, Authorship::Refused),
+/// A field of each class, with its class, and `content-language`, the field
+/// of selection that a revalidation leaves out.
+const SAMPLES: [(&str, FieldClass); 5] = [
+    ("etag", FieldClass::Content),
+    ("content-location", FieldClass::Selection),
+    ("content-language", FieldClass::Selection),
+    ("cache-control", FieldClass::Freshness),
+    ("x-application", FieldClass::Application),
 ];
 
-/// The pairs of a class of header fields and an authorship for which
-/// [`applies`] holds and the pair is not in [`JOINING`], or the other way
-/// round.
-fn applied_unlike_joining() -> Vec<(FieldClass, Authorship)> {
+/// The pairs of a field of [`SAMPLES`] and an authorship whose field joins
+/// a response, as the section "Header fields" of the rustdoc of
+/// `ResponseOptions` states them.
+const JOINING: [(&str, Authorship); 14] = [
+    ("etag", Authorship::Application),
+    ("content-location", Authorship::Application),
+    ("content-language", Authorship::Application),
+    ("cache-control", Authorship::Application),
+    ("x-application", Authorship::Application),
+    ("content-location", Authorship::Stored),
+    ("content-language", Authorship::Stored),
+    ("cache-control", Authorship::Stored),
+    ("x-application", Authorship::Stored),
+    ("content-location", Authorship::Revalidated),
+    ("cache-control", Authorship::Revalidated),
+    ("x-application", Authorship::Revalidated),
+    ("cache-control", Authorship::Refused),
+    ("x-application", Authorship::Refused),
+];
+
+/// The classes of fields that no field of [`SAMPLES`] is of.
+fn classes_without_a_sample() -> Vec<FieldClass> {
     FieldClass::ALL
         .iter()
-        .flat_map(|&class| {
+        .copied()
+        .filter(|class| !SAMPLES.iter().any(|(_, of)| of == class))
+        .collect()
+}
+
+/// The pairs of a field of [`SAMPLES`] and an authorship for which
+/// [`applies`] holds and the pair is not in [`JOINING`], or the other way
+/// round.
+fn applied_unlike_joining() -> Vec<(&'static str, Authorship)> {
+    SAMPLES
+        .iter()
+        .flat_map(|&(name, class)| {
             Authorship::ALL
                 .iter()
-                .map(move |&authorship| (class, authorship))
+                .map(move |&authorship| (name, class, authorship))
         })
-        .filter(|&(class, authorship)| {
-            applies(class, authorship) != JOINING.contains(&(class, authorship))
+        .filter(|&(name, class, authorship)| {
+            applies(&HeaderName::from_static(name), class, authorship)
+                != JOINING.contains(&(name, authorship))
         })
+        .map(|(name, _, authorship)| (name, authorship))
         .collect()
 }
 
@@ -345,9 +377,13 @@ fn applied(authorship: Authorship) -> Applied {
 }
 
 lets_expect! {
-    expect(applied_unlike_joining()) as the_fields_of_each_class_for_each_authorship {
+    expect(classes_without_a_sample()) as the_sample_fields {
+        to are_of_each_class { equal(Vec::<FieldClass>::new()) }
+    }
+
+    expect(applied_unlike_joining()) as the_sample_fields_for_each_authorship {
         to join_a_response_as_the_rustdoc_of_response_options_states {
-            equal(Vec::<(FieldClass, Authorship)>::new())
+            equal(Vec::<(&'static str, Authorship)>::new())
         }
     }
 
@@ -361,6 +397,24 @@ lets_expect! {
                 })
             }
         }
+        when a_stored_file_wrote_the_content {
+            let authorship = Authorship::Stored;
+            to keep_the_status_and_join_each_field_but_the_content_and_transport_ones {
+                equal(Applied {
+                    status: 400,
+                    fields: vec!["content-language", "cache-control", "x-application"],
+                })
+            }
+        }
+        when a_stored_file_revalidated_the_copy_of_the_client {
+            let authorship = Authorship::Revalidated;
+            to keep_the_status_and_join_the_freshness_and_application_fields_but_the_language {
+                equal(Applied {
+                    status: 400,
+                    fields: vec!["cache-control", "x-application"],
+                })
+            }
+        }
         when the_adapter_refused {
             let authorship = Authorship::Refused;
             to keep_the_status_and_join_the_freshness_and_application_fields {
@@ -368,6 +422,156 @@ lets_expect! {
                     status: 400,
                     fields: vec!["cache-control", "x-application"],
                 })
+            }
+        }
+    }
+}
+
+/// The `If-Range` of a request.
+#[derive(Clone, Copy)]
+enum IfRange {
+    Absent,
+    /// The `ETag` that ntex-files sends with the file.
+    TheTagOfTheFile,
+    /// `"other"`, a tag that the file does not have.
+    AnotherTag,
+}
+
+/// The status and the `Content-Language` of the response that
+/// [`Reply::finish`] gives for the file of a static page, of the six bytes
+/// `abcdef`, that [`serve`](crate::files::serve) evaluates from
+/// [`Base::Application`](crate::files::Base::Application) after the page
+/// set the status `base` and `Content-Language: de`, for a request with
+/// `method`, `If-None-Match: if_none_match`, `Range: range` and
+/// `if_range`, each when it is set. The tag of
+/// [`IfRange::TheTagOfTheFile`] is read from the response of ntex-files to
+/// a request without header fields.
+fn language_of_a_page_file(
+    method: Method,
+    base: u16,
+    if_none_match: Option<&'static str>,
+    range: Option<&'static str>,
+    if_range: IfRange,
+) -> (u16, Option<String>) {
+    let root = crate::tests::temp_site_root("language_of_a_page_file");
+    let path = root.join("page.html");
+    std::fs::write(&path, "abcdef").unwrap();
+    let open =
+        || ntex_files::NamedFile::from_file(std::fs::File::open(&path).unwrap(), &path).unwrap();
+    let mut request = ntex::web::test::TestRequest::default().method(method);
+    if let Some(if_none_match) = if_none_match {
+        request = request.header(header::IF_NONE_MATCH, if_none_match);
+    }
+    if let Some(range) = range {
+        request = request.header(header::RANGE, range);
+    }
+    match if_range {
+        IfRange::Absent => {}
+        IfRange::TheTagOfTheFile => {
+            let tag = open()
+                .into_response(&ntex::web::test::TestRequest::default().to_http_request())
+                .headers()
+                .get(header::ETAG)
+                .expect("ntex-files sends the ETag of the file")
+                .clone();
+            request = request.header(header::IF_RANGE, tag);
+        }
+        IfRange::AnotherTag => request = request.header(header::IF_RANGE, "\"other\""),
+    }
+    let request = request.to_http_request();
+    let mut parts = ResponseParts {
+        status: Some(StatusCode::from_u16(base).unwrap()),
+        ..Default::default()
+    };
+    parts.insert_header(header::CONTENT_LANGUAGE, HeaderValue::from_static("de"));
+    let response = crate::files::serve(
+        open(),
+        Coding::NotNegotiated,
+        &request,
+        Some(parts),
+        crate::files::Base::Application,
+    )
+    .finish(&request);
+    (
+        response.status().as_u16(),
+        response
+            .headers()
+            .get(header::CONTENT_LANGUAGE)
+            .map(|value| value.to_str().unwrap().to_owned()),
+    )
+}
+
+/// `language` as the `Content-Language` of a response.
+fn language(language: &str) -> Option<String> {
+    Some(language.to_owned())
+}
+
+lets_expect! {
+    expect(language_of_a_page_file(method, base, if_none_match, range, if_range)) as the_language_that_a_static_page_set_for_its_file {
+        let method = Method::GET;
+        let base = 200;
+        let if_none_match = None;
+        let range = None;
+        let if_range = IfRange::Absent;
+
+        to is_sent_with_its_200 { equal((200, language("de"))) }
+
+        when the_copy_of_the_client_is_current {
+            let if_none_match = Some("*");
+            to is_left_out_of_the_304 { equal((304, None)) }
+        }
+
+        when the_request_has_a_range {
+            let range = Some("bytes=0-1");
+            to is_sent_with_the_206 { equal((206, language("de"))) }
+
+            when the_if_range_of_the_request_is_the_tag_of_the_file {
+                let if_range = IfRange::TheTagOfTheFile;
+                to is_left_out_of_the_206 { equal((206, None)) }
+            }
+
+            when the_if_range_of_the_request_is_another_tag {
+                let if_range = IfRange::AnotherTag;
+                to is_sent_with_the_whole_200 { equal((200, language("de"))) }
+            }
+        }
+
+        when the_page_set_another_status_of_success {
+            let base = 201;
+            to is_sent_with_that_status { equal((201, language("de"))) }
+        }
+
+        when the_page_set_206 {
+            let base = 206;
+            to is_sent_with_the_206 { equal((206, language("de"))) }
+
+            when the_request_has_an_if_range {
+                let if_range = IfRange::AnotherTag;
+                to is_left_out_of_the_206 { equal((206, None)) }
+            }
+        }
+
+        when the_page_set_304 {
+            let base = 304;
+            to is_left_out_of_the_304 { equal((304, None)) }
+
+            when the_request_has_a_condition {
+                let if_none_match = Some("\"other\"");
+                to is_left_out_of_the_304 { equal((304, None)) }
+            }
+
+            when the_method_is_head {
+                let method = Method::HEAD;
+                to is_left_out_of_the_304 { equal((304, None)) }
+            }
+        }
+
+        when the_page_set_another_redirection {
+            let base = 302;
+
+            when the_request_has_a_condition {
+                let if_none_match = Some("\"other\"");
+                to is_sent_with_that_status { equal((302, language("de"))) }
             }
         }
     }
@@ -468,12 +672,28 @@ lets_expect! {
         }
         when each_stored_coding_is_refused {
             let kind = RefusalKind::NotAcceptable;
-            to is_a_406_that_varies_by_accept_encoding {
+            to is_an_empty_406 { equal(bare(406)) }
+        }
+        when a_precondition_of_the_request_fails_for_a_file {
+            let kind = RefusalKind::PreconditionFailed;
+            to is_an_empty_412 { equal(bare(412)) }
+        }
+        when no_range_of_the_request_is_in_a_file {
+            let kind = RefusalKind::RangeNotSatisfiable;
+            to is_a_416_that_states_the_size_of_the_file {
                 equal(Answer {
-                    fields: vec![("vary".to_owned(), "Accept-Encoding".to_owned())],
-                    ..bare(406)
+                    fields: vec![("content-range".to_owned(), "bytes */6".to_owned())],
+                    ..bare(416)
                 })
             }
+        }
+        when a_condition_or_range_of_the_request_cannot_be_evaluated_for_a_file {
+            let kind = RefusalKind::MalformedRequest;
+            to is_an_empty_400 { equal(bare(400)) }
+        }
+        when a_file_cannot_be_read {
+            let kind = RefusalKind::Unreadable;
+            to is_an_empty_500 { equal(bare(500)) }
         }
         when no_server_function_is_at_the_path {
             let kind = RefusalKind::UnknownServerFn;
@@ -525,6 +745,208 @@ lets_expect! {
     }
 }
 
+/// The status and the header fields, sorted by name, of the response that
+/// [`Reply::finish`] gives for the refusal `refusal` of the evaluation of a
+/// file chosen as `coding` says, after parts that set the status `202` and
+/// `x-app` as the value of `etag`, `content-location`, `content-encoding`,
+/// `cache-control` and `x-application`.
+fn refused_file(refusal: FileRefusal, coding: Coding) -> (u16, Vec<(String, String)>) {
+    let mut parts = ResponseParts {
+        status: Some(StatusCode::ACCEPTED),
+        ..Default::default()
+    };
+    for name in [
+        "etag",
+        "content-location",
+        "content-encoding",
+        "cache-control",
+        "x-application",
+    ] {
+        parts.insert_header(
+            HeaderName::from_static(name),
+            HeaderValue::from_static("x-app"),
+        );
+    }
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let response = Reply::refused(super::super::Refusal::File { refusal, coding }, Some(parts))
+        .finish(&request);
+    let mut fields = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                value.to_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    fields.sort();
+    (response.status().as_u16(), fields)
+}
+
+/// `pairs` as owned header fields.
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+lets_expect! {
+    expect(refused_file(refusal, coding)) as the_refusal_of_the_evaluation_of_a_file {
+        let coding = Coding::NotNegotiated;
+
+        when a_precondition_fails {
+            let refusal = FileRefusal::PreconditionFailed;
+            to is_a_412_with_the_freshness_and_application_fields {
+                equal((412, owned(&[("cache-control", "x-app"), ("x-application", "x-app")])))
+            }
+            when accept_encoding_chose_the_file {
+                let coding = Coding::Identity;
+                to also_varies_by_accept_encoding {
+                    equal((412, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                }
+            }
+            when accept_encoding_chose_a_precompressed_sibling {
+                let coding = Coding::Precompressed(Precompressed::Br);
+                to varies_by_accept_encoding_without_its_content_encoding {
+                    equal((412, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                }
+            }
+        }
+        when no_range_is_in_the_file {
+            let refusal = FileRefusal::RangeNotSatisfiable { size: 6 };
+            to is_a_416_with_its_range_and_the_freshness_and_application_fields {
+                equal((416, owned(&[("cache-control", "x-app"), ("content-range", "bytes */6"), ("x-application", "x-app")])))
+            }
+            when accept_encoding_chose_the_file {
+                let coding = Coding::Identity;
+                to also_varies_by_accept_encoding {
+                    equal((416, owned(&[("cache-control", "x-app"), ("content-range", "bytes */6"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                }
+            }
+            when accept_encoding_chose_a_precompressed_sibling {
+                let coding = Coding::Precompressed(Precompressed::Br);
+                to varies_by_accept_encoding_without_its_content_encoding {
+                    equal((416, owned(&[("cache-control", "x-app"), ("content-range", "bytes */6"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                }
+            }
+        }
+        when the_request_cannot_be_evaluated {
+            let refusal = FileRefusal::MalformedRequest;
+            to is_a_400_with_the_freshness_and_application_fields {
+                equal((400, owned(&[("cache-control", "x-app"), ("x-application", "x-app")])))
+            }
+            when accept_encoding_chose_the_file {
+                let coding = Coding::Identity;
+                to also_varies_by_accept_encoding {
+                    equal((400, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                }
+            }
+            when accept_encoding_chose_a_precompressed_sibling {
+                let coding = Coding::Precompressed(Precompressed::Br);
+                to varies_by_accept_encoding_without_its_content_encoding {
+                    equal((400, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                }
+            }
+        }
+        when the_file_cannot_be_read {
+            let refusal = FileRefusal::Unreadable;
+            to is_a_500_with_the_freshness_and_application_fields {
+                equal((500, owned(&[("cache-control", "x-app"), ("x-application", "x-app")])))
+            }
+            when accept_encoding_chose_the_file {
+                let coding = Coding::Identity;
+                to also_varies_by_accept_encoding {
+                    equal((500, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                }
+            }
+            when accept_encoding_chose_a_precompressed_sibling {
+                let coding = Coding::Precompressed(Precompressed::Br);
+                to varies_by_accept_encoding_without_its_content_encoding {
+                    equal((500, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                }
+            }
+        }
+    }
+}
+
+/// The members of the `Vary` of `response`, trimmed, in the order of its
+/// lines.
+fn vary_members(response: &HttpResponse) -> Vec<String> {
+    response
+        .headers()
+        .get_all(header::VARY)
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|member| member.trim().to_owned())
+        .collect()
+}
+
+/// The variants of [`Refusal`](super::super::Refusal) whose
+/// [`RefusalKind::sample`], a refusal of a file chosen without
+/// `Accept-Encoding` for the variants of a file, gives a response through
+/// [`Reply::finish`] that names `Accept-Encoding` in `Vary`.
+fn kinds_varied_by_accept_encoding() -> Vec<RefusalKind> {
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    RefusalKind::ALL
+        .iter()
+        .copied()
+        .filter(|kind| {
+            vary_members(&Reply::refused(kind.sample(), None).finish(&request))
+                .iter()
+                .any(|member| member.eq_ignore_ascii_case("Accept-Encoding"))
+        })
+        .collect()
+}
+
+/// The members of the `Vary` of the response that [`Reply::finish`] gives
+/// for [`Refusal::NotAcceptable`](super::super::Refusal::NotAcceptable)
+/// after parts that set `Vary` to `context`, when it is set, in the order
+/// in which the response sends them.
+fn vary_of_a_406(context: Option<&'static str>) -> Vec<String> {
+    let mut parts = ResponseParts::default();
+    if let Some(context) = context {
+        parts.insert_header(header::VARY, HeaderValue::from_static(context));
+    }
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let response =
+        Reply::refused(super::super::Refusal::NotAcceptable, Some(parts)).finish(&request);
+    vary_members(&response)
+}
+
+lets_expect! {
+    expect(kinds_varied_by_accept_encoding()) as the_replies_of_the_refusals {
+        to name_accept_encoding_in_vary_only_for_a_406 { equal(vec![RefusalKind::NotAcceptable]) }
+    }
+
+    expect(vary_of_a_406(context)) as the_vary_of_the_reply_of_a_406 {
+        let context = None;
+
+        to names_accept_encoding { equal(vec!["Accept-Encoding".to_owned()]) }
+
+        when the_application_named_accept_encoding {
+            let context = Some("Accept-Encoding");
+            to names_it_once { equal(vec!["Accept-Encoding".to_owned()]) }
+        }
+
+        when the_application_named_accept_encoding_in_lower_case {
+            let context = Some("accept-encoding");
+            to names_it_once_as_the_application_did { equal(vec!["accept-encoding".to_owned()]) }
+        }
+
+        when the_application_named_another_field {
+            let context = Some("Origin");
+            to names_accept_encoding_after_it { equal(vec!["Origin".to_owned(), "Accept-Encoding".to_owned()]) }
+        }
+
+        when the_application_named_every_field {
+            let context = Some("*");
+            to keeps_the_wildcard_alone { equal(vec!["*".to_owned()]) }
+        }
+    }
+}
+
 /// The status, the number of header fields and the body size of the
 /// response that [`Reply::finish`] gives for [`Reply::detached`].
 fn detached_response() -> (u16, usize, BodySize) {
@@ -540,5 +962,99 @@ fn detached_response() -> (u16, usize, BodySize) {
 lets_expect! {
     expect(detached_response()) as the_response_of_a_detached_reply {
         to is_a_200_without_fields_or_body { equal((200, 0, BodySize::Empty)) }
+    }
+}
+
+/// The members of the `Vary` lines of a response whose lines of `Vary` are
+/// `existing`, each appended on its own line, after [`vary`] named
+/// [`Selector::AcceptEncoding`] in them. A response without `Vary` cannot
+/// tell the check for a member already named from an append, so the
+/// contexts that are not the default carry lines. The leaves compare the
+/// members in any order: what they check is how many times each member
+/// occurs.
+fn vary_after_naming_accept_encoding(existing: &'static [&'static str]) -> Vec<String> {
+    let mut headers = HeaderMap::new();
+    for line in existing {
+        headers.append(header::VARY, HeaderValue::from_static(line));
+    }
+    vary(&mut headers, super::Selector::AcceptEncoding);
+    headers
+        .get_all(header::VARY)
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|value| value.trim().to_owned())
+        .collect()
+}
+
+lets_expect! {
+    expect(vary_after_naming_accept_encoding(existing)) as the_vary_of_a_reply_selected_by_accept_encoding {
+        let existing: &'static [&'static str] = &[];
+
+        to appends_accept_encoding_once {
+            contain_exactly(&["Accept-Encoding"])
+        }
+
+        when accept_encoding_is_already_advertised {
+            let existing: &'static [&'static str] = &["Accept-Encoding"];
+            to is_not_duplicated {
+                contain_exactly(&["Accept-Encoding"])
+            }
+        }
+
+        when a_wildcard_vary_is_present {
+            let existing: &'static [&'static str] = &["*"];
+            to leaves_the_wildcard_untouched {
+                contain_exactly(&["*"])
+            }
+        }
+
+        // The dedup is case-insensitive and scans every comma-separated
+        // token, so neither a lowercase value nor `Accept-Encoding` buried
+        // in a list gets a duplicate appended.
+        when accept_encoding_is_already_advertised_in_lowercase {
+            let existing: &'static [&'static str] = &["accept-encoding"];
+            to is_not_duplicated_case_insensitively {
+                contain_exactly(&["accept-encoding"])
+            }
+        }
+
+        when accept_encoding_is_one_token_in_a_comma_list {
+            let existing: &'static [&'static str] = &["Origin, Accept-Encoding"];
+            to is_not_duplicated_within_the_list {
+                contain_exactly(&["Origin", "Accept-Encoding"])
+            }
+        }
+
+        // An empty existing Vary value is a distinct no-type-domain
+        // state: an already-set-but-vacuous header some middleware might
+        // leave behind. It contributes no dedup-relevant token, so the
+        // append still happens — asserted as an exact two-element
+        // result (not just "contains Accept-Encoding"), pinning that the
+        // empty split token is preserved rather than silently dropped.
+        when the_existing_vary_value_is_empty {
+            let existing: &'static [&'static str] = &[""];
+            to still_appends_accept_encoding {
+                contain_exactly(&["", "Accept-Encoding"])
+            }
+        }
+
+        when the_existing_vary_value_is_whitespace_only {
+            let existing: &'static [&'static str] = &["   "];
+            to still_appends_accept_encoding {
+                contain_exactly(&["", "Accept-Encoding"])
+            }
+        }
+
+        // Two separately-appended Vary header LINES (as multiple
+        // middlewares calling `.append` would produce), not one
+        // comma-joined value — exercises `get_all`'s iteration across
+        // distinct header instances rather than just `split(',')`
+        // within a single line.
+        when accept_encoding_is_already_advertised_on_a_separate_vary_line {
+            let existing: &'static [&'static str] = &["Origin", "Accept-Encoding"];
+            to is_not_duplicated_across_lines {
+                contain_exactly(&["Origin", "Accept-Encoding"])
+            }
+        }
     }
 }

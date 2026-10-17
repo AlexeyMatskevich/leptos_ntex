@@ -1,0 +1,13 @@
+about = "the reply of a 406 to a request that accepts no coding of the file does not name Accept-Encoding in Vary"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_replies_of_the_refusals::to_name_accept_encoding_in_vary_only_for_a_406",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_406::to_names_accept_encoding",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_406::when_the_application_named_another_field::to_names_accept_encoding_after_it",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        Content::Refused(super::Refusal::NotAcceptable) => return &[Selector::AcceptEncoding],\n"
+replace = ""

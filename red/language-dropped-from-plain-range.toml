@@ -1,9 +1,9 @@
-about = "a static 206 response to a Range request without If-Range drops the Content-Language header"
+about = "a 206 response of a stored file to a Range request without If-Range drops the Content-Language that the application set"
 spec = "tests/static_artifacts.rs"
 target = "static_artifacts"
 fails = ["expect_static_representation_metadata::when_the_request_has_a_range::to_retains_required_representation_fields"]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "                    || (response.status() == StatusCode::PARTIAL_CONTENT\n                        && req.headers().contains_key(header::IF_RANGE))\n"
-replace = "                    || (response.status() == StatusCode::PARTIAL_CONTENT)\n"
+file = "src/files.rs"
+find = "        || (response.status() == StatusCode::PARTIAL_CONTENT\n            && req.headers().contains_key(header::IF_RANGE));\n"
+replace = "        || response.status() == StatusCode::PARTIAL_CONTENT;\n"

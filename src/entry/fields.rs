@@ -89,13 +89,14 @@ pub(crate) fn field_rule(name: &HeaderName) -> FieldRule {
 
 /// Merges into `headers` the values of `fields`, which the application set
 /// through `ResponseOptions`: of each field whose [`field_rule`] is a
-/// [`FieldRule::Captured`] whose class `joins` holds for, by its [`Merge`].
+/// [`FieldRule::Captured`] for whose name and class `joins` holds, by its
+/// [`Merge`].
 /// The values of a field of [`FieldRule::Protocol`] join nothing, and the
 /// first such field in a process is reported once.
 pub(crate) fn merge(
     headers: &mut HeaderMap,
     fields: &HeaderMap,
-    joins: impl Fn(FieldClass) -> bool,
+    joins: impl Fn(&HeaderName, FieldClass) -> bool,
 ) {
     static PROTOCOL_FIELD: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
     for key in fields.keys() {
@@ -110,7 +111,7 @@ pub(crate) fn merge(
                 });
                 continue;
             }
-            FieldRule::Captured { class, merge } if joins(class) => merge,
+            FieldRule::Captured { class, merge } if joins(key, class) => merge,
             FieldRule::Captured { .. } => continue,
         };
         let values = fields.get_all(key);

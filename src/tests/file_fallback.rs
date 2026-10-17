@@ -351,6 +351,132 @@ lets_expect! {
     }
 }
 
+/// The request for `/app.js`, whose brotli and gzip siblings are stored,
+/// that accepts `encodings` and carries `condition`, to the file fallback or
+/// to the package scope when `package` is set.
+fn conditional_negotiated_request(
+    encodings: &'static str,
+    condition: Option<(&'static str, &'static str)>,
+    method: HttpMethod,
+    package: bool,
+) -> FileRequest {
+    let mut request = negotiated_request(encodings, package);
+    request.headers.extend(condition);
+    FileRequest { method, ..request }
+}
+
+lets_expect! {
+    expect(run_ntex(file_request(request))) as the_content_encoding_of_a_precompressed_file {
+        let encodings = "br";
+        let condition = None;
+        let method = HttpMethod::GET;
+        let package = false;
+        let request = conditional_negotiated_request(encodings, condition, method, package);
+        to is_sent_with_the_representation { have(status) equal(StatusCode::OK), have(encoding) equal(Some("br".to_owned())) }
+        when the_method_is_head {
+            let method = HttpMethod::HEAD;
+            to is_sent_with_the_head_of_the_representation { have(status) equal(StatusCode::OK), have(encoding) equal(Some("br".to_owned())) }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to is_sent_with_its_head_of_the_representation { have(status) equal(StatusCode::OK), have(encoding) equal(Some("br".to_owned())) }
+            }
+        }
+        when a_range_is_served {
+            let condition = Some(("range", "bytes=0-1"));
+            to is_sent_with_the_part_of_the_representation { have(status) equal(StatusCode::PARTIAL_CONTENT), have(encoding) equal(Some("br".to_owned())) }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to is_sent_with_the_same_part { have(status) equal(StatusCode::PARTIAL_CONTENT), have(encoding) equal(Some("br".to_owned())) }
+            }
+        }
+        when the_copy_of_the_client_is_current {
+            let condition = Some(("if-none-match", "*"));
+            to is_not_sent_with_a_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(encoding) be_none }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to is_not_sent_with_its_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(encoding) be_none }
+            }
+        }
+        when the_precondition_fails {
+            let condition = Some(("if-match", "\"not-current\""));
+            to is_not_sent_with_a_412 { have(status) equal(StatusCode::PRECONDITION_FAILED), have(encoding) be_none }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to is_not_sent_with_its_412 { have(status) equal(StatusCode::PRECONDITION_FAILED), have(encoding) be_none }
+            }
+        }
+        when the_range_is_unsatisfiable {
+            let condition = Some(("range", "bytes=999-"));
+            to is_not_sent_with_a_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to is_not_sent_with_its_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
+            }
+            when gzip_is_selected {
+                let encodings = "gzip";
+                to is_not_sent_with_the_416_of_gzip { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
+            }
+        }
+        when the_range_is_not_text {
+            let condition = Some(("range", "bytes=\u{e9}"));
+            to is_not_sent_with_a_400 { have(status) equal(StatusCode::BAD_REQUEST), have(encoding) be_none }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to is_not_sent_with_its_400 { have(status) equal(StatusCode::BAD_REQUEST), have(encoding) be_none }
+            }
+        }
+    }
+}
+
+lets_expect! {
+    expect(run_ntex(file_request(request)).vary) as the_vary_of_a_response_of_a_negotiated_file {
+        let encodings = "br";
+        let condition = None;
+        let method = HttpMethod::GET;
+        let package = false;
+        let request = conditional_negotiated_request(encodings, condition, method, package);
+        to names_accept_encoding_on_a_200 { contains_token("accept-encoding".to_owned()) }
+        when the_method_is_head {
+            let method = HttpMethod::HEAD;
+            to names_accept_encoding_on_the_head_of_a_200 { contains_token("accept-encoding".to_owned()) }
+        }
+        when a_range_is_served {
+            let condition = Some(("range", "bytes=0-1"));
+            to names_accept_encoding_on_a_206 { contains_token("accept-encoding".to_owned()) }
+        }
+        when the_copy_of_the_client_is_current {
+            let condition = Some(("if-none-match", "*"));
+            to names_accept_encoding_on_a_304 { contains_token("accept-encoding".to_owned()) }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to names_accept_encoding_on_its_304 { contains_token("accept-encoding".to_owned()) }
+            }
+        }
+    }
+}
+
+lets_expect! {
+    expect(run_ntex(file_request(request)).vary) as the_vary_of_a_refusal_of_a_negotiated_file {
+        let encodings = "br";
+        let condition = Some(("if-match", "\"not-current\""));
+        let package = false;
+        let request = conditional_negotiated_request(encodings, condition, HttpMethod::GET, package);
+        to names_accept_encoding_on_a_412 { contains_token("accept-encoding".to_owned()) }
+        when the_range_is_unsatisfiable {
+            let condition = Some(("range", "bytes=999-"));
+            to names_accept_encoding_on_a_416 { contains_token("accept-encoding".to_owned()) }
+        }
+        when the_range_is_not_text {
+            let condition = Some(("range", "bytes=\u{e9}"));
+            to names_accept_encoding_on_a_400 { contains_token("accept-encoding".to_owned()) }
+            when the_service_is_the_package_scope {
+                let package = true;
+                to names_accept_encoding_on_its_400 { contains_token("accept-encoding".to_owned()) }
+            }
+        }
+    }
+}
+
 lets_expect! {
     expect(run_ntex(file_request(request))) as the_file_conditional_response {
         let headers = Vec::new();
@@ -566,6 +692,123 @@ lets_expect! {
                 have(status) equal(StatusCode::NOT_ACCEPTABLE), have(body) equal(String::new()),
                 have(context) equal(Some("yes".to_owned())), have(vary) contains_token("accept-encoding".to_owned()),
                 have(cookies) equal(vec!["session=one; HttpOnly".to_owned(), "csrf=two; SameSite=Lax".to_owned()])
+            }
+        }
+    }
+}
+
+/// What `file_and_error_handler_with_context`, whose context sets
+/// `Content-Language: de` and `vary` as its `Vary`, answers to a GET of
+/// its file of the six bytes `world!`, last modified at
+/// `Sun, 06 Nov 1994 08:49:37 GMT`, with the header fields `headers`: the
+/// status, the `Content-Language` and the members of `Vary`.
+async fn found_file_with_context_fields(
+    vary: &'static str,
+    headers: Vec<(&'static str, &'static str)>,
+) -> (StatusCode, Option<String>, Vec<String>) {
+    let root = temp_site_root("found_file_with_context_fields");
+    let path = root.join("dated.txt");
+    std::fs::write(&path, "world!").unwrap();
+    let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    let options = LeptosOptions::builder()
+        .output_name("found_file_with_context_fields")
+        .site_root(root.to_string_lossy().into_owned())
+        .build();
+    let app = test::init_service(NtexApp::new().state(options).route(
+        "/{tail}*",
+        crate::file_and_error_handler_with_context(
+            move || {
+                let response_options = use_context::<crate::ResponseOptions>().unwrap();
+                response_options.insert_header(
+                    header::CONTENT_LANGUAGE,
+                    header::HeaderValue::from_static("de"),
+                );
+                response_options
+                    .insert_header(header::VARY, header::HeaderValue::from_static(vary));
+            },
+            |_: LeptosOptions| "missing",
+        ),
+    ))
+    .await;
+    let mut request = test::TestRequest::with_uri("/dated.txt");
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let response = test::call_service(&app, request.to_request()).await;
+    let language = response
+        .headers()
+        .get(header::CONTENT_LANGUAGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let vary = response
+        .headers()
+        .get_all(header::VARY)
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|member| member.trim().to_owned())
+        .collect();
+    (response.status(), language, vary)
+}
+
+lets_expect! {
+    expect(run_ntex(found_file_with_context_fields(vary, headers))) as the_fields_that_the_context_sets_for_a_found_file {
+        let vary = "Accept-Encoding";
+        let headers = Vec::new();
+
+        to are_sent_with_the_file {
+            equal((StatusCode::OK, Some("de".to_owned()), vec!["Accept-Encoding".to_owned()]))
+        }
+
+        when the_context_names_another_field_in_vary {
+            let vary = "Origin";
+            to are_sent_with_the_file_before_accept_encoding {
+                equal((StatusCode::OK, Some("de".to_owned()), vec!["Origin".to_owned(), "Accept-Encoding".to_owned()]))
+            }
+        }
+
+        when a_range_is_served {
+            let headers = vec![("range", "bytes=1-2")];
+            to are_sent_with_the_part {
+                equal((StatusCode::PARTIAL_CONTENT, Some("de".to_owned()), vec!["Accept-Encoding".to_owned()]))
+            }
+
+            when the_if_range_of_the_request_is_the_date_of_the_file {
+                let headers = vec![("range", "bytes=1-2"), ("if-range", "Sun, 06 Nov 1994 08:49:37 GMT")];
+                to are_sent_with_the_part_without_the_language {
+                    equal((StatusCode::PARTIAL_CONTENT, None, vec!["Accept-Encoding".to_owned()]))
+                }
+            }
+
+            when the_if_range_of_the_request_is_another_date {
+                let headers = vec![("range", "bytes=1-2"), ("if-range", "Sun, 06 Nov 1994 08:49:36 GMT")];
+                to are_sent_with_the_file {
+                    equal((StatusCode::OK, Some("de".to_owned()), vec!["Accept-Encoding".to_owned()]))
+                }
+            }
+        }
+
+        when the_copy_of_the_client_is_current {
+            let headers = vec![("if-none-match", "*")];
+            to are_sent_with_the_304_without_the_language {
+                equal((StatusCode::NOT_MODIFIED, None, vec!["Accept-Encoding".to_owned()]))
+            }
+        }
+
+        when a_precondition_of_the_request_fails {
+            let headers = vec![("if-match", "\"other\"")];
+            to name_accept_encoding_once_in_the_412_without_the_language {
+                equal((StatusCode::PRECONDITION_FAILED, None, vec!["Accept-Encoding".to_owned()]))
+            }
+        }
+
+        when the_request_accepts_no_coding_of_the_file {
+            let headers = vec![("accept-encoding", "identity;q=0,*;q=0")];
+            to name_accept_encoding_once_in_the_406_without_the_language {
+                equal((StatusCode::NOT_ACCEPTABLE, None, vec!["Accept-Encoding".to_owned()]))
             }
         }
     }

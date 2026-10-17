@@ -2,11 +2,11 @@ about = "applies lets the content and the selection fields that the application 
 spec = "src/entry/reply_specs.rs"
 target = "lib"
 fails = [
-    "entry::reply::specs::expect_the_fields_of_each_class_for_each_authorship::to_join_a_response_as_the_rustdoc_of_response_options_states",
+    "entry::reply::specs::expect_the_sample_fields_for_each_authorship::to_join_a_response_as_the_rustdoc_of_response_options_states",
     "entry::reply::specs::expect_the_parts_that_the_application_set::when_the_adapter_refused::to_keep_the_status_and_join_the_freshness_and_application_fields",
 ]
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "        | (FieldClass::Application, Authorship::Refused) => true,\n        (FieldClass::Content, Authorship::Refused)\n        | (FieldClass::Selection, Authorship::Refused) => false,\n"
-replace = "        | (FieldClass::Application, Authorship::Refused)\n        | (FieldClass::Content, Authorship::Refused)\n        | (FieldClass::Selection, Authorship::Refused) => true,\n"
+find = "        | (FieldClass::Application, Authorship::Refused) => true,\n        (FieldClass::Selection, Authorship::Revalidated) => name != header::CONTENT_LANGUAGE,\n        (FieldClass::Content, Authorship::Stored)\n        | (FieldClass::Content, Authorship::Revalidated)\n        | (FieldClass::Content, Authorship::Refused)\n        | (FieldClass::Selection, Authorship::Refused) => false,\n"
+replace = "        | (FieldClass::Application, Authorship::Refused)\n        | (FieldClass::Content, Authorship::Refused)\n        | (FieldClass::Selection, Authorship::Refused) => true,\n        (FieldClass::Selection, Authorship::Revalidated) => name != header::CONTENT_LANGUAGE,\n        (FieldClass::Content, Authorship::Stored)\n        | (FieldClass::Content, Authorship::Revalidated) => false,\n"

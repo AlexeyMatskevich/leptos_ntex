@@ -32,8 +32,9 @@ mod fields;
 mod reply;
 
 pub(crate) use fields::{FieldClass, FieldRule, field_rule, merge};
-pub(crate) use reply::{Authorship, Reply, apply, terminating};
+pub(crate) use reply::{Reply, terminating};
 
+use crate::files::{Coding, FileRefusal};
 use crate::owner::{Life, OnPanic, OwnerContextFuture, Tasks};
 use crate::server_fn::NtexExecutor;
 use crate::server_fn::websocket::Requirement;
@@ -150,6 +151,13 @@ pub(crate) enum Refusal {
     /// The request refuses each coding in which the file at its path is
     /// stored.
     NotAcceptable,
+    /// The evaluation of the file at the path of the request, chosen as
+    /// `coding` says, against the conditions and the range of the request
+    /// ended in `refusal`.
+    File {
+        refusal: FileRefusal,
+        coding: Coding,
+    },
     /// No server function is registered at `path`.
     UnknownServerFn { path: String },
     /// The server functions at `path`, which take the methods of `allow`,
@@ -194,9 +202,15 @@ impl Refusal {
             Self::UnsupportedSsrMode => HttpResponse::InternalServerError()
                 .body("This rendering mode is not supported."),
             Self::NotFound => HttpResponse::NotFound().finish(),
-            Self::NotAcceptable => HttpResponse::NotAcceptable()
-                .header(header::VARY, "Accept-Encoding")
-                .finish(),
+            Self::NotAcceptable => HttpResponse::NotAcceptable().finish(),
+            Self::File { refusal, .. } => match refusal {
+                FileRefusal::PreconditionFailed => HttpResponse::PreconditionFailed().finish(),
+                FileRefusal::RangeNotSatisfiable { size } => HttpResponse::RangeNotSatisfiable()
+                    .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                    .finish(),
+                FileRefusal::MalformedRequest => HttpResponse::BadRequest().finish(),
+                FileRefusal::Unreadable => HttpResponse::InternalServerError().finish(),
+            },
             Self::UnknownServerFn { path } => HttpResponse::BadRequest().body(format!(
                 "Could not find a server function at the route {path}. \
 \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.",
@@ -236,6 +250,10 @@ enumerated! {
         UnsupportedSsrMode,
         NotFound,
         NotAcceptable,
+        PreconditionFailed,
+        RangeNotSatisfiable,
+        MalformedRequest,
+        Unreadable,
         UnknownServerFn,
         MethodNotAllowed,
         PayloadTooLarge,
@@ -256,6 +274,12 @@ impl Refusal {
             Self::UnsupportedSsrMode => RefusalKind::UnsupportedSsrMode,
             Self::NotFound => RefusalKind::NotFound,
             Self::NotAcceptable => RefusalKind::NotAcceptable,
+            Self::File { refusal, .. } => match refusal {
+                FileRefusal::PreconditionFailed => RefusalKind::PreconditionFailed,
+                FileRefusal::RangeNotSatisfiable { .. } => RefusalKind::RangeNotSatisfiable,
+                FileRefusal::MalformedRequest => RefusalKind::MalformedRequest,
+                FileRefusal::Unreadable => RefusalKind::Unreadable,
+            },
             Self::UnknownServerFn { .. } => RefusalKind::UnknownServerFn,
             Self::MethodNotAllowed { .. } => RefusalKind::MethodNotAllowed,
             Self::PayloadTooLarge { .. } => RefusalKind::PayloadTooLarge,
@@ -269,9 +293,14 @@ impl Refusal {
 #[cfg(test)]
 impl RefusalKind {
     /// A refusal of this variant: `/api/f` for a path, `PUT` for a method,
-    /// `GET, POST` for the allowed methods, `64` for a limit and
-    /// [`Requirement::VersionSupported`] for a requirement.
+    /// `GET, POST` for the allowed methods, `64` for a limit,
+    /// [`Requirement::VersionSupported`] for a requirement, `6` for the size
+    /// of a file and [`Coding::NotNegotiated`] for its coding.
     pub(crate) fn sample(self) -> Refusal {
+        let file = |refusal| Refusal::File {
+            refusal,
+            coding: Coding::NotNegotiated,
+        };
         match self {
             Self::MissingOptions => Refusal::MissingOptions,
             Self::MissingScope => Refusal::MissingScope,
@@ -279,6 +308,10 @@ impl RefusalKind {
             Self::UnsupportedSsrMode => Refusal::UnsupportedSsrMode,
             Self::NotFound => Refusal::NotFound,
             Self::NotAcceptable => Refusal::NotAcceptable,
+            Self::PreconditionFailed => file(FileRefusal::PreconditionFailed),
+            Self::RangeNotSatisfiable => file(FileRefusal::RangeNotSatisfiable { size: 6 }),
+            Self::MalformedRequest => file(FileRefusal::MalformedRequest),
+            Self::Unreadable => file(FileRefusal::Unreadable),
             Self::UnknownServerFn => Refusal::UnknownServerFn {
                 path: "/api/f".to_owned(),
             },

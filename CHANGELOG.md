@@ -517,6 +517,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field that the context callback set there to this `406`. The sections
   "Status" and "Header fields" of the rustdoc of `ResponseOptions` give
   the rule.
+- Answer a request that the evaluation of a stored file refuses, for a
+  static page served from its published file and for a file that
+  `file_and_error_handler`, `file_and_error_handler_with_context` or
+  `site_pkg_dir_service` serves, with a `400`, `412`, `416` or `500` of the
+  adapter that keeps its status and leaves out the content and selection
+  fields set through `ResponseOptions`. To these responses of a static page,
+  0.8.0 applied the selection fields that the page set, and to these
+  responses of a file that `file_and_error_handler_with_context` finds, the
+  status and each header field that its context set. The `412` no longer
+  carries the `Content-Type`, `ETag`, `Last-Modified`, `Accept-Ranges` and
+  `Content-Disposition` of the file, which 0.8.0 sent with it. The sections
+  "Status" and "Header fields" of the rustdoc of `ResponseOptions` give the
+  rule. When `ntex-files` answers `416` to the range that the adapter
+  selected in a file that grew after it was opened, the adapter answers a
+  `416` that states the size in which it selected that range; 0.8.0 sent the
+  `416` of `ntex-files` 3.2.0, which states the size of the file when it was
+  opened.
+- Serve a file that `file_and_error_handler_with_context` finds with the
+  status and the content fields of its evaluation against the conditional
+  and range header fields of the request: the status and the content fields
+  set in its context, `Content-Type` and `ETag` among them, are no longer
+  applied to it, and a `Content-Language` set there is no longer sent with
+  its `304` and with its `206` to a request with `If-Range`. 0.8.0 applied
+  the status and each header field set there after the evaluation, so a
+  status set there replaced a `206` or a `304`, and an `ETag` set there
+  replaced the one of the file. The sections "Status" and "Header fields" of
+  the rustdoc of `ResponseOptions` give the rule.
+- Leave the `Content-Encoding` of a precompressed `.br` or `.gz` sibling out
+  of the `304` of the file and out of the `400`, `412`, `416` and `500` that
+  the adapter answers when the evaluation of the file refuses the request.
+  0.8.0 sent it with each response that it built from the evaluation of the
+  file. The rustdoc of `site_pkg_dir_service` gives the rule.
+- Name `Accept-Encoding` in the `Vary` of the responses for a file that
+  `file_and_error_handler_with_context` finds and of its `406` after the
+  members of `Vary` that its context sets, by the rule that the rustdoc of
+  `site_pkg_dir_service` gives. 0.8.0 named `Accept-Encoding` there first,
+  before the members that the context set, whatever they were.
 
 ### Changed
 

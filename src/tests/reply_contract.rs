@@ -65,12 +65,27 @@ table! {
         /// `file_and_error_handler` for a file that fails the precondition
         /// of the request.
         FallbackFailedPrecondition,
+        /// `file_and_error_handler` for a file and a range of the request
+        /// that the file cannot satisfy.
+        FallbackUnsatisfiableRange,
+        /// `file_and_error_handler` for a file and a `Range` that is not
+        /// text.
+        FallbackMalformedRange,
         /// `site_pkg_dir_service` for a file of the package directory.
         PackageAsset,
         /// `site_pkg_dir_service` for a path without a file.
         PackageMiss,
         /// A static route whose page was generated at startup.
         StaticHit,
+        /// A static route whose page, generated at startup, sets the fields
+        /// of [`Fields::File`].
+        StaticHitWithFields,
+        /// That route, for a request whose precondition its page fails.
+        StaticFailedPrecondition,
+        /// That route, for a range that its page cannot satisfy.
+        StaticUnsatisfiableRange,
+        /// That route, for a `Range` that is not text.
+        StaticMalformedRange,
         /// A static route whose page is not published yet.
         StaticMiss,
         /// A static route whose render sets an error status.
@@ -115,8 +130,9 @@ enum Methods {
     /// The route of the entry is bound to GET, and with GET to HEAD.
     GetAndHead,
     /// The answer of the entry is defined for a request of the one method
-    /// named: the method of its route, of its server function or of the
-    /// WebSocket handshake.
+    /// named: the method of its route, of its server function, of the
+    /// WebSocket handshake, or the one method for which a server reads
+    /// `Range`.
     Only(&'static str),
     /// The answer of the entry is a refusal of `handle_server_fns` by the
     /// path or the method of the request itself, so the entry is defined for
@@ -141,6 +157,8 @@ fn method(entry: Entry) -> Methods {
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::StaticHit
+        | Entry::StaticHitWithFields
+        | Entry::StaticFailedPrecondition
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticSpelling
@@ -154,7 +172,11 @@ fn method(entry: Entry) -> Methods {
         | Entry::FunctionAtItsPath
         | Entry::DeclaredTooLarge
         | Entry::ReadTooLarge => Methods::Only("POST"),
-        Entry::RefusedHandshake => Methods::Only("GET"),
+        Entry::RefusedHandshake
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange => Methods::Only("GET"),
         Entry::CatchAllWithoutFunction | Entry::CatchAllWrongMethod => Methods::NotTakenByAFunction,
     }
 }
@@ -181,9 +203,15 @@ fn stand(entry: Entry) -> Stand {
         | Entry::FallbackFile
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::StaticHit
+        | Entry::StaticHitWithFields
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticSpelling
@@ -229,10 +257,31 @@ fn request(entry: Entry) -> (Call, Framing) {
             Call::get("/hello.txt").header("if-match", "\"another\""),
             Framing::ContentLength,
         ),
+        Entry::FallbackUnsatisfiableRange => (
+            Call::get("/hello.txt").header("range", "bytes=99-100"),
+            Framing::ContentLength,
+        ),
+        Entry::FallbackMalformedRange => (
+            Call::get("/hello.txt").header("range", NOT_TEXT_RANGE),
+            Framing::ContentLength,
+        ),
         Entry::PackageAsset => (Call::get("/pkg/app.js"), Framing::ContentLength),
         Entry::PackageMiss => (Call::get("/pkg/missing.js"), Framing::ContentLength),
         Entry::StaticHit | Entry::StaticMiss => (Call::get("/about"), Framing::ContentLength),
         Entry::StaticError => (Call::get("/gone"), Framing::ContentLength),
+        Entry::StaticHitWithFields => (Call::get("/fields"), Framing::ContentLength),
+        Entry::StaticFailedPrecondition => (
+            Call::get("/fields").header("if-match", "\"another\""),
+            Framing::ContentLength,
+        ),
+        Entry::StaticUnsatisfiableRange => (
+            Call::get("/fields").header("range", "bytes=99999-"),
+            Framing::ContentLength,
+        ),
+        Entry::StaticMalformedRange => (
+            Call::get("/fields").header("range", NOT_TEXT_RANGE),
+            Framing::ContentLength,
+        ),
         Entry::StaticSpelling => (Call::get("/%61bout"), Framing::ContentLength),
         Entry::FunctionResult | Entry::FunctionAtItsPath => (
             function(EchoName::PATH).body(["name=Alice"]),
@@ -270,6 +319,9 @@ fn request(entry: Entry) -> (Call, Framing) {
     }
 }
 
+/// A `Range` whose value is not text: `bytes=` and an `é` in UTF-8.
+const NOT_TEXT_RANGE: &[u8] = b"bytes=\xc3\xa9";
+
 /// The status with which the handler of `entry` answers its request.
 fn answer(entry: Entry) -> u16 {
     match entry {
@@ -280,17 +332,22 @@ fn answer(entry: Entry) -> u16 {
         | Entry::FallbackFile
         | Entry::PackageAsset
         | Entry::StaticHit
+        | Entry::StaticHitWithFields
         | Entry::StaticMiss
         | Entry::FunctionResult
         | Entry::FunctionStream
         | Entry::FunctionAtItsPath => 200,
         Entry::FunctionMiddleware | Entry::FunctionFormRedirect => 302,
-        Entry::CatchAllWithoutFunction | Entry::RefusedHandshake => 400,
+        Entry::CatchAllWithoutFunction
+        | Entry::RefusedHandshake
+        | Entry::FallbackMalformedRange
+        | Entry::StaticMalformedRange => 400,
         Entry::FallbackShell | Entry::PackageMiss | Entry::StaticSpelling => 404,
         Entry::CatchAllWrongMethod => 405,
         Entry::FallbackRefusedCoding => 406,
         Entry::StaticError => 410,
-        Entry::FallbackFailedPrecondition => 412,
+        Entry::FallbackFailedPrecondition | Entry::StaticFailedPrecondition => 412,
+        Entry::FallbackUnsatisfiableRange | Entry::StaticUnsatisfiableRange => 416,
         Entry::DeclaredTooLarge | Entry::ReadTooLarge => 413,
         Entry::UnsupportedMode | Entry::FunctionError | Entry::WithoutRequestScope => 500,
     }
@@ -309,8 +366,9 @@ async fn streamed_reply() -> Result<server_fn::codec::TextStream, ServerFnError>
     ])))
 }
 
-/// Static routes `/about`, whose page renders, and `/gone`, whose render
-/// sets `410 Gone`.
+/// Static routes `/about`, whose page renders, `/fields`, whose page sets
+/// the fields of [`Fields::File`], and `/gone`, whose render sets `410
+/// Gone`.
 #[component]
 fn StaticPages() -> impl IntoView {
     provide_meta_context();
@@ -321,6 +379,14 @@ fn StaticPages() -> impl IntoView {
                     path=path!("/about")
                     ssr=SsrMode::Static(StaticRoute::new())
                     view=|| view! { <p>"About"</p> }
+                />
+                <Route
+                    path=path!("/fields")
+                    ssr=SsrMode::Static(StaticRoute::new())
+                    view=|| {
+                        set_file_fields(&expect_context::<crate::ResponseOptions>());
+                        view! { <p>"Fields"</p> }
+                    }
                 />
                 <Route
                     path=path!("/gone")
@@ -359,12 +425,21 @@ async fn site(entry: Entry) -> Site {
         .site_root(root.to_string_lossy().into_owned())
         .site_pkg_dir("pkg")
         .build();
-    let pages = if matches!(
+    let generated = matches!(
         entry,
-        Entry::StaticHit | Entry::StaticMiss | Entry::StaticError | Entry::StaticSpelling
-    ) {
+        Entry::StaticHit
+            | Entry::StaticHitWithFields
+            | Entry::StaticFailedPrecondition
+            | Entry::StaticUnsatisfiableRange
+            | Entry::StaticMalformedRange
+    );
+    let pages = if generated
+        || matches!(
+            entry,
+            Entry::StaticMiss | Entry::StaticError | Entry::StaticSpelling
+        ) {
         let (pages, generator) = gen_route_list_with_ssg(StaticPages);
-        if entry == Entry::StaticHit {
+        if generated {
             generator
                 .try_generate(&options)
                 .await
@@ -424,7 +499,9 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         Entry::FallbackShell
         | Entry::FallbackFile
         | Entry::FallbackRefusedCoding
-        | Entry::FallbackFailedPrecondition => {
+        | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange => {
             cfg.route(
                 "/{tail}*",
                 crate::file_and_error_handler_with_context(context, |_: LeptosOptions| {
@@ -435,7 +512,14 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         Entry::PackageAsset | Entry::PackageMiss => {
             cfg.service(crate::site_pkg_dir_service(&site.options));
         }
-        Entry::StaticHit | Entry::StaticMiss | Entry::StaticError | Entry::StaticSpelling => {
+        Entry::StaticHit
+        | Entry::StaticHitWithFields
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange
+        | Entry::StaticMiss
+        | Entry::StaticError
+        | Entry::StaticSpelling => {
             crate::register_leptos_routes(cfg, site.pages, StaticPages);
         }
         Entry::FunctionAtItsPath => {
@@ -485,6 +569,8 @@ enum Fields {
     Success,
     /// No status: `ResponseOptions::overwrite` with parts without one.
     NoStatus,
+    /// What [`set_file_fields`] sets.
+    File,
 }
 
 impl Fields {
@@ -495,6 +581,7 @@ impl Fields {
             Self::Protocol => "protocol",
             Self::Success => "success",
             Self::NoStatus => "no-status",
+            Self::File => "file",
         }
     }
 }
@@ -512,6 +599,52 @@ const PROTOCOL: [&str; 9] = [
     "content-length",
     "sec-websocket-x",
 ];
+
+/// The media type that [`set_file_fields`] sets as `Content-Type`.
+const MEDIA_TYPE: &str = "text/x-app";
+
+/// The fields of content that [`set_file_fields`] sets with the value
+/// [`MARKER`].
+const FILE_CONTENT: [&str; 6] = [
+    "etag",
+    "last-modified",
+    "accept-ranges",
+    "content-range",
+    "content-encoding",
+    "content-x-unknown",
+];
+
+/// The fields of selection that [`set_file_fields`] sets with the value
+/// [`MARKER`].
+const FILE_SELECTION: [&str; 3] = ["content-language", "content-location", "repr-digest"];
+
+/// Sets, through `options`, the status `200 OK`; [`MEDIA_TYPE`] as
+/// `Content-Type` and the fields of [`FILE_CONTENT`], fields of content; the
+/// fields of [`FILE_SELECTION`], fields of selection; `cache-control`, a
+/// field of freshness; `x-application` and the two [`COOKIES`], fields of
+/// the application.
+fn set_file_fields(options: &crate::ResponseOptions) {
+    let marker = || ntex::http::header::HeaderValue::from_static(MARKER);
+    let name = ntex::http::header::HeaderName::from_static;
+    options.set_status(StatusCode::OK);
+    options.insert_header(
+        name("content-type"),
+        ntex::http::header::HeaderValue::from_static(MEDIA_TYPE),
+    );
+    for field in FILE_CONTENT
+        .into_iter()
+        .chain(FILE_SELECTION)
+        .chain(["cache-control", "x-application"])
+    {
+        options.insert_header(name(field), marker());
+    }
+    for cookie in COOKIES {
+        options.append_header(
+            name("set-cookie"),
+            ntex::http::header::HeaderValue::from_static(cookie),
+        );
+    }
+}
 
 /// The context of the applications of entries: sets, through
 /// `ResponseOptions`, the [`Fields`] that the header [`SET`] of the request
@@ -534,6 +667,7 @@ fn context() {
         Fields::Protocol,
         Fields::Success,
         Fields::NoStatus,
+        Fields::File,
     ]
     .into_iter()
     .find(|fields| fields.value().as_bytes() == set.as_bytes());
@@ -560,6 +694,7 @@ fn context() {
         }
         Some(Fields::Success) => options.set_status(StatusCode::OK),
         Some(Fields::NoStatus) => options.overwrite(crate::ResponseParts::default()),
+        Some(Fields::File) => set_file_fields(&options),
         None => panic!(
             "the header {SET} names no fields of the context: {:?}",
             String::from_utf8_lossy(set.as_bytes())
@@ -588,6 +723,8 @@ fn context_of(entry: Entry) -> Context {
         | Entry::FallbackFile
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
         | Entry::FunctionResult
         | Entry::FunctionStream
         | Entry::FunctionError
@@ -604,6 +741,10 @@ fn context_of(entry: Entry) -> Context {
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::StaticHit
+        | Entry::StaticHitWithFields
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticSpelling
@@ -611,6 +752,48 @@ fn context_of(entry: Entry) -> Context {
         | Entry::CatchAllWrongMethod
         | Entry::DeclaredTooLarge
         | Entry::WithoutRequestScope => Context::Skipped,
+    }
+}
+
+/// Whether the application sets the fields of [`Fields::File`] for the
+/// request of `entry` when the request names them in [`SET`]: through
+/// [`context`], or through the page `/fields` of [`StaticPages`], whatever
+/// the request names.
+fn sets_the_file_fields(entry: Entry) -> bool {
+    match entry {
+        Entry::StaticHitWithFields
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange => true,
+        Entry::RenderedOutOfOrder
+        | Entry::RenderedInOrder
+        | Entry::RenderedAsync
+        | Entry::RenderedForPost
+        | Entry::UnsupportedMode
+        | Entry::FallbackShell
+        | Entry::FallbackFile
+        | Entry::FallbackRefusedCoding
+        | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
+        | Entry::PackageAsset
+        | Entry::PackageMiss
+        | Entry::StaticHit
+        | Entry::StaticMiss
+        | Entry::StaticError
+        | Entry::StaticSpelling
+        | Entry::FunctionResult
+        | Entry::FunctionStream
+        | Entry::FunctionError
+        | Entry::FunctionMiddleware
+        | Entry::FunctionFormRedirect
+        | Entry::FunctionAtItsPath
+        | Entry::CatchAllWithoutFunction
+        | Entry::CatchAllWrongMethod
+        | Entry::DeclaredTooLarge
+        | Entry::ReadTooLarge
+        | Entry::RefusedHandshake
+        | Entry::WithoutRequestScope => context_of(entry) == Context::Runs,
     }
 }
 
@@ -642,11 +825,17 @@ fn author(entry: Entry) -> Author {
         | Entry::FunctionFormRedirect
         | Entry::FunctionAtItsPath => Author::Application,
         Entry::FallbackFile
-        | Entry::FallbackFailedPrecondition
         | Entry::PackageAsset
-        | Entry::StaticHit => Author::File,
+        | Entry::StaticHit
+        | Entry::StaticHitWithFields => Author::File,
         Entry::UnsupportedMode
         | Entry::FallbackRefusedCoding
+        | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange
         | Entry::PackageMiss
         | Entry::StaticSpelling
         | Entry::CatchAllWithoutFunction
@@ -677,8 +866,11 @@ fn lines(head: &Head, name: &str) -> Vec<String> {
 /// The entries whose author is [`Author::Adapter`] and whose handler runs
 /// [`context`]: the refusals that the sections "Status" and "Header fields"
 /// of the rustdoc of `ResponseOptions` name.
-const NAMED_REFUSALS: [Entry; 3] = [
+const NAMED_REFUSALS: [Entry; 6] = [
     Entry::FallbackRefusedCoding,
+    Entry::FallbackFailedPrecondition,
+    Entry::FallbackUnsatisfiableRange,
+    Entry::FallbackMalformedRange,
     Entry::ReadTooLarge,
     Entry::RefusedHandshake,
 ];
@@ -773,6 +965,206 @@ fn entries_sending_protocol_fields_of_the_application(entries: &[Entry]) -> Vec<
             Err(failure) => Some((entry, failure)),
         })
         .collect()
+}
+
+/// The entries among `entries` whose author is [`Author::Adapter`] and for
+/// which the application sets the fields of [`Fields::File`], and whose
+/// response to a request for them carries a status other than [`answer`]
+/// names, [`MEDIA_TYPE`] as `Content-Type`, a line of a field of
+/// [`FILE_CONTENT`] or of [`FILE_SELECTION`] with the value [`MARKER`], or
+/// lacks the `cache-control`, the `x-application` or a cookie that the
+/// application set; each with what was observed.
+fn refusals_with_file_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, String)> {
+    entries
+        .iter()
+        .copied()
+        .filter(|&entry| author(entry) == Author::Adapter && sets_the_file_fields(entry))
+        .filter_map(|entry| match head_with(entry, Fields::File) {
+            Ok(head) => {
+                let mut found = Vec::new();
+                if head.status != answer(entry) {
+                    found.push(format!("status {}, not {}", head.status, answer(entry)));
+                }
+                if lines(&head, "content-type").contains(&MEDIA_TYPE.to_owned()) {
+                    found.push("content-type of the application".to_owned());
+                }
+                for name in FILE_CONTENT.into_iter().chain(FILE_SELECTION) {
+                    if lines(&head, name).contains(&MARKER.to_owned()) {
+                        found.push(format!("{name} of the application"));
+                    }
+                }
+                for name in ["cache-control", "x-application"] {
+                    if !lines(&head, name).contains(&MARKER.to_owned()) {
+                        found.push(format!("no {name} of the application"));
+                    }
+                }
+                let cookies = lines(&head, "set-cookie");
+                if !COOKIES
+                    .iter()
+                    .all(|cookie| cookies.contains(&(*cookie).to_owned()))
+                {
+                    found.push(format!("set-cookie {cookies:?}"));
+                }
+                (!found.is_empty()).then(|| (entry, found.join("; ")))
+            }
+            Err(failure) => Some((entry, failure)),
+        })
+        .collect()
+}
+
+/// Where the `Content-Type` of a response that a stored file writes comes
+/// from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentTypeSource {
+    /// A valid media type that the application set, and else the media type
+    /// of the name of the file.
+    Application,
+    /// The media type of the name of the file, the value.
+    File(&'static str),
+}
+
+/// Where the `Content-Type` of the response to the request of `entry`
+/// comes from, when the author of that response is [`Author::File`];
+/// `None` for an entry of another author.
+fn content_type_source(entry: Entry) -> Option<ContentTypeSource> {
+    match entry {
+        Entry::FallbackFile => Some(ContentTypeSource::File("text/plain")),
+        Entry::PackageAsset => Some(ContentTypeSource::File("text/javascript")),
+        Entry::StaticHit | Entry::StaticHitWithFields => Some(ContentTypeSource::Application),
+        Entry::RenderedOutOfOrder
+        | Entry::RenderedInOrder
+        | Entry::RenderedAsync
+        | Entry::RenderedForPost
+        | Entry::UnsupportedMode
+        | Entry::FallbackShell
+        | Entry::FallbackRefusedCoding
+        | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
+        | Entry::PackageMiss
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange
+        | Entry::StaticMiss
+        | Entry::StaticError
+        | Entry::StaticSpelling
+        | Entry::FunctionResult
+        | Entry::FunctionStream
+        | Entry::FunctionError
+        | Entry::FunctionMiddleware
+        | Entry::FunctionFormRedirect
+        | Entry::FunctionAtItsPath
+        | Entry::CatchAllWithoutFunction
+        | Entry::CatchAllWrongMethod
+        | Entry::DeclaredTooLarge
+        | Entry::ReadTooLarge
+        | Entry::RefusedHandshake
+        | Entry::WithoutRequestScope => None,
+    }
+}
+
+table! {
+    /// A request for a stored file, by what selects the response that the
+    /// file writes.
+    enum Form {
+        /// GET.
+        Get,
+        /// HEAD.
+        Head,
+        /// GET of the bytes 1 and 2.
+        Range,
+        /// GET with `If-None-Match: *`, a copy of the client that is
+        /// current.
+        CurrentCopy,
+    }
+}
+
+impl Form {
+    /// `call` in this form.
+    fn of(self, call: Call) -> Call {
+        match self {
+            Self::Get => call,
+            Self::Head => Call {
+                method: "HEAD",
+                ..call
+            },
+            Self::Range => call.header("range", "bytes=1-2"),
+            Self::CurrentCopy => call.header("if-none-match", "*"),
+        }
+    }
+
+    /// The status of the response that a file writes to a request in this
+    /// form.
+    fn status(self) -> u16 {
+        match self {
+            Self::Get | Self::Head => 200,
+            Self::Range => 206,
+            Self::CurrentCopy => 304,
+        }
+    }
+}
+
+/// The entries among `entries` whose author is [`Author::File`] and for
+/// which the application sets the fields of [`Fields::File`], each with a
+/// [`Form`] of its request whose response carries another status than the
+/// form names, a line of a field of [`FILE_CONTENT`] with the value
+/// [`MARKER`], or a `Content-Type` other than the one of
+/// [`content_type_source`]: [`MEDIA_TYPE`] for
+/// [`ContentTypeSource::Application`]; each with what was observed. An
+/// entry of that author without a [`content_type_source`] is named with a
+/// message that the source is to be named for it.
+fn stored_fields_not_of_the_file(entries: &[Entry]) -> Vec<(Entry, Form, String)> {
+    let mut found = Vec::new();
+    for &entry in entries {
+        if author(entry) != Author::File || !sets_the_file_fields(entry) {
+            continue;
+        }
+        let Some(source) = content_type_source(entry) else {
+            found.push((
+                entry,
+                Form::Get,
+                "content_type_source names no source of Content-Type for this entry of a file"
+                    .to_owned(),
+            ));
+            continue;
+        };
+        let content_type = match source {
+            ContentTypeSource::Application => MEDIA_TYPE,
+            ContentTypeSource::File(media_type) => media_type,
+        };
+        for &form in Form::ALL {
+            let call = form.of(request(entry).0).header(SET, Fields::File.value());
+            let framing = request(entry).1;
+            let observed = exchanged(entry, move |mut peer| async move {
+                peer.send(&wire::request(&call, Version::Http11, framing));
+                peer.response(&call).await.head
+            });
+            match observed {
+                Ok(head) => {
+                    let mut unlike = Vec::new();
+                    if head.status != form.status() {
+                        unlike.push(format!("status {}, not {}", head.status, form.status()));
+                    }
+                    if lines(&head, "content-type") != [content_type.to_owned()] {
+                        unlike.push(format!(
+                            "content-type {:?}, not {content_type:?}",
+                            lines(&head, "content-type")
+                        ));
+                    }
+                    for name in FILE_CONTENT {
+                        if lines(&head, name).contains(&MARKER.to_owned()) {
+                            unlike.push(format!("{name} of the application"));
+                        }
+                    }
+                    if !unlike.is_empty() {
+                        found.push((entry, form, unlike.join("; ")));
+                    }
+                }
+                Err(failure) => found.push((entry, form, failure)),
+            }
+        }
+    }
+    found
 }
 
 /// The application of an entry over its `Site`: the options of the site,
@@ -1002,9 +1394,15 @@ fn pairing(entry: Entry) -> Pairing {
         | Entry::FallbackFile
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::StaticHit
+        | Entry::StaticHitWithFields
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange
         | Entry::StaticError
         | Entry::StaticSpelling
         | Entry::FunctionResult
@@ -1134,6 +1532,12 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
         RefusalKind::UnsupportedSsrMode => Provocation::Wire(Entry::UnsupportedMode),
         RefusalKind::NotFound => Provocation::Wire(Entry::PackageMiss),
         RefusalKind::NotAcceptable => Provocation::Wire(Entry::FallbackRefusedCoding),
+        RefusalKind::PreconditionFailed => Provocation::Wire(Entry::FallbackFailedPrecondition),
+        RefusalKind::RangeNotSatisfiable => Provocation::Wire(Entry::FallbackUnsatisfiableRange),
+        RefusalKind::MalformedRequest => Provocation::Wire(Entry::FallbackMalformedRange),
+        RefusalKind::Unreadable => Provocation::UnitOnly(
+            "the metadata of the files of the entries and second handles to them read",
+        ),
         RefusalKind::UnknownServerFn => Provocation::Wire(Entry::CatchAllWithoutFunction),
         RefusalKind::MethodNotAllowed => Provocation::Wire(Entry::CatchAllWrongMethod),
         RefusalKind::PayloadTooLarge => Provocation::Wire(Entry::DeclaredTooLarge),
@@ -1180,6 +1584,12 @@ lets_expect! {
     }
     expect(entries_sending_protocol_fields_of_the_application(Entry::ALL)) as the_entries_running_the_context_of_the_application {
         to send_its_application_field_and_none_of_its_protocol_fields { equal(Vec::<(Entry, String)>::new()) }
+    }
+    expect(refusals_with_file_fields_of_the_application(Entry::ALL)) as the_refusals_after_the_file_fields_of_the_application {
+        to keep_their_status_and_leave_out_its_content_and_selection_fields { equal(Vec::<(Entry, String)>::new()) }
+    }
+    expect(stored_fields_not_of_the_file(Entry::ALL)) as the_responses_of_a_stored_file_after_the_file_fields_of_the_application {
+        to stored_fields_come_from_the_file { equal(Vec::<(Entry, Form, String)>::new()) }
     }
     expect(head_with(Entry::FallbackShell, fields).map(|head| head.status)) as the_shell_of_the_file_fallback {
         when its_context_sets_200 {

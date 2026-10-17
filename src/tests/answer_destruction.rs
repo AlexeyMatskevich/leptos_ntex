@@ -359,8 +359,7 @@ fn seen(held: Held, destroyed: Destroyed, effect: Effect) -> Seen {
         let request = TestRequest::get().uri("/").to_http_request();
         let (unwound, response) = match held {
             Held::HandlerFuture => {
-                let holding =
-                    probe.holding(|| crate::entry::Reply::assembled(HttpResponse::Ok().finish()));
+                let holding = probe.holding(crate::entry::Reply::detached);
                 destroy_future(
                     Box::pin(crate::entry::serve(
                         request,

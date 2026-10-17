@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/fields.rs"
-find = "                continue;\n            }\n            FieldRule::Captured { class, merge } if joins(class) => merge,\n"
-replace = "                Merge::Append\n            }\n            FieldRule::Captured { class, merge } if joins(class) => merge,\n"
+find = "                continue;\n            }\n            FieldRule::Captured { class, merge } if joins(key, class) => merge,\n"
+replace = "                Merge::Append\n            }\n            FieldRule::Captured { class, merge } if joins(key, class) => merge,\n"

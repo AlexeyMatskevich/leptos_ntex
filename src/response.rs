@@ -80,12 +80,22 @@ impl ResponseParts {
 /// gives. The shell of
 /// [`file_and_error_handler`](crate::file_and_error_handler) and of
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-/// answers `404` in place of a `200` set here. The `413` and the
-/// WebSocket handshake errors of the server-function handlers and the `406`
-/// of
+/// answers `404` in place of a `200` set here.
+///
+/// A stored file is a static page that the adapter serves from its
+/// published file, or a file that
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-/// keep their own status. This section gives no rule for a response that
-/// the adapter serves from a file.
+/// finds under the site root. The adapter serves a stored file by
+/// evaluating it against the conditional and range header fields of the
+/// request. The status set for a static page when it rendered is the status
+/// with which that evaluation answers in place of `200`; the status set in
+/// the context of `file_and_error_handler_with_context` is not applied to
+/// the file that it serves.
+///
+/// The `413` and the WebSocket handshake errors of the server-function
+/// handlers, the `406` of `file_and_error_handler_with_context`, and the
+/// `400`, `412`, `416` and `500` that the adapter answers when the
+/// evaluation of a stored file refuses the request keep their own status.
 ///
 /// # Header fields
 ///
@@ -110,15 +120,18 @@ impl ResponseParts {
 /// | freshness | `Cache-Control`, `Expires` |
 /// | application | each other field, `Content-Security-Policy` and `Content-Security-Policy-Report-Only` among them |
 ///
-/// Of the fields set here, a static page that the adapter serves from its
-/// published file leaves out the content fields, except that a valid
-/// `Content-Type` selects the media type of the file, and leaves out
+/// Of the fields set here, a stored file, as the section "Status" defines
+/// it, leaves out the content fields, and leaves out
 /// `Content-Language` from a `304` and from a `206` to a request with
-/// `If-Range`; the `413` and the WebSocket handshake errors of the
-/// server-function handlers and the `406` of
-/// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-/// leave out the content and the selection fields; and the `101` of a
-/// WebSocket server function carries only the application fields.
+/// `If-Range`; for a static page, a valid `Content-Type` set when it
+/// rendered selects the media type of its file. The `413` and the
+/// WebSocket handshake errors of the server-function handlers, the `406`
+/// of
+/// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context),
+/// and the `400`, `412`, `416` and `500` that the adapter answers when the
+/// evaluation of a stored file refuses the request leave out the content
+/// and the selection fields; and the `101` of a WebSocket server function
+/// carries only the application fields.
 ///
 /// A field set here that joins a response is sent in one of three ways,
 /// whether or not the response has values of its own for that field:
@@ -138,6 +151,9 @@ impl ResponseParts {
 ///   among them;
 /// - each value set, in the order in which they were set, after the values
 ///   of the response: each other field, such as `Set-Cookie` and `Vary`.
+///   The rustdoc of [`site_pkg_dir_service`](crate::site_pkg_dir_service)
+///   gives where the `Accept-Encoding` that the adapter names in the `Vary`
+///   of a file response goes.
 ///
 /// In the handshake of a WebSocket server function, the status set here is an
 /// input of the rule by which the service of the function decides whether it
@@ -177,6 +193,14 @@ impl ResponseOptions {
 /// The HTML of a page that the application renders, as a stream. Built
 /// only by [`render_page`].
 pub(crate) struct PageBody(std::pin::Pin<Box<dyn Stream<Item = io::Result<NBytes>>>>);
+
+#[cfg(test)]
+impl PageBody {
+    /// The page whose HTML `stream` yields.
+    pub(crate) fn of(stream: impl Stream<Item = io::Result<NBytes>> + 'static) -> Self {
+        Self(Box::pin(stream))
+    }
+}
 
 impl PageBody {
     /// The response that streams the page: `200`, with `Content-Type:

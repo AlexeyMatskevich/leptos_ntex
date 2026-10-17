@@ -1,0 +1,12 @@
+about = "a 416 that ntex-files gives to the range that the adapter selected, in a file that grew after it was opened, is taken for an unreadable file"
+spec = "src/files_specs.rs"
+target = "lib"
+fails = [
+    "files::specs::expect_the_range_of_an_opened_file::when_the_file_grows_after_it_is_opened::when_the_range_starts_at_the_end_of_the_file_when_it_was_opened::to_is_refused_with_the_size_that_the_range_was_selected_in",
+    "files::specs::expect_the_evaluation_of_an_answer_of_ntex_files::when_the_answer_is_a_416::to_is_an_unsatisfied_range_in_the_size_that_the_range_was_selected_in",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        (StatusCode::RANGE_NOT_SATISFIABLE, Some(size)) => {\n            Err(FileRefusal::RangeNotSatisfiable { size })\n        }\n"
+replace = ""

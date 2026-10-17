@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "pub(crate) fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {\n"
-replace = "pub(crate) fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {\n    if parts.headers.get(ntex::http::header::CONNECTION).is_some_and(|value| value == \"close\") {\n        response.head_mut().set_connection_type(ntex::http::ConnectionType::Close);\n    }\n"
+find = "fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {\n"
+replace = "fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {\n    if parts.headers.get(ntex::http::header::CONNECTION).is_some_and(|value| value == \"close\") {\n        response.head_mut().set_connection_type(ntex::http::ConnectionType::Close);\n    }\n"

@@ -2,6 +2,7 @@
 //! where an answer becomes the response that ntex sends, [`Reply::finish`].
 
 use super::{FieldClass, merge};
+use crate::files::Served;
 use crate::owner::Life;
 use crate::response::{PageBody, ResponseParts};
 use crate::server_fn::handlers::ChainOutput;
@@ -10,6 +11,7 @@ use ntex::{
     http::{
         Method, StatusCode, Version,
         body::{Body, BodySize, MessageBody, ResponseBody},
+        header::{self, HeaderMap, HeaderName, HeaderValue},
     },
     io::IoRef,
     util::Bytes,
@@ -33,9 +35,6 @@ pub(crate) struct Reply {
 
 /// What a [`Reply`] sends, by who wrote it.
 enum Content {
-    /// A response whose status, header fields and body the handler built,
-    /// with the fields of the application applied by the handler.
-    Assembled(HttpResponse),
     /// A page that the application renders.
     Page(PageBody),
     /// A page that the application rendered with an error status, which is
@@ -43,6 +42,8 @@ enum Content {
     Inline(RenderedError),
     /// What the chain of a server function returned.
     ServerFn(ChainOutput),
+    /// A stored file evaluated against the request.
+    Stored(Served),
     /// The response of a refusal of the adapter, which [`Reply::finish`]
     /// builds.
     Refused(super::Refusal),
@@ -57,29 +58,42 @@ enumerated! {
     /// applied by.
     pub(crate) enum Authorship {
         /// The application: a page or what the chain of a server function
-        /// returned. The file fallback also applies the fields to a file
-        /// that it serves by this column.
+        /// returned.
         Application,
+        /// A stored file, evaluated against the request, other than a
+        /// response of [`Revalidated`](Authorship::Revalidated).
+        Stored,
+        /// A stored file, evaluated against the request, for which
+        /// [`Served::revalidates`] holds.
+        Revalidated,
         /// The adapter, in place of the answer of the application.
         Refused,
     }
 }
 
-/// Whether a field of `class` that the application set through
+/// Whether the field `name`, of `class`, that the application set through
 /// `ResponseOptions` joins a response of `authorship`: the rule that the
 /// section "Header fields" of the rustdoc of
 /// [`ResponseOptions`](crate::ResponseOptions) states. The fields of
 /// [`FieldRule::Protocol`](super::FieldRule::Protocol) that the application
 /// set through `ResponseOptions` join no response.
-fn applies(class: FieldClass, authorship: Authorship) -> bool {
+fn applies(name: &HeaderName, class: FieldClass, authorship: Authorship) -> bool {
     match (class, authorship) {
         (FieldClass::Content, Authorship::Application)
         | (FieldClass::Selection, Authorship::Application)
+        | (FieldClass::Selection, Authorship::Stored)
         | (FieldClass::Freshness, Authorship::Application)
-        | (FieldClass::Application, Authorship::Application)
+        | (FieldClass::Freshness, Authorship::Stored)
+        | (FieldClass::Freshness, Authorship::Revalidated)
         | (FieldClass::Freshness, Authorship::Refused)
+        | (FieldClass::Application, Authorship::Application)
+        | (FieldClass::Application, Authorship::Stored)
+        | (FieldClass::Application, Authorship::Revalidated)
         | (FieldClass::Application, Authorship::Refused) => true,
-        (FieldClass::Content, Authorship::Refused)
+        (FieldClass::Selection, Authorship::Revalidated) => name != header::CONTENT_LANGUAGE,
+        (FieldClass::Content, Authorship::Stored)
+        | (FieldClass::Content, Authorship::Revalidated)
+        | (FieldClass::Content, Authorship::Refused)
         | (FieldClass::Selection, Authorship::Refused) => false,
     }
 }
@@ -89,21 +103,77 @@ fn applies(class: FieldClass, authorship: Authorship) -> bool {
 fn takes_the_status(authorship: Authorship) -> bool {
     match authorship {
         Authorship::Application => true,
-        Authorship::Refused => false,
+        Authorship::Stored | Authorship::Revalidated | Authorship::Refused => false,
     }
 }
 
 /// Applies `parts` to `response`, whose content `authorship` wrote: each
-/// header field by [`merge`] where [`applies`] holds for its class, and the
+/// header field by [`merge`] where [`applies`] holds for it, and the
 /// status where [`takes_the_status`] holds.
-pub(crate) fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {
-    merge(response.headers_mut(), &parts.headers, |class| {
-        applies(class, authorship)
+fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {
+    merge(response.headers_mut(), &parts.headers, |name, class| {
+        applies(name, class, authorship)
     });
     if let Some(status) = parts.status
         && takes_the_status(authorship)
     {
         *response.status_mut() = status;
+    }
+}
+
+/// A header field of a request by which the content of a [`Reply`] was
+/// selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selector {
+    /// `Accept-Encoding`.
+    AcceptEncoding,
+}
+
+impl Selector {
+    /// The name of the field.
+    fn name(self) -> &'static str {
+        match self {
+            Self::AcceptEncoding => "Accept-Encoding",
+        }
+    }
+}
+
+/// The fields of the request by which `content` was selected: of a stored
+/// file, or of a refusal of the evaluation of one, that `Accept-Encoding`
+/// selected among the files stored for its path, and of
+/// [`Refusal::NotAcceptable`](super::Refusal::NotAcceptable),
+/// `Accept-Encoding`; of other content, none.
+fn selected_by(content: &Content) -> &'static [Selector] {
+    let coding = match content {
+        Content::Stored(served) => served.coding(),
+        Content::Refused(super::Refusal::File { coding, .. }) => *coding,
+        Content::Refused(super::Refusal::NotAcceptable) => return &[Selector::AcceptEncoding],
+        Content::Page(_)
+        | Content::Inline(_)
+        | Content::ServerFn(_)
+        | Content::Refused(_)
+        | Content::Detached => return &[],
+    };
+    if coding.negotiated() {
+        &[Selector::AcceptEncoding]
+    } else {
+        &[]
+    }
+}
+
+/// Names `selector` in the `Vary` of `headers`, unless a line of `Vary`
+/// there already names it, in any case, or is `*`.
+fn vary(headers: &mut HeaderMap, selector: Selector) {
+    let named = headers
+        .get_all(header::VARY)
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|value| {
+            let value = value.trim();
+            value == "*" || value.eq_ignore_ascii_case(selector.name())
+        });
+    if !named {
+        headers.append(header::VARY, HeaderValue::from_static(selector.name()));
     }
 }
 
@@ -116,12 +186,6 @@ impl Reply {
         }
     }
 
-    /// The reply that sends `response` with the status, the header fields
-    /// and the body that the handler gave it.
-    pub(crate) fn assembled(response: HttpResponse) -> Self {
-        Self::of(Content::Assembled(response), None)
-    }
-
     /// The reply that sends the page of `body` with `parts`.
     pub(crate) fn page(body: PageBody, parts: ResponseParts) -> Self {
         Self::of(Content::Page(body), Some(parts))
@@ -131,6 +195,12 @@ impl Reply {
     /// application set for it.
     pub(crate) fn inline(rendered: RenderedError) -> Self {
         Self::of(Content::Inline(rendered), None)
+    }
+
+    /// The reply that sends the response of `served`, with `parts`, what
+    /// the application set for the file, when it set anything.
+    pub(crate) fn stored(served: Served, parts: Option<ResponseParts>) -> Self {
+        Self::of(Content::Stored(served), parts)
     }
 
     /// The reply that sends what the chain of a server function returned,
@@ -163,7 +233,8 @@ impl Reply {
 
     /// The response that ntex sends for this reply to `req`, through
     /// [`sent`]: the response of the content, with the parts of the reply
-    /// applied by [`apply`] for the [`Authorship`] of the content, and with
+    /// applied by [`apply`] for the [`Authorship`] of the content, with the
+    /// fields of [`selected_by`] named in its `Vary` by [`vary`], and with
     /// its body run inside the life of the reply, when it has one. When
     /// [`Life::attach`] returns `Err`, the response is that of
     /// [`Refusal::ApplicationPanic`](super::Refusal::ApplicationPanic). For
@@ -175,19 +246,30 @@ impl Reply {
             parts,
             life,
         } = self;
+        let selectors = selected_by(&content);
         let (mut response, authorship, parts) = match content {
-            Content::Assembled(response) => (response, Authorship::Application, parts),
             Content::Page(body) => (body.into_response(), Authorship::Application, parts),
             Content::Inline(rendered) => {
                 let (response, parts) = rendered.into_response();
                 (response, Authorship::Application, Some(parts))
             }
             Content::ServerFn(output) => (output.into_response(), Authorship::Application, parts),
+            Content::Stored(served) => {
+                let authorship = if served.revalidates() {
+                    Authorship::Revalidated
+                } else {
+                    Authorship::Stored
+                };
+                (served.into_response(), authorship, parts)
+            }
             Content::Refused(refusal) => (refusal.response(req), Authorship::Refused, parts),
             Content::Detached => return HttpResponse::new(StatusCode::OK),
         };
         if let Some(parts) = parts {
             apply(&mut response, parts, authorship);
+        }
+        for &selector in selectors {
+            vary(response.headers_mut(), selector);
         }
         let response = match life {
             Some(life) => {

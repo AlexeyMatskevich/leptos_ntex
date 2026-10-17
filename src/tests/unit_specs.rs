@@ -150,7 +150,7 @@ fn reconcile_header(key: header::HeaderName, existing: &[&str], incoming: &[&str
     for value in incoming {
         parts.append_header(key.clone(), header::HeaderValue::from_str(value).unwrap());
     }
-    crate::entry::merge(&mut headers, &parts.headers, |_| true);
+    crate::entry::merge(&mut headers, &parts.headers, |_, _| true);
     headers
         .get_all(key)
         .map(|value| value.to_str().unwrap().to_string())

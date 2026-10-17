@@ -1,0 +1,11 @@
+about = "Reply::finish applies the parts that the application set to a stored file as to an answer of the application, so the status and the fields of content that the file fallback context sets replace those that the evaluation of the file gave"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_responses_of_a_stored_file_after_the_file_fields_of_the_application::to_stored_fields_come_from_the_file",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "                    Authorship::Stored\n"
+replace = "                    Authorship::Application\n"

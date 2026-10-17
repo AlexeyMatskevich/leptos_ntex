@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "        if matches!(\n            preview.status(),\n            StatusCode::NOT_MODIFIED | StatusCode::PRECONDITION_FAILED\n        ) {\n            return file.into_response(&projected);\n        }\n"
+find = "        if matches!(\n            preview.status(),\n            StatusCode::NOT_MODIFIED | StatusCode::PRECONDITION_FAILED\n        ) {\n            return evaluated(\n                file.into_response(&projected),\n                base_status,\n                head_or_get,\n                None,\n            );\n        }\n"
 replace = ""

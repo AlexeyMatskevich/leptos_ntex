@@ -1,5 +1,6 @@
-//! Static file serving: the `site_pkg_dir` service plus the
-//! [`file_and_error_handler`] fallback route.
+//! Static file serving: the `site_pkg_dir` service, the
+//! [`file_and_error_handler`] fallback route, and `serve`, through which
+//! they and the static routes serve a stored file.
 
 use leptos::{IntoView, config::LeptosOptions, context::provide_context};
 use leptos_meta::ServerMetaContext;
@@ -11,9 +12,9 @@ use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use crate::entry::{Authorship, Refusal, Reply};
+use crate::entry::{Refusal, Reply};
 use crate::render::{async_stream_builder, provide_contexts};
-use crate::response::ResponseOptions;
+use crate::response::{ResponseOptions, ResponseParts};
 use or_poisoned::OrPoisoned;
 
 /// Creates a file-serving ntex scope for the
@@ -38,6 +39,18 @@ use or_poisoned::OrPoisoned;
 /// [`ntex_files::NamedFile`], so MIME, ETag, Last-Modified, ranges, and
 /// streaming remain provided by `ntex-files`. The adapter evaluates request
 /// preconditions before ranges, including HEAD and If-Range semantics.
+///
+/// The `Content-Encoding` of a sibling is sent with the `200` and the `206`
+/// that carry its bytes, and with the response to HEAD that stands for such
+/// a `200`. A `304`, and the `400`, `412`, `416` and `500` that the adapter
+/// answers in place of the file, do not carry it. [`file_and_error_handler`]
+/// and [`file_and_error_handler_with_context`] serve the files that they
+/// find by the same rules. The `Vary` of each of these responses, and of
+/// the `406` to a request that accepts neither the file nor a sibling,
+/// names `Accept-Encoding`, in any case, or `*`: the adapter names
+/// `Accept-Encoding` after the members of `Vary` that the context of
+/// `file_and_error_handler_with_context` sets for the response, unless one
+/// of those members is `Accept-Encoding`, in any case, or `*`.
 pub fn site_pkg_dir_service<Err>(options: &LeptosOptions) -> ntex::web::Scope<Err>
 where
     Err: ErrorRenderer,
@@ -88,12 +101,7 @@ where
                             Ok(opened) => opened,
                             Err(()) => return Reply::refused(Refusal::NotAcceptable, None),
                         };
-                        let mut res = file_response(opened.file, &req, StatusCode::OK);
-                        if let Some(content_encoding) = opened.content_encoding {
-                            ensure_precompressed_headers(&mut res, content_encoding);
-                        }
-                        ensure_encoding_vary(&mut res);
-                        Reply::assembled(res)
+                        serve(opened.file, opened.coding, &req, None, Base::File)
                     } else {
                         Reply::refused(Refusal::NotFound, None)
                     }
@@ -173,7 +181,29 @@ fn safe_subpath(canon_root: &Path, asset: &crate::path::AssetPath) -> Option<Pat
 
 struct OpenedStaticFile {
     file: ntex_files::NamedFile,
-    content_encoding: Option<&'static str>,
+    coding: Coding,
+}
+
+/// How the file that a response serves was chosen among the files stored
+/// for its path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Coding {
+    /// The path has one file; `Accept-Encoding` was not read.
+    NotNegotiated,
+    /// `Accept-Encoding` selected the file itself.
+    Identity,
+    /// `Accept-Encoding` selected the precompressed sibling of the file.
+    Precompressed(Precompressed),
+}
+
+impl Coding {
+    /// Whether `Accept-Encoding` selected the file.
+    pub(crate) fn negotiated(self) -> bool {
+        match self {
+            Self::NotNegotiated => false,
+            Self::Identity | Self::Precompressed(_) => true,
+        }
+    }
 }
 
 fn compressed_path(path: &Path, extension: &str) -> PathBuf {
@@ -200,7 +230,7 @@ struct AcceptedEncodings {
 /// A precompressed sibling variant of a static file (`<file>.br` /
 /// `<file>.gz`) and the response metadata serving it implies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Precompressed {
+pub(crate) enum Precompressed {
     Br,
     Gzip,
 }
@@ -373,7 +403,7 @@ fn open_static_file(
             }
             return Some(Ok(OpenedStaticFile {
                 file,
-                content_encoding: Some(variant.header_value()),
+                coding: Coding::Precompressed(variant),
             }));
         }
     }
@@ -383,47 +413,201 @@ fn open_static_file(
     }
     Some(Ok(OpenedStaticFile {
         file: ntex_files::NamedFile::from_file(root.open_file(&safe).ok()?, &safe).ok()?,
-        content_encoding: None,
+        coding: Coding::Identity,
     }))
 }
 
-// Callers add `Vary: Accept-Encoding` once for every negotiated response,
-// including identity and refusals, so this only records the selected coding.
-fn ensure_precompressed_headers(res: &mut ntex::web::HttpResponse, content_encoding: &'static str) {
-    res.headers_mut().insert(
-        header::CONTENT_ENCODING,
-        HeaderValue::from_static(content_encoding),
-    );
+/// Why a stored file is not served to a request: what [`file_response`]
+/// returns in place of a [`Served`]. The response of each variant is the
+/// one of [`Refusal::File`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileRefusal {
+    /// A precondition of the request fails.
+    PreconditionFailed,
+    /// The range of the request is not satisfied: [`evaluate`] selected no
+    /// range of the request in the file, of `size` bytes, or ntex-files
+    /// answered `416` to the range that it selected there.
+    RangeNotSatisfiable { size: u64 },
+    /// A conditional or range header field of the request cannot be
+    /// evaluated.
+    MalformedRequest,
+    /// The metadata of the file, or a second handle to it, could not be
+    /// read, or ntex-files answered with a status that [`evaluated`] maps
+    /// to no other outcome.
+    Unreadable,
 }
 
-fn ensure_encoding_vary(res: &mut HttpResponse) {
-    let already_present = res
-        .headers()
-        .get_all(header::VARY)
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|value| {
-            let value = value.trim();
-            value == "*" || value.eq_ignore_ascii_case("accept-encoding")
-        });
-    if !already_present {
-        res.headers_mut()
-            .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+/// A stored file evaluated against a request: a response that carries the
+/// representation of the file or a part of it, a `304`, or a redirection
+/// without content. Built only by [`file_response`].
+pub(crate) struct Served {
+    response: HttpResponse,
+    revalidates: bool,
+    coding: Coding,
+}
+
+impl Served {
+    /// Whether the response is a `304`, or a `206` to a request with
+    /// `If-Range`, whichever evaluation gave its status (RFC 9110, sections
+    /// 15.4.5 and 15.3.7).
+    pub(crate) fn revalidates(&self) -> bool {
+        self.revalidates
+    }
+
+    /// How the file was chosen among the files stored for its path.
+    pub(crate) fn coding(&self) -> Coding {
+        self.coding
+    }
+
+    /// The response.
+    pub(crate) fn into_response(self) -> HttpResponse {
+        self.response
     }
 }
 
-/// Applies HTTP preconditions before ranges, containing ntex-files 3.2.0's
-/// empty-range panic and its HEAD/If-Range/precondition-order defects. Keep the
-/// request projection until a dependency update passes the regression matrix.
+/// What the evaluation of a stored file against a request answers.
+enum Evaluation {
+    /// The representation of the file, or a part of it.
+    Representation(HttpResponse),
+    /// A `304`: the copy of the client is current.
+    NotModified(HttpResponse),
+    /// The base status, a redirection, without content: the request has a
+    /// conditional or range header field, which a redirection does not
+    /// evaluate.
+    Redirection(StatusCode),
+}
+
+/// The evaluation that `response`, an answer of
+/// [`NamedFile::into_response`](ntex_files::NamedFile::into_response) to a
+/// request whose method is GET or HEAD when `head_or_get` holds, gives.
+/// `selected_in` is the size of the file in which [`evaluate`] selected the
+/// range of that request, when the request has one. By the status of
+/// `response`:
+///
+/// - `200`: the representation, with `status` in place of `200`;
+/// - `206`: the representation;
+/// - `304`: [`Evaluation::NotModified`] when `head_or_get` holds, and else
+///   [`FileRefusal::PreconditionFailed`];
+/// - `412`: [`FileRefusal::PreconditionFailed`];
+/// - `416` to a request with a range:
+///   [`FileRefusal::RangeNotSatisfiable`] with the size `selected_in`;
+/// - `400`: [`FileRefusal::MalformedRequest`];
+/// - another status, and `416` to a request without a range:
+///   [`FileRefusal::Unreadable`].
+fn evaluated(
+    mut response: HttpResponse,
+    status: StatusCode,
+    head_or_get: bool,
+    selected_in: Option<u64>,
+) -> Result<Evaluation, FileRefusal> {
+    match (response.status(), selected_in) {
+        (StatusCode::OK, _) => {
+            *response.status_mut() = status;
+            Ok(Evaluation::Representation(response))
+        }
+        (StatusCode::PARTIAL_CONTENT, _) => Ok(Evaluation::Representation(response)),
+        (StatusCode::NOT_MODIFIED, _) if head_or_get => Ok(Evaluation::NotModified(response)),
+        (StatusCode::NOT_MODIFIED | StatusCode::PRECONDITION_FAILED, _) => {
+            Err(FileRefusal::PreconditionFailed)
+        }
+        (StatusCode::RANGE_NOT_SATISFIABLE, Some(size)) => {
+            Err(FileRefusal::RangeNotSatisfiable { size })
+        }
+        (StatusCode::BAD_REQUEST, _) => Err(FileRefusal::MalformedRequest),
+        _ => Err(FileRefusal::Unreadable),
+    }
+}
+
+/// Evaluates `file`, chosen as `coding` says, against the conditions and the
+/// range of `req`, with `base_status` as the status of its representation,
+/// and sets the `Content-Encoding` of [`Coding::Precompressed`] as the
+/// rustdoc of [`site_pkg_dir_service`] states.
+pub(crate) fn file_response(
+    file: ntex_files::NamedFile,
+    req: &HttpRequest,
+    base_status: StatusCode,
+    coding: Coding,
+) -> Result<Served, FileRefusal> {
+    let response = match evaluate(file, req, base_status)? {
+        Evaluation::Representation(mut response) => {
+            if let Coding::Precompressed(variant) = coding {
+                response.headers_mut().insert(
+                    header::CONTENT_ENCODING,
+                    HeaderValue::from_static(variant.header_value()),
+                );
+            }
+            response
+        }
+        Evaluation::NotModified(response) => response,
+        Evaluation::Redirection(status) => HttpResponse::build(status).finish(),
+    };
+    let revalidates = response.status() == StatusCode::NOT_MODIFIED
+        || (response.status() == StatusCode::PARTIAL_CONTENT
+            && req.headers().contains_key(header::IF_RANGE));
+    Ok(Served {
+        response,
+        revalidates,
+        coding,
+    })
+}
+
+/// What the evaluation of a stored file by [`serve`] starts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Base {
+    /// The status `200` and the media type of the name of the file.
+    File,
+    /// The status that the application set, and else `200`, and the last
+    /// `Content-Type` that it set, when that is a valid media type, and
+    /// else the media type of the name of the file.
+    Application,
+}
+
+/// The reply that serves `file`, chosen as `coding` says, to `req`, with
+/// `parts`, what the application set for it: the file evaluated by
+/// [`file_response`] from `base`, or the refusal of that evaluation.
+pub(crate) fn serve(
+    mut file: ntex_files::NamedFile,
+    coding: Coding,
+    req: &HttpRequest,
+    parts: Option<ResponseParts>,
+    base: Base,
+) -> Reply {
+    let base_status = match (base, &parts) {
+        (Base::Application, Some(parts)) => {
+            let media_type = parts
+                .headers
+                .get_all(header::CONTENT_TYPE)
+                .last()
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok());
+            if let Some(media_type) = media_type {
+                file = file.set_content_type(media_type);
+            }
+            parts.status.unwrap_or(StatusCode::OK)
+        }
+        (Base::Application, None) | (Base::File, _) => StatusCode::OK,
+    };
+    match file_response(file, req, base_status, coding) {
+        Ok(served) => Reply::stored(served, parts),
+        Err(refusal) => Reply::refused(Refusal::File { refusal, coding }, parts),
+    }
+}
+
+/// Evaluates `file` against the conditions and the range of `req`, with
+/// `base_status` as the status of its representation, applying
+/// preconditions before ranges and containing ntex-files 3.2.0's
+/// empty-range panic and its HEAD/If-Range/precondition-order defects. Keep
+/// the request projection until a dependency update passes the regression
+/// matrix.
 #[allow(
     clippy::disallowed_types,
     reason = "NamedFile reads conditions and ranges from a request, so the projection is a request"
 )]
-pub(crate) fn file_response(
+fn evaluate(
     mut file: ntex_files::NamedFile,
     req: &HttpRequest,
     base_status: StatusCode,
-) -> HttpResponse {
+) -> Result<Evaluation, FileRefusal> {
     use ntex::http::Method;
     let head_or_get = req.method() == Method::GET || req.method() == Method::HEAD;
     if base_status.is_redirection()
@@ -437,7 +621,7 @@ pub(crate) fn file_response(
         .iter()
         .any(|name| req.headers().contains_key(name))
     {
-        return HttpResponse::build(base_status).finish();
+        return Ok(Evaluation::Redirection(base_status));
     }
     let unsupported_modified = file
         .file()
@@ -463,11 +647,7 @@ pub(crate) fn file_response(
     .iter()
     .all(|name| !req.headers().contains_key(name))
     {
-        let mut response = file.into_response(req);
-        if response.status() == StatusCode::OK {
-            *response.status_mut() = base_status;
-        }
-        return response;
+        return evaluated(file.into_response(req), base_status, head_or_get, None);
     }
 
     let mut request = ntex::web::test::TestRequest::default().method(req.method().clone());
@@ -494,7 +674,7 @@ pub(crate) fn file_response(
             }
             if !combined.is_empty() {
                 let Ok(value) = HeaderValue::from_bytes(&combined) else {
-                    return HttpResponse::BadRequest().finish();
+                    return Err(FileRefusal::MalformedRequest);
                 };
                 request = request.header(name, value);
             }
@@ -521,14 +701,19 @@ pub(crate) fn file_response(
             Ok(clone) => clone
                 .use_etag(!unsupported_modified)
                 .use_last_modified(!unsupported_modified),
-            Err(_) => return HttpResponse::InternalServerError().finish(),
+            Err(_) => return Err(FileRefusal::Unreadable),
         };
         let preview = clone.into_response(&projected);
         if matches!(
             preview.status(),
             StatusCode::NOT_MODIFIED | StatusCode::PRECONDITION_FAILED
         ) {
-            return file.into_response(&projected);
+            return evaluated(
+                file.into_response(&projected),
+                base_status,
+                head_or_get,
+                None,
+            );
         }
         let if_range_matches = req.headers().get(header::IF_RANGE).is_none_or(|condition| {
             let Ok(condition) = condition.to_str() else {
@@ -563,10 +748,10 @@ pub(crate) fn file_response(
         if if_range_matches {
             let size = match file.file().metadata() {
                 Ok(meta) => meta.len(),
-                Err(_) => return HttpResponse::InternalServerError().finish(),
+                Err(_) => return Err(FileRefusal::Unreadable),
             };
             let Ok(text) = range.to_str() else {
-                return HttpResponse::BadRequest().finish();
+                return Err(FileRefusal::MalformedRequest);
             };
             let normalized = text
                 .split_once('=')
@@ -584,9 +769,7 @@ pub(crate) fn file_response(
                     range.length > 0 && range.start < size && range.length <= size - range.start
                 });
             let Some(selected) = selected else {
-                let mut response = HttpResponse::RangeNotSatisfiable();
-                response.header(header::CONTENT_RANGE, format!("bytes */{size}"));
-                return response.finish();
+                return Err(FileRefusal::RangeNotSatisfiable { size });
             };
             let mut ranged = ntex::web::test::TestRequest::default().method(Method::GET);
             for (name, value) in projected.headers().iter() {
@@ -602,27 +785,29 @@ pub(crate) fn file_response(
                     selected.start + selected.length - 1
                 ),
             );
-            let mut response = file.into_response(&ranged.to_http_request());
-            if response.status() == StatusCode::OK {
-                *response.status_mut() = StatusCode::PARTIAL_CONTENT;
-            }
-            return response;
+            // A selected range that covers the whole file is still a part.
+            return evaluated(
+                file.into_response(&ranged.to_http_request()),
+                StatusCode::PARTIAL_CONTENT,
+                head_or_get,
+                Some(size),
+            );
         }
     }
-    let mut response = file.into_response(&projected);
-    if response.status() == StatusCode::NOT_MODIFIED && !head_or_get {
-        *response.status_mut() = StatusCode::PRECONDITION_FAILED;
-    } else if response.status() == StatusCode::OK {
-        *response.status_mut() = base_status;
-    }
-    response
+    evaluated(
+        file.into_response(&projected),
+        base_status,
+        head_or_get,
+        None,
+    )
 }
 
 /// Variant of [`file_and_error_handler`] that injects additional values
 /// into the reactive context for a file response, a negotiation refusal, or
 /// the rendered shell on a miss. The callback runs once after context setup;
-/// the section "Header fields" of the rustdoc of [`ResponseOptions`] gives
-/// which header fields set there each of these responses carries.
+/// the sections "Status" and "Header fields" of the rustdoc of
+/// [`ResponseOptions`] give which status and which header fields set there
+/// each of these responses takes.
 pub fn file_and_error_handler_with_context<IV, Err>(
     additional_context: impl Fn() + 'static + Clone + Send,
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
@@ -678,13 +863,7 @@ where
                     let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
                     match opened {
                         Ok(opened) => {
-                            let mut res = file_response(opened.file, &req, StatusCode::OK);
-                            if let Some(content_encoding) = opened.content_encoding {
-                                ensure_precompressed_headers(&mut res, content_encoding);
-                            }
-                            ensure_encoding_vary(&mut res);
-                            crate::entry::apply(&mut res, parts, Authorship::Application);
-                            Reply::assembled(res)
+                            serve(opened.file, opened.coding, &req, Some(parts), Base::File)
                         }
                         Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
                     }
@@ -745,110 +924,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::support::collection::contain_exactly;
     use lets_expect::lets_expect;
-
-    // ----- ensure_precompressed_headers: Vary dedup --------------------
-    // The precompressed path sets Content-Encoding and advertises
-    // `Vary: Accept-Encoding`, but must NOT duplicate an Accept-Encoding a
-    // prior layer already set, and must leave a wildcard `Vary: *` alone. A
-    // fresh response (default) can't distinguish the dedup branch from a
-    // blanket append — only a pre-existing Vary does — so both non-default
-    // contexts carry one. `existing_vary` is a list of separately-appended
-    // Vary header LINES (not one comma-joined value) — `.header()` on the
-    // builder appends, so this also exercises `get_all`'s cross-line
-    // iteration, matching how multiple middlewares each calling `.append`
-    // would show up on the wire. The leaves compare the members in any order:
-    // what they check is how many times each member occurs.
-    fn vary_after_precompress(existing_vary: &'static [&'static str]) -> Vec<String> {
-        let mut builder = ntex::web::HttpResponse::Ok();
-        for v in existing_vary {
-            builder.header(header::VARY, HeaderValue::from_static(v));
-        }
-        let mut res = builder.finish();
-        ensure_precompressed_headers(&mut res, "br");
-        // Every negotiated response passes through ensure_encoding_vary once.
-        ensure_encoding_vary(&mut res);
-        res.headers()
-            .get_all(header::VARY)
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .map(|v| v.trim().to_string())
-            .collect()
-    }
-
-    lets_expect! {
-        expect(vary_after_precompress(existing)) as the_precompressed_vary_header {
-            let existing: &'static [&'static str] = &[];
-
-            to appends_accept_encoding_once {
-                contain_exactly(&["Accept-Encoding"])
-            }
-
-            when accept_encoding_is_already_advertised {
-                let existing: &'static [&'static str] = &["Accept-Encoding"];
-                to is_not_duplicated {
-                    contain_exactly(&["Accept-Encoding"])
-                }
-            }
-
-            when a_wildcard_vary_is_present {
-                let existing: &'static [&'static str] = &["*"];
-                to leaves_the_wildcard_untouched {
-                    contain_exactly(&["*"])
-                }
-            }
-
-            // The dedup is case-insensitive and scans every comma-separated
-            // token, so neither a lowercase value nor `Accept-Encoding` buried
-            // in a list gets a duplicate appended.
-            when accept_encoding_is_already_advertised_in_lowercase {
-                let existing: &'static [&'static str] = &["accept-encoding"];
-                to is_not_duplicated_case_insensitively {
-                    contain_exactly(&["accept-encoding"])
-                }
-            }
-
-            when accept_encoding_is_one_token_in_a_comma_list {
-                let existing: &'static [&'static str] = &["Origin, Accept-Encoding"];
-                to is_not_duplicated_within_the_list {
-                    contain_exactly(&["Origin", "Accept-Encoding"])
-                }
-            }
-
-            // An empty existing Vary value is a distinct no-type-domain
-            // state: an already-set-but-vacuous header some middleware might
-            // leave behind. It contributes no dedup-relevant token, so the
-            // append still happens — asserted as an exact two-element
-            // result (not just "contains Accept-Encoding"), pinning that the
-            // empty split token is preserved rather than silently dropped.
-            when the_existing_vary_value_is_empty {
-                let existing: &'static [&'static str] = &[""];
-                to still_appends_accept_encoding {
-                    contain_exactly(&["", "Accept-Encoding"])
-                }
-            }
-
-            when the_existing_vary_value_is_whitespace_only {
-                let existing: &'static [&'static str] = &["   "];
-                to still_appends_accept_encoding {
-                    contain_exactly(&["", "Accept-Encoding"])
-                }
-            }
-
-            // Two separately-appended Vary header LINES (as multiple
-            // middlewares calling `.append` would produce), not one
-            // comma-joined value — exercises `get_all`'s iteration across
-            // distinct header instances rather than just `split(',')`
-            // within a single line.
-            when accept_encoding_is_already_advertised_on_a_separate_vary_line {
-                let existing: &'static [&'static str] = &["Origin", "Accept-Encoding"];
-                to is_not_duplicated_across_lines {
-                    contain_exactly(&["Origin", "Accept-Encoding"])
-                }
-            }
-        }
-    }
 
     // ----- Accept-Encoding negotiation: ordered-preference spec ---------
     // `accepted_encodings` parses the request's `Accept-Encoding` into

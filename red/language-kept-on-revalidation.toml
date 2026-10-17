@@ -1,4 +1,4 @@
-about = "static 304 responses and 206 responses to If-Range keep the Content-Language header"
+about = "a stored file keeps the Content-Language that the application set on its 304 responses and on its 206 responses to If-Range"
 spec = "tests/static_artifacts.rs"
 target = "static_artifacts"
 fails = [
@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "                if response.status() == StatusCode::NOT_MODIFIED\n                    || (response.status() == StatusCode::PARTIAL_CONTENT\n                        && req.headers().contains_key(header::IF_RANGE))\n                {\n                    parts.headers.remove(header::CONTENT_LANGUAGE);\n                }\n"
-replace = ""
+file = "src/entry/reply.rs"
+find = "        (FieldClass::Selection, Authorship::Revalidated) => name != header::CONTENT_LANGUAGE,\n"
+replace = "        (FieldClass::Selection, Authorship::Revalidated) => true,\n"
