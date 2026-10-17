@@ -142,21 +142,16 @@ lets_expect! {
 // Header field replacement is separate from the cardinality of either set.
 // Every spec invokes the merge anew and compares the complete ordered field set.
 fn reconcile_header(key: header::HeaderName, existing: &[&str], incoming: &[&str]) -> Vec<String> {
-    let mut response = crate::response::NtexResponse(ntex::web::HttpResponse::Ok().finish());
+    let mut headers = header::HeaderMap::new();
     for value in existing {
-        response
-            .0
-            .headers_mut()
-            .append(key.clone(), header::HeaderValue::from_str(value).unwrap());
+        headers.append(key.clone(), header::HeaderValue::from_str(value).unwrap());
     }
     let mut parts = crate::ResponseParts::default();
     for value in incoming {
         parts.append_header(key.clone(), header::HeaderValue::from_str(value).unwrap());
     }
-    response.extend_response_parts(parts);
-    response
-        .take()
-        .headers()
+    crate::entry::merge(&mut headers, &parts.headers, |_| true);
+    headers
         .get_all(key)
         .map(|value| value.to_str().unwrap().to_string())
         .collect()
@@ -466,32 +461,6 @@ lets_expect! {
             let existing = &["old"];
             let incoming = &["one", "two"];
             to applies_the_complete_override { equal(vec!["old".to_string(), "one".to_string(), "two".to_string()]) }
-        }
-    }
-}
-
-// ----- extend_response_parts status override: exhaustive spec -------
-// A captured `Some(status)` overrides the response status; `None` leaves
-// it untouched. The old test exercised neither.
-fn status_after_extend(override_status: Option<StatusCode>) -> StatusCode {
-    let mut response = crate::response::NtexResponse(ntex::web::HttpResponse::Ok().finish());
-    let parts = crate::ResponseParts {
-        status: override_status,
-        ..Default::default()
-    };
-    response.extend_response_parts(parts);
-    response.take().status()
-}
-
-lets_expect! {
-    expect(status_after_extend(override_status)) as the_extended_status {
-        let override_status: Option<StatusCode> = None;
-
-        to leaves_the_existing_status_unchanged { equal(StatusCode::OK) }
-
-        when a_status_override_is_present {
-            let override_status = Some(StatusCode::CREATED);
-            to applies_the_overridden_status { equal(StatusCode::CREATED) }
         }
     }
 }

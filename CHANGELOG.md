@@ -509,6 +509,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `Server::spawn` returned `Ok(())` once that call returned. After a
   panic of the app during the walk, `RouteList::is_generating` returned
   `true` on the calling thread.
+- Answer with `406` and leave out the content and selection fields set
+  through `ResponseOptions` when `file_and_error_handler_with_context`
+  refuses a request that accepts none of the codings in which the file is
+  stored. The freshness and the application fields set there, cookies
+  among them, are still sent. 0.8.0 applied the status and each header
+  field that the context callback set there to this `406`. The sections
+  "Status" and "Header fields" of the rustdoc of `ResponseOptions` give
+  the rule.
 
 ### Changed
 

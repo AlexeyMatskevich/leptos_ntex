@@ -7,6 +7,7 @@
 //! `support::http::call` reads the response that the route hands to ntex.
 
 use super::*;
+use crate::entry::RefusalKind;
 use leptos_router::Method;
 use lets_expect::*;
 use ntex::{
@@ -386,20 +387,33 @@ async fn site(entry: Entry) -> Site {
 }
 
 /// Registers on `cfg` the routes through which the request of `entry`
-/// reaches its handler.
+/// reaches its handler. The routes whose builders take a context run
+/// [`context`].
 fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
     match entry {
         Entry::RenderedOutOfOrder | Entry::WithoutRequestScope => {
-            cfg.route("/", crate::render_app_to_stream(page, Method::Get));
+            cfg.route(
+                "/",
+                crate::render_app_to_stream_with_context(context, page, Method::Get),
+            );
         }
         Entry::RenderedInOrder => {
-            cfg.route("/", crate::render_app_to_stream_in_order(page, Method::Get));
+            cfg.route(
+                "/",
+                crate::render_app_to_stream_in_order_with_context(context, page, Method::Get),
+            );
         }
         Entry::RenderedAsync => {
-            cfg.route("/", crate::render_app_async(page, Method::Get));
+            cfg.route(
+                "/",
+                crate::render_app_async_with_context(context, page, Method::Get),
+            );
         }
         Entry::RenderedForPost => {
-            cfg.route("/", crate::render_app_to_stream(page, Method::Post));
+            cfg.route(
+                "/",
+                crate::render_app_to_stream_with_context(context, page, Method::Post),
+            );
         }
         Entry::UnsupportedMode => {
             cfg.route(
@@ -413,7 +427,9 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         | Entry::FallbackFailedPrecondition => {
             cfg.route(
                 "/{tail}*",
-                crate::file_and_error_handler(|_: LeptosOptions| view! { <p>"Missing"</p> }),
+                crate::file_and_error_handler_with_context(context, |_: LeptosOptions| {
+                    view! { <p>"Missing"</p> }
+                }),
             );
         }
         Entry::PackageAsset | Entry::PackageMiss => {
@@ -422,7 +438,9 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         Entry::StaticHit | Entry::StaticMiss | Entry::StaticError | Entry::StaticSpelling => {
             crate::register_leptos_routes(cfg, site.pages, StaticPages);
         }
-        Entry::FunctionAtItsPath => crate::register_leptos_routes(cfg, Vec::new(), page),
+        Entry::FunctionAtItsPath => {
+            crate::LeptosRoutes::leptos_routes_with_context(cfg, Vec::new(), context, page);
+        }
         Entry::FunctionResult
         | Entry::FunctionStream
         | Entry::FunctionError
@@ -433,9 +451,328 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         | Entry::DeclaredTooLarge
         | Entry::ReadTooLarge
         | Entry::RefusedHandshake => {
-            cfg.route("/api/{tail}*", crate::handle_server_fns());
+            cfg.route(
+                "/api/{tail}*",
+                crate::handle_server_fns_with_context(context),
+            );
         }
     }
+}
+
+/// The request header that names the fields which [`context`] sets.
+const SET: &str = "x-set-fields";
+
+/// The marker value of each field that [`context`] sets, except
+/// `Set-Cookie`.
+const MARKER: &str = "x-app";
+
+/// The cookies that [`context`] sets for [`Fields::Classes`].
+const COOKIES: [&str; 2] = ["one=1", "two=2"];
+
+/// What [`context`] sets through `ResponseOptions`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fields {
+    /// The status `202 Accepted`; `etag` and `content-x-unknown`, fields of
+    /// content; `content-language`, a field of selection; `cache-control`, a
+    /// field of freshness; `x-application` and the two [`COOKIES`], fields
+    /// of the application.
+    Classes,
+    /// The fields of the transport and of the WebSocket handshake that
+    /// [`PROTOCOL`] names, and `x-application`, a field of the application
+    /// that shows that the context ran.
+    Protocol,
+    /// The status `200 OK`.
+    Success,
+    /// No status: `ResponseOptions::overwrite` with parts without one.
+    NoStatus,
+}
+
+impl Fields {
+    /// The value of the header [`SET`] that names these fields.
+    fn value(self) -> &'static str {
+        match self {
+            Self::Classes => "classes",
+            Self::Protocol => "protocol",
+            Self::Success => "success",
+            Self::NoStatus => "no-status",
+        }
+    }
+}
+
+/// The fields of the transport and of the WebSocket handshake that
+/// [`context`] sets for [`Fields::Protocol`].
+const PROTOCOL: [&str; 9] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+    "sec-websocket-x",
+];
+
+/// The context of the applications of entries: sets, through
+/// `ResponseOptions`, the [`Fields`] that the header [`SET`] of the request
+/// names; nothing when the request has no such header.
+fn context() {
+    let set = use_context::<crate::Request>().and_then(|request| {
+        request
+            .with(|http| http.headers().get(SET).cloned())
+            .ok()
+            .flatten()
+    });
+    let Some(set) = set else {
+        return;
+    };
+    let options = expect_context::<crate::ResponseOptions>();
+    let marker = || ntex::http::header::HeaderValue::from_static(MARKER);
+    let name = ntex::http::header::HeaderName::from_static;
+    let fields = [
+        Fields::Classes,
+        Fields::Protocol,
+        Fields::Success,
+        Fields::NoStatus,
+    ]
+    .into_iter()
+    .find(|fields| fields.value().as_bytes() == set.as_bytes());
+    match fields {
+        Some(Fields::Classes) => {
+            options.set_status(StatusCode::ACCEPTED);
+            options.insert_header(name("etag"), marker());
+            options.insert_header(name("content-x-unknown"), marker());
+            options.insert_header(name("content-language"), marker());
+            options.insert_header(name("cache-control"), marker());
+            options.insert_header(name("x-application"), marker());
+            for cookie in COOKIES {
+                options.append_header(
+                    name("set-cookie"),
+                    ntex::http::header::HeaderValue::from_static(cookie),
+                );
+            }
+        }
+        Some(Fields::Protocol) => {
+            for field in PROTOCOL {
+                options.insert_header(name(field), marker());
+            }
+            options.insert_header(name("x-application"), marker());
+        }
+        Some(Fields::Success) => options.set_status(StatusCode::OK),
+        Some(Fields::NoStatus) => options.overwrite(crate::ResponseParts::default()),
+        None => panic!(
+            "the header {SET} names no fields of the context: {:?}",
+            String::from_utf8_lossy(set.as_bytes())
+        ),
+    }
+}
+
+/// Whether the handler of an entry runs [`context`] before it answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Context {
+    /// It does.
+    Runs,
+    /// It does not: the builder of its route takes no context, or the
+    /// handler answers before it would run one.
+    Skipped,
+}
+
+/// Whether the handler of `entry` runs [`context`] before it answers.
+fn context_of(entry: Entry) -> Context {
+    match entry {
+        Entry::RenderedOutOfOrder
+        | Entry::RenderedInOrder
+        | Entry::RenderedAsync
+        | Entry::RenderedForPost
+        | Entry::FallbackShell
+        | Entry::FallbackFile
+        | Entry::FallbackRefusedCoding
+        | Entry::FallbackFailedPrecondition
+        | Entry::FunctionResult
+        | Entry::FunctionStream
+        | Entry::FunctionError
+        | Entry::FunctionMiddleware
+        | Entry::FunctionFormRedirect
+        | Entry::FunctionAtItsPath
+        | Entry::ReadTooLarge
+        | Entry::RefusedHandshake => Context::Runs,
+        // `unsupported_ssr_mode_route`, `site_pkg_dir_service` and the
+        // static routes of `register_leptos_routes` take no context; the
+        // catch-all answers before it dispatches; a handler without a
+        // `RequestScope` answers before it provides a context.
+        Entry::UnsupportedMode
+        | Entry::PackageAsset
+        | Entry::PackageMiss
+        | Entry::StaticHit
+        | Entry::StaticMiss
+        | Entry::StaticError
+        | Entry::StaticSpelling
+        | Entry::CatchAllWithoutFunction
+        | Entry::CatchAllWrongMethod
+        | Entry::DeclaredTooLarge
+        | Entry::WithoutRequestScope => Context::Skipped,
+    }
+}
+
+/// Who writes the answer to the request of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Author {
+    /// The application: a page, a server function or its middleware.
+    Application,
+    /// A file, evaluated against the request.
+    File,
+    /// The adapter, in place of the answer of the application.
+    Adapter,
+}
+
+/// Who writes the answer to the request of `entry`.
+fn author(entry: Entry) -> Author {
+    match entry {
+        Entry::RenderedOutOfOrder
+        | Entry::RenderedInOrder
+        | Entry::RenderedAsync
+        | Entry::RenderedForPost
+        | Entry::FallbackShell
+        | Entry::StaticMiss
+        | Entry::StaticError
+        | Entry::FunctionResult
+        | Entry::FunctionStream
+        | Entry::FunctionError
+        | Entry::FunctionMiddleware
+        | Entry::FunctionFormRedirect
+        | Entry::FunctionAtItsPath => Author::Application,
+        Entry::FallbackFile
+        | Entry::FallbackFailedPrecondition
+        | Entry::PackageAsset
+        | Entry::StaticHit => Author::File,
+        Entry::UnsupportedMode
+        | Entry::FallbackRefusedCoding
+        | Entry::PackageMiss
+        | Entry::StaticSpelling
+        | Entry::CatchAllWithoutFunction
+        | Entry::CatchAllWrongMethod
+        | Entry::DeclaredTooLarge
+        | Entry::ReadTooLarge
+        | Entry::RefusedHandshake
+        | Entry::WithoutRequestScope => Author::Adapter,
+    }
+}
+
+/// The head of the response to the request of `entry` with the header
+/// [`SET`] that names `fields`, read on the wire.
+fn head_with(entry: Entry, fields: Fields) -> Result<Head, String> {
+    let (call, framing) = request(entry);
+    let call = call.header(SET, fields.value());
+    exchanged(entry, move |mut peer| async move {
+        peer.send(&wire::request(&call, Version::Http11, framing));
+        peer.response(&call).await.head
+    })
+}
+
+/// The values of the lines of `name` in `head`, as text.
+fn lines(head: &Head, name: &str) -> Vec<String> {
+    texts(&head.values(name))
+}
+
+/// The entries whose author is [`Author::Adapter`] and whose handler runs
+/// [`context`]: the refusals that the sections "Status" and "Header fields"
+/// of the rustdoc of `ResponseOptions` name.
+const NAMED_REFUSALS: [Entry; 3] = [
+    Entry::FallbackRefusedCoding,
+    Entry::ReadTooLarge,
+    Entry::RefusedHandshake,
+];
+
+/// The entries among `entries` whose author is [`Author::Adapter`] and
+/// whose handler runs [`context`], and whose response to a request for
+/// [`Fields::Classes`] carries a status other than [`answer`] names, a
+/// field of content or of selection that the context set, or lacks a field
+/// of freshness or of the application that the context set; each with what
+/// was observed. When those entries are not [`NAMED_REFUSALS`], the
+/// entries in which they differ, each with a message that the rustdoc is
+/// to be revised for it.
+fn refusals_with_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, String)> {
+    let refusals = entries
+        .iter()
+        .copied()
+        .filter(|&entry| author(entry) == Author::Adapter && context_of(entry) == Context::Runs)
+        .collect::<Vec<_>>();
+    if refusals != NAMED_REFUSALS {
+        return entries
+            .iter()
+            .copied()
+            .filter(|entry| refusals.contains(entry) != NAMED_REFUSALS.contains(entry))
+            .map(|entry| {
+                (
+                    entry,
+                    format!(
+                        "the sections \"Status\" and \"Header fields\" of the rustdoc of \
+                         ResponseOptions name the refusals {NAMED_REFUSALS:?}, and the refusals \
+                         after the context are {refusals:?}: revise them for this entry"
+                    ),
+                )
+            })
+            .collect();
+    }
+    refusals
+        .into_iter()
+        .filter_map(|entry| match head_with(entry, Fields::Classes) {
+            Ok(head) => {
+                let mut found = Vec::new();
+                if head.status != answer(entry) {
+                    found.push(format!("status {}, not {}", head.status, answer(entry)));
+                }
+                for name in ["etag", "content-x-unknown", "content-language"] {
+                    if lines(&head, name).contains(&MARKER.to_owned()) {
+                        found.push(format!("{name} of the application"));
+                    }
+                }
+                for name in ["cache-control", "x-application"] {
+                    if !lines(&head, name).contains(&MARKER.to_owned()) {
+                        found.push(format!("no {name} of the application"));
+                    }
+                }
+                let cookies = lines(&head, "set-cookie");
+                if !COOKIES
+                    .iter()
+                    .all(|cookie| cookies.contains(&(*cookie).to_owned()))
+                {
+                    found.push(format!("set-cookie {cookies:?}"));
+                }
+                (!found.is_empty()).then(|| (entry, found.join("; ")))
+            }
+            Err(failure) => Some((entry, failure)),
+        })
+        .collect()
+}
+
+/// The entries among `entries` whose handler runs [`context`] and whose
+/// response to a request for [`Fields::Protocol`] lacks the
+/// `x-application` that the context set, or carries a line of
+/// [`PROTOCOL`] with the value that the context set; each with what was
+/// observed.
+fn entries_sending_protocol_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, String)> {
+    entries
+        .iter()
+        .filter(|&&entry| context_of(entry) == Context::Runs)
+        .filter_map(|&entry| match head_with(entry, Fields::Protocol) {
+            Ok(head) => {
+                let mut found = Vec::new();
+                if !lines(&head, "x-application").contains(&MARKER.to_owned()) {
+                    found.push("no x-application of the application".to_owned());
+                }
+                let sent = PROTOCOL
+                    .into_iter()
+                    .filter(|name| lines(&head, name).contains(&MARKER.to_owned()))
+                    .collect::<Vec<_>>();
+                if !sent.is_empty() {
+                    found.push(sent.join(", "));
+                }
+                (!found.is_empty()).then(|| (entry, found.join("; ")))
+            }
+            Err(failure) => Some((entry, failure)),
+        })
+        .collect()
 }
 
 /// The application of an entry over its `Site`: the options of the site,
@@ -775,6 +1112,59 @@ fn heads_with_a_body(entries: &[Entry]) -> Vec<(Entry, String)> {
         .collect()
 }
 
+/// Where the specifications of this file provoke a refusal of the adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Provocation {
+    /// The request of the entry.
+    Wire(Entry),
+    /// No entry, for the reason given.
+    UnitOnly(&'static str),
+}
+
+/// Where the specifications of this file provoke a refusal of `kind`.
+fn provoked_by(kind: RefusalKind) -> Provocation {
+    match kind {
+        RefusalKind::MissingOptions => {
+            Provocation::UnitOnly("the applications of the entries register `LeptosOptions`")
+        }
+        RefusalKind::MissingScope => Provocation::Wire(Entry::WithoutRequestScope),
+        RefusalKind::ApplicationPanic => {
+            Provocation::UnitOnly("no application code of the entries panics")
+        }
+        RefusalKind::UnsupportedSsrMode => Provocation::Wire(Entry::UnsupportedMode),
+        RefusalKind::NotFound => Provocation::Wire(Entry::PackageMiss),
+        RefusalKind::NotAcceptable => Provocation::Wire(Entry::FallbackRefusedCoding),
+        RefusalKind::UnknownServerFn => Provocation::Wire(Entry::CatchAllWithoutFunction),
+        RefusalKind::MethodNotAllowed => Provocation::Wire(Entry::CatchAllWrongMethod),
+        RefusalKind::PayloadTooLarge => Provocation::Wire(Entry::DeclaredTooLarge),
+        RefusalKind::Handshake => Provocation::Wire(Entry::RefusedHandshake),
+        RefusalKind::Capacity => Provocation::UnitOnly(
+            "the static routes of the entries generate under no limit of static generation",
+        ),
+        RefusalKind::StaticUnavailable => Provocation::UnitOnly(
+            "the static pages of the entries render and their stored pages read",
+        ),
+    }
+}
+
+/// The refusals whose entry in [`provoked_by`] is not one whose author is
+/// [`Author::Adapter`] and whose [`answer`] is the status of the sample of
+/// the refusal, each with that entry.
+fn provocations_answered_otherwise() -> Vec<(RefusalKind, Entry)> {
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    RefusalKind::ALL
+        .iter()
+        .filter_map(|&kind| match provoked_by(kind) {
+            Provocation::Wire(entry) => {
+                let status = kind.sample().response(&request).status().as_u16();
+                (author(entry) != Author::Adapter || answer(entry) != status)
+                    .then_some((kind, entry))
+            }
+            Provocation::UnitOnly(_) => None,
+        })
+        .collect()
+}
+
 lets_expect! {
     expect(misanswered(Entry::ALL)) as the_entries_of_the_adapter {
         to are_each_answered_by_their_own_handler { equal(Vec::<(Entry, String)>::new()) }
@@ -784,5 +1174,28 @@ lets_expect! {
     }
     expect(heads_with_a_body(Entry::ALL)) as the_entries_answering_head_in_the_process {
         to head_yields_no_body { equal(Vec::<(Entry, String)>::new()) }
+    }
+    expect(refusals_with_fields_of_the_application(Entry::ALL)) as the_refusals_after_the_context_of_the_application {
+        to keep_their_status_and_leave_out_its_content_and_selection_fields { equal(Vec::<(Entry, String)>::new()) }
+    }
+    expect(entries_sending_protocol_fields_of_the_application(Entry::ALL)) as the_entries_running_the_context_of_the_application {
+        to send_its_application_field_and_none_of_its_protocol_fields { equal(Vec::<(Entry, String)>::new()) }
+    }
+    expect(head_with(Entry::FallbackShell, fields).map(|head| head.status)) as the_shell_of_the_file_fallback {
+        when its_context_sets_200 {
+            let fields = Fields::Success;
+            to answers_404 { equal(Ok(404)) }
+        }
+        when its_context_leaves_no_status {
+            let fields = Fields::NoStatus;
+            to answers_404 { equal(Ok(404)) }
+        }
+        when its_context_sets_another_status {
+            let fields = Fields::Classes;
+            to answers_with_that_status { equal(Ok(202)) }
+        }
+    }
+    expect(provocations_answered_otherwise()) as the_entries_provoking_the_refusals {
+        to are_answered_by_the_adapter_with_the_status_of_the_refusal { equal(Vec::<(RefusalKind, Entry)>::new()) }
     }
 }

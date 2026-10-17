@@ -5,8 +5,8 @@ fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_h
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            let mut inline = None;\n"
-replace = "            let mut inline = None;\n            let mut missed_get = false;\n"
+find = "            if !matches!(stored, Stored::Page(..)) {\n"
+replace = "            let mut missed_get = false;\n            if !matches!(stored, Stored::Page(..)) {\n"
 
 [[edit]]
 file = "src/static_routes.rs"
@@ -15,5 +15,5 @@ replace = "                        stored = open_static_response(&runtime, &page
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            Reply::assembled(response.take())\n"
-replace = "            let mut response = response.take();\n            if missed_get {\n                response\n                    .headers_mut()\n                    .insert(header::VARY, header::HeaderValue::from_static(\"x-cache-miss\"));\n            }\n            Reply::assembled(response)\n"
+find = "            Reply::assembled(response)\n        };\n"
+replace = "            if missed_get {\n                response\n                    .headers_mut()\n                    .insert(header::VARY, header::HeaderValue::from_static(\"x-cache-miss\"));\n            }\n            Reply::assembled(response)\n        };\n"

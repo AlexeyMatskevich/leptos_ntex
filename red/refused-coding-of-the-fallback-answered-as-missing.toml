@@ -5,5 +5,5 @@ fails = ["tests::reply_contract::expect_the_entries_of_the_adapter::to_are_each_
 
 [[edit]]
 file = "src/files.rs"
-find = "                        Err(()) => HttpResponse::NotAcceptable().finish(),\n"
-replace = "                        Err(()) => HttpResponse::NotFound().finish(),\n"
+find = "                        Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),\n"
+replace = "                        Err(()) => Reply::refused(Refusal::NotFound, Some(parts)),\n"

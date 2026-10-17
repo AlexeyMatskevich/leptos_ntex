@@ -11,9 +11,10 @@ use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use crate::entry::Reply;
+use crate::entry::{Authorship, Refusal, Reply};
 use crate::render::{async_stream_builder, provide_contexts};
-use crate::response::{NtexResponse, ResponseOptions};
+use crate::response::ResponseOptions;
+use or_poisoned::OrPoisoned;
 
 /// Creates a file-serving ntex scope for the
 /// `options.site_pkg_dir` directory under `options.site_root`.
@@ -85,11 +86,7 @@ where
                     if let Some(opened) = opened {
                         let opened = match opened {
                             Ok(opened) => opened,
-                            Err(()) => {
-                                let mut response = HttpResponse::NotAcceptable().finish();
-                                ensure_encoding_vary(&mut response);
-                                return Reply::assembled(response);
-                            }
+                            Err(()) => return Reply::refused(Refusal::NotAcceptable, None),
                         };
                         let mut res = file_response(opened.file, &req, StatusCode::OK);
                         if let Some(content_encoding) = opened.content_encoding {
@@ -98,7 +95,7 @@ where
                         ensure_encoding_vary(&mut res);
                         Reply::assembled(res)
                     } else {
-                        Reply::assembled(HttpResponse::NotFound().finish())
+                        Reply::refused(Refusal::NotFound, None)
                     }
                 }
                 .await;
@@ -624,7 +621,8 @@ pub(crate) fn file_response(
 /// Variant of [`file_and_error_handler`] that injects additional values
 /// into the reactive context for a file response, a negotiation refusal, or
 /// the rendered shell on a miss. The callback runs once after context setup;
-/// supplied [`ResponseOptions`] apply to each of these responses.
+/// the section "Header fields" of the rustdoc of [`ResponseOptions`] gives
+/// which header fields set there each of these responses carries.
 pub fn file_and_error_handler_with_context<IV, Err>(
     additional_context: impl Fn() + 'static + Clone + Send,
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
@@ -644,7 +642,7 @@ where
         let reply = async move {
             let options = match crate::entry::options(&req) {
                 Ok(options) => options,
-                Err(refusal) => return Reply::refused(refusal),
+                Err(refusal) => return Reply::refused(refusal, None),
             };
             let site_root = PathBuf::from(&*options.site_root);
             let uri_path = req.uri().path().to_owned();
@@ -663,7 +661,7 @@ where
 
             let req_ctx = match crate::request::scoped_request(&req) {
                 Ok(request) => request,
-                Err(response) => return Reply::assembled(response),
+                Err(refusal) => return Reply::refused(refusal, None),
             };
             if let Some(opened) = opened {
                 let res_options = ResponseOptions::default();
@@ -677,25 +675,24 @@ where
                     provide_context(res_options.clone());
                     additional_context();
 
-                    let mut res = match opened {
+                    let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
+                    match opened {
                         Ok(opened) => {
                             let mut res = file_response(opened.file, &req, StatusCode::OK);
                             if let Some(content_encoding) = opened.content_encoding {
                                 ensure_precompressed_headers(&mut res, content_encoding);
                             }
-                            res
+                            ensure_encoding_vary(&mut res);
+                            crate::entry::apply(&mut res, parts, Authorship::Application);
+                            Reply::assembled(res)
                         }
-                        Err(()) => HttpResponse::NotAcceptable().finish(),
-                    };
-                    ensure_encoding_vary(&mut res);
-                    let mut res = NtexResponse(res);
-                    res.extend_response(&res_options);
-                    res.take()
+                        Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
+                    }
                 });
                 return match served {
-                    Ok(response) => Reply::assembled(response),
+                    Ok(reply) => reply,
                     Err(crate::owner::Stopped::Panicked) => {
-                        Reply::refused(crate::entry::Refusal::ApplicationPanic)
+                        Reply::refused(Refusal::ApplicationPanic, None)
                     }
                 };
             }
@@ -715,23 +712,21 @@ where
 
             let app_fn = move || shell(options);
 
-            let mut reply = crate::response::render_page(
+            // The shell answers a path without a file: a status that the
+            // application left unset or set to `200` is `404`.
+            crate::response::render_page(
                 app_fn,
                 meta_output,
                 cx,
                 res_options,
                 async_stream_builder,
                 true,
+                |status| match status {
+                    None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),
+                    Some(status) => Some(status),
+                },
             )
-            .await;
-
-            if let Some(status) = reply.status_mut()
-                && *status == StatusCode::OK
-            {
-                *status = StatusCode::NOT_FOUND;
-            }
-
-            reply
+            .await
         };
         async move {
             let reply = reply.await;

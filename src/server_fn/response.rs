@@ -97,9 +97,8 @@ impl Res for NtexServerResponse {
 
     fn content_type(&mut self, content_type: &str) {
         // Degrade gracefully on an invalid header value rather than panic,
-        // but log it — silent no-ops are the same observability gap the
-        // crate already closed for `ResponseOptions::redirect`/
-        // `set_default_content_type` (see `response.rs`).
+        // but log it, as `redirect` in `response.rs` does for an invalid
+        // `Location`.
         match HeaderValue::from_str(content_type) {
             Ok(content_type) => {
                 self.0

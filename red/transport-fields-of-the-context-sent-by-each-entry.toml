@@ -1,0 +1,11 @@
+about = "the fields of the HTTP transport and of the WebSocket handshake that ResponseOptions holds join each response that the fields of the context are merged into, their values after its values"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_running_the_context_of_the_application::to_send_its_application_field_and_none_of_its_protocol_fields",
+]
+
+[[edit]]
+file = "src/entry/fields.rs"
+find = "                continue;\n            }\n            FieldRule::Captured { class, merge } if joins(class) => merge,\n"
+replace = "                Merge::Append\n            }\n            FieldRule::Captured { class, merge } if joins(class) => merge,\n"

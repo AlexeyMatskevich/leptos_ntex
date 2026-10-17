@@ -8,12 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = """
-                    .get::<super::websocket::Requirement>()
-                    .map(|requirement| requirement.refusal())
-"""
-replace = """
-                    .get::<super::websocket::Requirement>()
-                    .filter(|_| res.0.headers().contains_key(SERVER_FN_ERROR_HEADER))
-                    .map(|requirement| requirement.refusal())
-"""
+find = "            requirement: request.extensions().get::<Requirement>().copied(),\n"
+replace = "            requirement: request\n                .extensions()\n                .get::<Requirement>()\n                .copied()\n                .filter(|_| output.0.0.headers().contains_key(SERVER_FN_ERROR_HEADER)),\n"

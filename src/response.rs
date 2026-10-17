@@ -24,7 +24,7 @@ use leptos::prelude::ReadValue;
 use leptos::{IntoView, PrefetchLazyFn, WasmSplitManifest};
 use leptos_meta::{Link, ServerMetaContextOutput};
 
-use crate::entry::{FieldRule, Merge, Refusal, Reply};
+use crate::entry::{Refusal, Reply};
 use crate::owner::{Life, OnPanic, Stopped, StreamBuilder};
 use crate::request::Request;
 
@@ -38,8 +38,8 @@ pub type PinnedHtmlStream = std::pin::Pin<Box<dyn Stream<Item = io::Result<NByte
 /// customising the status code from a server function or a component.
 #[derive(Debug, Clone, Default)]
 pub struct ResponseParts {
-    /// When set, overrides the response status, except for adapter-generated
-    /// WebSocket handshake and payload-limit errors.
+    /// The status set for the response; the section "Status" of the rustdoc
+    /// of [`ResponseOptions`] gives the responses whose status it replaces.
     pub status: Option<StatusCode>,
     /// Header fields for the response; the section "Header fields" of the
     /// rustdoc of [`ResponseOptions`] gives which of them a response carries
@@ -64,17 +64,35 @@ impl ResponseParts {
 /// Injected as a context value during SSR and inside server functions so that
 /// user code can change the status and headers of the response.
 ///
-/// Adapter-generated WebSocket handshake and payload-limit errors retain their
-/// own status and supported-version advertisement; the section below gives
-/// which header fields set here they carry. Preflight rejection does not set
-/// up context.
+/// The section "Status" below gives the responses whose status the status
+/// set here replaces, and the section "Header fields" which header fields
+/// set here a response carries. Preflight rejection does not set up
+/// context.
+///
+/// # Status
+///
+/// The status set here replaces the status of a page that the adapter
+/// renders for the request, other than a static page that it serves from
+/// its published file, and of the response of the service of a server
+/// function that a server-function handler sends, other than the answer to
+/// a panic that the rustdoc of
+/// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context)
+/// gives. The shell of
+/// [`file_and_error_handler`](crate::file_and_error_handler) and of
+/// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
+/// answers `404` in place of a `200` set here. The `413` and the
+/// WebSocket handshake errors of the server-function handlers and the `406`
+/// of
+/// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
+/// keep their own status. This section gives no rule for a response that
+/// the adapter serves from a file.
 ///
 /// # Header fields
 ///
 /// What becomes of a header field set here depends on its name.
 ///
-/// The fields of the HTTP transport and of the WebSocket handshake,
-/// `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`,
+/// The fields of the HTTP transport and of the WebSocket handshake set
+/// here, `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`,
 /// `Transfer-Encoding`, `Upgrade`, `Content-Length` and each field whose
 /// name begins with `Sec-WebSocket-`, join no response. The first such
 /// field in a process is reported once. So setting `Connection: close`
@@ -97,9 +115,10 @@ impl ResponseParts {
 /// `Content-Type` selects the media type of the file, and leaves out
 /// `Content-Language` from a `304` and from a `206` to a request with
 /// `If-Range`; the `413` and the WebSocket handshake errors of the
-/// server-function handlers leave out the content and the selection fields;
-/// and the `101` of a WebSocket server function carries only the
-/// application fields.
+/// server-function handlers and the `406` of
+/// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
+/// leave out the content and the selection fields; and the `101` of a
+/// WebSocket server function carries only the application fields.
 ///
 /// A field set here that joins a response is sent in one of three ways,
 /// whether or not the response has values of its own for that field:
@@ -135,8 +154,8 @@ impl ResponseOptions {
         *writable = parts;
     }
 
-    /// Sets the response status, subject to the adapter-generated error
-    /// exceptions described on [`ResponseOptions`].
+    /// Sets the status; the section "Status" of the rustdoc of
+    /// [`ResponseOptions`] gives the responses whose status it replaces.
     pub fn set_status(&self, status: StatusCode) {
         let mut writable = self.0.write().or_poisoned();
         writable.status = Some(status);
@@ -155,101 +174,24 @@ impl ResponseOptions {
     }
 }
 
-pub(crate) struct NtexResponse(pub(crate) HttpResponse);
+/// The HTML of a page that the application renders, as a stream. Built
+/// only by [`render_page`].
+pub(crate) struct PageBody(std::pin::Pin<Box<dyn Stream<Item = io::Result<NBytes>>>>);
 
-impl NtexResponse {
-    pub(crate) fn take(self) -> HttpResponse {
-        self.0
-    }
-
-    /// Merges `parts` into the response: each header field by its
-    /// [`field_rule`](crate::entry::field_rule), and the status when it is
-    /// set. The first field of [`FieldRule::Protocol`] in a process is
-    /// reported once.
-    pub(crate) fn extend_response_parts(&mut self, parts: ResponseParts) {
-        static PROTOCOL_FIELD: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
-        let headers = self.0.headers_mut();
-        for key in parts.headers.keys() {
-            let merge = match crate::entry::field_rule(key) {
-                FieldRule::Protocol => {
-                    PROTOCOL_FIELD.report(crate::diag::Level::Warn, || {
-                        format!(
-                            "leptos_ntex_unofficial: `ResponseOptions` set the header field \
-                             `{key}`, which belongs to the HTTP transport or to the WebSocket \
-                             handshake; the adapter does not copy such fields into a response"
-                        )
-                    });
-                    continue;
-                }
-                FieldRule::Captured { merge, .. } => merge,
-            };
-            let values = parts.headers.get_all(key);
-            match merge {
-                Merge::ReplaceOne => {
-                    if let Some(value) = values.last() {
-                        headers.insert(key.clone(), value.clone());
-                    }
-                }
-                Merge::ReplaceList => {
-                    headers.remove(key);
-                    for value in values {
-                        headers.append(key.clone(), value.clone());
-                    }
-                }
-                Merge::Append => {
-                    for value in values {
-                        headers.append(key.clone(), value.clone());
-                    }
-                }
-            }
-        }
-        if let Some(status) = parts.status {
-            *self.0.status_mut() = status;
-        }
+impl PageBody {
+    /// The response that streams the page: `200`, with `Content-Type:
+    /// text/html; charset=utf-8`.
+    pub(crate) fn into_response(self) -> HttpResponse {
+        HttpResponse::Ok()
+            .content_type("text/html; charset=utf-8")
+            .streaming(self.0)
     }
 }
 
-impl NtexResponse {
-    fn from_stream(stream: impl Stream<Item = String> + 'static) -> Self {
-        let pinned = Box::pin(stream.map(|chunk| Ok::<NBytes, io::Error>(NBytes::from(chunk))));
-        NtexResponse(
-            HttpResponse::Ok()
-                .content_type("text/html; charset=utf-8")
-                .streaming(pinned),
-        )
-    }
-
-    pub(crate) fn extend_response(&mut self, res_options: &ResponseOptions) {
-        let taken = std::mem::take(&mut *res_options.0.write().or_poisoned());
-        self.extend_response_parts(taken);
-    }
-
-    fn set_default_content_type(&mut self, content_type: &str) {
-        let headers = self.0.headers_mut();
-        if !headers.contains_key(header::CONTENT_TYPE) {
-            // `content_type` may not be a valid header value (an embedded NUL,
-            // for example). Skip the header and report it instead of
-            // unwrapping.
-            match HeaderValue::from_str(content_type) {
-                Ok(value) => {
-                    headers.insert(header::CONTENT_TYPE, value);
-                }
-                Err(_) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(
-                        "skipped default Content-Type: {content_type:?} is not a valid header value"
-                    );
-                    #[cfg(not(feature = "tracing"))]
-                    eprintln!(
-                        "skipped default Content-Type: {content_type:?} is not a valid header value"
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// Renders a page of `app_fn` into a reply whose body streams its HTML.
+/// Renders a page of `app_fn` into a reply whose body streams its HTML,
+/// with what the application set through `res_options` once the first chunk
+/// of the page was rendered, and with the status that `status` makes of the
+/// status set there.
 ///
 /// It takes the steps of `ExtendResponse::from_app` of
 /// `leptos_integration_utils` 0.8.9 in a [`Life`]: the response is built in
@@ -264,6 +206,7 @@ pub(crate) async fn render_page<IV>(
     res_options: ResponseOptions,
     stream_builder: StreamBuilder<IV>,
     supports_ooo: bool,
+    status: fn(Option<StatusCode>) -> Option<StatusCode>,
 ) -> Reply
 where
     IV: IntoView + 'static,
@@ -339,21 +282,19 @@ where
             // wait for the first chunk of the stream, then set the status and headers
             let first_chunk = stream.next().await.unwrap_or_default();
 
-            let mut res =
-                NtexResponse::from_stream(once(async move { first_chunk }).chain(stream));
-
-            res.extend_response(&res_options);
-
-            // Set the Content Type headers on all responses. This makes Firefox show the page
-            // source without complaining
-            res.set_default_content_type("text/html; charset=utf-8");
-
-            res.take()
+            let body = PageBody(Box::pin(
+                once(async move { first_chunk })
+                    .chain(stream)
+                    .map(|chunk| Ok::<NBytes, io::Error>(NBytes::from(chunk))),
+            ));
+            let mut parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
+            parts.status = status(parts.status);
+            (body, parts)
         })
         .await;
     match built {
-        Ok(response) => Reply::assembled(response).owned_by(life),
-        Err(Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic),
+        Ok((body, parts)) => Reply::page(body, parts).owned_by(life),
+        Err(Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic, None),
     }
 }
 
@@ -588,72 +529,6 @@ mod tests {
             when the_accept_header_is_only_whitespace {
                 let accept = "   ";
                 to does_not_accept_html { be_false }
-            }
-        }
-    }
-
-    // ----- set_default_content_type: set valid, skip invalid ------------
-    // The default content type is applied only when none is set yet, from a
-    // `&str` that may not be a valid header value. A valid value is inserted;
-    // an invalid one (embedded NUL) must be skipped, NOT unwrapped — the
-    // unwrap would panic the worker. Observe the resulting CONTENT_TYPE.
-    // The invalid value's NUL is built at runtime here rather than written as
-    // a `"\0"` literal in the `lets_expect!` body below: a NUL token in the
-    // macro input trips rust-analyzer's proc-macro server (real rustc compiles
-    // it fine), so keeping it out preserves the IDE experience.
-    fn content_type_after_default(preset: Option<&str>, valid: bool) -> Option<String> {
-        let mut builder = HttpResponse::Ok();
-        if let Some(content_type) = preset {
-            builder.content_type(content_type);
-        }
-        let mut res = NtexResponse(builder.finish());
-        let value = if valid {
-            "text/html; charset=utf-8".to_string()
-        } else {
-            format!("text/html{}bad", '\0')
-        };
-        res.set_default_content_type(&value);
-        res.0
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-    }
-
-    lets_expect! {
-        expect(content_type_after_default(preset, valid)) as default_content_type {
-            // default: nothing set yet, a valid value -> it is applied
-            let preset: Option<&str> = None;
-            let valid = true;
-
-            to sets_the_default_when_none_is_present {
-                equal(Some("text/html; charset=utf-8".to_string()))
-            }
-
-            when the_value_is_not_a_valid_header_value {
-                let valid = false;
-                to skips_the_header_instead_of_panicking { be_none }
-            }
-
-            // The guard short-circuits before parsing, so an app-set content
-            // type must survive regardless of the default's validity — the
-            // method only fills in a *missing* one.
-            when a_content_type_is_already_present {
-                let preset = Some("application/json");
-                to leaves_the_existing_content_type_unchanged {
-                    equal(Some("application/json".to_string()))
-                }
-            }
-
-            // Boundary of the `preset: Option<&str>` domain: an EMPTY-but-PRESENT
-            // header value. `headers.contains_key` is true for `Some("")`, so the
-            // guard must still treat it as "already present" and leave it alone —
-            // pinning that the check is presence-based, not non-empty-based.
-            when the_existing_content_type_is_an_empty_string {
-                let preset = Some("");
-                to leaves_the_empty_content_type_unchanged {
-                    equal(Some("".to_string()))
-                }
             }
         }
     }

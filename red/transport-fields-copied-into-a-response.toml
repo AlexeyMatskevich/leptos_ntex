@@ -11,6 +11,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/response.rs"
-find = "                    continue;\n                }\n                FieldRule::Captured { merge, .. } => merge,\n"
-replace = "                    Merge::Append\n                }\n                FieldRule::Captured { merge, .. } => merge,\n"
+file = "src/entry/fields.rs"
+find = "                continue;\n            }\n            FieldRule::Captured { class, merge } if joins(class) => merge,\n"
+replace = "                Merge::Append\n            }\n            FieldRule::Captured { class, merge } if joins(class) => merge,\n"

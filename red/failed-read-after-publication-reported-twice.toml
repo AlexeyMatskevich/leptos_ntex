@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                (None, Stored::Absent) => {\n"
-replace = "                (None, Stored::Absent | Stored::Unreadable(_)) => {\n"
+find = "                Stored::Absent => {\n"
+replace = "                Stored::Absent | Stored::Unreadable(_) => {\n"

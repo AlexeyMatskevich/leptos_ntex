@@ -5,5 +5,5 @@ fails = ["tests::server_fn_http::expect_declared_payload::when_declared_size_exc
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "            if content_length_exceeds(&req, limit) {\n                return Reply::assembled(oversize_response(limit));\n            }\n            if let Some(service) = dispatched(req.path(), req.method()) {\n"
+find = "            if content_length_exceeds(&req, limit) {\n                return Reply::refused(Refusal::PayloadTooLarge { limit }, None);\n            }\n            if let Some(service) = dispatched(req.path(), req.method()) {\n"
 replace = "            if let Some(service) = dispatched(req.path(), req.method()) {\n"

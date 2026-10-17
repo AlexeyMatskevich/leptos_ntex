@@ -1,0 +1,11 @@
+about = "Reply::finish applies the parts of a refusal as those of an answer of the application, so a refusal after a context that set a status and header fields through ResponseOptions takes that status and its content and selection fields"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_refusals_after_the_context_of_the_application::to_keep_their_status_and_leave_out_its_content_and_selection_fields",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            Content::Refused(refusal) => (refusal.response(req), Authorship::Refused, parts),\n"
+replace = "            Content::Refused(refusal) => (refusal.response(req), Authorship::Application, parts),\n"

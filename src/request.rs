@@ -325,13 +325,14 @@ fn drop_entries(entries: impl IntoIterator<Item = Entry>) {
     crate::owner::finish_all(entries.into_iter().map(|entry| move || drop(entry)));
 }
 
-/// Registers the request for an adapter handler, or produces the `500` that
-/// every handler returns in place of a panic when no [`RequestScope`] is
+/// Registers the request for an adapter handler, or returns
+/// [`Refusal::MissingScope`](crate::entry::Refusal::MissingScope), whose
+/// handler answers with it in place of a panic, when no [`RequestScope`] is
 /// active on this worker. The cause is reported once per process.
-pub(crate) fn scoped_request(req: &HttpRequest) -> Result<Request, ntex::web::HttpResponse> {
+pub(crate) fn scoped_request(req: &HttpRequest) -> Result<Request, crate::entry::Refusal> {
     Request::try_new(req).map_err(|error| {
         report_missing_scope(&error);
-        ntex::web::HttpResponse::InternalServerError().finish()
+        crate::entry::Refusal::MissingScope
     })
 }
 

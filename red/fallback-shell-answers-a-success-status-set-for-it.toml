@@ -1,0 +1,11 @@
+about = "the shell of the file fallback answers with a 200 that its context set through ResponseOptions instead of 404"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_shell_of_the_file_fallback::when_its_context_sets_200::to_answers_404",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                    None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),\n"
+replace = "                    None => Some(StatusCode::NOT_FOUND),\n"

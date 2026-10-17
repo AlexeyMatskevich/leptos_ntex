@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::path::ArtifactPath;
-use crate::static_routes::{StaticOutcome, StaticStorageLimits, StaticWorkLimits};
+use crate::static_routes::{RenderedError, StaticOutcome, StaticStorageLimits, StaticWorkLimits};
 use leptos::config::LeptosOptions;
 use lets_expect::*;
 use std::cell::Cell;
@@ -1138,8 +1138,6 @@ enum RenderResult {
     Published,
     /// An error render, returned inline, with the status `404`.
     ErrorRender,
-    /// An error render whose response options were not provided.
-    ErrorRenderWithoutParts,
     /// A pool of the policy refused the render.
     RefusedForWorkCapacity,
     /// The storage limits refused the publication.
@@ -1160,17 +1158,11 @@ fn render_report(
 ) -> Vec<String> {
     let result = match result {
         RenderResult::Published => Ok(StaticOutcome::Published),
-        RenderResult::ErrorRender => Ok(StaticOutcome::Inline {
-            html: String::new(),
-            parts: Some(crate::response::ResponseParts {
-                status: Some(StatusCode::NOT_FOUND),
-                ..Default::default()
-            }),
-        }),
-        RenderResult::ErrorRenderWithoutParts => Ok(StaticOutcome::Inline {
-            html: String::new(),
-            parts: None,
-        }),
+        RenderResult::ErrorRender => Ok(StaticOutcome::Inline(RenderedError::new(
+            String::new(),
+            StatusCode::NOT_FOUND,
+            crate::response::ResponseParts::default(),
+        ))),
         RenderResult::RefusedForWorkCapacity => Err(StaticPolicyError::WorkCapacity {
             resource: "renders",
             limit: 1,
@@ -1705,10 +1697,6 @@ lets_expect! {
             when the_page_is_on_disk {
                 let page_published = true;
                 to reports_that_the_published_page_stays { equal(vec!["static generation of /cell rendered the status 404 Not Found; the published page was not replaced".to_owned()]) }
-                when the_render_has_no_response_options {
-                    let result = RenderResult::ErrorRenderWithoutParts;
-                    to reports_that_the_published_page_stays { equal(vec!["static generation of /cell rendered an error status; the published page was not replaced".to_owned()]) }
-                }
                 when its_regeneration_is_unavailable {
                     let regeneration_unavailable = true;
                     to reports_both_in_this_order { equal(vec![

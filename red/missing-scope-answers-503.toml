@@ -1,4 +1,4 @@
-about = "scoped_request returns a 503 response instead of a 500 when no request scope is active"
+about = "scoped_request refuses with the 503 of the capacity refusal instead of the 500 of a missing request scope when no request scope is active"
 spec = "tests/request_runtime_absent.rs"
 target = "request_runtime_absent"
 fails = [
@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/request.rs"
-find = "        ntex::web::HttpResponse::InternalServerError().finish()\n"
-replace = "        ntex::web::HttpResponse::ServiceUnavailable().finish()\n"
+find = "        crate::entry::Refusal::MissingScope\n"
+replace = "        crate::entry::Refusal::Capacity\n"

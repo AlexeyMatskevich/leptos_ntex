@@ -17,10 +17,11 @@ enum Publication {
 fn result(publication: Publication) -> StaticResult {
     match publication {
         Publication::Published => Ok(StaticOutcome::Published),
-        Publication::Inline => Ok(StaticOutcome::Inline {
-            html: String::new(),
-            parts: None,
-        }),
+        Publication::Inline => Ok(StaticOutcome::Inline(RenderedError::new(
+            String::new(),
+            ntex::http::StatusCode::NOT_FOUND,
+            crate::response::ResponseParts::default(),
+        ))),
         Publication::Failed => {
             Err(StaticPolicyError::Render("the publication failed".to_owned()).into())
         }

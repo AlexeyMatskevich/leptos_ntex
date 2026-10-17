@@ -5,8 +5,5 @@ fails = ["tests::static_routes::expect_the_static_page_requested_by_a_spelling::
 
 [[edit]]
 file = "src/static_routes.rs"
-find = """            if artifact.route().as_str() != requested {
-                return Reply::assembled(HttpResponse::NotFound().finish());
-            }
-"""
+find = "            if artifact.route().as_str() != requested {\n                return Reply::refused(Refusal::NotFound, None);\n            }\n"
 replace = ""

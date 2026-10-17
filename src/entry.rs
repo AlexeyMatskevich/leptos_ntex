@@ -5,17 +5,41 @@
 //! sends, and the rule of the header fields that the application sets
 //! through `ResponseOptions`.
 
+/// Declares an enum whose variants have no fields, and, for
+/// specifications, `ALL`: its variants, in the order of the declaration.
+macro_rules! enumerated {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident,)+
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        $vis enum $name {
+            $($(#[$variant_meta])* $variant,)+
+        }
+
+        #[cfg(test)]
+        impl $name {
+            /// The variants, in the order of the declaration.
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant,)+];
+        }
+    };
+}
+
 mod fields;
 mod reply;
 
-pub(crate) use fields::{FieldClass, FieldRule, Merge, field_rule, leave_out};
-pub(crate) use reply::{Reply, terminating};
+pub(crate) use fields::{FieldClass, FieldRule, field_rule, merge};
+pub(crate) use reply::{Authorship, Reply, apply, terminating};
 
 use crate::owner::{Life, OnPanic, OwnerContextFuture, Tasks};
 use crate::server_fn::NtexExecutor;
+use crate::server_fn::websocket::Requirement;
 use hydration_context::SsrSharedContext;
 use leptos::config::LeptosOptions;
-use ntex::http::Payload;
+use ntex::http::{Method, Payload, header};
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -110,21 +134,51 @@ pub(crate) fn start<F: Future>(work: F) -> impl Future<Output = F::Output> {
 }
 
 /// An answer that the adapter gives in place of the answer of a handler.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// The state of the application holds no `LeptosOptions`.
     MissingOptions,
+    /// The thread of the handler has no open `RequestScope`.
+    MissingScope,
     /// Application code, or the handler itself, panicked before the
     /// response existed; the panic was reported where it was stopped.
     ApplicationPanic,
+    /// The route of an `SsrMode` that the adapter does not render.
+    UnsupportedSsrMode,
+    /// No file or page is at the path of the request.
+    NotFound,
+    /// The request refuses each coding in which the file at its path is
+    /// stored.
+    NotAcceptable,
+    /// No server function is registered at `path`.
+    UnknownServerFn { path: String },
+    /// The server functions at `path`, which take the methods of `allow`,
+    /// do not take `method`.
+    MethodNotAllowed {
+        path: String,
+        method: Method,
+        allow: Vec<Method>,
+    },
+    /// The body of the request exceeds `limit`, the payload limit of
+    /// server functions.
+    PayloadTooLarge { limit: usize },
+    /// The WebSocket handshake of the request misses the requirement.
+    Handshake(Requirement),
+    /// A limit of static generation refused the render of the page.
+    Capacity,
+    /// Static generation of the page failed, or its stored page could not
+    /// be served.
+    StaticUnavailable,
 }
 
 impl Refusal {
     /// The response of this refusal to `req`: for
     /// [`Refusal::ApplicationPanic`], the response that the documentation of
     /// [`PanicResponse`](crate::PanicResponse) gives, with [`PanicAnswer`] in
-    /// its extensions; otherwise `500` with an empty body.
-    pub(crate) fn response(self, req: &HttpRequest) -> HttpResponse {
+    /// its extensions; for [`Refusal::Handshake`], the refusal of
+    /// [`Requirement::refusal`]; otherwise the status, header fields and body
+    /// of the arm of its variant.
+    pub(crate) fn response(&self, req: &HttpRequest) -> HttpResponse {
         match self {
             Self::ApplicationPanic => {
                 let response = req
@@ -134,7 +188,109 @@ impl Refusal {
                 response.extensions_mut().insert(PanicAnswer);
                 response
             }
-            Self::MissingOptions => HttpResponse::InternalServerError().finish(),
+            Self::MissingOptions | Self::MissingScope | Self::StaticUnavailable => {
+                HttpResponse::InternalServerError().finish()
+            }
+            Self::UnsupportedSsrMode => HttpResponse::InternalServerError()
+                .body("This rendering mode is not supported."),
+            Self::NotFound => HttpResponse::NotFound().finish(),
+            Self::NotAcceptable => HttpResponse::NotAcceptable()
+                .header(header::VARY, "Accept-Encoding")
+                .finish(),
+            Self::UnknownServerFn { path } => HttpResponse::BadRequest().body(format!(
+                "Could not find a server function at the route {path}. \
+\n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.",
+            )),
+            Self::MethodNotAllowed {
+                path,
+                method,
+                allow,
+            } => {
+                let allow = allow
+                    .iter()
+                    .map(Method::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                HttpResponse::MethodNotAllowed()
+                    .header(header::ALLOW, allow)
+                    .body(format!(
+                        "Server function at route {path} does not accept method {method}."
+                    ))
+            }
+            Self::PayloadTooLarge { limit } => HttpResponse::PayloadTooLarge()
+                .content_type("text/plain; charset=utf-8")
+                .body(format!("payload exceeds limit of {limit} bytes")),
+            Self::Handshake(requirement) => requirement.refusal(),
+            Self::Capacity => HttpResponse::ServiceUnavailable().finish(),
+        }
+    }
+}
+
+#[cfg(test)]
+enumerated! {
+    /// The variant of a [`Refusal`], without its fields.
+    pub(crate) enum RefusalKind {
+        MissingOptions,
+        MissingScope,
+        ApplicationPanic,
+        UnsupportedSsrMode,
+        NotFound,
+        NotAcceptable,
+        UnknownServerFn,
+        MethodNotAllowed,
+        PayloadTooLarge,
+        Handshake,
+        Capacity,
+        StaticUnavailable,
+    }
+}
+
+#[cfg(test)]
+impl Refusal {
+    /// The variant of this refusal.
+    pub(crate) fn kind(&self) -> RefusalKind {
+        match self {
+            Self::MissingOptions => RefusalKind::MissingOptions,
+            Self::MissingScope => RefusalKind::MissingScope,
+            Self::ApplicationPanic => RefusalKind::ApplicationPanic,
+            Self::UnsupportedSsrMode => RefusalKind::UnsupportedSsrMode,
+            Self::NotFound => RefusalKind::NotFound,
+            Self::NotAcceptable => RefusalKind::NotAcceptable,
+            Self::UnknownServerFn { .. } => RefusalKind::UnknownServerFn,
+            Self::MethodNotAllowed { .. } => RefusalKind::MethodNotAllowed,
+            Self::PayloadTooLarge { .. } => RefusalKind::PayloadTooLarge,
+            Self::Handshake(_) => RefusalKind::Handshake,
+            Self::Capacity => RefusalKind::Capacity,
+            Self::StaticUnavailable => RefusalKind::StaticUnavailable,
+        }
+    }
+}
+
+#[cfg(test)]
+impl RefusalKind {
+    /// A refusal of this variant: `/api/f` for a path, `PUT` for a method,
+    /// `GET, POST` for the allowed methods, `64` for a limit and
+    /// [`Requirement::VersionSupported`] for a requirement.
+    pub(crate) fn sample(self) -> Refusal {
+        match self {
+            Self::MissingOptions => Refusal::MissingOptions,
+            Self::MissingScope => Refusal::MissingScope,
+            Self::ApplicationPanic => Refusal::ApplicationPanic,
+            Self::UnsupportedSsrMode => Refusal::UnsupportedSsrMode,
+            Self::NotFound => Refusal::NotFound,
+            Self::NotAcceptable => Refusal::NotAcceptable,
+            Self::UnknownServerFn => Refusal::UnknownServerFn {
+                path: "/api/f".to_owned(),
+            },
+            Self::MethodNotAllowed => Refusal::MethodNotAllowed {
+                path: "/api/f".to_owned(),
+                method: Method::PUT,
+                allow: vec![Method::GET, Method::POST],
+            },
+            Self::PayloadTooLarge => Refusal::PayloadTooLarge { limit: 64 },
+            Self::Handshake => Refusal::Handshake(Requirement::VersionSupported),
+            Self::Capacity => Refusal::Capacity,
+            Self::StaticUnavailable => Refusal::StaticUnavailable,
         }
     }
 }
@@ -208,7 +364,7 @@ where
         answer
             .await
             .unwrap_or_else(|crate::owner::Stopped::Panicked| {
-                Reply::refused(Refusal::ApplicationPanic).finish(&request)
+                Reply::refused(Refusal::ApplicationPanic, None).finish(&request)
             })
     }
 }

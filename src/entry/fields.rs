@@ -15,20 +15,21 @@ pub(crate) enum FieldRule {
     Captured { class: FieldClass, merge: Merge },
 }
 
-/// What a header field that joins a response describes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FieldClass {
-    /// The bytes of the content: their type, coding, range, validators or
-    /// digest.
-    Content,
-    /// The selected representation as a whole: its language, location,
-    /// disposition or digest.
-    Selection,
-    /// How long the response stays fresh in a cache.
-    Freshness,
-    /// Anything else: cookies, redirects, policies, the fields of the
-    /// application itself.
-    Application,
+enumerated! {
+    /// What a header field that joins a response describes.
+    pub(crate) enum FieldClass {
+        /// The bytes of the content: their type, coding, range, validators or
+        /// digest.
+        Content,
+        /// The selected representation as a whole: its language, location,
+        /// disposition or digest.
+        Selection,
+        /// How long the response stays fresh in a cache.
+        Freshness,
+        /// Anything else: cookies, redirects, policies, the fields of the
+        /// application itself.
+        Application,
+    }
 }
 
 /// How the values of a header field that the application set join the
@@ -86,18 +87,51 @@ pub(crate) fn field_rule(name: &HeaderName) -> FieldRule {
     }
 }
 
-/// Removes from `headers` each field whose [`field_rule`] is a
-/// [`FieldRule::Captured`] whose class `left_out` holds for.
-pub(crate) fn leave_out(headers: &mut HeaderMap, left_out: impl Fn(FieldClass) -> bool) {
-    let names = headers
-        .keys()
-        .filter(
-            |name| matches!(field_rule(name), FieldRule::Captured { class, .. } if left_out(class)),
-        )
-        .cloned()
-        .collect::<Vec<_>>();
-    for name in names {
-        headers.remove(name);
+/// Merges into `headers` the values of `fields`, which the application set
+/// through `ResponseOptions`: of each field whose [`field_rule`] is a
+/// [`FieldRule::Captured`] whose class `joins` holds for, by its [`Merge`].
+/// The values of a field of [`FieldRule::Protocol`] join nothing, and the
+/// first such field in a process is reported once.
+pub(crate) fn merge(
+    headers: &mut HeaderMap,
+    fields: &HeaderMap,
+    joins: impl Fn(FieldClass) -> bool,
+) {
+    static PROTOCOL_FIELD: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
+    for key in fields.keys() {
+        let merge = match field_rule(key) {
+            FieldRule::Protocol => {
+                PROTOCOL_FIELD.report(crate::diag::Level::Warn, || {
+                    format!(
+                        "leptos_ntex_unofficial: `ResponseOptions` set the header field \
+                         `{key}`, which belongs to the HTTP transport or to the WebSocket \
+                         handshake; the adapter does not copy such fields into a response"
+                    )
+                });
+                continue;
+            }
+            FieldRule::Captured { class, merge } if joins(class) => merge,
+            FieldRule::Captured { .. } => continue,
+        };
+        let values = fields.get_all(key);
+        match merge {
+            Merge::ReplaceOne => {
+                if let Some(value) = values.last() {
+                    headers.insert(key.clone(), value.clone());
+                }
+            }
+            Merge::ReplaceList => {
+                headers.remove(key);
+                for value in values {
+                    headers.append(key.clone(), value.clone());
+                }
+            }
+            Merge::Append => {
+                for value in values {
+                    headers.append(key.clone(), value.clone());
+                }
+            }
+        }
     }
 }
 

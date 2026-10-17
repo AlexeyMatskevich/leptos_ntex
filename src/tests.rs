@@ -80,7 +80,7 @@ fn StaticHeaderApp() -> impl IntoView {
 }
 
 /// A `SsrMode::Static` route whose render captures a `302 Found` redirect
-/// (status + `Location`) instead of a success status. `was_error_status` does
+/// (status + `Location`) instead of a success status. `error_status` does
 /// not skip 3xx, so the route is written to disk and its redirect snapshot is
 /// cached — a conditional / range request to it must still redirect (`302`),
 /// not be turned into `NamedFile`'s `304` / `206`.
@@ -118,7 +118,7 @@ fn StaticRedirectApp() -> impl IntoView {
 /// the `static_generator_skips_writing_error_routes` test: leptos's static-file
 /// builder must NOT persist an ERROR render to disk (the dynamic handler
 /// re-renders the real error), so both `gone.html` and `server-error.html` must
-/// be absent — `was_error_status` skips every 4xx/5xx — while `ok.html` is
+/// be absent — `error_status` skips every 4xx/5xx — while `ok.html` is
 /// written.
 #[component]
 fn StaticStatusApp() -> impl IntoView {
@@ -148,7 +148,7 @@ fn StaticStatusApp() -> impl IntoView {
                         ssr=SsrMode::Static(StaticRoute::new())
                         view=|| {
                             // A non-404 ERROR render: drives the broadened
-                            // `was_error_status` skip (every 4xx/5xx, not just
+                            // `error_status` skip (every 4xx/5xx, not just
                             // 404) — a 500 must NOT be cached to disk either.
                             if let Some(res) = use_context::<crate::ResponseOptions>() {
                                 res.set_status(ntex::http::StatusCode::INTERNAL_SERVER_ERROR);

@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "status.is_some_and(|status| status.is_client_error() || status.is_server_error())"
-replace = "status.is_some_and(|status| status.is_client_error())"
+find = "status.filter(|status| status.is_client_error() || status.is_server_error())"
+replace = "status.filter(|status| status.is_client_error())"

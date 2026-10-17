@@ -13,7 +13,7 @@ use ntex::http::Payload;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
-use crate::entry::Reply;
+use crate::entry::{Refusal, Reply};
 use crate::request::Request;
 use crate::response::{ResponseOptions, redirect};
 
@@ -98,9 +98,7 @@ where
     eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
 
     let route = crate::entry::route(|_, payload| async move {
-        let response = Reply::assembled(
-            HttpResponse::InternalServerError().body("This rendering mode is not supported."),
-        );
+        let response = Reply::refused(Refusal::UnsupportedSsrMode, None);
         drop(payload);
         response
     });
@@ -228,7 +226,7 @@ where
 
     let req_ctx = match crate::request::scoped_request(&req) {
         Ok(request) => request,
-        Err(response) => return Reply::assembled(response),
+        Err(refusal) => return Reply::refused(refusal, None),
     };
     let cx = {
         let meta_context = meta_context.clone();
@@ -249,6 +247,7 @@ where
         res_options,
         stream_builder,
         !is_island_router_navigation,
+        std::convert::identity,
     )
     .await
 }

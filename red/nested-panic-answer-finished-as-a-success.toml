@@ -15,5 +15,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "            if crate::entry::is_panic_answer(&res.0) {\n                return res.take();\n            }\n"
-replace = ""
+find = "            panic_answer: crate::entry::is_panic_answer(&output.0.0),\n"
+replace = "            panic_answer: false,\n"

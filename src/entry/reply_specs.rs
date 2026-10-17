@@ -1,4 +1,5 @@
 use super::*;
+use crate::entry::RefusalKind;
 use crate::tests::support::{
     self,
     http::Call,
@@ -268,5 +269,276 @@ lets_expect! {
                 next_body: wire::Body::Complete(b"next".to_vec()),
             })
         }
+    }
+}
+
+/// The pairs of a class of header fields and an authorship whose fields
+/// join a response, as the section "Header fields" of the rustdoc of
+/// `ResponseOptions` states them.
+const JOINING: [(FieldClass, Authorship); 6] = [
+    (FieldClass::Content, Authorship::Application),
+    (FieldClass::Selection, Authorship::Application),
+    (FieldClass::Freshness, Authorship::Application),
+    (FieldClass::Application, Authorship::Application),
+    (FieldClass::Freshness, Authorship::Refused),
+    (FieldClass::Application, Authorship::Refused),
+];
+
+/// The pairs of a class of header fields and an authorship for which
+/// [`applies`] holds and the pair is not in [`JOINING`], or the other way
+/// round.
+fn applied_unlike_joining() -> Vec<(FieldClass, Authorship)> {
+    FieldClass::ALL
+        .iter()
+        .flat_map(|&class| {
+            Authorship::ALL
+                .iter()
+                .map(move |&authorship| (class, authorship))
+        })
+        .filter(|&(class, authorship)| {
+            applies(class, authorship) != JOINING.contains(&(class, authorship))
+        })
+        .collect()
+}
+
+/// A response and what [`apply`] left of the fields of the application on
+/// it.
+#[derive(Debug, PartialEq)]
+struct Applied {
+    status: u16,
+    /// The names among `etag`, `content-language`, `cache-control`,
+    /// `x-application` and `upgrade` that the response carries, in this
+    /// order.
+    fields: Vec<&'static str>,
+}
+
+/// What [`apply`] makes, for `authorship`, of a `400` response without
+/// fields and parts that set the status `202` and `etag`,
+/// `content-language`, `cache-control`, `x-application` and `upgrade`.
+fn applied(authorship: Authorship) -> Applied {
+    let names = [
+        "etag",
+        "content-language",
+        "cache-control",
+        "x-application",
+        "upgrade",
+    ];
+    let mut parts = ResponseParts {
+        status: Some(StatusCode::ACCEPTED),
+        ..Default::default()
+    };
+    for name in names {
+        parts.insert_header(
+            ntex::http::header::HeaderName::from_static(name),
+            ntex::http::header::HeaderValue::from_static("x-app"),
+        );
+    }
+    let mut response = HttpResponse::BadRequest().finish();
+    apply(&mut response, parts, authorship);
+    Applied {
+        status: response.status().as_u16(),
+        fields: names
+            .into_iter()
+            .filter(|name| response.headers().contains_key(*name))
+            .collect(),
+    }
+}
+
+lets_expect! {
+    expect(applied_unlike_joining()) as the_fields_of_each_class_for_each_authorship {
+        to join_a_response_as_the_rustdoc_of_response_options_states {
+            equal(Vec::<(FieldClass, Authorship)>::new())
+        }
+    }
+
+    expect(applied(authorship)) as the_parts_that_the_application_set {
+        when the_application_wrote_the_content {
+            let authorship = Authorship::Application;
+            to replace_the_status_and_join_each_field_but_the_transport_ones {
+                equal(Applied {
+                    status: 202,
+                    fields: vec!["etag", "content-language", "cache-control", "x-application"],
+                })
+            }
+        }
+        when the_adapter_refused {
+            let authorship = Authorship::Refused;
+            to keep_the_status_and_join_the_freshness_and_application_fields {
+                equal(Applied {
+                    status: 400,
+                    fields: vec!["cache-control", "x-application"],
+                })
+            }
+        }
+    }
+}
+
+/// The variants of [`Refusal`] whose [`RefusalKind::sample`] is of another
+/// variant.
+fn samples_of_another_kind() -> Vec<RefusalKind> {
+    RefusalKind::ALL
+        .iter()
+        .copied()
+        .filter(|&kind| kind.sample().kind() != kind)
+        .collect()
+}
+
+/// A response, as a client reads it: its status, its reason phrase when
+/// one is set, its header fields, sorted by name, and its body.
+#[derive(Debug, PartialEq)]
+struct Answer {
+    status: u16,
+    reason: Option<&'static str>,
+    fields: Vec<(String, String)>,
+    body: String,
+}
+
+/// The response of [`RefusalKind::sample`] of `kind` to a request whose
+/// application has no state.
+async fn answer_of(kind: RefusalKind) -> Answer {
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let mut response = kind.sample().response(&request);
+    let status = response.status().as_u16();
+    let reason = response.head().reason;
+    let mut fields = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                value.to_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    fields.sort();
+    let mut body = response.take_body();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = poll_fn(|cx| body.poll_next_chunk(cx)).await {
+        bytes.extend_from_slice(&chunk.expect("the body of a refusal yields its bytes"));
+    }
+    Answer {
+        status,
+        reason,
+        fields,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
+/// An [`Answer`] with `status`, no reason phrase, no header fields and no
+/// body.
+fn bare(status: u16) -> Answer {
+    Answer {
+        status,
+        reason: None,
+        fields: Vec::new(),
+        body: String::new(),
+    }
+}
+
+lets_expect! {
+    expect(samples_of_another_kind()) as the_samples_of_the_refusals {
+        to are_each_of_their_own_kind { equal(Vec::<RefusalKind>::new()) }
+    }
+
+    expect(crate::tests::run_ntex(answer_of(kind))) as the_response_of_a_refusal {
+        when the_options_are_missing {
+            let kind = RefusalKind::MissingOptions;
+            to is_an_empty_500 { equal(bare(500)) }
+        }
+        when the_request_scope_is_missing {
+            let kind = RefusalKind::MissingScope;
+            to is_an_empty_500 { equal(bare(500)) }
+        }
+        when the_application_panicked_without_a_panic_response {
+            let kind = RefusalKind::ApplicationPanic;
+            to is_an_empty_500 { equal(bare(500)) }
+        }
+        when the_rendering_mode_is_unsupported {
+            let kind = RefusalKind::UnsupportedSsrMode;
+            to is_a_500_that_says_so {
+                equal(Answer {
+                    body: "This rendering mode is not supported.".to_owned(),
+                    ..bare(500)
+                })
+            }
+        }
+        when nothing_is_at_the_path {
+            let kind = RefusalKind::NotFound;
+            to is_an_empty_404 { equal(bare(404)) }
+        }
+        when each_stored_coding_is_refused {
+            let kind = RefusalKind::NotAcceptable;
+            to is_a_406_that_varies_by_accept_encoding {
+                equal(Answer {
+                    fields: vec![("vary".to_owned(), "Accept-Encoding".to_owned())],
+                    ..bare(406)
+                })
+            }
+        }
+        when no_server_function_is_at_the_path {
+            let kind = RefusalKind::UnknownServerFn;
+            to is_a_400_that_names_the_path_and_the_likely_causes {
+                equal(Answer {
+                    body: "Could not find a server function at the route /api/f. \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.".to_owned(),
+                    ..bare(400)
+                })
+            }
+        }
+        when the_server_functions_at_the_path_take_other_methods {
+            let kind = RefusalKind::MethodNotAllowed;
+            to is_a_405_that_allows_their_methods {
+                equal(Answer {
+                    fields: vec![("allow".to_owned(), "GET, POST".to_owned())],
+                    body: "Server function at route /api/f does not accept method PUT.".to_owned(),
+                    ..bare(405)
+                })
+            }
+        }
+        when the_payload_exceeds_the_limit {
+            let kind = RefusalKind::PayloadTooLarge;
+            to is_a_413_that_states_the_limit {
+                equal(Answer {
+                    fields: vec![("content-type".to_owned(), "text/plain; charset=utf-8".to_owned())],
+                    body: "payload exceeds limit of 64 bytes".to_owned(),
+                    ..bare(413)
+                })
+            }
+        }
+        when the_handshake_misses_a_requirement {
+            let kind = RefusalKind::Handshake;
+            to is_the_refusal_of_that_requirement {
+                equal(Answer {
+                    reason: Some("Unsupported version"),
+                    fields: vec![("sec-websocket-version".to_owned(), "13, 8, 7".to_owned())],
+                    ..bare(400)
+                })
+            }
+        }
+        when a_limit_of_static_generation_refused {
+            let kind = RefusalKind::Capacity;
+            to is_an_empty_503 { equal(bare(503)) }
+        }
+        when static_generation_failed {
+            let kind = RefusalKind::StaticUnavailable;
+            to is_an_empty_500 { equal(bare(500)) }
+        }
+    }
+}
+
+/// The status, the number of header fields and the body size of the
+/// response that [`Reply::finish`] gives for [`Reply::detached`].
+fn detached_response() -> (u16, usize, BodySize) {
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let response = Reply::detached().finish(&request);
+    (
+        response.status().as_u16(),
+        response.headers().len(),
+        response.body().size(),
+    )
+}
+
+lets_expect! {
+    expect(detached_response()) as the_response_of_a_detached_reply {
+        to is_a_200_without_fields_or_body { equal((200, 0, BodySize::Empty)) }
     }
 }

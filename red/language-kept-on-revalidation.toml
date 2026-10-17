@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                    if response.0.status() == StatusCode::NOT_MODIFIED\n                        || (response.0.status() == StatusCode::PARTIAL_CONTENT\n                            && req.headers().contains_key(header::IF_RANGE))\n                    {\n                        parts.headers.remove(header::CONTENT_LANGUAGE);\n                    }\n"
+find = "                if response.status() == StatusCode::NOT_MODIFIED\n                    || (response.status() == StatusCode::PARTIAL_CONTENT\n                        && req.headers().contains_key(header::IF_RANGE))\n                {\n                    parts.headers.remove(header::CONTENT_LANGUAGE);\n                }\n"
 replace = ""

@@ -10,8 +10,9 @@ use or_poisoned::OrPoisoned;
 
 use super::work::{Begin, Closed, Rendered, StreamEnd, TaskSeat};
 use super::{
-    Failure, Permit, RenderTemplate, RenderedRoute, StaticOutcome, StaticResult, StaticRoutePolicy,
-    Stored, read_stored, render_stopped, was_error_status, write_static_route_managed,
+    Failure, Permit, RenderTemplate, RenderedError, RenderedRoute, StaticOutcome, StaticResult,
+    StaticRoutePolicy, Stored, error_status, read_stored, render_stopped,
+    write_static_route_managed,
 };
 use crate::owner::{InLife, Life};
 use crate::response::ResponseOptions;
@@ -258,11 +259,11 @@ impl Generation {
         let parts = life
             .enter(expect_context::<ResponseOptions>)
             .map_err(|cause| render_stopped(template.artifact.route(), cause))?;
-        if was_error_status(&parts) {
-            return Ok(StaticOutcome::Inline {
-                html,
-                parts: Some(parts.0.read().or_poisoned().clone()),
-            });
+        if let Some(status) = error_status(&parts) {
+            let captured = parts.0.read().or_poisoned().clone();
+            return Ok(StaticOutcome::Inline(RenderedError::new(
+                html, status, captured,
+            )));
         }
         write_static_route_managed(
             &template.options,

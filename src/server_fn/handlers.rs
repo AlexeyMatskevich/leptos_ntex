@@ -17,18 +17,104 @@ use server_fn::{
 use std::sync::Arc;
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
-use crate::entry::Reply;
-use crate::response::{NtexResponse, ResponseOptions, accept_header_includes_html};
+use crate::entry::{Refusal, Reply};
+use crate::response::{ResponseOptions, accept_header_includes_html};
 use crate::server_fn::registry::{chain, dispatched, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
+use crate::server_fn::websocket::Requirement;
+
+/// What the chain of a server function returned. Built only by
+/// [`run_chain`].
+pub(crate) struct ChainOutput(NtexServerResponse);
+
+impl ChainOutput {
+    /// The response that the chain returned.
+    pub(crate) fn into_response(self) -> HttpResponse {
+        self.0.take()
+    }
+}
+
+/// Runs `service`, the chain of a server function, for `req`, whose body is
+/// `payload`.
+async fn run_chain(
+    service: &mut BoxedService<NtexRequest, NtexServerResponse>,
+    req: HttpRequest,
+    payload: Payload,
+) -> ChainOutput {
+    ChainOutput(service.run(NtexRequest::from((req, payload))).await)
+}
+
+/// What the request of a server function and the response of its chain are
+/// marked with once the chain returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Marks {
+    /// [`websocket::detached`](super::websocket::detached) holds for the
+    /// request.
+    detached: bool,
+    /// [`crate::entry::is_panic_answer`] holds for the response.
+    panic_answer: bool,
+    /// The request carries [`PayloadTooLarge`].
+    overflow: bool,
+    /// The requirement that a refused handshake of the request missed.
+    requirement: Option<Requirement>,
+}
+
+/// How the handler of a server function answers once its chain returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tail {
+    /// With [`Reply::detached`].
+    Detached,
+    /// With the response of the chain as it is.
+    PanicAnswer,
+    /// With [`Refusal::PayloadTooLarge`].
+    PayloadTooLarge,
+    /// With [`Refusal::Handshake`] of the requirement.
+    Handshake(Requirement),
+    /// With the response of the chain, after the redirect rules of an HTML
+    /// form, and the fields of the application.
+    Chain,
+}
+
+impl Marks {
+    /// The marks of `request` and of `output`, what its chain returned.
+    fn of(request: &HttpRequest, output: &ChainOutput) -> Self {
+        Self {
+            detached: super::websocket::detached(request),
+            panic_answer: crate::entry::is_panic_answer(&output.0.0),
+            overflow: request.extensions().get::<PayloadTooLarge>().is_some(),
+            requirement: request.extensions().get::<Requirement>().copied(),
+        }
+    }
+
+    /// How the handler answers a request with these marks: the first that
+    /// holds of a detached request, a panic answer, an overflow and a
+    /// refused handshake, in this order, or else the response of the chain.
+    fn tail(self) -> Tail {
+        match self {
+            Self { detached: true, .. } => Tail::Detached,
+            Self {
+                panic_answer: true, ..
+            } => Tail::PanicAnswer,
+            Self { overflow: true, .. } => Tail::PayloadTooLarge,
+            Self {
+                requirement: Some(requirement),
+                ..
+            } => Tail::Handshake(requirement),
+            Self {
+                detached: false,
+                panic_answer: false,
+                overflow: false,
+                requirement: None,
+            } => Tail::Chain,
+        }
+    }
+}
 
 /// Runs a prepared [`BoxedService`] for a server function, setting up the
 /// reactive Owner, provided contexts, referrer-based redirect fixup, and
-/// `ResponseOptions` extension; a response of the service that
-/// [`crate::entry::is_panic_answer`] takes for the answer to a panic is
-/// returned as it is. Shared between the catchall
-/// [`handle_server_fns_with_context`] handler and the per-path
+/// `ResponseOptions`, and answers as [`Marks::tail`] says. Shared between
+/// the catchall [`handle_server_fns_with_context`] handler and the per-path
 /// [`handle_specific_server_fn_with_context`] handler.
 pub(crate) async fn dispatch_server_fn(
     mut service: BoxedService<NtexRequest, NtexServerResponse>,
@@ -38,7 +124,7 @@ pub(crate) async fn dispatch_server_fn(
 ) -> Reply {
     let request = match crate::request::scoped_request(&req) {
         Ok(request) => request,
-        Err(response) => return Reply::assembled(response),
+        Err(refusal) => return Reply::refused(refusal, None),
     };
     let life = crate::owner::Life::root(
         crate::owner::OnPanic::Contain,
@@ -60,9 +146,8 @@ pub(crate) async fn dispatch_server_fn(
                 .map(accept_header_includes_html)
                 .unwrap_or(false);
             let raw_referrer = req.headers().get(header::REFERER).cloned();
-            // The request is consumed by `service.run` below, so the
-            // origin used for the post-run Location checks is captured
-            // up front.
+            // The request is consumed by `run_chain` below, so the origin
+            // used for the post-run Location checks is captured up front.
             let (conn_scheme, conn_host) = {
                 let connection = req.connection_info();
                 (
@@ -75,33 +160,23 @@ pub(crate) async fn dispatch_server_fn(
                 .and_then(|value| same_origin_location(&conn_scheme, &conn_host, value));
 
             let handshake_request = req.clone();
-            let mut res = service.run(NtexRequest::from((req, payload))).await;
-            // The answer to a panic of application code in a service of
-            // `get_server_fn_service` that a middleware of this function ran
-            // goes out as that service built it.
-            if crate::entry::is_panic_answer(&res.0) {
-                return res.take();
-            }
-            // Choose the canonical error before consuming ResponseOptions.
-            // Both registration paths share this finalization, including an
+            let mut output = run_chain(&mut service, req, payload).await;
+            let parts = || std::mem::take(&mut *res_options.0.write().or_poisoned());
+            // Both registration paths share this tail, including an
             // overflow detected while the server function consumed input.
-            let failure = if handshake_request
-                .extensions()
-                .get::<PayloadTooLarge>()
-                .is_some()
-            {
-                Some(oversize_response(
-                    server_fn_config(&handshake_request).payload_limit,
-                ))
-            } else {
-                handshake_request
-                    .extensions()
-                    .get::<super::websocket::Requirement>()
-                    .map(|requirement| requirement.refusal())
-            };
-            if let Some(response) = failure {
-                return finalize_error_response(response, &res_options);
+            match Marks::of(&handshake_request, &output).tail() {
+                Tail::Detached => return Reply::detached(),
+                Tail::PanicAnswer => return Reply::server_fn(output, None),
+                Tail::PayloadTooLarge => {
+                    let limit = server_fn_config(&handshake_request).payload_limit;
+                    return Reply::refused(Refusal::PayloadTooLarge { limit }, Some(parts()));
+                }
+                Tail::Handshake(requirement) => {
+                    return Reply::refused(Refusal::Handshake(requirement), Some(parts()));
+                }
+                Tail::Chain => {}
             }
+            let res = &mut output.0;
 
             // Whether the post-run `Location` is an echo of the request's
             // Referer — the signature of server_fn's form-redirect fallback
@@ -121,7 +196,7 @@ pub(crate) async fn dispatch_server_fn(
                         res.0.headers_mut().insert(header::LOCATION, referrer);
                     } else {
                         res.0.headers_mut().remove(header::LOCATION);
-                        reset_status_after_redirect_strip(&mut res);
+                        reset_status_after_redirect_strip(res);
                     }
                 } else if res.0.status().is_success()
                     && res.0.headers().get(header::LOCATION).is_none()
@@ -154,43 +229,21 @@ pub(crate) async fn dispatch_server_fn(
             // documented policy wholesale: at this layer a redirect may
             // only target the current origin. Application-level
             // redirects via `redirect()`/`ResponseOptions` are applied
-            // in `extend_response` AFTER this check and stay untouched.
+            // by `Reply::finish` AFTER this check and stay untouched.
             if let Some(location) = res.0.headers().get(header::LOCATION).cloned()
                 && same_origin_location(&conn_scheme, &conn_host, &location).is_none()
             {
                 res.0.headers_mut().remove(header::LOCATION);
-                reset_status_after_redirect_strip(&mut res);
+                reset_status_after_redirect_strip(res);
             }
 
-            let mut wrapped = NtexResponse(res.take());
-            wrapped.extend_response(&res_options);
-            wrapped.take()
+            Reply::server_fn(output, Some(parts()))
         })
         .await;
     match built {
-        Ok(response) => Reply::assembled(response).owned_by(life),
-        Err(crate::owner::Stopped::Panicked) => {
-            Reply::refused(crate::entry::Refusal::ApplicationPanic)
-        }
+        Ok(reply) => reply.owned_by(life),
+        Err(crate::owner::Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic, None),
     }
-}
-
-/// `response`, an error of the adapter that replaces the intended response,
-/// with the header fields of `options` other than the content and the
-/// selection fields, and without the status of `options`: these describe
-/// the response that failed to complete.
-fn finalize_error_response(response: HttpResponse, options: &ResponseOptions) -> HttpResponse {
-    let mut parts = std::mem::take(&mut *options.0.write().or_poisoned());
-    parts.status = None;
-    crate::entry::leave_out(&mut parts.headers, |class| {
-        matches!(
-            class,
-            crate::entry::FieldClass::Content | crate::entry::FieldClass::Selection
-        )
-    });
-    let mut response = NtexResponse(response);
-    response.extend_response_parts(parts);
-    response.take()
 }
 
 /// Resets the status of a response whose `Location` was just stripped — either
@@ -294,7 +347,7 @@ where
             // Preflight: reject oversize bodies declared up-front
             // via Content-Length without reading any of the body.
             if content_length_exceeds(&req, limit) {
-                return Reply::assembled(oversize_response(limit));
+                return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
             }
             let service = chain((*server_fn).clone(), &middleware);
             dispatch_server_fn(service, req, payload, additional_context).await
@@ -326,14 +379,6 @@ async fn drain_payload(mut payload: Payload, limit: usize) {
             Err(_) => break,
         }
     }
-}
-
-/// Builds a canonical `413 Payload Too Large` response with a human-
-/// readable body that states the configured limit.
-fn oversize_response(limit: usize) -> HttpResponse {
-    HttpResponse::PayloadTooLarge()
-        .content_type("text/plain; charset=utf-8")
-        .body(format!("payload exceeds limit of {limit} bytes"))
 }
 
 /// Returns an ntex [`Route`] that dispatches requests to the registered
@@ -390,18 +435,22 @@ where
 /// Rejections before dispatch (including a declared oversized
 /// `Content-Length`) do not run `additional_context`.
 ///
-/// When a call of `try_into_websocket` for the request, or a clone of it,
-/// returned an error in a dispatch of this handler, and the connection did not
-/// switch protocols, the handler answers the handshake with the refusal of the
-/// requirement that the handshake missed, whose reason phrase names that
-/// requirement, in place of the response of the service of the function,
-/// unless it detected a payload overflow in that dispatch.
+/// The handler gives no response for a request whose connection switched
+/// protocols, or for a request that ntex flagged as an upgrade and whose
+/// connection ntex reported disconnected before the service of the function
+/// returned. For the other requests:
 ///
-/// When a server-function middleware of the function runs the service of
-/// [`get_server_fn_service`](crate::get_server_fn_service) and returns the
-/// answer to a panic that its documentation gives, the handler answers with
-/// that response as it is, without the `ResponseOptions` of the context and
-/// without the form redirect of an HTML request.
+/// - When a server-function middleware of the function runs the service of
+///   [`get_server_fn_service`](crate::get_server_fn_service) and returns the
+///   answer to a panic that its documentation gives, the handler answers
+///   with that response as it is, without the `ResponseOptions` of the
+///   context and without the form redirect of an HTML request.
+/// - Otherwise, when a call of `try_into_websocket` for the request, or a
+///   clone of it, returned an error in a dispatch of this handler, the
+///   handler answers the handshake with the refusal of the requirement that
+///   the handshake missed, whose reason phrase names that requirement, in
+///   place of the response of the service of the function, unless it
+///   detected a payload overflow in that dispatch.
 ///
 /// If your server functions expect some piece of context, make sure to
 /// provide it both here and in
@@ -435,33 +484,24 @@ where
         async move {
             let limit = server_fn_config(&req).payload_limit;
             if content_length_exceeds(&req, limit) {
-                return Reply::assembled(oversize_response(limit));
+                return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
             }
             if let Some(service) = dispatched(req.path(), req.method()) {
                 dispatch_server_fn(service, req, payload, additional_context).await
             } else {
                 drain_payload(payload, limit).await;
-                let allowed = server_fn_methods(req.path());
-                Reply::assembled(if allowed.is_empty() {
-                    HttpResponse::BadRequest().body(format!(
-                        "Could not find a server function at the route {}. \
-\n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.",
-                        req.path()
-                    ))
+                let allow = server_fn_methods(req.path());
+                let path = req.path().to_owned();
+                let refusal = if allow.is_empty() {
+                    Refusal::UnknownServerFn { path }
                 } else {
-                    let allow = allowed
-                        .iter()
-                        .map(ntex::http::Method::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    HttpResponse::MethodNotAllowed()
-                        .header(header::ALLOW, allow)
-                        .body(format!(
-                            "Server function at route {} does not accept method {}.",
-                            req.path(),
-                            req.method()
-                        ))
-                })
+                    Refusal::MethodNotAllowed {
+                        path,
+                        method: req.method().clone(),
+                        allow,
+                    }
+                };
+                Reply::refused(refusal, None)
             }
         }
     })
@@ -699,3 +739,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "handlers_specs.rs"]
+mod specs;

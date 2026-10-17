@@ -5,5 +5,5 @@ fails = ["expect_static_representation_metadata::when_the_request_has_a_range::t
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                        || (response.0.status() == StatusCode::PARTIAL_CONTENT\n                            && req.headers().contains_key(header::IF_RANGE))\n"
-replace = "                        || (response.0.status() == StatusCode::PARTIAL_CONTENT)\n"
+find = "                    || (response.status() == StatusCode::PARTIAL_CONTENT\n                        && req.headers().contains_key(header::IF_RANGE))\n"
+replace = "                    || (response.status() == StatusCode::PARTIAL_CONTENT)\n"

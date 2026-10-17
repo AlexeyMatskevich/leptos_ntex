@@ -35,7 +35,7 @@ use crate::{
     config::{server_fn_config, ws_channel_capacity},
     diag::{self, Level},
     entry::{FieldClass, FieldRule, field_rule},
-    response::{NtexResponse, ResponseOptions},
+    response::ResponseOptions,
     server_fn::{NtexRequest, NtexServerResponse},
 };
 
@@ -224,6 +224,19 @@ fn carried_connection(request: &HttpRequest) -> Option<&IoRef> {
 /// Marks a request whose connection an [`Upgrade`] has taken from ntex.
 #[derive(Clone, Copy)]
 struct Taken;
+
+/// Marks a request whose connection ntex reported disconnected before the
+/// inner service of its [`Upgrading`] returned.
+#[derive(Clone, Copy)]
+struct Departed;
+
+/// Whether the connection of `request` is no longer answered through a
+/// response to it: an [`Upgrade`] took it ([`Taken`]), or ntex reported it
+/// disconnected while an [`Upgrading`] ran ([`Departed`]).
+pub(crate) fn detached(request: &HttpRequest) -> bool {
+    let extensions = request.extensions();
+    extensions.contains::<Taken>() || extensions.contains::<Departed>()
+}
 
 /// Takes the connection of `request` from ntex when [`carried_connection`]
 /// has it, and marks `request` [`Taken`].
@@ -501,6 +514,7 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
                     // hold, with its upgrade, are dropped here, in the
                     // context of the request.
                     drop(run);
+                    settlement.0.extensions_mut().insert(Departed);
                     NtexServerResponse::from(HttpResponse::new(StatusCode::OK))
                 }
             }
@@ -539,19 +553,17 @@ fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResp
 
 /// The header fields that the application gave the answer to a handshake:
 /// those of `response`, with the headers of `options`, which are taken from
-/// it, merged into them by `NtexResponse::extend_response_parts`.
+/// it, merged into them by [`merge`](crate::entry::merge).
 fn application_fields(
     response: &NtexServerResponse,
     options: Option<&ResponseOptions>,
 ) -> header::HeaderMap {
-    let mut fields = NtexResponse(HttpResponse::new(StatusCode::OK));
-    *fields.0.headers_mut() = response.0.headers().clone();
+    let mut fields = response.0.headers().clone();
     if let Some(options) = options {
-        let mut parts = std::mem::take(&mut *options.0.write().or_poisoned());
-        parts.status = None;
-        fields.extend_response_parts(parts);
+        let parts = std::mem::take(&mut *options.0.write().or_poisoned());
+        crate::entry::merge(&mut fields, &parts.headers, |_| true);
     }
-    fields.take().headers().clone()
+    fields
 }
 
 /// The `101` that answers the handshake of `request`, with `protocol` as

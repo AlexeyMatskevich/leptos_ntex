@@ -36,12 +36,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::entry::Reply;
+use crate::entry::{Refusal, Reply};
 use crate::owner::{Life, OnPanic, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::request::Request;
-use crate::response::{NtexResponse, ResponseOptions, ResponseParts};
+use crate::response::{ResponseOptions, ResponseParts};
 
 /// Coordination belongs to one generated application route list. It stores
 /// only active work; response metadata is always read from durable artifacts.
@@ -82,10 +82,42 @@ enum StaticOutcome {
     /// The representation was published to disk and is served from there.
     Published,
     /// An error response is returned as rendered and never published.
-    Inline {
-        html: String,
-        parts: Option<ResponseParts>,
-    },
+    Inline(RenderedError),
+}
+
+/// A page whose render set an error status, `4xx` or `5xx`, through
+/// `ResponseOptions`: its HTML, that status, and the other fields that the
+/// render set. Built only where a render is found to be an error render.
+#[derive(Clone)]
+pub(crate) struct RenderedError {
+    html: String,
+    status: StatusCode,
+    /// What the render set through `ResponseOptions`, without the status.
+    parts: ResponseParts,
+}
+
+impl RenderedError {
+    /// The error render of `html` with `status`, the status that `parts`
+    /// held, and `parts`.
+    fn new(html: String, status: StatusCode, mut parts: ResponseParts) -> Self {
+        parts.status = None;
+        Self {
+            html,
+            status,
+            parts,
+        }
+    }
+
+    /// The response of the page, with `status` and `Content-Type:
+    /// text/html`, and what the render set besides the status.
+    pub(crate) fn into_response(self) -> (HttpResponse, ResponseParts) {
+        (
+            HttpResponse::build(self.status)
+                .content_type("text/html")
+                .body(self.html),
+            self.parts,
+        )
+    }
 }
 
 type StaticResult = Result<StaticOutcome, Failure>;
@@ -906,10 +938,10 @@ pub struct GenerationOutcome;
 #[cfg(doctest)]
 pub struct GenerationFuture;
 
-/// Whether a static render produced an ERROR status that must NOT be cached
-/// to disk. leptos takes this as its `was_404` / `was_error` hook: when it
-/// returns true, leptos sends the rendered HTML back instead of invoking the
-/// writer, so the dynamic handler can re-render the live error on demand.
+/// The status of a static render when it is an ERROR status, which must NOT
+/// be cached to disk: when it returns `Some`, the rendered HTML is sent back
+/// instead of written, so the dynamic handler can re-render the live error
+/// on demand.
 ///
 /// leptos's own contract is "404, 500, etc." (see the `was_error` comment in
 /// leptos_router's static generation), so this skips EVERY 4xx/5xx render —
@@ -917,9 +949,9 @@ pub struct GenerationFuture;
 /// would otherwise be served from disk indefinitely, even after the cause
 /// cleared. This is a deliberate divergence from `leptos_axum` /
 /// `leptos_actix`, whose `was_404` callbacks check only `== NOT_FOUND`.
-fn was_error_status(response: &ResponseOptions) -> bool {
+fn error_status(response: &ResponseOptions) -> Option<StatusCode> {
     let status = response.0.read().or_poisoned().status;
-    status.is_some_and(|status| status.is_client_error() || status.is_server_error())
+    status.filter(|status| status.is_client_error() || status.is_server_error())
 }
 
 /// The file under `options.site_root` that the page of `path` is stored in,
@@ -1548,24 +1580,23 @@ where
         let reply = async move {
             let options = match crate::entry::options(&req) {
                 Ok(options) => options,
-                Err(refusal) => return Reply::refused(refusal),
+                Err(refusal) => return Reply::refused(refusal, None),
             };
             let requested = req.uri().path();
             let Ok(artifact) = ArtifactPath::parse(requested) else {
-                return Reply::assembled(HttpResponse::NotFound().finish());
+                return Reply::refused(Refusal::NotFound, None);
             };
             // A request whose path is not in the spelling that
             // `RoutePath::canonical` gives it is answered with 404 before a
             // published page is read or a render starts.
             if artifact.route().as_str() != requested {
-                return Reply::assembled(HttpResponse::NotFound().finish());
+                return Reply::refused(Refusal::NotFound, None);
             }
             let root = PathBuf::from(&*options.site_root);
             let file_path = root.join(artifact.file().as_path());
             let page: Arc<str> = artifact.route().as_str().into();
             let mut stored =
                 open_static_response(&runtime, &page, root.clone(), file_path.clone()).await;
-            let mut inline = None;
             if !matches!(stored, Stored::Page(..)) {
                 #[cfg(test)]
                 test_hooks::after_miss(&root).await;
@@ -1586,20 +1617,21 @@ where
                     Err(Failure {
                         stopped: Some(Stopped::Panicked),
                         ..
-                    }) => return Reply::refused(crate::entry::Refusal::ApplicationPanic),
+                    }) => return Reply::refused(Refusal::ApplicationPanic, None),
                     Err(Failure {
                         error: err,
                         stopped: None,
                     }) => {
-                        return Reply::assembled(if err.is_admission() {
-                            HttpResponse::ServiceUnavailable().finish()
+                        let refusal = if err.is_admission() {
+                            Refusal::Capacity
                         } else {
-                            HttpResponse::InternalServerError().finish()
-                        });
+                            Refusal::StaticUnavailable
+                        };
+                        return Reply::refused(refusal, None);
                     }
                 };
                 match outcome {
-                    StaticOutcome::Inline { html, parts } => inline = Some((html, parts)),
+                    StaticOutcome::Inline(page) => return Reply::inline(page),
                     StaticOutcome::Published => {
                         #[cfg(test)]
                         test_hooks::before_reopen(&root).expect("reopen hook failed");
@@ -1607,79 +1639,61 @@ where
                     }
                 }
             }
-            let served_from_file = inline.is_none();
-            let (response, parts) = match (inline, stored) {
-                // An inline render is an error response by construction; its
-                // captured status replaces this default below.
-                (Some((html, parts)), _) => (
-                    HttpResponse::NotFound()
-                        .content_type("text/html")
-                        .body(html),
-                    parts,
-                ),
-                (None, Stored::Page(file, parts)) => {
-                    let mut file = *file;
-                    // MIME is application-selected representation metadata.
-                    // Apply it before NamedFile evaluates HTTP conditions and
-                    // ranges; the final header merge must not overwrite those
-                    // derived responses. Malformed selected values retain the
-                    // filename-derived default, like an absent override.
-                    let media_type = parts.as_ref().and_then(|parts| {
-                        parts
-                            .headers
-                            .get_all(header::CONTENT_TYPE)
-                            .last()
-                            .and_then(|value| value.to_str().ok())
-                            .and_then(|value| value.parse().ok())
-                    });
-                    if let Some(media_type) = media_type {
-                        file = file.set_content_type(media_type);
-                    }
-                    let response = crate::files::file_response(
-                        file,
-                        &req,
-                        parts
-                            .as_ref()
-                            .and_then(|parts| parts.status)
-                            .unwrap_or(StatusCode::OK),
-                    );
-                    (response, parts)
-                }
+            let (file, parts) = match stored {
+                Stored::Page(file, parts) => (*file, parts),
                 // The page that the generation published is gone.
-                (None, Stored::Absent) => {
+                Stored::Absent => {
                     runtime.emit(&Report::Unserved {
                         path: page,
                         error: "static representation unavailable after publication".to_owned(),
                     });
-                    (HttpResponse::InternalServerError().finish(), None)
+                    return Reply::refused(Refusal::StaticUnavailable, None);
                 }
                 // `open_static_response` reported the read.
-                (None, Stored::Unreadable(_)) => {
-                    (HttpResponse::InternalServerError().finish(), None)
-                }
+                Stored::Unreadable(_) => return Reply::refused(Refusal::StaticUnavailable, None),
             };
-            let mut response = NtexResponse(response);
-            if let Some(mut parts) = parts {
-                if served_from_file {
-                    // The file builder has already applied base status,
-                    // preconditions and ranges to the selected representation.
-                    parts.status = None;
-                    // RFC 9110 §§15.3.7/15.4.5: Content-Location remains
-                    // required, while redundant language metadata is omitted
-                    // for revalidation and a range resumed with If-Range.
-                    if response.0.status() == StatusCode::NOT_MODIFIED
-                        || (response.0.status() == StatusCode::PARTIAL_CONTENT
-                            && req.headers().contains_key(header::IF_RANGE))
-                    {
-                        parts.headers.remove(header::CONTENT_LANGUAGE);
-                    }
-                    crate::entry::leave_out(&mut parts.headers, |class| {
-                        class == crate::entry::FieldClass::Content
-                    });
-                }
-                response.extend_response_parts(parts);
+            let mut file = file;
+            // MIME is application-selected representation metadata.
+            // Apply it before NamedFile evaluates HTTP conditions and
+            // ranges; the final header merge must not overwrite those
+            // derived responses. Malformed selected values retain the
+            // filename-derived default, like an absent override.
+            let media_type = parts.as_ref().and_then(|parts| {
+                parts
+                    .headers
+                    .get_all(header::CONTENT_TYPE)
+                    .last()
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse().ok())
+            });
+            if let Some(media_type) = media_type {
+                file = file.set_content_type(media_type);
             }
-            Reply::assembled(response.take())
+            let mut response = crate::files::file_response(
+                file,
+                &req,
+                parts
+                    .as_ref()
+                    .and_then(|parts| parts.status)
+                    .unwrap_or(StatusCode::OK),
+            );
+            if let Some(mut parts) = parts {
+                // The file builder has already applied base status,
+                // preconditions and ranges to the selected representation.
+                // RFC 9110 §§15.3.7/15.4.5: Content-Location remains
+                // required, while redundant language metadata is omitted
+                // for revalidation and a range resumed with If-Range.
+                if response.status() == StatusCode::NOT_MODIFIED
+                    || (response.status() == StatusCode::PARTIAL_CONTENT
+                        && req.headers().contains_key(header::IF_RANGE))
+                {
+                    parts.headers.remove(header::CONTENT_LANGUAGE);
+                }
+                crate::entry::merge(response.headers_mut(), &parts.headers, |class| {
+                    class != crate::entry::FieldClass::Content
+                });
+            }
+            Reply::assembled(response)
         };
         async move {
             let reply = reply.await;

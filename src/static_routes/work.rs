@@ -392,10 +392,7 @@ pub(super) enum Report {
     },
     /// An error render of `path` left its published page in place, as
     /// [`Rendered::page_published`] says.
-    KeptPublished {
-        path: Arc<str>,
-        status: Option<StatusCode>,
-    },
+    KeptPublished { path: Arc<str>, status: StatusCode },
     /// The route of `path` declares regeneration, but the render that was to
     /// install it provided no route parameters to call its factories with.
     RegenerationUnavailable { path: Arc<str> },
@@ -421,14 +418,10 @@ impl std::fmt::Display for Report {
             Self::Failed { path, error } => {
                 write!(f, "static generation of {path} failed: {error}")
             }
-            Self::KeptPublished { path, status } => {
-                write!(f, "static generation of {path} rendered ")?;
-                match status {
-                    Some(status) => write!(f, "the status {status}")?,
-                    None => f.write_str("an error status")?,
-                }
-                f.write_str("; the published page was not replaced")
-            }
+            Self::KeptPublished { path, status } => write!(
+                f,
+                "static generation of {path} rendered the status {status}; the published page was not replaced"
+            ),
             Self::RegenerationUnavailable { path } => write!(
                 f,
                 "static generation of {path} installed no regeneration: its render provided no route parameters to subscribe with"
@@ -487,12 +480,10 @@ pub(super) struct Rendered {
 fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Vec<Report> {
     let outcome = match &rendered.result {
         Ok(StaticOutcome::Published) => None,
-        Ok(StaticOutcome::Inline { parts, .. }) => {
-            rendered.page_published.then(|| Report::KeptPublished {
-                path: path.clone(),
-                status: parts.as_ref().and_then(|parts| parts.status),
-            })
-        }
+        Ok(StaticOutcome::Inline(page)) => rendered.page_published.then(|| Report::KeptPublished {
+            path: path.clone(),
+            status: page.status,
+        }),
         Err(Failure {
             error: StaticPolicyError::WorkCapacity { .. },
             ..

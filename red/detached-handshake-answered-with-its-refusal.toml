@@ -1,0 +1,16 @@
+about = "the tail of a server-function dispatch checks a refused handshake before a detached connection, so a request whose connection an upgrade took is answered with the refusal of the requirement that a later call missed"
+spec = "src/server_fn/handlers_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::specs::expect_the_answers_after_the_chain::when_the_connection_is_detached::to_are_detached_whatever_else_is_marked",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "            Self { detached: true, .. } => Tail::Detached,\n"
+replace = ""
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "            } => Tail::Handshake(requirement),\n"
+replace = "            } => Tail::Handshake(requirement),\n            Self { detached: true, .. } => Tail::Detached,\n"

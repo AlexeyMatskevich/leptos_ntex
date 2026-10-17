@@ -129,9 +129,9 @@ not stylistic:
   `Err: ErrorRenderer`, so the route builders of the adapter take `Err`
   as a type parameter and build each route with `Route::<Err>::new()`.
 - **`HeaderMap` is not `IntoIterator`.** ntex's `http::HeaderMap`
-  doesn't implement an owned `IntoIterator`, so `extend_response`
-  drains `ResponseParts` via `std::mem::take` and iterates over
-  `iter()` with cloned values.
+  doesn't implement an owned `IntoIterator`, so the adapter takes
+  `ResponseParts` with `std::mem::take` and merges its fields into a
+  response by their names, with cloned values.
 - **`HttpRequest` / `HttpResponse` are `!Send`.** This drives most of
   the adapter's plumbing:
   - `Request` stores a transferable token; a local `RequestScope` owns the native request.
