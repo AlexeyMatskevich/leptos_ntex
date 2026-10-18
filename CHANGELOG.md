@@ -597,6 +597,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request. The rustdoc of `get_server_fn_service` gives the rule. 0.8.0
   returned that response with the head that the function or its middleware
   gave it.
+- Turn chunked coding on for a streamed body to an HTTP/1.1 request when
+  the head of its response turned it off (`no_chunking`), as a
+  server-function middleware can do, and the status of that response is
+  neither informational (`1xx`) nor `204`, `205` or `304`, in the
+  responses of the handlers of the adapter and of the service of
+  `get_server_fn_service`: that head no longer carries a `Content-Length`
+  line, so chunks end such a body. The rustdoc of `get_server_fn_service`
+  gives the rule for its service. 0.8.0 sent such a body without chunks and
+  with the `Content-Length` line of the head, when the head had one.
 - Release the body of a response of a handler of the adapter, and the
   reactive `Owner` that the body holds, when the client closes an HTTP/1
   connection while that body waits for its next chunk. While the body

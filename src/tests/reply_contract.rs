@@ -390,6 +390,64 @@ fn answer_with_own_framing() -> MwRes {
     )
 }
 
+/// The chunks of the streamed body with which the middleware of
+/// [`UnchunkedByItsMiddleware`] answers.
+const UNCHUNKED_CHUNKS: [&str; 2] = ["sized by ", "its middleware"];
+
+/// The answer of the middleware of [`UnchunkedByItsMiddleware`]: a streamed
+/// body of [`UNCHUNKED_CHUNKS`] on a head with chunked coding turned off and
+/// a `content-length` line of the length of those chunks.
+fn answer_without_chunks() -> MwRes {
+    let length: usize = UNCHUNKED_CHUNKS.iter().map(|chunk| chunk.len()).sum();
+    MwRes::from(
+        HttpResponse::Ok()
+            .no_chunking()
+            .header("content-length", length.to_string())
+            .streaming(futures::stream::iter(UNCHUNKED_CHUNKS.map(|chunk| {
+                Ok::<_, std::convert::Infallible>(ntex::util::Bytes::from_static(chunk.as_bytes()))
+            }))),
+    )
+}
+
+#[server(
+    name = UnchunkedByItsMiddleware,
+    prefix = "/api",
+    endpoint = "unchunked_by_its_middleware",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_without_chunks))]
+async fn unchunked_by_its_middleware() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
+/// The chunks of the streamed body with which the middleware of
+/// [`SwitchedByItsMiddleware`] answers.
+const SWITCHED_CHUNKS: [&str; 2] = ["switched ", "by its middleware"];
+
+/// The answer of the middleware of [`SwitchedByItsMiddleware`]: `101` with
+/// a streamed body of [`SWITCHED_CHUNKS`] on a head with chunked coding
+/// turned off.
+fn answer_switching_without_chunks() -> MwRes {
+    MwRes::from(
+        HttpResponse::build(ntex::http::StatusCode::SWITCHING_PROTOCOLS)
+            .no_chunking()
+            .streaming(futures::stream::iter(SWITCHED_CHUNKS.map(|chunk| {
+                Ok::<_, std::convert::Infallible>(ntex::util::Bytes::from_static(chunk.as_bytes()))
+            }))),
+    )
+}
+
+#[server(
+    name = SwitchedByItsMiddleware,
+    prefix = "/api",
+    endpoint = "switched_by_its_middleware",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_switching_without_chunks))]
+async fn switched_by_its_middleware() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
 #[server(
     name = FramedByItsMiddleware,
     prefix = "/api",
@@ -612,6 +670,8 @@ async fn site(entry: Entry) -> Site {
     crate::register_explicit::<AlwaysErr>();
     crate::register_explicit::<GuardedByRedirect>();
     crate::register_explicit::<FramedByItsMiddleware>();
+    crate::register_explicit::<UnchunkedByItsMiddleware>();
+    crate::register_explicit::<SwitchedByItsMiddleware>();
     crate::register_explicit::<EchoWebsocket>();
     Site {
         root,
@@ -1928,10 +1988,10 @@ impl Http10Form {
     }
 }
 
-/// What a client of HTTP/1.0 reads of the response to a request, from the
-/// bytes that the connection carried to its end.
+/// What a client of HTTP/1.0 or HTTP/1.1 reads of the response to a
+/// request, from the bytes that the connection carried to its end.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ReadOverHttp10 {
+struct ReadOverHttp1 {
     status: u16,
     /// The values of its `transfer-encoding` lines.
     transfer_encoding: Vec<String>,
@@ -1960,7 +2020,7 @@ fn read_over_http_10(
     form: Http10Form,
     call: Call,
     framing: Framing,
-) -> Result<ReadOverHttp10, String> {
+) -> Result<ReadOverHttp1, String> {
     exchanged(entry, move |peer| read_from(peer, form, call, framing))?
 }
 
@@ -1972,7 +2032,7 @@ async fn read_from(
     form: Http10Form,
     call: Call,
     framing: Framing,
-) -> Result<ReadOverHttp10, String> {
+) -> Result<ReadOverHttp1, String> {
     let mut bytes = wire::request(&form.of(call.clone()), Version::Http10, framing);
     if form == Http10Form::KeepAlive {
         bytes.extend(wire::request(&call, Version::Http10, framing));
@@ -1982,7 +2042,7 @@ async fn read_from(
 }
 
 /// What a client reads of the response that `ended` carried first, to a
-/// request with the method HEAD when `head_only`, as [`ReadOverHttp10`]
+/// request with the method HEAD when `head_only`, as [`ReadOverHttp1`]
 /// says.
 ///
 /// The area of this reading: a connection that carries a response head,
@@ -1990,9 +2050,9 @@ async fn read_from(
 /// with one `transfer-encoding: chunked` line and no `content-length` line,
 /// whose chunked body ends; `Err` names another connection, so that the leaf
 /// fails and the area is revisited.
-fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp10, String> {
+fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp1, String> {
     let Some(head) = ended.head else {
-        return Err("the reading over HTTP/1.0 reads connections that carry a response; revisit it for a connection that carried none".to_owned());
+        return Err("the reading over HTTP/1 reads connections that carry a response; revisit it for a connection that carried none".to_owned());
     };
     let after_head = ended.after_head.as_slice();
     let length = match head.values("content-length").as_slice() {
@@ -2004,14 +2064,14 @@ fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp10, String
                 .and_then(|digits| digits.parse::<usize>().ok())
                 .ok_or_else(|| {
                     format!(
-                        "the reading over HTTP/1.0 reads a content-length of decimal digits; revisit it for {:?}",
+                        "the reading over HTTP/1 reads a content-length of decimal digits; revisit it for {:?}",
                         String::from_utf8_lossy(value)
                     )
                 })?,
         ),
         values => {
             return Err(format!(
-                "the reading over HTTP/1.0 reads at most one content-length line; revisit it for {:?}",
+                "the reading over HTTP/1 reads at most one content-length line; revisit it for {:?}",
                 texts(values)
             ));
         }
@@ -2021,7 +2081,7 @@ fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp10, String
         ([coding], None) if coding.eq_ignore_ascii_case(b"chunked") => true,
         (codings, _) => {
             return Err(format!(
-                "the reading over HTTP/1.0 reads one transfer-encoding: chunked line without a content-length line; revisit it for {:?} with content-length {length:?}",
+                "the reading over HTTP/1 reads one transfer-encoding: chunked line without a content-length line; revisit it for {:?} with content-length {length:?}",
                 texts(codings)
             ));
         }
@@ -2034,7 +2094,7 @@ fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp10, String
         _ if chunked => {
             let Some((body, taken)) = wire::dechunked(after_head, after_head) else {
                 return Err(format!(
-                    "the reading over HTTP/1.0 reads chunked bodies that end; revisit it for a connection that ended inside one: {:?}",
+                    "the reading over HTTP/1 reads chunked bodies that end; revisit it for a connection that ended inside one: {:?}",
                     String::from_utf8_lossy(after_head)
                 ));
             };
@@ -2043,7 +2103,7 @@ fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp10, String
         }
         _ => (after_head, &[][..]),
     };
-    Ok(ReadOverHttp10 {
+    Ok(ReadOverHttp1 {
         status: head.status,
         transfer_encoding: lines(&head, "transfer-encoding"),
         content_length: lines(&head, "content-length"),
@@ -2254,7 +2314,7 @@ async fn returns_the_service_response(
 fn read_of_own_framing_over_http_10(
     form: Http10Form,
     returned_by: ReturnedBy,
-) -> Result<ReadOverHttp10, String> {
+) -> Result<ReadOverHttp1, String> {
     let call = Call::post(FramedByItsMiddleware::PATH)
         .header("host", "example.test")
         .header("content-type", "application/x-www-form-urlencoded")
@@ -2280,10 +2340,92 @@ fn read_of_own_framing_over_http_10(
     }
 }
 
+/// What a client of HTTP/1.1 reads, by [`read_of`], of the response to the
+/// request of [`UnchunkedByItsMiddleware`] with `content-length: 0`, which
+/// it sends twice on one connection, the second time with `connection:
+/// close`, when `returned_by` returns the responses: the application of
+/// [`Entry::FunctionMiddleware`], or an application whose one route, at the
+/// path of that function, is [`returns_the_service_response`].
+fn read_of_unchunked_over_http_11(returned_by: ReturnedBy) -> Result<ReadOverHttp1, String> {
+    let call = Call::post(UnchunkedByItsMiddleware::PATH)
+        .header("host", "example.test")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json")
+        .body([""]);
+    let mut bytes = wire::request(&call, Version::Http11, Framing::ContentLength);
+    bytes.extend(wire::request(
+        &call.header("connection", "close"),
+        Version::Http11,
+        Framing::ContentLength,
+    ));
+    let read = |mut peer: MemoryPeer| async move {
+        peer.send(&bytes);
+        read_of(peer.read_to_end().await, false)
+    };
+    match returned_by {
+        ReturnedBy::TheAdapter => exchanged(Entry::FunctionMiddleware, read)?,
+        ReturnedBy::AHandlerOfTheApplication => {
+            on_stand(Entry::FunctionMiddleware, move || async move {
+                let peer = MemoryPeer::serve(App::new().route(
+                    UnchunkedByItsMiddleware::PATH,
+                    ntex::web::post().to(returns_the_service_response),
+                ))
+                .await;
+                read(peer).await
+            })?
+        }
+    }
+}
+
+/// What a client of HTTP/1.1 reads of a response that switches protocols,
+/// from the bytes that the connection carried to its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SwitchedOverHttp11 {
+    status: u16,
+    /// The values of its `transfer-encoding` lines.
+    transfer_encoding: Vec<String>,
+    /// The values of its `content-length` lines.
+    content_length: Vec<String>,
+    /// Every byte after its head, as text.
+    after_head: String,
+}
+
+/// What a client of HTTP/1.1 reads of the response to the request of
+/// [`SwitchedByItsMiddleware`] that asks to upgrade the connection to
+/// `websocket`, without a body, when an application whose one route, at the
+/// path of that function, is [`returns_the_service_response`] returns that
+/// response.
+fn read_of_switched_over_http_11() -> Result<SwitchedOverHttp11, String> {
+    let call = Call::post(SwitchedByItsMiddleware::PATH)
+        .header("host", "example.test")
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .header("accept", "application/json");
+    let bytes = wire::request(&call, Version::Http11, Framing::ContentLength);
+    on_stand(Entry::FunctionMiddleware, move || async move {
+        let mut peer = MemoryPeer::serve(App::new().route(
+            SwitchedByItsMiddleware::PATH,
+            ntex::web::post().to(returns_the_service_response),
+        ))
+        .await;
+        peer.send(&bytes);
+        let ended = peer.read_to_end().await;
+        let Some(head) = ended.head else {
+            return Err("the reading of a switch reads connections that carry a response; revisit it for a connection that carried none".to_owned());
+        };
+        Ok(SwitchedOverHttp11 {
+            status: head.status,
+            transfer_encoding: lines(&head, "transfer-encoding"),
+            content_length: lines(&head, "content-length"),
+            after_head: String::from_utf8_lossy(&ended.after_head).into_owned(),
+        })
+    })?
+}
+
 /// What a client of HTTP/1.0 reads of the response to the
 /// [`request_over_http_10`] of [`Entry::FunctionStream`], sent to its
 /// application under [`BodyLayer`] of `layer`, by [`read_of`].
-fn read_under_layer_over_http_10(layer: Layer) -> Result<ReadOverHttp10, String> {
+fn read_under_layer_over_http_10(layer: Layer) -> Result<ReadOverHttp1, String> {
     let (call, framing) = request_over_http_10(Entry::FunctionStream);
     exchanged_under(Entry::FunctionStream, layer, move |peer| {
         read_from(peer, Http10Form::Plain, call, framing)
@@ -2443,7 +2585,7 @@ lets_expect! {
     expect(read_under_layer_over_http_10(layer)) as the_streamed_answer_of_a_handler_under_a_body_layer_of_the_application_over_http_10 {
         let layer = Layer::Reencoding;
         to carries_the_chunks_of_the_layer_to_the_last_one {
-            equal(Ok(ReadOverHttp10 {
+            equal(Ok(ReadOverHttp1 {
                 status: 200,
                 transfer_encoding: vec!["chunked".to_owned()],
                 content_length: vec![],
@@ -2455,7 +2597,7 @@ lets_expect! {
         when the_layer_appends_without_chunks {
             let layer = Layer::Appending;
             to carries_the_body_and_what_the_layer_appends_to_the_end_of_the_connection {
-                equal(Ok(ReadOverHttp10 {
+                equal(Ok(ReadOverHttp1 {
                     status: 200,
                     transfer_encoding: vec![],
                     content_length: vec![],
@@ -2468,7 +2610,7 @@ lets_expect! {
         when the_layer_buffers_the_body {
             let layer = Layer::Buffering;
             to carries_the_body_with_its_length {
-                equal(Ok(ReadOverHttp10 {
+                equal(Ok(ReadOverHttp1 {
                     status: 200,
                     transfer_encoding: vec![],
                     content_length: vec![STREAMED_REPLY_BODY.len().to_string()],
@@ -2483,7 +2625,7 @@ lets_expect! {
         let form = Http10Form::Plain;
         let returned_by = ReturnedBy::TheAdapter;
         to is_delimited_by_the_end_of_the_connection_alone {
-            equal(Ok(ReadOverHttp10 {
+            equal(Ok(ReadOverHttp1 {
                 status: 200,
                 transfer_encoding: vec![],
                 content_length: vec![],
@@ -2495,7 +2637,7 @@ lets_expect! {
         when a_handler_of_the_application_returns_it_from_the_service_of_the_function {
             let returned_by = ReturnedBy::AHandlerOfTheApplication;
             to is_delimited_by_the_end_of_the_connection_alone {
-                equal(Ok(ReadOverHttp10 {
+                equal(Ok(ReadOverHttp1 {
                     status: 200,
                     transfer_encoding: vec![],
                     content_length: vec![],
@@ -2504,6 +2646,42 @@ lets_expect! {
                     next_answered: false,
                 }))
             }
+        }
+    }
+    expect(read_of_unchunked_over_http_11(returned_by)) as the_streamed_answer_of_a_middleware_with_chunks_turned_off_over_http_11 {
+        let returned_by = ReturnedBy::TheAdapter;
+        to is_sent_in_chunks_before_the_next_response {
+            equal(Ok(ReadOverHttp1 {
+                status: 200,
+                transfer_encoding: vec!["chunked".to_owned()],
+                content_length: vec![],
+                connection: vec![],
+                body: "sized by its middleware".to_owned(),
+                next_answered: true,
+            }))
+        }
+        when a_handler_of_the_application_returns_it_from_the_service_of_the_function {
+            let returned_by = ReturnedBy::AHandlerOfTheApplication;
+            to is_sent_in_chunks_before_the_next_response {
+                equal(Ok(ReadOverHttp1 {
+                    status: 200,
+                    transfer_encoding: vec!["chunked".to_owned()],
+                    content_length: vec![],
+                    connection: vec![],
+                    body: "sized by its middleware".to_owned(),
+                    next_answered: true,
+                }))
+            }
+        }
+    }
+    expect(read_of_switched_over_http_11()) as the_streamed_switch_of_a_middleware_with_chunks_turned_off_over_http_11 {
+        to is_sent_without_chunks_to_the_end_of_the_connection {
+            equal(Ok(SwitchedOverHttp11 {
+                status: 101,
+                transfer_encoding: vec![],
+                content_length: vec![],
+                after_head: "switched by its middleware".to_owned(),
+            }))
         }
     }
     expect(provocations_answered_otherwise()) as the_entries_provoking_the_refusals {

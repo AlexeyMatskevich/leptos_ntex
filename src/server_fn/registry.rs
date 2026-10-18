@@ -180,10 +180,16 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// body itself.
 ///
 /// The head of the response of the service carries no `Transfer-Encoding`
-/// and no `Content-Length` line. For a request of HTTP/1.0, when the body of
-/// that response reports the size `BodySize::Stream`, chunked coding is
-/// turned off on that head (`ResponseHead::no_chunking`) and its connection
-/// type is `ConnectionType::Close`.
+/// and no `Content-Length` line. When the body of that response reports the
+/// size `BodySize::Stream`, the chunked coding of that head
+/// (`ResponseHead::no_chunking`) is set as follows:
+///
+/// - for a request of HTTP/1.0, chunked coding is turned off and the
+///   connection type of the head is `ConnectionType::Close`;
+/// - for a request of HTTP/1.1 or HTTP/2, chunked coding is turned on, also
+///   when the function or its middleware turned it off, unless the status of
+///   the response is informational (`1xx`) or `204`, `205` or `304`; for
+///   those statuses it stays as the function or its middleware set it.
 ///
 /// # Form redirect
 ///
