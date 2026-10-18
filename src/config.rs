@@ -160,6 +160,11 @@ impl Default for LeptosServerFnConfig {
 /// - When the function panics, or the `size` of the body of the response
 ///   that it returns panics, the request is answered with `500` and an empty
 ///   body, and that panic is reported once.
+/// - When the status of the response that the function returns is
+///   informational (`1xx`), which is not the status of a final response
+///   (RFC 9110, section 15.2), `500` with an empty body takes the place of
+///   that response, and the first such status in a process is reported
+///   once.
 /// - A panic in a poll of the body of the response that it returns ends that
 ///   body with an error after the headers, and is reported once.
 ///

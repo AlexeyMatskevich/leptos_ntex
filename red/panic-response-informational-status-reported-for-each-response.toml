@@ -1,0 +1,19 @@
+about = "the informational status of a response of the PanicResponse of the application, in place of which the adapter answers 500, is reported for each such response, not once in a process"
+spec = "tests/transport_field_report.rs"
+target = "transport_field_report"
+fails = [
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_response_answers_with_100::to_report_the_first_status_once",
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_response_answers_with_101::to_report_the_first_status_once",
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_response_answers_with_103::to_report_the_first_status_once",
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_begins_in_the_size_of_the_body_of_a_middleware_response::when_the_panic_response_answers_with_100::to_report_the_first_status_once",
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_begins_in_the_size_of_the_body_of_a_middleware_response::when_the_panic_response_answers_with_101::to_report_the_first_status_once",
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_begins_in_the_size_of_the_body_of_a_middleware_response::when_the_panic_response_answers_with_103::to_report_the_first_status_once",
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_begins_in_the_service_that_a_handler_of_the_application_runs::when_the_panic_response_answers_with_100::to_report_the_first_status_once",
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_begins_in_the_service_that_a_handler_of_the_application_runs::when_the_panic_response_answers_with_101::to_report_the_first_status_once",
+    "expect_two_requests_whose_application_code_panics_in_a_server_function_answered_by_a_panic_response::when_the_panic_begins_in_the_service_that_a_handler_of_the_application_runs::when_the_panic_response_answers_with_103::to_report_the_first_status_once",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "                let response = if reply::informational(response.status(), &INFORMATIONAL) {\n"
+replace = "                let _ = &INFORMATIONAL;\n                let response = if reply::informational(\n                    response.status(),\n                    Box::leak(Box::new(crate::diag::ReportOnce::new())),\n                ) {\n"

@@ -185,17 +185,25 @@ pub(crate) enum Refusal {
 impl Refusal {
     /// The response of this refusal to `req`: for
     /// [`Refusal::ApplicationPanic`], the response that the documentation of
-    /// [`PanicResponse`](crate::PanicResponse) gives, with [`PanicAnswer`] in
-    /// its extensions; for [`Refusal::Handshake`], the refusal of
-    /// [`Requirement::refusal`]; otherwise the status, header fields and body
-    /// of the arm of its variant.
+    /// [`PanicResponse`](crate::PanicResponse) gives, which tells a status
+    /// of its response apart by [`reply::informational`], with
+    /// [`PanicAnswer`] in its extensions; for [`Refusal::Handshake`], the
+    /// refusal of [`Requirement::refusal`]; otherwise the status, header
+    /// fields and body of the arm of its variant.
     pub(crate) fn response(&self, req: &HttpRequest) -> HttpResponse {
         match self {
             Self::ApplicationPanic => {
+                static INFORMATIONAL: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
                 let response = req
                     .app_state::<crate::PanicResponse>()
                     .and_then(|answer| answer.respond(req).ok())
                     .unwrap_or_else(|| HttpResponse::InternalServerError().finish());
+                let response = if reply::informational(response.status(), &INFORMATIONAL) {
+                    drop(response);
+                    HttpResponse::InternalServerError().finish()
+                } else {
+                    response
+                };
                 response.extensions_mut().insert(PanicAnswer);
                 response
             }

@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    INFORMATIONAL.report(crate::diag::Level::Error, || {\n"
-replace = "    let _ = &INFORMATIONAL;\n    crate::diag::ReportOnce::new().report(crate::diag::Level::Error, || {\n"
+find = "    if !informational(status, &INFORMATIONAL) {\n"
+replace = "    let _ = &INFORMATIONAL;\n    if !informational(status, Box::leak(Box::new(crate::diag::ReportOnce::new()))) {\n"

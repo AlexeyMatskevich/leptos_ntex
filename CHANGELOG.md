@@ -198,10 +198,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the response to a request whose application code panicked before the
   adapter built the response of that request; without it, that response
   stays `500 Internal Server Error` with an empty body. The documentation of
-  `PanicResponse` gives when the adapter calls it and what a panic in it
-  does. `PanicResponse::is_answer` tells that response apart, for a handler
-  that runs the service of `get_server_fn_service` and applies
-  `ResponseOptions` to its response.
+  `PanicResponse` gives when the adapter calls it, what a panic in it does
+  and what the adapter does with a response of it whose status is
+  informational (`1xx`). `PanicResponse::is_answer` tells that response
+  apart, for a handler that runs the service of `get_server_fn_service` and
+  applies `ResponseOptions` to its response.
 
 ### Fixed
 

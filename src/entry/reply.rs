@@ -171,10 +171,27 @@ pub(crate) fn switching_fields(answered: &HeaderMap, parts: Option<ResponseParts
     fields
 }
 
-/// `response`, whose content `authorship` wrote, with `selectors`, unless
-/// the status that [`status_after`] gives for it after `parts` is
+/// Whether `status`, the status of a response of the application, is
 /// informational (`1xx`), which is not the status of a final response (RFC
-/// 9110, section 15.2). In that case the
+/// 9110, section 15.2). When it is, `once` reports it, so the first such
+/// status that reaches `once` in a process is reported once.
+pub(crate) fn informational(status: StatusCode, once: &crate::diag::ReportOnce) -> bool {
+    if !status.is_informational() {
+        return false;
+    }
+    once.report(crate::diag::Level::Error, || {
+        format!(
+            "leptos_ntex_unofficial: the status of a response of the application is \
+             `{status}`, an informational status, which is not the status of a final \
+             response; the adapter answers `500` in its place"
+        )
+    });
+    true
+}
+
+/// `response`, whose content `authorship` wrote, with `selectors`, unless
+/// the status that [`status_after`] gives for it after `parts` is one for
+/// which [`informational`] holds. In that case the
 /// response of [`Refusal::InformationalStatus`](super::Refusal::InformationalStatus)
 /// to `req`, of [`Authorship::Refused`], with its [`selected_by`], is in
 /// its place: `response` is dropped under the root Owner of `life`, when the
@@ -194,16 +211,9 @@ fn resolve(
         parts.and_then(|parts| parts.status),
         authorship,
     );
-    if !status.is_informational() {
+    if !informational(status, &INFORMATIONAL) {
         return (response, authorship, selectors);
     }
-    INFORMATIONAL.report(crate::diag::Level::Error, || {
-        format!(
-            "leptos_ntex_unofficial: the status of a response of the application is \
-             `{status}`, an informational status, which is not the status of a final \
-             response; the adapter answers `500` in its place"
-        )
-    });
     match life {
         Some(life) => drop(life.work_pinned(Box::pin(response))),
         None => drop(response),
