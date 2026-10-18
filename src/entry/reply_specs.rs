@@ -7,12 +7,13 @@ use crate::tests::support::{
     http::Call,
     wire::{self, Framing, MemoryPeer},
 };
-use futures::future::poll_fn;
+use futures::{FutureExt, StreamExt, channel::oneshot, future::poll_fn};
 use leptos::prelude::*;
 use lets_expect::*;
 use ntex::io::{Io, testing::IoTest};
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     error::Error,
     rc::Rc,
     sync::{
@@ -50,7 +51,13 @@ async fn scope(version: Version, fails: bool) -> Observation {
         Ok(Bytes::from_static(b"body"))
     };
     let response = HttpResponse::Ok().body(Body::from_message(OneBody(Some(item))));
-    let mut response = contain(version, Some(io.get_ref().clone()), response, false);
+    let mut response = contain(
+        version,
+        Some(io.get_ref().clone()),
+        response,
+        false,
+        PROBE_PERIOD,
+    );
     let mut body = response.take_body();
     let original_size = body.size() == BodySize::Stream;
     let result = poll_fn(|cx| body.poll_next_chunk(cx)).await;
@@ -1354,7 +1361,7 @@ fn framing_handed_to_ntex(version: Version, body: SizeOfTheBody, status: u16) ->
         .header(header::TRANSFER_ENCODING, "chunked")
         .header(header::CONTENT_LENGTH, "3")
         .body(body);
-    let response = sent(&request, response);
+    let response = sent(&request, response, PROBE_PERIOD);
     let head = response.head();
     HeadFraming {
         chunked: head.chunked(),
@@ -1424,6 +1431,300 @@ lets_expect! {
                 let body = SizeOfTheBody::Sized;
                 to is_left_to_ntex { equal(left_to_ntex()) }
             }
+        }
+    }
+}
+
+/// The period of the probe of the bodies of [`after_a_disconnect`].
+const PERIOD: Millis = Millis(100);
+
+/// The length of a first chunk of a body of [`after_a_disconnect`] above
+/// the high watermark of the write buffer of a connection of ntex-io
+/// 3.13.1, `16 * 1024 - 24` bytes.
+const ABOVE_THE_WATERMARK: usize = 16_395;
+
+/// The length of a first chunk of a body of [`after_a_disconnect`] below
+/// that high watermark.
+const SMALL: usize = 6;
+
+/// The state of the connection, of the handler and of the response written
+/// before the body of a response waits for its next chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    /// The handler returned `Pending` once before its response, the first
+    /// chunk is [`SMALL`], and `IoRef::notify_timeout` was not called on
+    /// the connection.
+    AwaitingHandler,
+    /// The handler returned its response at its first poll.
+    ImmediateHandler,
+    /// The first chunk is [`ABOVE_THE_WATERMARK`] long.
+    LargeFirstChunk,
+    /// `IoRef::notify_timeout`, which the timer of the connections of
+    /// ntex-io 3.13.1 calls, was called while the body waits.
+    FiredTimer,
+}
+
+/// What happened, in the order in which [`after_a_disconnect`] saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    /// The client closed the connection.
+    Closed,
+    /// The Owner of the response was cleaned up.
+    Cleaned,
+    /// The next chunk of the body was let out.
+    Released,
+}
+
+/// The ends of one response of [`after_a_disconnect`] that the handler
+/// takes.
+struct Gate {
+    /// Lets out the second chunk of the body.
+    release: oneshot::Receiver<()>,
+    /// Told when the body waits for its second chunk.
+    waits: oneshot::Sender<()>,
+    /// Told when the Owner of the response is cleaned up.
+    cleaned: oneshot::Sender<()>,
+    /// The polls of the body while it waits for its second chunk.
+    polls: Rc<Cell<usize>>,
+}
+
+/// The ends of one response of [`after_a_disconnect`] that the client
+/// keeps.
+struct Ends {
+    release: oneshot::Sender<()>,
+    waits: oneshot::Receiver<()>,
+    cleaned: oneshot::Receiver<()>,
+    polls: Rc<Cell<usize>>,
+}
+
+fn gate() -> (Gate, Ends) {
+    let (release, released) = oneshot::channel();
+    let (waits, waiting) = oneshot::channel();
+    let (cleaned, cleanup) = oneshot::channel();
+    let polls = Rc::new(Cell::new(0));
+    (
+        Gate {
+            release: released,
+            waits,
+            cleaned,
+            polls: polls.clone(),
+        },
+        Ends {
+            release,
+            waits: waiting,
+            cleaned: cleanup,
+            polls,
+        },
+    )
+}
+
+/// The handler of [`after_a_disconnect`]: it takes the next gate of
+/// `gates`, and answers with the reply of a page, owned by a life whose
+/// Owner tells the gate when it is cleaned up, which [`Reply::finish_with`]
+/// finishes with a probe of [`PERIOD`]. The page yields its first chunk at
+/// once and its second when the gate lets it out, and counts its polls in
+/// between.
+async fn waiting_body(
+    req: HttpRequest,
+    wait: Wait,
+    gates: Rc<RefCell<VecDeque<Gate>>>,
+    connection: Rc<RefCell<Option<IoRef>>>,
+) -> HttpResponse {
+    let Gate {
+        mut release,
+        waits,
+        cleaned,
+        polls,
+    } = gates
+        .borrow_mut()
+        .pop_front()
+        .expect("a gate for each request");
+    if wait != Wait::ImmediateHandler {
+        let (sender, receiver) = oneshot::channel::<()>();
+        ntex::rt::spawn(async move {
+            let _ = sender.send(());
+        });
+        let _ = receiver.await;
+    }
+    *connection.borrow_mut() = req.io().cloned();
+    let life = crate::owner::Life::root(
+        crate::owner::OnPanic::Contain,
+        crate::owner::Tasks::Run,
+        None,
+    );
+    life.enter(|| {
+        on_cleanup(move || {
+            let _ = cleaned.send(());
+        });
+    })
+    .expect("the life runs");
+    let first = match wait {
+        Wait::LargeFirstChunk => ABOVE_THE_WATERMARK,
+        _ => SMALL,
+    };
+    let body = futures::stream::once(async move { Ok(Bytes::from(vec![b'x'; first])) }).chain(
+        futures::stream::once(async move {
+            let _ = waits.send(());
+            let _ = poll_fn(|cx| {
+                polls.set(polls.get() + 1);
+                release.poll_unpin(cx)
+            })
+            .await;
+            Ok::<_, std::io::Error>(Bytes::from_static(b"second"))
+        }),
+    );
+    Reply::page(PageBody::of(body), ResponseParts::default())
+        .owned_by(life)
+        .finish_with(&req, PERIOD)
+}
+
+/// Serves `earlier` responses whose bodies wait once and then end, and one
+/// more whose body waits after `wait`, to requests of `version` on one
+/// connection over a [`MemoryPeer`]; then closes the connection, waits for
+/// the cleanup of the Owner of the last response for three periods of its
+/// probe, lets the next chunk of its body out, and waits for that cleanup.
+async fn after_a_disconnect(wait: Wait, earlier: usize, version: wire::Version) -> Vec<Event> {
+    let gates = Rc::new(RefCell::new(VecDeque::new()));
+    let connection = Rc::new(RefCell::new(None));
+    let (served_gates, served_connection) = (gates.clone(), connection.clone());
+    let mut peer = MemoryPeer::serve(ntex::web::App::new().route(
+        "/waits",
+        ntex::web::get().to(move |req: HttpRequest| {
+            waiting_body(req, wait, served_gates.clone(), served_connection.clone())
+        }),
+    ))
+    .await;
+    let call = Call::get("/waits").header("host", "example.test");
+    let request = wire::request(&call, version, Framing::ContentLength);
+    for _ in 0..earlier {
+        let (gate, ends) = gate();
+        gates.borrow_mut().push_back(gate);
+        peer.send(&request);
+        peer.written_while_settling().await;
+        support::runtime::within("the wait of an earlier body", ends.waits)
+            .await
+            .expect("the body waits");
+        let _ = ends.release.send(());
+        peer.response(&call).await;
+    }
+    let (gate, mut ends) = gate();
+    gates.borrow_mut().push_back(gate);
+    peer.send(&request);
+    peer.written_while_settling().await;
+    support::runtime::within("the wait of the body", ends.waits)
+        .await
+        .expect("the body waits");
+    if wait == Wait::FiredTimer {
+        connection
+            .borrow()
+            .as_ref()
+            .expect("the connection of an HTTP/1 request")
+            .notify_timeout();
+        support::runtime::settle().await;
+    }
+    let mut events = vec![Event::Closed];
+    drop(peer);
+    let window = ntex::time::sleep(Millis(PERIOD.0 * 3));
+    if let futures::future::Either::Left(_) =
+        futures::future::select(&mut ends.cleaned, std::pin::pin!(window)).await
+    {
+        events.push(Event::Cleaned);
+    }
+    events.push(Event::Released);
+    let _ = ends.release.send(());
+    if !events.contains(&Event::Cleaned) {
+        let _ = support::runtime::within("the cleanup after the release", ends.cleaned).await;
+        events.push(Event::Cleaned);
+    }
+    events
+}
+
+lets_expect! {
+    expect(support::runtime::run(move || after_a_disconnect(wait, earlier, version))) as a_disconnect_while_the_body_of_a_response_waits {
+        let wait = Wait::AwaitingHandler;
+        let earlier = 0;
+        let version = wire::Version::Http11;
+
+        to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+        when the_handler_answers_at_its_first_poll {
+            let wait = Wait::ImmediateHandler;
+            to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+        }
+        when the_first_chunk_exceeds_the_high_watermark {
+            let wait = Wait::LargeFirstChunk;
+            to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+        }
+        when a_timer_of_the_connection_fired {
+            let wait = Wait::FiredTimer;
+            to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+        }
+        when the_request_is_http_10_and_the_handler_answers_at_its_first_poll {
+            let version = wire::Version::Http10;
+            let wait = Wait::ImmediateHandler;
+            to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+        }
+        when earlier_bodies_waited_on_the_connection {
+            let earlier = 2;
+            to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+            when the_handler_answers_at_its_first_poll {
+                let wait = Wait::ImmediateHandler;
+                to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+            }
+            when the_first_chunk_exceeds_the_high_watermark {
+                let wait = Wait::LargeFirstChunk;
+                to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+            }
+            when a_timer_of_the_connection_fired {
+                let wait = Wait::FiredTimer;
+                to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+            }
+        }
+    }
+}
+
+/// The polls of the body of a response of [`waiting_body`] while it waits
+/// for its second chunk for five periods of its probe, from its first poll
+/// in that wait on, on a connection that stays open.
+async fn polls_while_the_connection_stays_open() -> usize {
+    let gates = Rc::new(RefCell::new(VecDeque::new()));
+    let connection = Rc::new(RefCell::new(None));
+    let served_gates = gates.clone();
+    let mut peer = MemoryPeer::serve(ntex::web::App::new().route(
+        "/waits",
+        ntex::web::get().to(move |req: HttpRequest| {
+            waiting_body(
+                req,
+                Wait::AwaitingHandler,
+                served_gates.clone(),
+                connection.clone(),
+            )
+        }),
+    ))
+    .await;
+    let call = Call::get("/waits").header("host", "example.test");
+    let (gate, ends) = gate();
+    gates.borrow_mut().push_back(gate);
+    peer.send(&wire::request(
+        &call,
+        wire::Version::Http11,
+        Framing::ContentLength,
+    ));
+    peer.written_while_settling().await;
+    support::runtime::within("the wait of the body", ends.waits)
+        .await
+        .expect("the body waits");
+    let first = ends.polls.get();
+    ntex::time::sleep(Millis(PERIOD.0 * 5)).await;
+    let polls = ends.polls.get() - first;
+    drop(peer);
+    polls
+}
+
+lets_expect! {
+    expect(support::runtime::run(polls_while_the_connection_stays_open)) as the_polls_of_a_waiting_body_over_five_periods_of_its_probe {
+        to are_several_and_at_most_two_for_each_period {
+            be_greater_than(1),
+            be_less_or_equal_to(10)
         }
     }
 }

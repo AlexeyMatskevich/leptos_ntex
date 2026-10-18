@@ -581,6 +581,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request right after the body. The head of the response that a handler of
   the adapter hands to ntex no longer carries `Transfer-Encoding` or
   `Content-Length` lines.
+- Release the body of a response of a handler of the adapter, and the
+  reactive `Owner` that the body holds, when the client closes an HTTP/1
+  connection while that body waits for its next chunk. While the body
+  waits, it wakes ntex once a second, and a wake after the close lets ntex
+  drop the body. In 0.8.0 the close of the connection did not always
+  wake ntex while a body waited, for example after a streamed server
+  function returned its stream without an `.await` before it, and the body
+  and the `Owner` were kept until the next chunk came.
 
 ### Changed
 

@@ -14,6 +14,7 @@ use ntex::{
         header::{self, HeaderMap, HeaderName, HeaderValue},
     },
     io::IoRef,
+    time::{Millis, Sleep},
     util::Bytes,
     web::{HttpRequest, HttpResponse},
 };
@@ -290,6 +291,12 @@ impl Reply {
     /// a [`Reply::detached`], it is a response with status `200`, no header
     /// fields and an empty body, and the life of the reply is dropped.
     pub(super) fn finish(self, req: &HttpRequest) -> HttpResponse {
+        self.finish_with(req, PROBE_PERIOD)
+    }
+
+    /// [`Reply::finish`], with `period` as the period of the [`Probe`] of
+    /// the body that [`sent`] gives.
+    fn finish_with(self, req: &HttpRequest, period: Millis) -> HttpResponse {
         let Self {
             content,
             parts,
@@ -337,15 +344,16 @@ impl Reply {
             }
             None => response,
         };
-        sent(req, response)
+        sent(req, response, period)
     }
 }
 
 /// `response` as ntex sends it for `req`: with the body of
 /// [`without_content`] in place of its body, which is dropped without a
 /// poll, when that function gives one, and else with its body inside
-/// [`Contained`]; with its head framed by [`frame`].
-fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
+/// [`Contained`], whose [`Probe`] has `period`; with its head framed by
+/// [`frame`].
+fn sent(req: &HttpRequest, response: HttpResponse, period: Millis) -> HttpResponse {
     let status = response.status();
     let version = req.version();
     let io = held(version, req.io().cloned());
@@ -353,7 +361,7 @@ fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
     response.map_body(|head, body| {
         let body = match without_content(status, body.size()) {
             Some(bodiless) => ResponseBody::Other(bodiless),
-            None => contained(body, io, head_only),
+            None => contained(body, io, head_only, period),
         };
         frame(head, delimited_by_close(version, body.size()));
         body
@@ -436,19 +444,26 @@ fn without_content(status: StatusCode, size: BodySize) -> Option<Body> {
 /// `response` for `req` with its body inside [`Contained`], which yields
 /// the chunks of that body also for HEAD.
 pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
-    contain(req.version(), req.io().cloned(), response, false)
+    contain(
+        req.version(),
+        req.io().cloned(),
+        response,
+        false,
+        PROBE_PERIOD,
+    )
 }
 
 /// `response` with its body inside [`Contained`], which holds `io` as
-/// [`held`] gives it.
+/// [`held`] gives it and whose [`Probe`] has `period`.
 fn contain(
     version: Version,
     io: Option<IoRef>,
     response: HttpResponse,
     head_only: bool,
+    period: Millis,
 ) -> HttpResponse {
     let io = held(version, io);
-    response.map_body(|_, body| contained(body, io, head_only))
+    response.map_body(|_, body| contained(body, io, head_only, period))
 }
 
 /// `io` for a request of `version`: `io` for HTTP/1.0 and HTTP/1.1, and
@@ -461,12 +476,26 @@ fn held(version: Version, io: Option<IoRef>) -> Option<IoRef> {
     }
 }
 
-/// `body` inside [`Contained`].
-fn contained(body: ResponseBody<Body>, io: Option<IoRef>, head_only: bool) -> ResponseBody<Body> {
+/// The period of the [`Probe`] of the body of a response that a handler of
+/// the adapter sends: the `period` that [`Reply::finish`] gives [`sent`] and
+/// [`terminating`] gives [`contain`].
+const PROBE_PERIOD: Millis = Millis(1_000);
+
+/// `body` inside [`Contained`], whose [`Probe`] has `period`.
+fn contained(
+    body: ResponseBody<Body>,
+    io: Option<IoRef>,
+    head_only: bool,
+    period: Millis,
+) -> ResponseBody<Body> {
     ResponseBody::Body(Body::from_message(Contained {
         body,
         io,
         head_only,
+        probe: Probe {
+            period,
+            timer: None,
+        },
     }))
 }
 
@@ -484,10 +513,46 @@ fn contained(body: ResponseBody<Body>, io: Option<IoRef>, head_only: bool) -> Re
 ///   The HTTP/1 dispatcher of ntex 3.12.3 (`poll_send_payload`) answers a
 ///   body error with `ctl_proto_err` after the head was written, which
 ///   would put a second response into the started one.
+///
+/// When that body answers a poll with `Pending` and `io` is present, the
+/// waker of that poll is registered on the timer of `probe` by
+/// [`Probe::arm`], so the task that polls the body is woken when that timer
+/// elapses while the body waits. The HTTP/1 dispatcher of ntex 3.12.3
+/// checks whether the connection is closed each time it is woken to send a
+/// body, before it polls the body (`poll_send_payload`), and drops the body
+/// when it is. The close of the connection does not wake it when the
+/// handler returned the response at its first poll, when the response
+/// written before the wait exceeds the high watermark of the write buffer
+/// of the connection, or when `IoRef::notify_timeout` was called on the
+/// connection before the close.
 struct Contained {
     body: ResponseBody<Body>,
     io: Option<IoRef>,
     head_only: bool,
+    probe: Probe,
+}
+
+/// The timer on which [`Contained`] registers the waker of a poll that its
+/// body answers with `Pending`.
+struct Probe {
+    period: Millis,
+    /// The timer, from the first [`Probe::arm`] on.
+    timer: Option<Sleep>,
+}
+
+impl Probe {
+    /// Registers the waker of `cx` on the timer of this probe: on the timer
+    /// as it is when it has not elapsed, and else on the timer set again to
+    /// elapse `period` from now. The first call creates the timer, set to
+    /// elapse `period` from then.
+    fn arm(&mut self, cx: &mut Context<'_>) {
+        let period = self.period;
+        let timer = self.timer.get_or_insert_with(|| Sleep::new(period));
+        if timer.poll_elapsed(cx).is_ready() {
+            timer.reset(period);
+            let _ = timer.poll_elapsed(cx);
+        }
+    }
 }
 
 impl MessageBody for Contained {
@@ -503,10 +568,12 @@ impl MessageBody for Contained {
             return Poll::Ready(None);
         }
         let result = self.body.poll_next_chunk(cx);
-        if matches!(result, Poll::Ready(Some(Err(_))))
-            && let Some(io) = &self.io
-        {
-            io.terminate();
+        if let Some(io) = &self.io {
+            match result {
+                Poll::Ready(Some(Err(_))) => io.terminate(),
+                Poll::Pending => self.probe.arm(cx),
+                Poll::Ready(_) => {}
+            }
         }
         result
     }
