@@ -1,0 +1,18 @@
+about = "generate_route_list and generate_route_list_with_exclusions take the pair of listings and generator of the walk and drop the generator by a projection after the walk returns, so the last copies of the values of the app that the generator holds are destroyed outside the walk, while a walk on another thread can run its app, and a resource that such a destructor creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_value_of_the_app_of_a_walk_as_another_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_app_of_a_walk_as_another_route_walk_starts::when_the_walk_excludes_the_static_route::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_app_of_a_walk_as_another_route_walk_starts::when_the_walk_excludes_the_static_route::when_the_value_is_held_by_the_regeneration_of_that_route::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = ") -> Vec<NtexRouteListing>\nwhere\n    IV: IntoView + 'static,\n{\n    walk(app_fn, None, || {})\n}"
+replace = ") -> Vec<NtexRouteListing>\nwhere\n    IV: IntoView + 'static,\n{\n    walk::<(Vec<NtexRouteListing>, StaticRouteGenerator), _>(app_fn, None, || {}).0\n}"
+
+[[edit]]
+file = "src/routes.rs"
+find = "    walk(app_fn, excluded_routes, || {})\n}\n\n/// Combines"
+replace = "    walk::<(Vec<NtexRouteListing>, StaticRouteGenerator), _>(app_fn, excluded_routes, || {}).0\n}\n\n/// Combines"

@@ -1,0 +1,12 @@
+about = "the payload of a panic that the adapter caught is destroyed outside the gate of the route walks, so the destructor of the payload of a panic of a task overlaps a walk on another thread, and a resource that the destructor creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_the_payload_of_a_panic_of_a_task_as_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_the_payload_of_a_panic_of_a_task_as_a_route_walk_starts::when_the_task_runs_in_a_life_of_the_adapter::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            if let Err(mut next) = run_app(Scope::Caller, || drop(destroyed)) {\n"
+replace = "            if let Err(mut next) =\n                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(destroyed)))\n                    .map_err(Caught::new)\n            {\n"

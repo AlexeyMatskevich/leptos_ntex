@@ -11,4 +11,4 @@ fails = [
 [[edit]]
 file = "src/owner.rs"
 find = "                    None => report_panic(Boundary::Task, &*payload),\n"
-replace = "                    None => std::panic::resume_unwind(payload),\n"
+replace = "                    None => payload.resume(),\n"

@@ -1,6 +1,8 @@
 //! A route walk of `generate_route_list` beside a page that a route of the
 //! adapter renders on another thread, among them a page that walks the
-//! routes of an app itself, beside the cleanup of such a page, beside
+//! routes of an app itself, beside the cleanup of such a page, beside the
+//! destruction of the payload of a panic of a task that `NtexExecutor` runs
+//! on another thread, beside the end of a walk on another thread, beside
 //! another walk, and inside the app of a walk.
 
 use super::support::{
@@ -721,6 +723,260 @@ lets_expect! {
             let mode = SsrMode::PartiallyBlocked;
             to loads_the_resource_that_it_creates_once {
                 equal(1)
+            }
+        }
+    }
+}
+
+/// A value whose destructor stops at `pass`, then creates a resource whose
+/// loader sends on `loaded`, then announces on `created` that it created the
+/// resource.
+struct Creating {
+    pass: Option<Pass>,
+    loaded: Option<oneshot::Sender<()>>,
+    created: mpsc::UnboundedSender<()>,
+}
+
+impl Drop for Creating {
+    fn drop(&mut self) {
+        if let Some(pass) = self.pass.take() {
+            pass.through_blocking();
+        }
+        let loaded = self.loaded.take();
+        let _resource = ArcOnceResource::new(async move {
+            if let Some(loaded) = loaded {
+                let _ = loaded.send(());
+            }
+            String::from(LOADED)
+        });
+        let _ = self.created.unbounded_send(());
+    }
+}
+
+/// Whether the resource that the destructor of a [`Creating`] creates loads,
+/// when `destroying` starts a runtime thread of its own that destroys that
+/// value, and a walk starts on another thread while that destructor stops:
+/// the destructor goes on once the walk reached its app or waits at the
+/// gate, and the walk goes on once the destructor created its resource. The
+/// thread of `destroying` ends once it receives on its channel.
+///
+/// The scenarios of this function run one at a time in the process, so that
+/// the walk of one of them does not wait at the gate for the walk of
+/// another of them.
+async fn a_walk_starting_beside_a_destructor(
+    destroying: impl FnOnce(Creating, oneshot::Receiver<()>) -> Worker<()>,
+) -> bool {
+    static ONE_AT_A_TIME: std::sync::LazyLock<futures::lock::Mutex<()>> =
+        std::sync::LazyLock::new(|| futures::lock::Mutex::new(()));
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let (created, mut creations) = mpsc::unbounded::<()>();
+    let (loaded, load) = oneshot::channel::<()>();
+    let (mut inside, inside_pass) = gate();
+    let value = Creating {
+        pass: Some(inside_pass),
+        loaded: Some(loaded),
+        created,
+    };
+    let (end, ending) = oneshot::channel::<()>();
+    let destroyer = destroying(value, ending);
+    inside.reached("the destructor of the value stops").await;
+
+    let (beyond, mut met) = mpsc::unbounded::<()>();
+    let (gate, walk_pass) = gate();
+    let stop = Stop {
+        pass: Arc::new(Mutex::new(Some(walk_pass))),
+        arrived: beyond.clone(),
+    };
+    let (start, started) = std::sync::mpsc::channel::<()>();
+    let (returned, walk_return) = oneshot::channel::<()>();
+    let walker = thread::spawn(move || {
+        let _ = started.recv();
+        let _ = crate::generate_route_list(stopping_app(stop));
+        let _ = returned.send(());
+    });
+    crate::routes::walk_gate::waits::on_wait(walker.thread().id(), move || {
+        let _ = beyond.unbounded_send(());
+    });
+    let _ = start.send(());
+    within("the walk reaches its app or waits at the gate", met.next()).await;
+    inside.open();
+    within("the destructor creates its resource", creations.next()).await;
+    gate.open();
+    let _ = within("the walk ends", walk_return).await;
+    let loaded = by_the_deadline(load).await.is_some_and(|sent| sent.is_ok());
+    let _ = end.send(());
+    destroyer
+        .finished("the thread that destroys the value ends")
+        .await;
+    loaded
+}
+
+/// Where the task of [`a_walk_starting_beside_a_payload`] is spawned through
+/// `leptos::task::spawn_local`, which `NtexExecutor` runs.
+#[derive(Clone, Copy, Debug)]
+enum Spawned {
+    /// Outside every reactive scope of the adapter.
+    InNoScope,
+    /// In a life of the adapter that contains its panics and is alive when
+    /// the task panics.
+    InALife,
+}
+
+impl Spawned {
+    /// Spawns `task` here and returns the life that it was spawned in.
+    fn spawn(self, task: impl Future<Output = ()> + 'static) -> Option<crate::owner::Life> {
+        match self {
+            Self::InNoScope => {
+                leptos::task::spawn_local(task);
+                None
+            }
+            Self::InALife => {
+                let life = crate::owner::Life::root(
+                    crate::owner::OnPanic::Contain,
+                    crate::owner::Tasks::Run,
+                    None,
+                );
+                let _ = life.enter(|| leptos::task::spawn_local(task));
+                Some(life)
+            }
+        }
+    }
+}
+
+/// [`a_walk_starting_beside_a_destructor`] of a task spawned as `spawned`
+/// that panics with the value as its payload.
+async fn a_walk_starting_beside_a_payload(spawned: Spawned) -> bool {
+    a_walk_starting_beside_a_destructor(move |payload, ending| {
+        worker(move || async move {
+            let _ = crate::try_init_executor();
+            let life = spawned.spawn(async move {
+                std::panic::resume_unwind(Box::new(payload));
+            });
+            let _ = ending.await;
+            drop(life);
+        })
+    })
+    .await
+}
+
+lets_expect! {
+    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_starting_beside_a_payload(spawned))) as the_payload_of_a_panic_of_a_task_as_a_route_walk_starts {
+        let spawned = Spawned::InNoScope;
+
+        to loads_the_resource_that_its_destructor_creates {
+            be_true
+        }
+        when the_task_runs_in_a_life_of_the_adapter {
+            let spawned = Spawned::InALife;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+    }
+}
+
+/// The function of [`a_walk_starting_beside_the_end_of_a_walk`] that walks
+/// the routes of the app that holds the value.
+#[derive(Clone, Copy, Debug)]
+enum Called {
+    /// `generate_route_list`.
+    GenerateRouteList,
+    /// `generate_route_list_with_exclusions`, which excludes `/static`.
+    ExcludingTheStaticRoute,
+}
+
+/// What holds the value of the app of [`holding_app`].
+#[derive(Clone, Copy, Debug)]
+enum HeldBy {
+    /// The app holds it and renders its routes.
+    TheApp,
+    /// The app holds it and panics, through `resume_unwind`, when it is
+    /// called.
+    AnAppThatPanics,
+    /// The first call of the app moves it into the regeneration of the
+    /// static route `/static`.
+    TheRegenerationOfTheStaticRoute,
+}
+
+/// An application with the static route `/static` that holds `value` as
+/// `held` says.
+fn holding_app(held: HeldBy, value: Creating) -> impl Fn() -> AnyView + Clone + Send + 'static {
+    let slot = Arc::new(Mutex::new(Some(value)));
+    move || {
+        let mut route = StaticRoute::new();
+        match held {
+            HeldBy::TheApp => {}
+            HeldBy::AnAppThatPanics => {
+                std::panic::resume_unwind(Box::new("the app panics as it is called"))
+            }
+            HeldBy::TheRegenerationOfTheStaticRoute => {
+                if let Some(value) = slot.lock().unwrap().take() {
+                    let value = Mutex::new(value);
+                    route = route.regenerate(move |_| {
+                        let _held = &value;
+                        futures::stream::pending::<()>()
+                    });
+                }
+            }
+        }
+        view! {
+            <Router>
+                <Routes fallback=|| ()>
+                    <Route path=path!("/static") ssr=SsrMode::Static(route) view=|| "static page"/>
+                </Routes>
+            </Router>
+        }
+        .into_any()
+    }
+}
+
+/// [`a_walk_starting_beside_a_destructor`] of a walk of `called`, of an app
+/// that holds the value as `held` says, on a thread that runs no
+/// application code through the adapter outside that walk.
+async fn a_walk_starting_beside_the_end_of_a_walk(called: Called, held: HeldBy) -> bool {
+    a_walk_starting_beside_a_destructor(move |value, ending| {
+        worker(move || async move {
+            let _ = crate::try_init_executor();
+            let app = holding_app(held, value);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || match called {
+                Called::GenerateRouteList => drop(crate::generate_route_list(app)),
+                Called::ExcludingTheStaticRoute => {
+                    drop(crate::generate_route_list_with_exclusions(
+                        app,
+                        Some(vec![String::from("/static")]),
+                    ))
+                }
+            }));
+            let _ = ending.await;
+        })
+    })
+    .await
+}
+
+lets_expect! {
+    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_starting_beside_the_end_of_a_walk(called, held))) as a_value_of_the_app_of_a_walk_as_another_route_walk_starts {
+        let called = Called::GenerateRouteList;
+        let held = HeldBy::TheApp;
+
+        to loads_the_resource_that_its_destructor_creates {
+            be_true
+        }
+        when the_app_panics_during_the_walk {
+            let held = HeldBy::AnAppThatPanics;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_walk_excludes_the_static_route {
+            let called = Called::ExcludingTheStaticRoute;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_value_is_held_by_the_regeneration_of_that_route {
+                let held = HeldBy::TheRegenerationOfTheStaticRoute;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
             }
         }
     }

@@ -22,4 +22,4 @@ fails = [
 [[edit]]
 file = "src/owner.rs"
 find = "            OnPanic::Contain => {\n                self.stop(Boundary::Life, payload);\n                Stopped::Panicked\n            }\n"
-replace = "            OnPanic::Contain => {\n                self.halt();\n                std::panic::resume_unwind(payload)\n            }\n"
+replace = "            OnPanic::Contain => {\n                self.halt();\n                payload.resume()\n            }\n"

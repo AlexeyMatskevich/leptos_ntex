@@ -1,0 +1,12 @@
+about = "the payload of a panic that the adapter caught is dropped directly, so a panic of its destructor leaves the drop unreported"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_payload_of_a_caught_panic_as_it_is_dropped::when_its_destructor_panics::to_reports_that_panic_at_the_destructor_boundary_and_returns",
+    "owner::specs::expect_the_payload_of_a_caught_panic_as_it_is_dropped::when_its_destructor_panics_with_a_payload_whose_destructor_panics::to_destroys_both_payloads_under_the_owner_of_the_caller_and_returns",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let mut payload = self.0.take();\n        while let Some(destroyed) = payload.take() {\n            if let Err(mut next) = run_app(Scope::Caller, || drop(destroyed)) {\n                report_panic(Boundary::Destructor, &*next);\n                payload = next.0.take();\n            }\n        }\n"
+replace = "        drop(self.0.take());\n"

@@ -1,6 +1,8 @@
 //! A stream held in a life keeps the life, and the body of a life that stops yields one error, and stopping a life wakes
 //! the tasks that wait on what it holds, and what a life holds is destroyed
-//! in the scope of the life.
+//! in the scope of the life, and the payload of a caught panic is destroyed
+//! under the Owner of the code that drops it, where a panic of its destructor
+//! is reported and does not leave the drop.
 
 use super::*;
 use futures::{Stream, StreamExt};
@@ -282,8 +284,10 @@ fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
             "the value waits until the life stops"
         );
     }
-    life.0
-        .stop(Boundary::Task, Box::new("a task of the life fails"));
+    life.0.stop(
+        Boundary::Task,
+        Caught::new(Box::new("a task of the life fails")),
+    );
     let woken = wakes.0.load(std::sync::atomic::Ordering::SeqCst);
     let stopped = matches!(poll(&mut cx), Poll::Ready(true));
     (woken, stopped)
@@ -364,8 +368,10 @@ fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
         panics: matches!(destroyed, Destroyed::ByThePanicOfItsPoll),
     };
     if let Destroyed::ByAStopBeforeItsPoll = destroyed {
-        life.0
-            .stop(Boundary::Task, Box::new("a task of the life fails"));
+        life.0.stop(
+            Boundary::Task,
+            Caught::new(Box::new("a task of the life fails")),
+        );
     }
     let mut cx = Context::from_waker(std::task::Waker::noop());
     match held {
@@ -388,6 +394,83 @@ fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
         }
     }
     seen.take()
+}
+
+/// How the destructor of [`Destructing`] ends.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// It returns.
+    Returns,
+    /// It panics with its text.
+    PanicsWithItsText,
+    /// It panics with a [`Destructing`] whose destructor panics with its
+    /// text.
+    PanicsWithAPayloadThatPanics,
+}
+
+/// The payload of a panic whose destructor records the marker of the caller
+/// that it reads and then ends as `ending` says.
+struct Destructing {
+    seen: Arc<std::sync::Mutex<Vec<Option<u8>>>>,
+    ending: Ending,
+    text: &'static str,
+}
+
+impl Drop for Destructing {
+    fn drop(&mut self) {
+        self.seen.lock().unwrap().push(caller_marker());
+        match self.ending {
+            Ending::Returns => {}
+            Ending::PanicsWithItsText => std::panic::resume_unwind(Box::new(self.text)),
+            Ending::PanicsWithAPayloadThatPanics => {
+                std::panic::resume_unwind(Box::new(Destructing {
+                    seen: self.seen.clone(),
+                    ending: Ending::PanicsWithItsText,
+                    text: self.text,
+                }))
+            }
+        }
+    }
+}
+
+/// What dropping the payload of a caught panic did.
+#[derive(Debug, PartialEq)]
+struct Dropped {
+    /// The marker of the caller that each destructor read, in order.
+    markers: Vec<Option<u8>>,
+    /// The drop unwound.
+    unwound: bool,
+    /// The boundaries of the reports of the panics with the text.
+    reports: Vec<Boundary>,
+}
+
+/// The payload of a panic of application code with a destructor that ends as
+/// `ending` says with `text`, caught by [`run_app`] and then dropped under an
+/// Owner that provides `CallerMarker(7)`. The payload of a panic that leaves
+/// that drop is forgotten.
+fn a_dropped_payload(ending: Ending, text: &'static str) -> Dropped {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let payload = Destructing {
+        seen: seen.clone(),
+        ending,
+        text,
+    };
+    let Err(caught) = run_app(Scope::None, move || -> () {
+        std::panic::resume_unwind(Box::new(payload))
+    }) else {
+        unreachable!("the work panics")
+    };
+    let owner = Owner::new();
+    owner.with(|| provide_context(CallerMarker(7)));
+    let unwound = owner
+        .with(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(caught))))
+        .map_err(std::mem::forget)
+        .is_err();
+    Dropped {
+        markers: seen.lock().unwrap().clone(),
+        unwound,
+        reports: journal::reports_of(text),
+    }
 }
 
 /// A body that waits for ever.
@@ -459,6 +542,28 @@ lets_expect! {
             when a_task_stopped_the_life_before_its_poll {
                 let destroyed = Destroyed::ByAStopBeforeItsPoll;
                 to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            }
+        }
+    }
+
+    expect(a_dropped_payload(ending, text)) as the_payload_of_a_caught_panic_as_it_is_dropped {
+        let ending = Ending::Returns;
+        let text = "the destructor of a payload returns";
+        to is_destroyed_under_the_owner_of_the_caller {
+            equal(Dropped { markers: vec![Some(7)], unwound: false, reports: vec![] })
+        }
+        when its_destructor_panics {
+            let ending = Ending::PanicsWithItsText;
+            let text = "the destructor of a payload fails";
+            to reports_that_panic_at_the_destructor_boundary_and_returns {
+                equal(Dropped { markers: vec![Some(7)], unwound: false, reports: vec![Boundary::Destructor] })
+            }
+        }
+        when its_destructor_panics_with_a_payload_whose_destructor_panics {
+            let ending = Ending::PanicsWithAPayloadThatPanics;
+            let text = "the destructor of the payload of a destructor fails";
+            to destroys_both_payloads_under_the_owner_of_the_caller_and_returns {
+                equal(Dropped { markers: vec![Some(7), Some(7)], unwound: false, reports: vec![Boundary::Destructor] })
             }
         }
     }

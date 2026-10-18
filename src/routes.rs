@@ -262,7 +262,7 @@ pub fn generate_route_list<IV>(
 where
     IV: IntoView + 'static,
 {
-    generate_route_list_with_exclusions_and_ssg(app_fn, None).0
+    walk(app_fn, None, || {})
 }
 
 /// Like [`generate_route_list`] but also returns a [`StaticRouteGenerator`]
@@ -273,7 +273,7 @@ pub fn generate_route_list_with_ssg<IV>(
 where
     IV: IntoView + 'static,
 {
-    generate_route_list_with_exclusions_and_ssg(app_fn, None)
+    walk(app_fn, None, || {})
 }
 
 /// Like [`generate_route_list`] but lets you mark certain paths as excluded
@@ -285,7 +285,7 @@ pub fn generate_route_list_with_exclusions<IV>(
 where
     IV: IntoView + 'static,
 {
-    generate_route_list_with_exclusions_and_ssg(app_fn, excluded_routes).0
+    walk(app_fn, excluded_routes, || {})
 }
 
 /// Combines [`generate_route_list_with_exclusions`] and
@@ -305,7 +305,7 @@ pub fn generate_route_list_with_exclusions_and_ssg<IV>(
 where
     IV: IntoView + 'static,
 {
-    generate_route_list_with_exclusions_and_ssg_and_context(app_fn, excluded_routes, || {})
+    walk(app_fn, excluded_routes, || {})
 }
 
 /// Attempts to install the ntex-backed executor with [`any_spawner`].
@@ -352,67 +352,153 @@ pub fn generate_route_list_with_exclusions_and_ssg_and_context<IV>(
 where
     IV: IntoView + 'static,
 {
-    // One generated list and its generator share a runtime of their own, so
-    // that listings composed by hand elsewhere in the process stay independent.
-    let runtime = Arc::new(crate::static_routes::StaticRuntime::default());
-    let (routes, generator) = crate::entry::traverse(|| {
-        let (mock_meta, _) = ServerMetaContext::new();
-        provide_context(RequestUrl::new(""));
-        provide_context(ResponseOptions::default());
-        provide_context(mock_meta);
-        additional_context();
-        let routes = RouteList::generate(&app_fn).unwrap_or_default();
-        // The generator is created under the root Owner of the walk.
-        let generator = StaticRouteGenerator::with_runtime(
-            &routes,
-            app_fn.clone(),
-            additional_context.clone(),
-            runtime.clone(),
-        );
-        (routes, generator)
-    });
+    walk(app_fn, excluded_routes, additional_context)
+}
 
-    let routes = routes
-        .into_inner()
-        .into_iter()
-        .flat_map(IntoRouteListing::into_route_listing)
-        .map(|mut listing| {
-            listing.runtime = runtime.clone();
-            listing
-        })
-        .collect::<Vec<_>>();
+/// What a `generate_route_list*` function returns of the listings and the
+/// generator of its walk.
+trait Walked: Sized {
+    /// This result, and the generator when this result does not hold it.
+    fn split(
+        listings: Vec<NtexRouteListing>,
+        generator: StaticRouteGenerator,
+    ) -> (Self, Option<StaticRouteGenerator>);
+}
 
-    // An app without routes still serves the shell at `/`. Exclusions apply to
-    // that synthetic listing too, so an excluded `/` leaves the root to a
-    // custom handler.
-    let mut routes = if routes.is_empty() {
-        vec![NtexRouteListing::new(
-            "/".to_string(),
-            Default::default(),
-            [Method::Get],
-            vec![],
-        )]
-    } else {
-        routes
-    };
-
-    if let Some(excluded_routes) = &excluded_routes {
-        routes.retain(|p| !excluded_routes.iter().any(|e| e == p.path()))
+impl Walked for Vec<NtexRouteListing> {
+    fn split(
+        listings: Vec<NtexRouteListing>,
+        generator: StaticRouteGenerator,
+    ) -> (Self, Option<StaticRouteGenerator>) {
+        (listings, Some(generator))
     }
+}
 
-    let excluded = excluded_routes
-        .into_iter()
-        .flatten()
-        .map(|path| NtexRouteListing {
-            path,
-            mode: Default::default(),
-            methods: Vec::new(),
-            regenerate: Vec::new(),
-            exclude: true,
-            runtime: Arc::default(),
+impl Walked for (Vec<NtexRouteListing>, StaticRouteGenerator) {
+    fn split(
+        listings: Vec<NtexRouteListing>,
+        generator: StaticRouteGenerator,
+    ) -> (Self, Option<StaticRouteGenerator>) {
+        ((listings, generator), None)
+    }
+}
+
+/// The values of the application that [`walk`] owns and does not return:
+/// its `app_fn` and `additional_context`, and the generator when its result
+/// does not hold it. Dropping it destroys each of them as a step of one
+/// [`finish_all`](crate::owner::finish_all) batch.
+struct Unreturned<A: 'static, C: 'static> {
+    app_fn: Option<A>,
+    additional_context: Option<C>,
+    generator: Option<StaticRouteGenerator>,
+}
+
+impl<A: 'static, C: 'static> Drop for Unreturned<A, C> {
+    fn drop(&mut self) {
+        let generator = self.generator.take();
+        let app_fn = self.app_fn.take();
+        let additional_context = self.additional_context.take();
+        crate::owner::finish_all([
+            Box::new(move || drop(generator)) as Box<dyn FnOnce()>,
+            Box::new(move || drop(app_fn)),
+            Box::new(move || drop(additional_context)),
+        ]);
+    }
+}
+
+/// The walk of the `generate_route_list*` functions, which returns what
+/// [`Walked::split`] keeps.
+///
+/// Its `app_fn`, its `additional_context` and the generator that
+/// [`Walked::split`] does not keep are in an [`Unreturned`], which drops
+/// after the other values of the walk, also when the app panics, inside the
+/// [`exclusive`](crate::routes::walk_gate::exclusive) of the walk.
+fn walk<W: Walked, IV>(
+    app_fn: impl Fn() -> IV + 'static + Send + Clone,
+    excluded_routes: Option<Vec<String>>,
+    additional_context: impl Fn() + 'static + Send + Clone,
+) -> W
+where
+    IV: IntoView + 'static,
+{
+    crate::routes::walk_gate::exclusive(move || {
+        let mut unreturned = Unreturned {
+            app_fn: Some(app_fn),
+            additional_context: Some(additional_context),
+            generator: None,
+        };
+        let app_fn = unreturned
+            .app_fn
+            .as_ref()
+            .expect("owned until the walk returns");
+        let additional_context = unreturned
+            .additional_context
+            .as_ref()
+            .expect("owned until the walk returns");
+        // One generated list and its generator share a runtime of their own, so
+        // that listings composed by hand elsewhere in the process stay independent.
+        let runtime = Arc::new(crate::static_routes::StaticRuntime::default());
+        let (routes, generator) = crate::entry::traverse(|| {
+            let (mock_meta, _) = ServerMetaContext::new();
+            provide_context(RequestUrl::new(""));
+            provide_context(ResponseOptions::default());
+            provide_context(mock_meta);
+            additional_context();
+            let routes = RouteList::generate(app_fn).unwrap_or_default();
+            // The generator is created under the root Owner of the walk.
+            let generator = StaticRouteGenerator::with_runtime(
+                &routes,
+                app_fn.clone(),
+                additional_context.clone(),
+                runtime.clone(),
+            );
+            (routes, generator)
         });
 
-    (routes.into_iter().chain(excluded).collect(), generator)
+        let routes = routes
+            .into_inner()
+            .into_iter()
+            .flat_map(IntoRouteListing::into_route_listing)
+            .map(|mut listing| {
+                listing.runtime = runtime.clone();
+                listing
+            })
+            .collect::<Vec<_>>();
+
+        // An app without routes still serves the shell at `/`. Exclusions apply to
+        // that synthetic listing too, so an excluded `/` leaves the root to a
+        // custom handler.
+        let mut routes = if routes.is_empty() {
+            vec![NtexRouteListing::new(
+                "/".to_string(),
+                Default::default(),
+                [Method::Get],
+                vec![],
+            )]
+        } else {
+            routes
+        };
+
+        if let Some(excluded_routes) = &excluded_routes {
+            routes.retain(|p| !excluded_routes.iter().any(|e| e == p.path()))
+        }
+
+        let excluded = excluded_routes
+            .into_iter()
+            .flatten()
+            .map(|path| NtexRouteListing {
+                path,
+                mode: Default::default(),
+                methods: Vec::new(),
+                regenerate: Vec::new(),
+                exclude: true,
+                runtime: Arc::default(),
+            });
+
+        let (walked, discarded) = W::split(routes.into_iter().chain(excluded).collect(), generator);
+        unreturned.generator = discarded;
+        walked
+    })
 }
 
 #[cfg(test)]

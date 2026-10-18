@@ -79,7 +79,8 @@ pub(crate) enum Boundary {
     Task,
     /// The handler of a route of the adapter, in [`guarded`].
     Handler,
-    /// A step of a batch that [`contained`] runs.
+    /// A step of a batch that [`contained`] runs, or the destructor of the
+    /// payload that a [`Caught`] drops.
     Destructor,
     /// The service of a server function that `get_server_fn_service`
     /// returned, in [`caught`], [`bounded`] and [`bounded_body`].
@@ -495,14 +496,14 @@ impl LifeInner {
 
     /// Stops the life for the panic of `payload`, which `by` caught, and
     /// makes the one report of that panic.
-    fn stop(&self, by: Boundary, payload: Box<dyn Any + Send>) {
+    fn stop(&self, by: Boundary, payload: Caught) {
         self.halt();
         report_panic(by, &*payload);
     }
 
     /// Stops the life for the panic of `payload` in a call or a poll of
     /// application code in it, and goes on as [`OnPanic`] says.
-    fn panicked(&self, payload: Box<dyn Any + Send>) -> Stopped {
+    fn panicked(&self, payload: Caught) -> Stopped {
         match self.on_panic {
             OnPanic::Contain => {
                 self.stop(Boundary::Life, payload);
@@ -510,7 +511,7 @@ impl LifeInner {
             }
             OnPanic::Resume => {
                 self.halt();
-                std::panic::resume_unwind(payload)
+                payload.resume()
             }
         }
     }
@@ -609,7 +610,7 @@ impl<T: ?Sized> InLife<T> {
             let observer = self.observer.as_ref();
             contained([|| {
                 if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {
-                    std::panic::resume_unwind(payload);
+                    payload.resume();
                 }
             }]);
         }
@@ -744,19 +745,21 @@ impl Bare {
     }
 }
 
-/// Runs `work` in `scope` and returns its panic instead of unwinding. The
-/// Owner that was current before is current again afterwards. Under an
-/// Owner, `work` runs as one poll of reactive_graph's `ScopedFuture`.
+/// Runs `work` in `scope` and returns its panic, as a [`Caught`], instead of
+/// unwinding. The Owner that was current before is current again afterwards.
+/// Under an Owner, `work` runs as one poll of reactive_graph's
+/// `ScopedFuture`.
 /// [`Life::enter`], the polls of an [`InLife`] and the destruction of its
 /// value, the calls, polls and destructions of [`caught`], [`bounded`] and
-/// [`bounded_body`], and so [`guarded`], and the tasks of [`spawn`] run
-/// through it. `work` runs under the
+/// [`bounded_body`], and so [`guarded`], the tasks of [`spawn`], and the
+/// destruction of the payload that a [`Caught`] drops run through it.
+/// `work` runs under the
 /// [`app_run`](crate::routes::walk_gate::app_run) of the gate of the route
 /// walks, as do the batches of [`finish`], in one of which `LifeInner::end`
 /// runs the `on_cleanup` hooks of a life.
-fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> std::thread::Result<R> {
+fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> Result<R, Caught> {
     let _app = crate::routes::walk_gate::app_run();
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _restore = RestoreOwner::capture();
         match scope {
             Scope::None => {
@@ -783,7 +786,55 @@ fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> std::thread::Result
                 }
             }
         }
-    }))
+    }));
+    ran.map_err(Caught::new)
+}
+
+/// The payload of a panic of application code that [`run_app`] or [`finish`]
+/// caught.
+///
+/// Dropping it destroys the payload in [`run_app`] with [`Scope::Caller`].
+/// When that destructor panics, the panic is reported at
+/// [`Boundary::Destructor`] and its payload is destroyed the same way, until
+/// a destructor returns. [`Caught::resume`] takes the payload out instead.
+struct Caught(Option<Box<dyn Any + Send>>);
+
+impl Caught {
+    fn new(payload: Box<dyn Any + Send>) -> Self {
+        Self(Some(payload))
+    }
+
+    /// Resumes the panic with the payload, which this value then no longer
+    /// destroys.
+    fn resume(mut self) -> ! {
+        let payload = self
+            .0
+            .take()
+            .expect("present until it is resumed or dropped");
+        std::panic::resume_unwind(payload)
+    }
+}
+
+impl std::ops::Deref for Caught {
+    type Target = dyn Any + Send;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_deref()
+            .expect("present until it is resumed or dropped")
+    }
+}
+
+impl Drop for Caught {
+    fn drop(&mut self) {
+        let mut payload = self.0.take();
+        while let Some(destroyed) = payload.take() {
+            if let Err(mut next) = run_app(Scope::Caller, || drop(destroyed)) {
+                report_panic(Boundary::Destructor, &*next);
+                payload = next.0.take();
+            }
+        }
+    }
 }
 
 /// The future that the handler of a route of the adapter answers with:
@@ -930,7 +981,7 @@ impl<F: ?Sized> Unowned<F> {
 
     /// Calls `work` with the value where its [`Bare`] says; `Err` of the
     /// payload of its panic.
-    fn run<R>(&mut self, work: impl FnOnce(Pin<&mut F>) -> R) -> std::thread::Result<R> {
+    fn run<R>(&mut self, work: impl FnOnce(Pin<&mut F>) -> R) -> Result<R, Caught> {
         let inner = self.inner.as_mut().expect("present until it is destroyed");
         run_app(self.bare.scope(), || work(inner.as_mut()))
     }
@@ -943,7 +994,7 @@ impl<F: ?Sized> Unowned<F> {
 
     /// Destroys the value where its [`Bare`] says, as a part of the call
     /// that asks for it; `Err` of the payload of the panic of its destructor.
-    fn end(&mut self) -> std::thread::Result<()> {
+    fn end(&mut self) -> Result<(), Caught> {
         match self.inner.take() {
             Some(inner) => run_app(self.bare.scope(), || drop(inner)),
             None => Ok(()),
@@ -956,14 +1007,14 @@ fn destroy_contained<T>(bare: Bare, value: T) {
     let scope = bare.scope();
     contained([|| {
         if let Err(payload) = run_app(scope, || drop(value)) {
-            std::panic::resume_unwind(payload);
+            payload.resume();
         }
     }]);
 }
 
 impl<F: Future + ?Sized> Unowned<F> {
     /// Polls the future; `Err` of the payload of its panic.
-    fn poll(&mut self, cx: &mut Context<'_>) -> std::thread::Result<Poll<F::Output>> {
+    fn poll(&mut self, cx: &mut Context<'_>) -> Result<Poll<F::Output>, Caught> {
         self.run(|future| future.poll(cx))
     }
 }
@@ -1085,6 +1136,7 @@ fn finish<S: FnOnce()>(panics: Panics, steps: impl IntoIterator<Item = S>) {
     let mut first_panic = None;
     for step in steps {
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)) {
+            let payload = Caught::new(payload);
             match panics {
                 Panics::Report => report_panic(Boundary::Destructor, &*payload),
                 Panics::Resume => {
@@ -1096,7 +1148,7 @@ fn finish<S: FnOnce()>(panics: Panics, steps: impl IntoIterator<Item = S>) {
         }
     }
     if !unwinding && let Some(payload) = first_panic {
-        std::panic::resume_unwind(payload);
+        payload.resume();
     }
 }
 
@@ -1104,11 +1156,11 @@ fn finish<S: FnOnce()>(panics: Panics, steps: impl IntoIterator<Item = S>) {
 ///
 /// Every step runs, even after an earlier step panicked. When the batch
 /// started on a thread that was not unwinding, the first panic is resumed
-/// after the last step; the payloads of later panics are dropped. When the
-/// thread was already unwinding, every panic of the batch is dropped and the
-/// existing unwind continues, instead of a second panic leaving a destructor
-/// and aborting the process. A dropped payload's own destructor runs outside
-/// this policy.
+/// after the last step; the payloads of later panics are dropped as
+/// [`Caught`] says. When the thread was already unwinding, the payload of
+/// every panic of the batch is dropped as [`Caught`] says and the existing
+/// unwind continues, instead of a second panic leaving a destructor and
+/// aborting the process.
 pub(crate) fn finish_all<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
     finish(Panics::Resume, steps);
 }
@@ -1116,8 +1168,8 @@ pub(crate) fn finish_all<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
 /// Runs a batch of destructor steps and reports their panics: every step
 /// runs, even after an earlier step panicked, and each panic is reported at
 /// [`Boundary::Destructor`] and leaves none of them, whether or not the
-/// thread was unwinding. A reported payload's own destructor runs outside
-/// this policy.
+/// thread was unwinding. The payload of each such panic is then dropped as
+/// [`Caught`] says.
 pub(crate) fn contained<S: FnOnce()>(steps: impl IntoIterator<Item = S>) {
     finish(Panics::Report, steps);
 }

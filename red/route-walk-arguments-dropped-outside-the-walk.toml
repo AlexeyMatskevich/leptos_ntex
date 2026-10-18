@@ -1,0 +1,13 @@
+about = "the walk of the generate_route_list* functions destroys copies of app_fn and additional_context, while the function keeps the arguments themselves and drops them after the walk returned or unwound, so the last copies of the values of the app that they hold are destroyed outside the walk, while a walk on another thread can run its app, and a resource that such a destructor creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_value_of_the_app_of_a_walk_as_another_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_app_of_a_walk_as_another_route_walk_starts::when_the_app_panics_during_the_walk::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_app_of_a_walk_as_another_route_walk_starts::when_the_walk_excludes_the_static_route::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    crate::routes::walk_gate::exclusive(move || {\n        let mut unreturned = Unreturned {\n            app_fn: Some(app_fn),\n            additional_context: Some(additional_context),\n"
+replace = "    crate::routes::walk_gate::exclusive(|| {\n        let mut unreturned = Unreturned {\n            app_fn: Some(app_fn.clone()),\n            additional_context: Some(additional_context.clone()),\n"
