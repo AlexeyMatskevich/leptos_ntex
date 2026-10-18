@@ -15,5 +15,5 @@ replace = "                        stored = open_static_response(&runtime, &page
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                &req,\n                parts,\n                crate::files::Base::Application,\n"
-replace = "                &req,\n                Some({\n                    let mut parts = parts.unwrap_or_default();\n                    if missed_get {\n                        parts\n                            .headers\n                            .insert(header::VARY, header::HeaderValue::from_static(\"x-cache-miss\"));\n                    }\n                    parts\n                }),\n                crate::files::Base::Application,\n"
+find = "            crate::files::serve(file, crate::files::Coding::NotNegotiated, &req, parts)\n"
+replace = "            crate::files::serve(\n                file,\n                crate::files::Coding::NotNegotiated,\n                &req,\n                Some({\n                    let mut parts = parts.unwrap_or_default();\n                    if missed_get {\n                        parts\n                            .headers\n                            .insert(header::VARY, header::HeaderValue::from_static(\"x-cache-miss\"));\n                    }\n                    parts\n                }),\n            )\n"

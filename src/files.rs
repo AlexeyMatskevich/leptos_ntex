@@ -107,7 +107,7 @@ where
                             Ok(opened) => opened,
                             Err(()) => return Reply::refused(Refusal::NotAcceptable, None),
                         };
-                        serve(opened.file, opened.coding, &req, None, Base::File)
+                        serve(opened.file, opened.coding, &req, None)
                     } else {
                         Reply::refused(Refusal::NotFound, None)
                     }
@@ -559,29 +559,24 @@ pub(crate) fn file_response(
     })
 }
 
-/// What the evaluation of a stored file by [`serve`] starts from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Base {
-    /// The status `200` and the media type of the name of the file.
-    File,
-    /// The status that the application set, and else `200`, and the last
-    /// `Content-Type` that it set, when that is a valid media type, and
-    /// else the media type of the name of the file.
-    Application,
-}
-
 /// The reply that serves `file`, chosen as `coding` says, to `req`, with
 /// `parts`, what the application set for it: the file evaluated by
-/// [`file_response`] from `base`, or the refusal of that evaluation.
+/// [`file_response`], or the refusal of that evaluation. The evaluation
+/// starts from
+///
+/// - for `Some(parts)`: the status of `parts`, and else `200`, and the last
+///   `Content-Type` of `parts`, when that is a valid media type, and else
+///   the media type of the name of the file;
+/// - for `None`: the status `200` and the media type of the name of the
+///   file.
 pub(crate) fn serve(
     mut file: ntex_files::NamedFile,
     coding: Coding,
     req: &HttpRequest,
     parts: Option<ResponseParts>,
-    base: Base,
 ) -> Reply {
-    let base_status = match (base, &parts) {
-        (Base::Application, Some(parts)) => {
+    let base_status = match &parts {
+        Some(parts) => {
             let media_type = parts
                 .headers
                 .get_all(header::CONTENT_TYPE)
@@ -593,7 +588,7 @@ pub(crate) fn serve(
             }
             parts.status.unwrap_or(StatusCode::OK)
         }
-        (Base::Application, None) | (Base::File, _) => StatusCode::OK,
+        None => StatusCode::OK,
     };
     match file_response(file, req, base_status, coding) {
         Ok(served) => Reply::stored(served, parts),
@@ -870,13 +865,7 @@ where
 
                     let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
                     match opened {
-                        Ok(opened) => serve(
-                            opened.file,
-                            opened.coding,
-                            &req,
-                            Some(parts),
-                            Base::Application,
-                        ),
+                        Ok(opened) => serve(opened.file, opened.coding, &req, Some(parts)),
                         Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
                     }
                 });

@@ -1652,13 +1652,7 @@ where
                 // `open_static_response` reported the read.
                 Stored::Unreadable(_) => return Reply::refused(Refusal::StaticUnavailable, None),
             };
-            crate::files::serve(
-                file,
-                crate::files::Coding::NotNegotiated,
-                &req,
-                parts,
-                crate::files::Base::Application,
-            )
+            crate::files::serve(file, crate::files::Coding::NotNegotiated, &req, parts)
         };
         async move {
             let reply = reply.await;

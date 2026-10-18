@@ -10,13 +10,13 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "fn contained(body: ResponseBody<Body>, io: Option<IoRef>, head_only: bool) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        body,\n        io,\n        head_only,\n    }))\n}\n"
-replace = "fn contained(body: ResponseBody<Body>, io: Option<IoRef>, head_only: bool) -> ResponseBody<Body> {\n    closing(body, io, head_only, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        body,\n        io,\n        head_only,\n        closes,\n    }))\n}\n"
+find = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        body,\n        io,\n        head_only,\n        probe: Probe {\n"
+replace = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n) -> ResponseBody<Body> {\n    closing(body, io, head_only, period, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        body,\n        io,\n        head_only,\n        closes,\n        probe: Probe {\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    head_only: bool,\n}\n\nimpl MessageBody for Contained {\n"
-replace = "    head_only: bool,\n    closes: bool,\n}\n\nimpl MessageBody for Contained {\n"
+find = "    head_only: bool,\n    probe: Probe,\n}\n"
+replace = "    head_only: bool,\n    closes: bool,\n    probe: Probe,\n}\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
@@ -25,5 +25,5 @@ replace = "        let result = if self.head_only {\n            Poll::Ready(Non
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "            None => contained(body, io, head_only),\n"
-replace = "            None => {\n                let closes = delimited_by_close(version, body.size());\n                closing(body, io, head_only, closes)\n            }\n"
+find = "            None => contained(body, io, head_only, period),\n"
+replace = "            None => {\n                let closes = delimited_by_close(version, body.size());\n                closing(body, io, head_only, period, closes)\n            }\n"

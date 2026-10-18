@@ -1,9 +1,9 @@
-about = "sent hands the body of a response to ntex without Contained"
+about = "sent hands a response to ntex without contain, so its body is not inside Contained"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = ["tests::reply_contract::expect_the_entries_answering_head_in_the_process::to_head_yields_no_body"]
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        req.method() == Method::HEAD,\n    )\n"
-replace = "    let _ = (req, contain);\n    response\n"
+find = "    let head_only = req.method() == Method::HEAD;\n    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Reply { head_only },\n        period,\n    )\n"
+replace = "    let _ = (req, period);\n    response\n"

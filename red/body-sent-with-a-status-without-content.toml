@@ -15,5 +15,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "        let body = match without_content(status, body.size()) {\n            Some(bodiless) => ResponseBody::Other(bodiless),\n            None => contained(body, io, head_only),\n        };\n"
-replace = "        let _ = without_content;\n        let body = contained(body, io, head_only);\n"
+find = "            Exit::Reply { .. } => without_content(head.status, body.size()),\n"
+replace = "            Exit::Reply { .. } => {\n                let _ = without_content;\n                None\n            }\n"

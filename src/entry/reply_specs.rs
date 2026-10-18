@@ -446,8 +446,7 @@ enum IfRange {
 
 /// The status and the `Content-Language` of the response that
 /// [`Reply::finish`] gives for the file of a static page, of the six bytes
-/// `abcdef`, that [`serve`](crate::files::serve) evaluates from
-/// [`Base::Application`](crate::files::Base::Application) after the page
+/// `abcdef`, that [`serve`](crate::files::serve) evaluates after the page
 /// set the status `base` and `Content-Language: de`, for a request with
 /// `method`, `If-None-Match: if_none_match`, `Range: range` and
 /// `if_range`, each when it is set. The tag of
@@ -491,14 +490,8 @@ fn language_of_a_page_file(
         ..Default::default()
     };
     parts.insert_header(header::CONTENT_LANGUAGE, HeaderValue::from_static("de"));
-    let response = crate::files::serve(
-        open(),
-        Coding::NotNegotiated,
-        &request,
-        Some(parts),
-        crate::files::Base::Application,
-    )
-    .finish(&request);
+    let response =
+        crate::files::serve(open(), Coding::NotNegotiated, &request, Some(parts)).finish(&request);
     (
         response.status().as_u16(),
         response
@@ -1140,9 +1133,8 @@ async fn finished_page(status: Option<u16>) -> Finished {
 
 /// The status and the body that [`Reply::finish`] hands to ntex for the six
 /// bytes `abcdef` of a file chosen as `coding` says, which
-/// [`serve`](crate::files::serve) evaluates from
-/// [`Base::Application`](crate::files::Base::Application) after the
-/// application set the status `status`, for a GET with `If-None-Match:
+/// [`serve`](crate::files::serve) evaluates after the application set the
+/// status `status`, for a GET with `If-None-Match:
 /// if_none_match`, when it is set. A file of
 /// [`Coding::Precompressed`] is opened with its coding, as the files of a
 /// precompressed sibling are.
@@ -1168,14 +1160,7 @@ fn finished_file(
         status: Some(StatusCode::from_u16(status).unwrap()),
         ..Default::default()
     };
-    let response = crate::files::serve(
-        file,
-        coding,
-        &request,
-        Some(parts),
-        crate::files::Base::Application,
-    )
-    .finish(&request);
+    let response = crate::files::serve(file, coding, &request, Some(parts)).finish(&request);
     (response.status().as_u16(), handed(response.body()))
 }
 

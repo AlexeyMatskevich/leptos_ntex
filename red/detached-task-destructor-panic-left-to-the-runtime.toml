@@ -5,5 +5,5 @@ fails = ["tests::panic_boundary::expect_a_panic_of_a_task_that_no_answer_waits_f
 
 [[edit]]
 file = "src/owner.rs"
-find = "            contained([|| {\n                if let Err(payload) = run_app(scope, || drop(inner)) {\n"
-replace = "            finish_all([|| {\n                if let Err(payload) = run_app(scope, || drop(inner)) {\n"
+find = "    contained([|| {\n        if let Err(payload) = run_app(scope, || drop(value)) {\n"
+replace = "    finish_all([|| {\n        if let Err(payload) = run_app(scope, || drop(value)) {\n"

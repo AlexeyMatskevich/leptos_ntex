@@ -1,4 +1,4 @@
-about = "a file that file_and_error_handler_with_context finds is evaluated from 200 and its media type is the one of its name, whatever status and Content-Type its context set"
+about = "serve evaluates a stored file from the status 200 and the media type of its name also when it is given the parts that the application set, so a file that file_and_error_handler_with_context finds is evaluated from 200 and its media type is the one of its name, whatever status and Content-Type its context set"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = [
@@ -11,5 +11,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "                        Ok(opened) => serve(\n                            opened.file,\n                            opened.coding,\n                            &req,\n                            Some(parts),\n                            Base::Application,\n                        ),\n"
-replace = "                        Ok(opened) => serve(\n                            opened.file,\n                            opened.coding,\n                            &req,\n                            Some(parts),\n                            Base::File,\n                        ),\n"
+find = "    let base_status = match &parts {\n"
+replace = "    let base_status = match &None::<ResponseParts> {\n"
