@@ -1,0 +1,12 @@
+about = "the stderr line of a diagnostic is kept and written by the next diagnostic, not by the call that makes it"
+spec = "tests/diagnostic_sink_failure.rs"
+target = "diagnostic_sink_failure"
+fails = [
+    "expect_the_missing_scope_report::to_is_written_before_the_start_returns",
+    "expect_the_missing_scope_report::when_a_static_generator_renders_without_a_scope::to_is_written_before_the_start_returns",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "            let _ = writeln!(std::io::stderr(), \"{label}: {message}\");\n"
+replace = "            static DEFERRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());\n            let mut deferred = DEFERRED.lock().unwrap();\n            for line in deferred.drain(..) {\n                let _ = writeln!(std::io::stderr(), \"{line}\");\n            }\n            deferred.push(format!(\"{label}: {message}\"));\n"

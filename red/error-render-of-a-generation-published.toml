@@ -1,0 +1,15 @@
+about = "a static render whose status is 4xx or 5xx is published like a successful one, so a later request of its path is served from the published page"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::to_render_each_path_and_keep_a_regeneration_stream_for_each_without_publishing_a_page",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_the_render_has_a_server_error::to_render_each_path_and_keep_a_regeneration_stream_for_each_without_publishing_a_page",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::to_render_it_for_each_request_and_keep_one_stream_without_publishing_it",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::to_refuse_the_second_path_while_the_first_keeps_its_stream",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::when_they_name_one_path::to_render_it_for_each_request_and_keep_one_stream_without_publishing_it",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "        if let Some(status) = error_status(&parts) {\n"
+replace = "        if let Some(status) = error_status(&parts).filter(|_| false) {\n"

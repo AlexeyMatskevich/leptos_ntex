@@ -51,7 +51,8 @@ impl ReportOnce {
 }
 
 /// Writes `message` to stderr when `to_stderr` holds, and to `tracing` when
-/// the feature is enabled, inside one panic guard.
+/// the feature is enabled, inside one panic guard. The line on stderr is
+/// written before `emit` returns.
 fn emit(level: Level, message: impl FnOnce() -> String, to_stderr: bool) {
     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let message = message();

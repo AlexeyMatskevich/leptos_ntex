@@ -1,0 +1,19 @@
+about = "a static render whose status is 4xx or 5xx removes the file of the stored page of its path, so a later request of the path is a cache miss"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::when_the_generation_published_the_page_before_the_error_render::to_serve_the_published_page_to_each_request",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::when_the_generation_published_the_page_before_the_error_render::when_the_render_has_a_server_error::to_serve_the_published_page_to_each_request",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::when_an_earlier_process_left_the_page_before_the_error_render::to_serve_the_stored_page_to_each_request",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::when_an_earlier_process_left_the_page_before_the_error_render::when_the_render_has_a_server_error::to_serve_the_stored_page_to_each_request",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::when_they_name_one_path::when_the_generation_published_the_page_before_the_error_render::to_serve_the_published_page_to_each_request",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::when_they_name_one_path::when_an_earlier_process_left_the_page_before_the_error_render::to_serve_the_stored_page_to_each_request",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::when_the_stored_html_no_longer_matches_its_metadata_before_the_error_render::to_render_it_for_each_request_and_leave_the_stored_file",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::when_the_stored_html_no_longer_matches_its_metadata_before_the_error_render::when_the_render_has_a_server_error::to_render_it_for_each_request_and_leave_the_stored_file",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::when_they_name_one_path::when_the_stored_html_no_longer_matches_its_metadata_before_the_error_render::to_render_it_for_each_request_and_leave_the_stored_file",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "            let captured = parts.0.read().or_poisoned().clone();\n"
+replace = "            let captured = parts.0.read().or_poisoned().clone();\n            let _ = std::fs::remove_file(std::path::Path::new(&*template.options.site_root).join(template.artifact.file().as_path()));\n"

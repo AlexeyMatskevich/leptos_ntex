@@ -22,6 +22,24 @@ pub use storage::{StaticStorageError, StaticStorageLimits};
 /// canonicalized or has no policy bound. A caller that joins the generation
 /// counts against the policy that governs it, not against the policy its
 /// own `site_root` resolves to.
+///
+/// A limit left at `None` bounds nothing, and no limit bounds a generation
+/// that no policy governs. A cache miss of a page that has no generation
+/// open starts one for its path, also for a path that the prerendered
+/// parameters of its route do not list, unless it is refused. When the
+/// route declares regeneration, the generation keeps the regeneration
+/// streams that it installs, and the reactive scope of the render that
+/// installed them, until the streams end or the generation ends; a render
+/// whose status is 4xx or 5xx installs them as a published render does.
+/// Such a render is not published and leaves the stored page of its path as
+/// it was. When the path has no stored page, or the HTML of its stored page
+/// does not match the digest that the metadata of the page records, a
+/// request of the path after the render is a cache miss again, which a
+/// render of the page answers unless it is refused; when the read of the
+/// stored page returns the page, that page answers the requests of the
+/// path.
+/// [`with_subscriptions`](Self::with_subscriptions) bounds the
+/// regeneration streams.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StaticWorkLimits {
     renders: Option<u64>,

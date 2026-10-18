@@ -340,10 +340,10 @@ publication directory entry, as described below, not per route listing. A
 persisted HTML hit after restart does not restore a live subscription: call
 `generator.try_generate(&options).await` on the serving process's ntex runtime
 before accepting requests, on every startup, and decide what a failed path
-means for the process. Keep that runtime alive while serving.
-Existing files are refreshed and the process installs its own regeneration
-subscriptions. A separate pre-build process cannot transfer its callbacks or
-reactive contexts into the server.
+means for the process. Keep that runtime alive while serving. The
+documentation of `try_generate` says which pages it renders and for which it
+installs regeneration subscriptions. A separate pre-build process cannot
+transfer its callbacks or reactive contexts into the server.
 
 Static generation renders each path in the request scope of the thread that
 runs it, in a serving process and in a pre-build process alike. Run static
@@ -448,6 +448,22 @@ an artifact is missing or inconsistent. Deploy complete HTML/metadata/lock
 artifacts and enforce filesystem permissions separately for read-only storage.
 Valid prebuilt artifacts are served without installing a regeneration subscription.
 
+`StaticWorkLimits` and `StaticStorageLimits` take effect through a
+`StaticRoutePolicy`, and installing one requires Unix (see below). The
+documentation of `StaticWorkLimits` says which cache misses start a
+generation, what a generation keeps, and what a render whose status is 4xx or
+5xx leaves of the stored page of its path, with and without a policy.
+
+The adapter reads the page of a static route for a request, and publishes a
+page, through `ntex::rt::spawn_blocking`; the work limits of a policy
+(`StaticWorkLimits`) do not bound the reads of cache hits. In ntex-rt 3.17.2
+and 3.17.3, `spawn_blocking` runs a task in the blocking thread pool of the
+current ntex System of the calling thread, and on the calling thread itself
+when that thread has no current System. When no idle thread of that pool takes
+a task and the number of its threads that have started and not exited is at
+least `thread_pool_limit` of the System builder (256 unless it is set), the
+task waits in a queue without a bound.
+
 The default has no automatic disk quota or eviction. To opt into admission
 limits, open one `StaticRoutePolicy` per process and bind it to the route
 listings or their generator before that site root starts generating. Listings
@@ -492,20 +508,17 @@ that the queue handed it and its render has not started, a cache miss of its
 page is not refused for a render slot. Filesystem admission failures are
 reported and require a later trigger or cache miss after the condition has been
 resolved.
-Under a policy, when the first publication of a page of `try_generate` fails
-while an earlier process left the page on disk and the generation reads it
-there, the page keeps its regeneration subscription, so that a later trigger can
-publish it; a failed first publication of a page that is not on disk installs no
-subscription, and the next cache miss of the page starts a generation. An error
-render, such as a `404`, holds its regeneration subscription like a successful
-one, so that a later trigger can publish the page once it exists.
+The documentation of `try_generate` says, with and without a policy, after which
+outcomes of the publication of a page it installs regeneration subscriptions.
 
 Static generation writes the warnings described here as `tracing` events with
 the target `leptos_ntex_unofficial::diag` when the `tracing` feature is enabled,
-and otherwise as stderr lines that start with `warning: `. A generation whose
-render or publication fails is reported once, with its path, however many cache
-misses wait for it and when none does, as for a regeneration after an ISR
-trigger. An error render that leaves a published page in place is reported: a
+and otherwise as stderr lines that start with `warning: `. Without the
+`tracing` feature, the thread that makes a report writes its line to stderr
+itself and goes on once that write returns. A generation whose render or
+publication fails is reported once, with its path, however many cache misses
+wait for it and when none does, as for a regeneration after an ISR trigger. An
+error render that leaves a published page in place is reported: a
 page that the same generation published earlier, or a page that an earlier
 process left on disk when a path of `try_generate` renders it and the generation
 reads that page. A generation that looks for the stored page and cannot read it

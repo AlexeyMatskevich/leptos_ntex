@@ -1,0 +1,17 @@
+about = "a static render whose status is 4xx or 5xx installs no regeneration stream of its page, unlike a render that is published"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::to_render_each_path_and_keep_a_regeneration_stream_for_each_without_publishing_a_page",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_the_render_has_a_server_error::to_render_each_path_and_keep_a_regeneration_stream_for_each_without_publishing_a_page",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::to_render_it_for_each_request_and_keep_one_stream_without_publishing_it",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_they_name_one_path::when_an_earlier_process_left_the_page_before_the_error_render::to_serve_the_stored_page_to_each_request",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::to_refuse_the_second_path_while_the_first_keeps_its_stream",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::when_they_name_one_path::to_render_it_for_each_request_and_keep_one_stream_without_publishing_it",
+    "static_routes::work_specs::expect_requests_for_pages_of_a_static_route_with_regeneration::when_a_policy_has_one_stream_unit::when_they_name_one_path::when_an_earlier_process_left_the_page_before_the_error_render::to_serve_the_stored_page_to_each_request",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "    !bounded || result.is_ok() || page_published\n"
+replace = "    !matches!(result, Ok(StaticOutcome::Inline(..))) && (!bounded || result.is_ok() || page_published)\n"

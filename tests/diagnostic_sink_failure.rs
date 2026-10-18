@@ -6,8 +6,9 @@
 //! the process configuration are made at most once per process, and a stderr
 //! whose writes fail and a global `tracing` subscriber hold for a whole
 //! process: the subject re-executes this binary for the selected leaf, the
-//! child performs one start under one sink and prints its outcome on stdout,
-//! and the parent reads the child's stderr.
+//! child performs one start under one sink, writes [`RETURNED`] on stderr
+//! once the start has returned and prints its outcome on stdout, and the
+//! parent reads the child's stderr.
 
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{NtexRouteListing, generate_route_list, register_leptos_routes};
@@ -28,6 +29,8 @@ const CHILD_START: &str = "LEPTOS_NTEX_DIAG_START";
 const CHILD_SINK: &str = "LEPTOS_NTEX_DIAG_SINK";
 const OUTCOME: &str = "outcome: ";
 const EVENT: &str = "event: ";
+/// The line that the child writes on stderr once the start has returned.
+const RETURNED: &str = "the start returned";
 /// Opening words of the report about a missing request scope.
 const MISSING_SCOPE: &str = "leptos_ntex cannot serve requests";
 /// Opening words of the report about an executor installed by someone else.
@@ -76,6 +79,9 @@ enum Sink {
 struct Observation {
     /// Report lines on stderr, each cut after the report's opening words.
     stderr: Vec<String>,
+    /// The report lines of `stderr` that come before the line [`RETURNED`];
+    /// `None` when that line is not on stderr.
+    stderr_before_the_start_returned: Option<Vec<String>>,
     /// `<LEVEL> <target> [<sorted field names>] <opening words>` for each
     /// recorded report event: the level, target and field names of its
     /// `tracing::Metadata` and the opening of its message. The components
@@ -141,8 +147,13 @@ fn observe(start: Start, sink: Sink) -> Observation {
     let stderr = stderr
         .map(|reader| reader.join().expect("read stderr"))
         .unwrap_or_default();
+    let lines: Vec<&str> = stderr.lines().collect();
     Observation {
         stderr: report_openings(&stderr),
+        stderr_before_the_start_returned: lines
+            .iter()
+            .position(|line| *line == RETURNED)
+            .map(|at| report_openings(&lines[..at].join("\n"))),
         events: stdout
             .lines()
             .filter_map(|line| line.strip_prefix(EVENT))
@@ -189,6 +200,7 @@ fn child() -> ! {
         "StaticPathNeverAdmitted" => static_path_never_admitted(),
         other => panic!("this spec has no start named {other}"),
     };
+    let _ = writeln!(std::io::stderr(), "{RETURNED}");
     let mut stdout = std::io::stdout().lock();
     // libtest has already written this leaf's name without a line break.
     let _ = writeln!(stdout);
@@ -424,12 +436,18 @@ lets_expect! {
         to is_written_to_stderr_once_as_an_error {
             have(stderr) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
         }
+        to is_written_before_the_start_returns {
+            have(stderr_before_the_start_returned) equal(Some(vec!["error: leptos_ntex cannot serve requests".to_owned()]))
+        }
         to answers_both_requests_with_500 { have(outcome) equal(Some("500 500".to_owned())) }
 
         when a_static_generator_renders_without_a_scope {
             let start = Start::StaticGenerator;
             to is_written_to_stderr_once_as_an_error {
                 have(stderr) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
+            }
+            to is_written_before_the_start_returns {
+                have(stderr_before_the_start_returned) equal(Some(vec!["error: leptos_ntex cannot serve requests".to_owned()]))
             }
             to fails_both_paths { have(outcome) equal(Some("2 paths failed".to_owned())) }
         }
@@ -502,6 +520,9 @@ mod without_tracing {
 
             to is_written_to_stderr_once_as_a_warning {
                 have(stderr) equal(vec![format!("warning: {NEVER_ADMITTED}")])
+            }
+            to is_written_before_the_start_returns {
+                have(stderr_before_the_start_returned) equal(Some(vec![format!("warning: {NEVER_ADMITTED}")]))
             }
             to fails_the_path { have(outcome) equal(Some("1 paths failed".to_owned())) }
 

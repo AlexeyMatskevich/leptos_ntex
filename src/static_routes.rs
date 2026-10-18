@@ -598,8 +598,10 @@ impl StaticRuntime {
 /// route in the application.
 ///
 /// Produced by [`generate_route_list_with_ssg`](crate::generate_route_list_with_ssg).
-/// For live regeneration, call [`try_generate`](Self::try_generate) in each
-/// serving process at startup, before accepting requests. Keep that ntex runtime
+/// To regenerate the pages for which the documentation of
+/// [`try_generate`](Self::try_generate) says it installs regeneration
+/// subscriptions, call it in each serving process at startup, before accepting
+/// requests. Keep that ntex runtime
 /// running, and the request scope that owns its generations open (see
 /// [`RequestScope`](crate::RequestScope)), while serving: subscriptions and their
 /// reactive contexts live there.
@@ -853,13 +855,28 @@ impl StaticRouteGenerator {
         Ok(self)
     }
 
-    /// Renders resolved static paths into the site root, installs their
-    /// regeneration subscriptions on the current ntex runtime and returns typed
-    /// partial failures.
+    /// Renders the static paths that the prerendered parameters of each static
+    /// route resolve to into the site root and returns typed partial failures.
     ///
-    /// Existing artifacts are refreshed too. Call this in every serving process
-    /// after restart to resume ISR; reading saved HTML alone cannot restore Rust
-    /// callbacks or their reactive owners. Skip this step for read-only SSG.
+    /// The pages of these paths that are already stored are rendered again
+    /// too. When the render of a page of a route that declares regeneration
+    /// completes in its reactive scope and provides route parameters, and the
+    /// page holds no regeneration subscriptions yet, the policy and the
+    /// outcome of the publication decide whether this installs them on the
+    /// current ntex runtime:
+    ///
+    /// - without a policy, this installs them whatever the outcome of the
+    ///   publication;
+    /// - with a policy, this installs them when the page is published, when its
+    ///   render has a 4xx or 5xx status, and when its publication fails while
+    ///   the read of its stored page returns the page;
+    /// - with a policy, this installs none when the publication of the page
+    ///   fails while the read of its stored page finds no stored page.
+    ///
+    /// Call this in every serving process after restart to resume ISR for the
+    /// pages whose subscriptions it installs as this list says; reading saved
+    /// HTML alone cannot restore Rust callbacks or their reactive owners. Skip
+    /// this step for read-only SSG.
     ///
     /// Each path is rendered in the request scope active on this thread, as a
     /// served request is: run the generation on a System built with

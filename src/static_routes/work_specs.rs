@@ -48,6 +48,9 @@ struct Signals {
     active: AtomicUsize,
     senders: Mutex<Vec<mpsc::UnboundedSender<()>>>,
     dropped: Mutex<Option<oneshot::Sender<()>>>,
+    /// Told when a stream is next polled and has no event, so that the
+    /// generation that holds it waits for one.
+    waiting: Mutex<Option<oneshot::Sender<()>>>,
 }
 impl Signals {
     fn subscribe(self: &Arc<Self>) -> Subscription {
@@ -71,7 +74,13 @@ struct Subscription {
 impl Stream for Subscription {
     type Item = ();
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<()>> {
-        Pin::new(&mut self.receiver).poll_next(cx)
+        let polled = Pin::new(&mut self.receiver).poll_next(cx);
+        if polled.is_pending()
+            && let Some(waiting) = self.signals.waiting.lock().unwrap().take()
+        {
+            let _ = waiting.send(());
+        }
+        polled
     }
 }
 impl Drop for Subscription {
@@ -1546,6 +1555,438 @@ lets_expect! {
             when its_site_root_resolves_to_no_policy {
                 let joiner = RootSpelling::ThroughMissingDirectory;
                 to is_admitted { equal("admitted".to_owned()) }
+            }
+        }
+    }
+}
+
+/// The text of a page of [`status_shell`] that renders with the status `200`.
+const SUCCESSFUL_RENDER: &str = "page of a successful render";
+/// The text of a page of [`status_shell`] that renders with another status.
+const ERROR_RENDER: &str = "page of an error render";
+/// The text that the fixture writes to the file of a page itself, not
+/// through a render.
+const STORED_PAGE: &str = "page written outside a render";
+
+/// The route `/pages/*tail` with one regeneration stream, whose prerendered
+/// parameters list only the path `/pages/one`. Its page renders with the
+/// status that `status` holds when it renders, setting it unless it is
+/// `200`; `renders` counts its renders.
+fn status_shell(
+    renders: Arc<AtomicUsize>,
+    signals: Arc<Signals>,
+    status: Arc<Mutex<StatusCode>>,
+) -> impl IntoView {
+    let route = StaticRoute::new()
+        .prerender_params(|| async {
+            let mut params = leptos_router::static_routes::StaticParamsMap::new();
+            params.insert("tail", vec!["one".to_owned()]);
+            params
+        })
+        .regenerate(move |_| signals.subscribe());
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/pages/*tail") ssr=SsrMode::Static(route)
+                view=move || {
+                    renders.fetch_add(1, Ordering::SeqCst);
+                    let status = *status.lock().unwrap();
+                    if status == StatusCode::OK {
+                        SUCCESSFUL_RENDER
+                    } else {
+                        expect_context::<crate::ResponseOptions>().set_status(status);
+                        ERROR_RENDER
+                    }
+                }/>
+        </Routes></Router>
+    }
+}
+
+/// The paths that the requests of [`requested_paths`] name, in order.
+#[derive(Clone, Copy, Debug)]
+enum Paths {
+    TwoDistinct,
+    OneTwice,
+}
+
+/// What a read of the stored page of `/pages/one` finds ([`Stored`]) when
+/// the requests of [`requested_paths`] begin: one value for each arm that a
+/// request can meet after a render of the page with the status of the
+/// fixture, and for [`Stored::Page`] one for each way the page came there.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    /// [`Stored::Absent`]: the site root is empty.
+    Nothing,
+    /// [`Stored::Page`]: a request published the page with the status
+    /// `200`, and an event of its regeneration stream then rendered it again
+    /// with the status of the fixture.
+    TheGenerationPublishedThePage,
+    /// [`Stored::Page`]: an earlier process left the page, without metadata,
+    /// and `try_generate` then rendered it with the status of the fixture.
+    AnEarlierProcessLeftThePage,
+    /// [`Stored::Unreadable`]: a request published the page with the status
+    /// `200`, and its HTML was then written over, so that it does not match
+    /// the digest that its metadata records.
+    TheStoredHtmlNoLongerMatchesItsMetadata,
+}
+
+/// Which page a response body is.
+#[derive(Debug, PartialEq, Eq)]
+enum Body {
+    OfASuccessfulRender,
+    OfAnErrorRender,
+    WrittenOutsideARender,
+    Other,
+}
+
+impl Body {
+    fn of(body: &[u8]) -> Self {
+        let body = String::from_utf8_lossy(body);
+        if body.contains(SUCCESSFUL_RENDER) {
+            Self::OfASuccessfulRender
+        } else if body.contains(ERROR_RENDER) {
+            Self::OfAnErrorRender
+        } else if body.contains(STORED_PAGE) {
+            Self::WrittenOutsideARender
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// What the requests of [`requested_paths`] observe.
+#[derive(Debug, PartialEq, Eq)]
+struct RequestedPaths {
+    statuses: Vec<StatusCode>,
+    bodies: Vec<Body>,
+    /// The renders of the page, from the first request or from what
+    /// [`Before`] did, whichever comes first.
+    renders: usize,
+    /// The regeneration streams that are live once the last request is
+    /// answered.
+    live_streams: usize,
+    /// Of the files of the pages `/pages/one` and `/pages/two`, those that
+    /// exist once the last request is answered.
+    pages_on_disk: usize,
+}
+
+/// Two requests for pages of [`status_shell`] with `status`, under
+/// `StaticWorkLimits::with_subscriptions(units)` when `units` is set and
+/// without a policy otherwise, after what `before` says.
+async fn requested_paths(
+    status: StatusCode,
+    paths: Paths,
+    units: Option<u64>,
+    before: Before,
+) -> RequestedPaths {
+    let root = crate::tests::temp_site_root("static_requested_paths");
+    let options = options(&root);
+    let page_file = |path| static_path(&options, path).unwrap();
+    let renders = Arc::new(AtomicUsize::new(0));
+    let signals = Arc::new(Signals::default());
+    let _close = CloseSubscriptions(signals.clone());
+    let rendered_status = Arc::new(Mutex::new(match before {
+        Before::TheGenerationPublishedThePage | Before::TheStoredHtmlNoLongerMatchesItsMetadata => {
+            StatusCode::OK
+        }
+        Before::Nothing | Before::AnEarlierProcessLeftThePage => status,
+    }));
+    let app_fn = {
+        let renders = renders.clone();
+        let signals = signals.clone();
+        let rendered_status = rendered_status.clone();
+        move || status_shell(renders.clone(), signals.clone(), rendered_status.clone())
+    };
+    let (routes, generator) = crate::tests::gen_route_list_with_ssg(app_fn.clone());
+    if let Some(units) = units {
+        let limits = StaticWorkLimits::new().with_subscriptions(units);
+        let policy = StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), limits)
+            .await
+            .unwrap();
+        policy.configure_routes(&routes).unwrap();
+    }
+    renders.store(0, Ordering::SeqCst);
+    let app = test::init_service(
+        App::new()
+            .state(options.clone())
+            .leptos_routes(routes, app_fn),
+    )
+    .await;
+    match before {
+        Before::Nothing => {}
+        Before::TheGenerationPublishedThePage => {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri("/pages/one").to_request())
+                    .await;
+            assert_eq!(response.status(), StatusCode::OK, "the page is published");
+            let _ = test::read_body(response).await;
+            *rendered_status.lock().unwrap() = status;
+            for sender in signals.senders.lock().unwrap().iter() {
+                sender.unbounded_send(()).unwrap();
+            }
+            // The generation polls its stream again once it has rendered
+            // for the event and handled that render.
+            let (waiting, waits) = oneshot::channel();
+            *signals.waiting.lock().unwrap() = Some(waiting);
+            waits.await.unwrap();
+        }
+        Before::AnEarlierProcessLeftThePage => {
+            let file = page_file("/pages/one");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, STORED_PAGE).unwrap();
+            let _ = generator.try_generate(&options).await;
+        }
+        Before::TheStoredHtmlNoLongerMatchesItsMetadata => {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri("/pages/one").to_request())
+                    .await;
+            assert_eq!(response.status(), StatusCode::OK, "the page is published");
+            let _ = test::read_body(response).await;
+            *rendered_status.lock().unwrap() = status;
+            fs::write(page_file("/pages/one"), STORED_PAGE).unwrap();
+        }
+    }
+    let uris = match paths {
+        Paths::TwoDistinct => ["/pages/one", "/pages/two"],
+        Paths::OneTwice => ["/pages/one", "/pages/one"],
+    };
+    let mut statuses = Vec::new();
+    let mut bodies = Vec::new();
+    for uri in uris {
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+        statuses.push(response.status());
+        bodies.push(Body::of(&test::read_body(response).await));
+    }
+    let live_streams = signals.active.load(Ordering::SeqCst);
+    let pages_on_disk = ["/pages/one", "/pages/two"]
+        .into_iter()
+        .filter(|path| page_file(path).exists())
+        .count();
+    signals.close();
+    futures::future::poll_fn(|cx| {
+        if signals.active.load(Ordering::SeqCst) == 0 {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+    RequestedPaths {
+        statuses,
+        bodies,
+        renders: renders.load(Ordering::SeqCst),
+        live_streams,
+        pages_on_disk,
+    }
+}
+
+lets_expect! {
+    expect(run(requested_paths(status, paths, units, before))) as requests_for_pages_of_a_static_route_with_regeneration {
+        let status = StatusCode::NOT_FOUND;
+        let paths = Paths::TwoDistinct;
+        let units = None::<u64>;
+        let before = Before::Nothing;
+
+        to render_each_path_and_keep_a_regeneration_stream_for_each_without_publishing_a_page {
+            equal(RequestedPaths {
+                statuses: vec![StatusCode::NOT_FOUND; 2],
+                bodies: vec![Body::OfAnErrorRender, Body::OfAnErrorRender],
+                renders: 2,
+                live_streams: 2,
+                pages_on_disk: 0,
+            })
+        }
+        when the_render_has_a_server_error {
+            let status = StatusCode::INTERNAL_SERVER_ERROR;
+            to render_each_path_and_keep_a_regeneration_stream_for_each_without_publishing_a_page {
+                equal(RequestedPaths {
+                    statuses: vec![StatusCode::INTERNAL_SERVER_ERROR; 2],
+                    bodies: vec![Body::OfAnErrorRender, Body::OfAnErrorRender],
+                    renders: 2,
+                    live_streams: 2,
+                    pages_on_disk: 0,
+                })
+            }
+        }
+        when the_render_succeeds {
+            let status = StatusCode::OK;
+            to render_publish_and_keep_a_regeneration_stream_for_each_path {
+                equal(RequestedPaths {
+                    statuses: vec![StatusCode::OK; 2],
+                    bodies: vec![Body::OfASuccessfulRender, Body::OfASuccessfulRender],
+                    renders: 2,
+                    live_streams: 2,
+                    pages_on_disk: 2,
+                })
+            }
+        }
+        when they_name_one_path {
+            let paths = Paths::OneTwice;
+            to render_it_for_each_request_and_keep_one_stream_without_publishing_it {
+                equal(RequestedPaths {
+                    statuses: vec![StatusCode::NOT_FOUND; 2],
+                    bodies: vec![Body::OfAnErrorRender, Body::OfAnErrorRender],
+                    renders: 2,
+                    live_streams: 1,
+                    pages_on_disk: 0,
+                })
+            }
+            when the_render_succeeds {
+                let status = StatusCode::OK;
+                to render_and_publish_it_once_and_keep_one_stream {
+                    equal(RequestedPaths {
+                        statuses: vec![StatusCode::OK; 2],
+                        bodies: vec![Body::OfASuccessfulRender, Body::OfASuccessfulRender],
+                        renders: 1,
+                        live_streams: 1,
+                        pages_on_disk: 1,
+                    })
+                }
+            }
+            when the_generation_published_the_page_before_the_error_render {
+                let before = Before::TheGenerationPublishedThePage;
+                to serve_the_published_page_to_each_request {
+                    equal(RequestedPaths {
+                        statuses: vec![StatusCode::OK; 2],
+                        bodies: vec![Body::OfASuccessfulRender, Body::OfASuccessfulRender],
+                        renders: 2,
+                        live_streams: 1,
+                        pages_on_disk: 1,
+                    })
+                }
+                when the_render_has_a_server_error {
+                    let status = StatusCode::INTERNAL_SERVER_ERROR;
+                    to serve_the_published_page_to_each_request {
+                        equal(RequestedPaths {
+                            statuses: vec![StatusCode::OK; 2],
+                            bodies: vec![Body::OfASuccessfulRender, Body::OfASuccessfulRender],
+                            renders: 2,
+                            live_streams: 1,
+                            pages_on_disk: 1,
+                        })
+                    }
+                }
+            }
+            when an_earlier_process_left_the_page_before_the_error_render {
+                let before = Before::AnEarlierProcessLeftThePage;
+                to serve_the_stored_page_to_each_request {
+                    equal(RequestedPaths {
+                        statuses: vec![StatusCode::OK; 2],
+                        bodies: vec![Body::WrittenOutsideARender, Body::WrittenOutsideARender],
+                        renders: 1,
+                        live_streams: 1,
+                        pages_on_disk: 1,
+                    })
+                }
+                when the_render_has_a_server_error {
+                    let status = StatusCode::INTERNAL_SERVER_ERROR;
+                    to serve_the_stored_page_to_each_request {
+                        equal(RequestedPaths {
+                            statuses: vec![StatusCode::OK; 2],
+                            bodies: vec![Body::WrittenOutsideARender, Body::WrittenOutsideARender],
+                            renders: 1,
+                            live_streams: 1,
+                            pages_on_disk: 1,
+                        })
+                    }
+                }
+            }
+            when the_stored_html_no_longer_matches_its_metadata_before_the_error_render {
+                let before = Before::TheStoredHtmlNoLongerMatchesItsMetadata;
+                to render_it_for_each_request_and_leave_the_stored_file {
+                    equal(RequestedPaths {
+                        statuses: vec![StatusCode::NOT_FOUND; 2],
+                        bodies: vec![Body::OfAnErrorRender, Body::OfAnErrorRender],
+                        renders: 3,
+                        live_streams: 1,
+                        pages_on_disk: 1,
+                    })
+                }
+                when the_render_has_a_server_error {
+                    let status = StatusCode::INTERNAL_SERVER_ERROR;
+                    to render_it_for_each_request_and_leave_the_stored_file {
+                        equal(RequestedPaths {
+                            statuses: vec![StatusCode::INTERNAL_SERVER_ERROR; 2],
+                            bodies: vec![Body::OfAnErrorRender, Body::OfAnErrorRender],
+                            renders: 3,
+                            live_streams: 1,
+                            pages_on_disk: 1,
+                        })
+                    }
+                }
+            }
+        }
+        when a_policy_has_one_stream_unit {
+            let units = Some(1_u64);
+            to refuse_the_second_path_while_the_first_keeps_its_stream {
+                equal(RequestedPaths {
+                    statuses: vec![StatusCode::NOT_FOUND, StatusCode::SERVICE_UNAVAILABLE],
+                    bodies: vec![Body::OfAnErrorRender, Body::Other],
+                    renders: 1,
+                    live_streams: 1,
+                    pages_on_disk: 0,
+                })
+            }
+            when the_render_succeeds {
+                let status = StatusCode::OK;
+                to refuse_the_second_path_while_the_first_keeps_its_stream {
+                    equal(RequestedPaths {
+                        statuses: vec![StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE],
+                        bodies: vec![Body::OfASuccessfulRender, Body::Other],
+                        renders: 1,
+                        live_streams: 1,
+                        pages_on_disk: 1,
+                    })
+                }
+            }
+            when they_name_one_path {
+                let paths = Paths::OneTwice;
+                to render_it_for_each_request_and_keep_one_stream_without_publishing_it {
+                    equal(RequestedPaths {
+                        statuses: vec![StatusCode::NOT_FOUND; 2],
+                        bodies: vec![Body::OfAnErrorRender, Body::OfAnErrorRender],
+                        renders: 2,
+                        live_streams: 1,
+                        pages_on_disk: 0,
+                    })
+                }
+                when the_generation_published_the_page_before_the_error_render {
+                    let before = Before::TheGenerationPublishedThePage;
+                    to serve_the_published_page_to_each_request {
+                        equal(RequestedPaths {
+                            statuses: vec![StatusCode::OK; 2],
+                            bodies: vec![Body::OfASuccessfulRender, Body::OfASuccessfulRender],
+                            renders: 2,
+                            live_streams: 1,
+                            pages_on_disk: 1,
+                        })
+                    }
+                }
+                when an_earlier_process_left_the_page_before_the_error_render {
+                    let before = Before::AnEarlierProcessLeftThePage;
+                    to serve_the_stored_page_to_each_request {
+                        equal(RequestedPaths {
+                            statuses: vec![StatusCode::OK; 2],
+                            bodies: vec![Body::WrittenOutsideARender, Body::WrittenOutsideARender],
+                            renders: 1,
+                            live_streams: 1,
+                            pages_on_disk: 1,
+                        })
+                    }
+                }
+                when the_stored_html_no_longer_matches_its_metadata_before_the_error_render {
+                    let before = Before::TheStoredHtmlNoLongerMatchesItsMetadata;
+                    to render_it_for_each_request_and_leave_the_stored_file {
+                        equal(RequestedPaths {
+                            statuses: vec![StatusCode::NOT_FOUND; 2],
+                            bodies: vec![Body::OfAnErrorRender, Body::OfAnErrorRender],
+                            renders: 3,
+                            live_streams: 1,
+                            pages_on_disk: 1,
+                        })
+                    }
+                }
             }
         }
     }
