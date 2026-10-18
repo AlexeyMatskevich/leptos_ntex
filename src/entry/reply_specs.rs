@@ -295,7 +295,7 @@ const SAMPLES: [(&str, FieldClass); 5] = [
 /// The pairs of a field of [`SAMPLES`] and an authorship whose field joins
 /// a response, as the section "Header fields" of the rustdoc of
 /// `ResponseOptions` states them.
-const JOINING: [(&str, Authorship); 14] = [
+const JOINING: [(&str, Authorship); 15] = [
     ("etag", Authorship::Application),
     ("content-location", Authorship::Application),
     ("content-language", Authorship::Application),
@@ -310,6 +310,7 @@ const JOINING: [(&str, Authorship); 14] = [
     ("x-application", Authorship::Revalidated),
     ("cache-control", Authorship::Refused),
     ("x-application", Authorship::Refused),
+    ("x-application", Authorship::Switching),
 ];
 
 /// The classes of fields that no field of [`SAMPLES`] is of.
@@ -429,6 +430,83 @@ lets_expect! {
                     status: 400,
                     fields: vec!["cache-control", "x-application"],
                 })
+            }
+        }
+    }
+}
+
+/// A field of each class of [`field_rule`]: of [`FieldRule::Protocol`] and
+/// of each [`FieldClass`], in this order.
+const OF_EACH_RULE: [&str; 5] = [
+    "upgrade",
+    "etag",
+    "content-language",
+    "cache-control",
+    "x-application",
+];
+
+/// The header map with the values `values` of the fields `names`, each
+/// field with each value, in this order.
+fn fields_with(names: &[&'static str], values: &[&'static str]) -> HeaderMap {
+    let mut fields = HeaderMap::new();
+    for name in names {
+        for value in values {
+            fields.append(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+    }
+    fields
+}
+
+/// The lines of the [`switching_fields`] of a response with the fields
+/// `answered` and of parts with the fields `set`, when the application set
+/// any, ordered by name, each name with its values in their order.
+fn switching(answered: HeaderMap, set: Option<HeaderMap>) -> Vec<(String, String)> {
+    let parts = set.map(|headers| ResponseParts {
+        status: None,
+        headers,
+    });
+    let mut lines: Vec<(String, String)> = switching_fields(&answered, parts)
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+        .collect();
+    lines.sort_by(|left, right| left.0.cmp(&right.0));
+    lines
+}
+
+/// `name: value`, as a line of [`switching`].
+fn line(name: &str, value: &str) -> (String, String) {
+    (name.to_owned(), value.to_owned())
+}
+
+lets_expect! {
+    expect(switching(answered, set)) as the_fields_of_the_application_for_the_101 {
+        let answered = fields_with(&OF_EACH_RULE, &["answered"]);
+        let set: Option<HeaderMap> = None;
+        to are_its_application_fields_alone { equal(vec![line("x-application", "answered")]) }
+        when the_response_has_several_values_of_a_field {
+            let answered = fields_with(&OF_EACH_RULE, &["first", "second"]);
+            to keep_each_value_in_its_order {
+                equal(vec![line("x-application", "first"), line("x-application", "second")])
+            }
+        }
+        when the_application_set_fields_through_response_options {
+            let set = Some(fields_with(&OF_EACH_RULE, &["set"]));
+            to join_its_application_fields_after_those_of_the_response {
+                equal(vec![line("x-application", "answered"), line("x-application", "set")])
+            }
+            when the_response_has_no_fields {
+                let answered = HeaderMap::new();
+                to are_the_application_fields_set_alone { equal(vec![line("x-application", "set")]) }
+            }
+            when a_field_set_takes_one_value {
+                let answered = fields_with(&["location"], &["/answered"]);
+                let set = Some(fields_with(&["location"], &["/first", "/set"]));
+                to is_the_last_value_set_in_place_of_that_of_the_response {
+                    equal(vec![line("location", "/set")])
+                }
             }
         }
     }

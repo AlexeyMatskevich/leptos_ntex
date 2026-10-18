@@ -1,0 +1,23 @@
+about = "the 101 of a WebSocket upgrade takes the content, selection and freshness fields of the application with its application fields"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_sample_fields_for_each_authorship::to_join_a_response_as_the_rustdoc_of_response_options_states",
+    "entry::reply::specs::expect_the_fields_of_the_application_for_the_101::to_are_its_application_fields_alone",
+    "entry::reply::specs::expect_the_fields_of_the_application_for_the_101::when_the_response_has_several_values_of_a_field::to_keep_each_value_in_its_order",
+    "entry::reply::specs::expect_the_fields_of_the_application_for_the_101::when_the_application_set_fields_through_response_options::to_join_its_application_fields_after_those_of_the_response",
+    "entry::reply::specs::expect_the_fields_of_the_application_for_the_101::when_the_application_set_fields_through_response_options::when_the_response_has_no_fields::to_are_the_application_fields_set_alone",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+        (FieldClass::Content, Authorship::Switching)
+        | (FieldClass::Selection, Authorship::Switching)
+        | (FieldClass::Freshness, Authorship::Switching) => false,
+"""
+replace = """
+        (FieldClass::Content, Authorship::Switching)
+        | (FieldClass::Selection, Authorship::Switching)
+        | (FieldClass::Freshness, Authorship::Switching) => true,
+"""

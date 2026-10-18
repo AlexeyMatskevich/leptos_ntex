@@ -1,0 +1,33 @@
+about = "the 101 of a WebSocket upgrade takes the content, selection and freshness fields of the application with its application fields"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_type::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_encoding::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_range::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_accept_ranges::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_etag::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_last_modified::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_digest::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_digest::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_language::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_location::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_repr_digest::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_content_disposition::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_an_unknown_content_field::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_cache_control::to_keeps_the_handshake_fields",
+    "tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_expires::to_keeps_the_handshake_fields",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+        (FieldClass::Content, Authorship::Switching)
+        | (FieldClass::Selection, Authorship::Switching)
+        | (FieldClass::Freshness, Authorship::Switching) => false,
+"""
+replace = """
+        (FieldClass::Content, Authorship::Switching)
+        | (FieldClass::Selection, Authorship::Switching)
+        | (FieldClass::Freshness, Authorship::Switching) => true,
+"""

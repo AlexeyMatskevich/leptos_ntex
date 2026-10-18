@@ -31,10 +31,10 @@ fails = [
 ]
 
 [[edit]]
-file = "src/server_fn/websocket.rs"
+file = "src/entry/reply.rs"
 find = """
-        if !belongs_to_the_handshake(name) {
+        if joins {
 """
 replace = """
-        if !belongs_to_the_handshake(name) || name.as_str() != "" {
+        if joins || name.as_str() != "" {
 """

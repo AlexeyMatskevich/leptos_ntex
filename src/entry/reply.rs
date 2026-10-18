@@ -1,7 +1,7 @@
 //! What a handler of the adapter answers, [`Reply`], and the one place
 //! where an answer becomes the response that ntex sends, [`Reply::finish`].
 
-use super::{FieldClass, merge};
+use super::{FieldClass, FieldRule, field_rule, merge};
 use crate::files::Served;
 use crate::owner::Life;
 use crate::response::{PageBody, ResponseParts};
@@ -54,9 +54,10 @@ enum Content {
 }
 
 enumerated! {
-    /// Who wrote the content of a [`Reply`] that carries the fields that
-    /// the application set: the column of [`applies`] that its fields are
-    /// applied by.
+    /// Who wrote the content of a response that carries fields that the
+    /// application set, the content of a [`Reply`] or the `101` of a
+    /// WebSocket handshake whose fields [`switching_fields`] gives: the
+    /// column of [`applies`] that its fields are applied by.
     pub(crate) enum Authorship {
         /// The application: a page or what the chain of a server function
         /// returned.
@@ -69,15 +70,20 @@ enumerated! {
         Revalidated,
         /// The adapter, in place of the answer of the application.
         Refused,
+        /// The adapter, with the `101` that switches the connection of a
+        /// WebSocket handshake in place of the response that the application
+        /// returned to it.
+        Switching,
     }
 }
 
 /// Whether the field `name`, of `class`, that the application set through
-/// `ResponseOptions` joins a response of `authorship`: the rule that the
-/// section "Header fields" of the rustdoc of
-/// [`ResponseOptions`](crate::ResponseOptions) states. The fields of
-/// [`FieldRule::Protocol`](super::FieldRule::Protocol) that the application
-/// set through `ResponseOptions` join no response.
+/// `ResponseOptions`, or, for [`Authorship::Switching`], on the response
+/// that it returned to the handshake, joins a response of `authorship`: the
+/// rule that the section "Header fields" of the rustdoc of
+/// [`ResponseOptions`](crate::ResponseOptions) states. [`merge`] and
+/// [`switching_fields`] leave out the fields of [`FieldRule::Protocol`]
+/// before they ask it.
 fn applies(name: &HeaderName, class: FieldClass, authorship: Authorship) -> bool {
     match (class, authorship) {
         (FieldClass::Content, Authorship::Application)
@@ -90,12 +96,16 @@ fn applies(name: &HeaderName, class: FieldClass, authorship: Authorship) -> bool
         | (FieldClass::Application, Authorship::Application)
         | (FieldClass::Application, Authorship::Stored)
         | (FieldClass::Application, Authorship::Revalidated)
+        | (FieldClass::Application, Authorship::Switching)
         | (FieldClass::Application, Authorship::Refused) => true,
         (FieldClass::Selection, Authorship::Revalidated) => name != header::CONTENT_LANGUAGE,
         (FieldClass::Content, Authorship::Stored)
         | (FieldClass::Content, Authorship::Revalidated)
         | (FieldClass::Content, Authorship::Refused)
         | (FieldClass::Selection, Authorship::Refused) => false,
+        (FieldClass::Content, Authorship::Switching)
+        | (FieldClass::Selection, Authorship::Switching)
+        | (FieldClass::Freshness, Authorship::Switching) => false,
     }
 }
 
@@ -104,7 +114,10 @@ fn applies(name: &HeaderName, class: FieldClass, authorship: Authorship) -> bool
 fn takes_the_status(authorship: Authorship) -> bool {
     match authorship {
         Authorship::Application => true,
-        Authorship::Stored | Authorship::Revalidated | Authorship::Refused => false,
+        Authorship::Stored
+        | Authorship::Revalidated
+        | Authorship::Refused
+        | Authorship::Switching => false,
     }
 }
 
@@ -118,14 +131,44 @@ fn status_after(status: StatusCode, set: Option<StatusCode>, authorship: Authors
     }
 }
 
-/// Applies `parts` to `response`, whose content `authorship` wrote: each
-/// header field by [`merge`] where [`applies`] holds for it, and the
-/// status of [`status_after`].
-fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {
-    merge(response.headers_mut(), &parts.headers, |name, class| {
+/// Merges into `headers`, of a response whose content `authorship` wrote,
+/// each header field of `fields`, which the application set through
+/// `ResponseOptions`, by [`merge`] where [`applies`] holds for it.
+fn join(headers: &mut HeaderMap, fields: &HeaderMap, authorship: Authorship) {
+    merge(headers, fields, |name, class| {
         applies(name, class, authorship)
     });
+}
+
+/// Applies `parts` to `response`, whose content `authorship` wrote: each
+/// header field by [`join`], and the status of [`status_after`].
+fn apply(response: &mut HttpResponse, parts: ResponseParts, authorship: Authorship) {
+    join(response.headers_mut(), &parts.headers, authorship);
     *response.status_mut() = status_after(response.status(), parts.status, authorship);
+}
+
+/// The header fields of the application for the `101` of a WebSocket
+/// handshake, of [`Authorship::Switching`]: each value of each field of
+/// `answered`, the fields of the response that the application returned to
+/// the handshake, whose [`field_rule`] is a [`FieldRule::Captured`] for
+/// which [`applies`] holds, with the fields of `parts`, which the
+/// application set through `ResponseOptions`, merged into them by [`join`].
+/// The status of `parts` is not applied.
+pub(crate) fn switching_fields(answered: &HeaderMap, parts: Option<ResponseParts>) -> HeaderMap {
+    let mut fields = HeaderMap::new();
+    for (name, value) in answered.iter() {
+        let joins = match field_rule(name) {
+            FieldRule::Captured { class, .. } => applies(name, class, Authorship::Switching),
+            FieldRule::Protocol => false,
+        };
+        if joins {
+            fields.append(name.clone(), value.clone());
+        }
+    }
+    if let Some(parts) = parts {
+        join(&mut fields, &parts.headers, Authorship::Switching);
+    }
+    fields
 }
 
 /// `response`, whose content `authorship` wrote, with `selectors`, unless

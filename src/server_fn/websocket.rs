@@ -34,7 +34,7 @@ use crate::{
     LeptosServerFnConfig,
     config::{server_fn_config, ws_channel_capacity},
     diag::{self, Level},
-    entry::{FieldClass, FieldRule, field_rule},
+    entry::switching_fields,
     response::ResponseOptions,
     server_fn::{NtexRequest, NtexServerResponse},
 };
@@ -551,24 +551,19 @@ fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResp
     }
 }
 
-/// The header fields that the application gave the answer to a handshake:
-/// those of `response`, with the headers of `options`, which are taken from
-/// it, merged into them by [`merge`](crate::entry::merge).
+/// The header fields for the `101` of a handshake: the [`switching_fields`]
+/// of the fields of `response` and of the parts of `options`, which are
+/// taken from it.
 fn application_fields(
     response: &NtexServerResponse,
     options: Option<&ResponseOptions>,
 ) -> header::HeaderMap {
-    let mut fields = response.0.headers().clone();
-    if let Some(options) = options {
-        let parts = std::mem::take(&mut *options.0.write().or_poisoned());
-        crate::entry::merge(&mut fields, &parts.headers, |_, _| true);
-    }
-    fields
+    let parts = options.map(|options| std::mem::take(&mut *options.0.write().or_poisoned()));
+    switching_fields(response.0.headers(), parts)
 }
 
 /// The `101` that answers the handshake of `request`, with `protocol` as
-/// its `Sec-WebSocket-Protocol` and the fields of `application` for which
-/// [`belongs_to_the_handshake`] does not hold.
+/// its `Sec-WebSocket-Protocol` and the fields of `application`.
 fn switching_protocols(
     request: &HttpRequest,
     protocol: Option<header::HeaderValue>,
@@ -580,9 +575,7 @@ fn switching_protocols(
         .no_chunking()
         .finish();
     for (name, value) in application.iter() {
-        if !belongs_to_the_handshake(name) {
-            response.headers_mut().append(name.clone(), value.clone());
-        }
+        response.headers_mut().append(name.clone(), value.clone());
     }
     if let Some(protocol) = protocol {
         response
@@ -591,20 +584,6 @@ fn switching_protocols(
     }
     response.headers_mut().remove(header::TRANSFER_ENCODING);
     response
-}
-
-/// Whether the `101` of a handshake leaves out the field `name` that the
-/// application set: whether `name` is not a field of
-/// [`FieldClass::Application`] by [`field_rule`]. The rustdoc of
-/// `NtexRequest::try_into_websocket` states this rule.
-fn belongs_to_the_handshake(name: &header::HeaderName) -> bool {
-    !matches!(
-        field_rule(name),
-        FieldRule::Captured {
-            class: FieldClass::Application,
-            ..
-        }
-    )
 }
 
 /// What the task of one upgraded connection needs besides the transport.

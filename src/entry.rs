@@ -31,8 +31,8 @@ macro_rules! enumerated {
 mod fields;
 mod reply;
 
-pub(crate) use fields::{FieldClass, FieldRule, field_rule, merge};
-pub(crate) use reply::{Reply, forbids_content, terminating};
+use fields::{FieldClass, FieldRule, field_rule, merge};
+pub(crate) use reply::{Reply, forbids_content, switching_fields, terminating};
 
 use crate::files::{Coding, FileRefusal};
 use crate::owner::{Life, OnPanic, OwnerContextFuture, Tasks};

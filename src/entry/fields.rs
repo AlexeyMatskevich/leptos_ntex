@@ -93,7 +93,7 @@ pub(crate) fn field_rule(name: &HeaderName) -> FieldRule {
 /// [`Merge`].
 /// The values of a field of [`FieldRule::Protocol`] join nothing, and the
 /// first such field in a process is reported once.
-pub(crate) fn merge(
+pub(super) fn merge(
     headers: &mut HeaderMap,
     fields: &HeaderMap,
     joins: impl Fn(&HeaderName, FieldClass) -> bool,

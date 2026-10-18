@@ -4,9 +4,9 @@ target = "lib"
 fails = ["tests::websocket::expect_websocket_function_handshake::when_the_application_sets_a_response_field::when_the_field_belongs_to_the_handshake::when_it_is_transfer_encoding::to_keeps_the_handshake_fields"]
 
 [[edit]]
-file = "src/server_fn/websocket.rs"
-find = "        if !belongs_to_the_handshake(name) {\n"
-replace = "        if !belongs_to_the_handshake(name) || name.as_str() != \"\" {\n"
+file = "src/entry/reply.rs"
+find = "        if joins {\n"
+replace = "        if joins || name.as_str() != \"\" {\n"
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
