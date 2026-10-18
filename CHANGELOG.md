@@ -591,6 +591,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request right after the body. The head of the response that a handler of
   the adapter hands to ntex no longer carries `Transfer-Encoding` or
   `Content-Length` lines.
+- Remove the `Transfer-Encoding` and `Content-Length` lines from the head of
+  the response that the service of `get_server_fn_service` returns, and turn
+  off chunked coding on that head for a streamed body to an HTTP/1.0
+  request. The rustdoc of `get_server_fn_service` gives the rule. 0.8.0
+  returned that response with the head that the function or its middleware
+  gave it.
 - Release the body of a response of a handler of the adapter, and the
   reactive `Owner` that the body holds, when the client closes an HTTP/1
   connection while that body waits for its next chunk. While the body

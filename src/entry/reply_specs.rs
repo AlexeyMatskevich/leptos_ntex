@@ -55,7 +55,7 @@ async fn scope(version: Version, fails: bool) -> Observation {
         version,
         Some(io.get_ref().clone()),
         response,
-        false,
+        Exit::Service,
         PROBE_PERIOD,
     );
     let mut body = response.take_body();
@@ -1321,8 +1321,8 @@ lets_expect! {
     }
 }
 
-/// The body of a response that [`framing_handed_to_ntex`] hands to [`sent`],
-/// by its size.
+/// The body of a response that [`framing_handed_to_ntex`] and
+/// [`body_handed_out`] hand out, by its size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SizeOfTheBody {
     None,
@@ -1331,8 +1331,122 @@ enum SizeOfTheBody {
     Stream,
 }
 
-/// The framing that the head of a response tells ntex, as [`sent`] hands
-/// it to ntex.
+/// The framing lines that the head of a response carries before it is
+/// handed out: `transfer-encoding: chunked`, `content-length: 3`, both or
+/// neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FramingLines {
+    Both,
+    TransferEncoding,
+    ContentLength,
+    Neither,
+}
+
+/// Who hands a response out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandedOutBy {
+    /// [`sent`], the exit of [`Reply::finish`].
+    Handler,
+    /// The service of [`FramedBySpec`] that `get_server_fn_service`
+    /// returns, whose middleware answers with the response.
+    Service,
+}
+
+thread_local! {
+    /// The response with which [`AnswersWithThePrepared`] answers.
+    static PREPARED: RefCell<Option<HttpResponse>> = const { RefCell::new(None) };
+}
+
+#[server(
+    name = FramedBySpec,
+    prefix = "/reply_specs",
+    endpoint = "framed",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(AnswersWithThePrepared)]
+async fn framed_by_spec() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+/// A server-function middleware that answers with the response in
+/// [`PREPARED`], without running the function that it wraps.
+struct AnswersWithThePrepared;
+
+impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
+    for AnswersWithThePrepared
+{
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(inner.ser, AnswersWithThePrepared)
+    }
+}
+
+impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerResponse>
+    for AnswersWithThePrepared
+{
+    fn run(
+        &mut self,
+        _: crate::NtexRequest,
+        _: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::NtexServerResponse> + Send>>
+    {
+        let response = PREPARED
+            .with(|prepared| prepared.borrow_mut().take())
+            .expect("the leaf prepares the response");
+        let response = crate::NtexServerResponse::from(response);
+        Box::pin(async move { response })
+    }
+}
+
+/// A response with `status`, whose body has the size of `body`, three bytes
+/// `abc` when it has content, and whose head carries `lines`.
+fn prepared(status: u16, body: SizeOfTheBody, lines: FramingLines) -> HttpResponse {
+    let body = match body {
+        SizeOfTheBody::None => Body::None,
+        SizeOfTheBody::Empty => Body::Empty,
+        SizeOfTheBody::Sized => Body::from(Bytes::from_static(b"abc")),
+        SizeOfTheBody::Stream => Body::from_message(OneBody(Some(Ok(Bytes::from_static(b"abc"))))),
+    };
+    let mut response = HttpResponse::build(StatusCode::from_u16(status).unwrap());
+    if matches!(lines, FramingLines::Both | FramingLines::TransferEncoding) {
+        response.header(header::TRANSFER_ENCODING, "chunked");
+    }
+    if matches!(lines, FramingLines::Both | FramingLines::ContentLength) {
+        response.header(header::CONTENT_LENGTH, "3");
+    }
+    response.body(body)
+}
+
+/// `response` as `producer` hands it out for `request`.
+async fn handed_out(
+    producer: HandedOutBy,
+    request: HttpRequest,
+    response: HttpResponse,
+) -> HttpResponse {
+    match producer {
+        HandedOutBy::Handler => sent(&request, response, PROBE_PERIOD),
+        HandedOutBy::Service => {
+            PREPARED.with(|prepared| *prepared.borrow_mut() = Some(response));
+            let mut service = crate::get_server_fn_service(
+                <FramedBySpec as server_fn::ServerFn>::PATH,
+                &ntex::http::Method::POST,
+            )
+            .expect("the function is registered");
+            service
+                .run(crate::NtexRequest::from((
+                    request,
+                    ntex::http::Payload::None,
+                )))
+                .await
+                .take()
+        }
+    }
+}
+
+/// The framing that the head of a response tells ntex, as it is handed
+/// out.
 #[derive(Debug, PartialEq, Eq)]
 struct HeadFraming {
     /// Whether ntex may frame a streamed body in chunks.
@@ -1343,34 +1457,36 @@ struct HeadFraming {
     lines: Vec<&'static str>,
 }
 
-/// The [`HeadFraming`] of the response that [`sent`] hands to ntex for a
-/// GET of `version`, from a response with `status` whose body has the size
-/// of `body` and whose head has the lines `transfer-encoding: chunked` and
-/// `content-length: 3` of its own.
-fn framing_handed_to_ntex(version: Version, body: SizeOfTheBody, status: u16) -> HeadFraming {
-    let request = ntex::web::test::TestRequest::default()
-        .version(version)
-        .to_http_request();
-    let body = match body {
-        SizeOfTheBody::None => Body::None,
-        SizeOfTheBody::Empty => Body::Empty,
-        SizeOfTheBody::Sized => Body::from(Bytes::from_static(b"abc")),
-        SizeOfTheBody::Stream => Body::from_message(OneBody(Some(Ok(Bytes::from_static(b"abc"))))),
-    };
-    let response = HttpResponse::build(StatusCode::from_u16(status).unwrap())
-        .header(header::TRANSFER_ENCODING, "chunked")
-        .header(header::CONTENT_LENGTH, "3")
-        .body(body);
-    let response = sent(&request, response, PROBE_PERIOD);
-    let head = response.head();
-    HeadFraming {
-        chunked: head.chunked(),
-        closes: head.connection_type() == ntex::http::ConnectionType::Close,
-        lines: ["transfer-encoding", "content-length"]
-            .into_iter()
-            .filter(|&name| head.headers.contains_key(name))
-            .collect(),
-    }
+/// The [`HeadFraming`] of the response that `producer` hands out for a GET
+/// of `version`, from the [`prepared`] response of `status`, `body` and
+/// `lines`.
+///
+/// The lines are varied for a streamed body alone: the head that is handed
+/// out keeps none of them whatever the size of the body, and the HTTP/1
+/// encoder of ntex 3.12.3 writes them only for a streamed body that it does
+/// not chunk.
+fn framing_handed_to_ntex(
+    producer: HandedOutBy,
+    version: Version,
+    body: SizeOfTheBody,
+    lines: FramingLines,
+    status: u16,
+) -> HeadFraming {
+    crate::tests::run_ntex(async move {
+        let request = ntex::web::test::TestRequest::default()
+            .version(version)
+            .to_http_request();
+        let response = handed_out(producer, request, prepared(status, body, lines)).await;
+        let head = response.head();
+        HeadFraming {
+            chunked: head.chunked(),
+            closes: head.connection_type() == ntex::http::ConnectionType::Close,
+            lines: ["transfer-encoding", "content-length"]
+                .into_iter()
+                .filter(|&name| head.headers.contains_key(name))
+                .collect(),
+        }
+    })
 }
 
 /// The framing of a head that leaves the framing to ntex: chunks for a
@@ -1383,13 +1499,65 @@ fn left_to_ntex() -> HeadFraming {
     }
 }
 
+/// The framing of a head whose body the close of the connection ends.
+fn delimited_by_the_close() -> HeadFraming {
+    HeadFraming {
+        chunked: false,
+        closes: true,
+        lines: vec![],
+    }
+}
+
+/// The size of the body of the response that `producer` hands out for a
+/// request of HTTP/1.1 with `method`, from the [`prepared`] response with
+/// the status `200`, `body` and no framing line, and the chunks of that
+/// body, read to its end, as text.
+fn body_handed_out(
+    producer: HandedOutBy,
+    method: Method,
+    body: SizeOfTheBody,
+) -> (BodySize, String) {
+    crate::tests::run_ntex(async move {
+        let request = ntex::web::test::TestRequest::default()
+            .method(method)
+            .to_http_request();
+        let mut response = handed_out(
+            producer,
+            request,
+            prepared(200, body, FramingLines::Neither),
+        )
+        .await;
+        let mut body = response.take_body();
+        let size = body.size();
+        let mut read = Vec::new();
+        while let Some(chunk) = poll_fn(|cx| body.poll_next_chunk(cx)).await {
+            read.extend_from_slice(&chunk.expect("the body yields its chunks"));
+        }
+        (size, String::from_utf8(read).expect("the chunks are text"))
+    })
+}
+
 lets_expect! {
-    expect(framing_handed_to_ntex(version, body, status)) as the_framing_of_a_response_handed_to_ntex {
+    expect(framing_handed_to_ntex(producer, version, body, lines, status)) as the_framing_of_a_response_handed_to_ntex {
+        let producer = HandedOutBy::Handler;
         let version = Version::HTTP_11;
         let body = SizeOfTheBody::Stream;
+        let lines = FramingLines::Both;
         let status = 200;
 
         to is_left_to_ntex { equal(left_to_ntex()) }
+        when the_head_carries_only_transfer_encoding {
+            let lines = FramingLines::TransferEncoding;
+            to is_left_to_ntex { equal(left_to_ntex()) }
+        }
+        when the_head_carries_only_content_length {
+            let lines = FramingLines::ContentLength;
+            to is_left_to_ntex { equal(left_to_ntex()) }
+        }
+        when the_head_carries_no_framing_line {
+            let lines = FramingLines::Neither;
+            to is_left_to_ntex { equal(left_to_ntex()) }
+        }
         when the_body_has_a_length {
             let body = SizeOfTheBody::Sized;
             to is_left_to_ntex { equal(left_to_ntex()) }
@@ -1404,8 +1572,18 @@ lets_expect! {
         }
         when the_request_is_http_10 {
             let version = Version::HTTP_10;
-            to frames_no_chunks_and_closes_the_connection {
-                equal(HeadFraming { chunked: false, closes: true, lines: vec![] })
+            to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
+            when the_head_carries_only_transfer_encoding {
+                let lines = FramingLines::TransferEncoding;
+                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
+            }
+            when the_head_carries_only_content_length {
+                let lines = FramingLines::ContentLength;
+                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
+            }
+            when the_head_carries_no_framing_line {
+                let lines = FramingLines::Neither;
+                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
             }
             when the_body_has_a_length {
                 let body = SizeOfTheBody::Sized;
@@ -1430,6 +1608,103 @@ lets_expect! {
             when the_body_has_a_length {
                 let body = SizeOfTheBody::Sized;
                 to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+        }
+        when it_is_the_response_of_the_service_of_a_server_function {
+            let producer = HandedOutBy::Service;
+
+            to is_left_to_ntex { equal(left_to_ntex()) }
+            when the_head_carries_only_transfer_encoding {
+                let lines = FramingLines::TransferEncoding;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when the_head_carries_only_content_length {
+                let lines = FramingLines::ContentLength;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when the_head_carries_no_framing_line {
+                let lines = FramingLines::Neither;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when the_body_has_a_length {
+                let body = SizeOfTheBody::Sized;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when the_body_is_empty {
+                let body = SizeOfTheBody::Empty;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when there_is_no_body {
+                let body = SizeOfTheBody::None;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when the_request_is_http_10 {
+                let version = Version::HTTP_10;
+                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
+                when the_head_carries_only_transfer_encoding {
+                    let lines = FramingLines::TransferEncoding;
+                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
+                }
+                when the_head_carries_only_content_length {
+                    let lines = FramingLines::ContentLength;
+                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
+                }
+                when the_head_carries_no_framing_line {
+                    let lines = FramingLines::Neither;
+                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
+                }
+                when the_body_has_a_length {
+                    let body = SizeOfTheBody::Sized;
+                    to is_left_to_ntex { equal(left_to_ntex()) }
+                }
+                when the_body_is_empty {
+                    let body = SizeOfTheBody::Empty;
+                    to is_left_to_ntex { equal(left_to_ntex()) }
+                }
+                when there_is_no_body {
+                    let body = SizeOfTheBody::None;
+                    to is_left_to_ntex { equal(left_to_ntex()) }
+                }
+            }
+            when the_request_is_http_2 {
+                let version = Version::HTTP_2;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+                when the_body_has_a_length {
+                    let body = SizeOfTheBody::Sized;
+                    to is_left_to_ntex { equal(left_to_ntex()) }
+                }
+            }
+        }
+    }
+
+    expect(body_handed_out(producer, method, body)) as the_body_of_a_response_handed_out {
+        let producer = HandedOutBy::Service;
+        let method = Method::GET;
+        let body = SizeOfTheBody::Stream;
+
+        to yields_its_chunks { equal((BodySize::Stream, "abc".to_owned())) }
+        when the_body_has_a_length {
+            let body = SizeOfTheBody::Sized;
+            to yields_its_chunks { equal((BodySize::Sized(3), "abc".to_owned())) }
+        }
+        when the_body_is_empty {
+            let body = SizeOfTheBody::Empty;
+            to yields_no_chunk { equal((BodySize::Empty, String::new())) }
+        }
+        when there_is_no_body {
+            let body = SizeOfTheBody::None;
+            to yields_no_chunk { equal((BodySize::None, String::new())) }
+        }
+        when the_request_is_head {
+            let method = Method::HEAD;
+            to yields_its_chunks_also_for_head { equal((BodySize::Stream, "abc".to_owned())) }
+        }
+        when it_is_the_answer_of_a_handler {
+            let producer = HandedOutBy::Handler;
+            to yields_its_chunks { equal((BodySize::Stream, "abc".to_owned())) }
+            when the_request_is_head {
+                let method = Method::HEAD;
+                to yields_no_chunk_for_head { equal((BodySize::Stream, String::new())) }
             }
         }
     }

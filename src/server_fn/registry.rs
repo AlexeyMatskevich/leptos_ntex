@@ -179,6 +179,12 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// an error, before it returns the error, also when the handler polls that
 /// body itself.
 ///
+/// The head of the response of the service carries no `Transfer-Encoding`
+/// and no `Content-Length` line. For a request of HTTP/1.0, when the body of
+/// that response reports the size `BodySize::Stream`, chunked coding is
+/// turned off on that head (`ResponseHead::no_chunking`) and its connection
+/// type is `ConnectionType::Close`.
+///
 /// # Form redirect
 ///
 /// The service runs the function inside a service of its own, inside the

@@ -2218,22 +2218,66 @@ fn misframed_over_http_10(producers: &[Producer], form: Http10Form) -> Vec<(Prod
         .collect()
 }
 
+/// Who returns the response of the middleware of [`FramedByItsMiddleware`]
+/// to ntex.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReturnedBy {
+    /// The handler of the adapter that the application of
+    /// [`Entry::FunctionMiddleware`] routes the request to.
+    TheAdapter,
+    /// [`returns_the_service_response`], a handler of the application.
+    AHandlerOfTheApplication,
+}
+
+/// A handler of the application that runs the service of the server
+/// function at the path and the method of `req` from
+/// `get_server_fn_service` and returns the response of that service as it
+/// is.
+async fn returns_the_service_response(
+    req: ntex::web::HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> HttpResponse {
+    let mut service =
+        crate::get_server_fn_service(req.path(), req.method()).expect("the function is registered");
+    service
+        .run(crate::NtexRequest::from((req, payload.into_inner())))
+        .await
+        .take()
+}
+
 /// What a client of HTTP/1.0 reads of the response to the request of
-/// [`FramedByItsMiddleware`] with `content-length: 0`, in `form`, sent to
-/// the application of [`Entry::FunctionMiddleware`], by
-/// [`read_over_http_10`].
-fn read_of_own_framing_over_http_10(form: Http10Form) -> Result<ReadOverHttp10, String> {
+/// [`FramedByItsMiddleware`] with `content-length: 0`, in `form`, when
+/// `returned_by` returns it, by [`read_over_http_10`] for the application
+/// of [`Entry::FunctionMiddleware`], and else by [`read_from`] for an
+/// application whose one route, at the path of that function, is
+/// [`returns_the_service_response`].
+fn read_of_own_framing_over_http_10(
+    form: Http10Form,
+    returned_by: ReturnedBy,
+) -> Result<ReadOverHttp10, String> {
     let call = Call::post(FramedByItsMiddleware::PATH)
         .header("host", "example.test")
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
         .body([""]);
-    read_over_http_10(
-        Entry::FunctionMiddleware,
-        form,
-        call,
-        Framing::ContentLength,
-    )
+    match returned_by {
+        ReturnedBy::TheAdapter => read_over_http_10(
+            Entry::FunctionMiddleware,
+            form,
+            call,
+            Framing::ContentLength,
+        ),
+        ReturnedBy::AHandlerOfTheApplication => {
+            on_stand(Entry::FunctionMiddleware, move || async move {
+                let peer = MemoryPeer::serve(App::new().route(
+                    FramedByItsMiddleware::PATH,
+                    ntex::web::post().to(returns_the_service_response),
+                ))
+                .await;
+                read_from(peer, form, call, Framing::ContentLength).await
+            })?
+        }
+    }
 }
 
 /// What a client of HTTP/1.0 reads of the response to the
@@ -2435,8 +2479,9 @@ lets_expect! {
             }
         }
     }
-    expect(read_of_own_framing_over_http_10(form)) as the_streamed_answer_of_a_middleware_with_framing_lines_of_its_own_over_http_10 {
+    expect(read_of_own_framing_over_http_10(form, returned_by)) as the_streamed_answer_of_a_middleware_with_framing_lines_of_its_own_over_http_10 {
         let form = Http10Form::Plain;
+        let returned_by = ReturnedBy::TheAdapter;
         to is_delimited_by_the_end_of_the_connection_alone {
             equal(Ok(ReadOverHttp10 {
                 status: 200,
@@ -2446,6 +2491,19 @@ lets_expect! {
                 body: "framed by its end".to_owned(),
                 next_answered: false,
             }))
+        }
+        when a_handler_of_the_application_returns_it_from_the_service_of_the_function {
+            let returned_by = ReturnedBy::AHandlerOfTheApplication;
+            to is_delimited_by_the_end_of_the_connection_alone {
+                equal(Ok(ReadOverHttp10 {
+                    status: 200,
+                    transfer_encoding: vec![],
+                    content_length: vec![],
+                    connection: vec![],
+                    body: "framed by its end".to_owned(),
+                    next_answered: false,
+                }))
+            }
         }
     }
     expect(provocations_answered_otherwise()) as the_entries_provoking_the_refusals {

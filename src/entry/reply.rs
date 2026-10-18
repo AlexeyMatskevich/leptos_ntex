@@ -348,29 +348,22 @@ impl Reply {
     }
 }
 
-/// `response` as ntex sends it for `req`: with the body of
-/// [`without_content`] in place of its body, which is dropped without a
-/// poll, when that function gives one, and else with its body inside
-/// [`Contained`], whose [`Probe`] has `period`; with its head framed by
-/// [`frame`].
+/// `response` as ntex sends it for `req`, through [`contain`] at
+/// [`Exit::Reply`], whose [`Probe`] has `period`.
 fn sent(req: &HttpRequest, response: HttpResponse, period: Millis) -> HttpResponse {
-    let status = response.status();
-    let version = req.version();
-    let io = held(version, req.io().cloned());
     let head_only = req.method() == Method::HEAD;
-    response.map_body(|head, body| {
-        let body = match without_content(status, body.size()) {
-            Some(bodiless) => ResponseBody::Other(bodiless),
-            None => contained(body, io, head_only, period),
-        };
-        frame(head, delimited_by_close(version, body.size()));
-        body
-    })
+    contain(
+        req.version(),
+        req.io().cloned(),
+        response,
+        Exit::Reply { head_only },
+        period,
+    )
 }
 
 /// Whether [`frame`] turns off chunked coding and sets the connection type
 /// `Close` for the response to a request of `version` whose body, as
-/// [`sent`] hands it to ntex, has `size`: for `Version::HTTP_10` and
+/// [`contain`] hands it out, has `size`: for `Version::HTTP_10` and
 /// `BodySize::Stream`.
 ///
 /// A server must not send `Transfer-Encoding` in a response to a request
@@ -383,11 +376,11 @@ fn delimited_by_close(version: Version, size: BodySize) -> bool {
 
 /// Leaves the framing of a response to the encoder of ntex: removes the
 /// `Transfer-Encoding` and `Content-Length` lines from `head`, and, when
-/// `closes`, which [`sent`] takes from [`delimited_by_close`], holds, turns
-/// off chunked coding and sets the connection type `Close`. The end of the
-/// connection after the response is left to ntex: a body layer of the
-/// application can write after the end of the body that [`sent`] gives, or
-/// read that body to its end before the head is written.
+/// `closes`, which [`contain`] takes from [`delimited_by_close`], holds,
+/// turns off chunked coding and sets the connection type `Close`. The end of
+/// the connection after the response is left to ntex: a body layer of the
+/// application can write after the end of the body that [`contain`] hands
+/// out, or read that body to its end before the head is written.
 ///
 /// The HTTP/1 encoder of ntex 3.12.3 does not take the version of the
 /// request into account when it chooses chunked coding for a streamed body.
@@ -441,29 +434,61 @@ fn without_content(status: StatusCode, size: BodySize) -> Option<Body> {
     }
 }
 
-/// `response` for `req` with its body inside [`Contained`], which yields
-/// the chunks of that body also for HEAD.
+/// `response` for `req` as the service that `get_server_fn_service`
+/// returns hands it out, through [`contain`] at [`Exit::Service`]: its body
+/// inside [`Contained`], which yields the chunks of that body also for HEAD,
+/// and its head framed by [`frame`].
 pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
     contain(
         req.version(),
         req.io().cloned(),
         response,
-        false,
+        Exit::Service,
         PROBE_PERIOD,
     )
 }
 
-/// `response` with its body inside [`Contained`], which holds `io` as
-/// [`held`] gives it and whose [`Probe`] has `period`.
+/// The exit through which [`contain`] hands out a response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    /// [`sent`], the exit of [`Reply::finish`], for a request whose method
+    /// is HEAD when `head_only`.
+    Reply { head_only: bool },
+    /// [`terminating`], the exit of the service that `get_server_fn_service`
+    /// returns.
+    Service,
+}
+
+/// `response`, for a request of `version` over the connection `io`, as
+/// `exit` hands it out: at [`Exit::Reply`], with the body of
+/// [`without_content`] in place of its body, which is dropped without a
+/// poll, when that function gives one; otherwise with its body inside
+/// [`Contained`], which holds `io` as [`held`] gives it, ends at once for
+/// [`Exit::Reply`] with `head_only` and whose [`Probe`] has `period`. At
+/// each exit its head is framed by [`frame`], with the `closes` that
+/// [`delimited_by_close`] gives for `version` and the size of the body that
+/// this function hands out.
 fn contain(
     version: Version,
     io: Option<IoRef>,
     response: HttpResponse,
-    head_only: bool,
+    exit: Exit,
     period: Millis,
 ) -> HttpResponse {
     let io = held(version, io);
-    response.map_body(|_, body| contained(body, io, head_only, period))
+    let head_only = exit == Exit::Reply { head_only: true };
+    response.map_body(|head, body| {
+        let bodiless = match exit {
+            Exit::Reply { .. } => without_content(head.status, body.size()),
+            Exit::Service => None,
+        };
+        let body = match bodiless {
+            Some(bodiless) => ResponseBody::Other(bodiless),
+            None => contained(body, io, head_only, period),
+        };
+        frame(head, delimited_by_close(version, body.size()));
+        body
+    })
 }
 
 /// `io` for a request of `version`: `io` for HTTP/1.0 and HTTP/1.1, and
@@ -499,13 +524,13 @@ fn contained(
     }))
 }
 
-/// The body that ntex sends for a reply whose body has content, as
-/// [`sent`] gives it, and for the response of the service that
-/// `get_server_fn_service` returns ([`terminating`]), around the body of its
-/// content. It reports the size of that body and yields its chunks, except
-/// in two cases:
+/// The body that [`contain`] hands out around the body of a response: at
+/// [`Exit::Service`], and at [`Exit::Reply`] unless [`without_content`]
+/// gives a body in its place. It reports the size of that body and yields
+/// its chunks, except in two cases:
 ///
-/// - For HEAD (`head_only`) it ends at once and never polls that body.
+/// - At [`Exit::Reply`] for HEAD (`head_only`) it ends at once and never
+///   polls that body.
 ///   The HTTP/1 dispatcher of ntex 3.12.3 writes no bytes of a body for
 ///   HEAD, but polls a sized or streamed body to its end.
 /// - When that body fails and `io`, the connection of an HTTP/1 request, is
