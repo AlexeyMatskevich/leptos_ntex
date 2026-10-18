@@ -247,7 +247,8 @@ A WebSocket server function runs before the `101`: the connection is upgraded
 once the function and its server-function middleware have returned, and the
 handshake can be answered over HTTP instead, for example for an error of the
 function, for a status set through `ResponseOptions`, and for the `302` that the
-form redirect of `server_fn` gives a handshake with `Accept: text/html`. The
+form redirect of `server_fn` gives a handshake with `Accept: text/html` when the
+service of the function keeps its `Location`. The
 `try_into_websocket` of `NtexRequest` in the [API
 docs](https://docs.rs/leptos-ntex-unofficial) gives the rule. Authenticate
 requests and check cookie/CSRF and WebSocket Origin policy in ntex middleware,
@@ -645,8 +646,9 @@ ntex's `ConnectionInfo` trusts `Forwarded`, `X-Forwarded-Host`, and
 `X-Forwarded-Proto` when resolving the request host and scheme. If the
 application runs behind a reverse proxy, configure the proxy to strip any
 client-supplied forwarding headers and set trusted values itself before the
-request reaches ntex. This matters for same-origin decisions such as the
-HTML-form server-function referrer fallback.
+request reaches ntex. The service of a server function takes the origin of the
+request for its form redirect from that host and scheme; the section "Form
+redirect" of the rustdoc of `get_server_fn_service` gives the rule.
 
 ## Development
 

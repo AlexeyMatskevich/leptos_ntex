@@ -222,25 +222,21 @@ Two paths, chosen at registration time:
   increment per request.
 
 Both paths share `dispatch_server_fn(...)`, which sets up the reactive
-`Owner`, provided contexts (`Request`, `ResponseOptions`), the
-referrer-based 302 fallback for HTML form submissions, and the
+`Owner`, provided contexts (`Request`, `ResponseOptions`), and the
 `Location` header merge from `ResponseOptions` (singleton response
 headers replace earlier values; list overrides such as `Cache-Control`
 replace the old set while preserving all new values; `Set-Cookie` and
 other append-policy fields retain earlier values).
 
-The referrer fallback is same-origin only. `server_fn`'s own
-form-redirect feature decides whether to echo the raw `Referer` using a
-loose `Accept: …contains("text/html")` check, so a server-fn `Location`
-derived from the referrer can reach `dispatch_server_fn` even for
-`Accept` shapes the integration's strict parser rejects (e.g.
-`text/html;q=0`) or rewritten error URLs. Rather than mirror every
-shape, the handler enforces the invariant wholesale: any `Location` left
-by the server-fn layer that does not resolve to the current origin is
-stripped (and a redirect status restored to `500` for a server-function
-error, otherwise `200`). Application-level
-redirects set through `redirect()` / `ResponseOptions` are applied
-afterwards and are unaffected.
+The redirect that `server_fn` gives an HTML form post is settled inside
+the service of the function, in a service that sits directly around the
+function and inside its middleware; the section "Form redirect" of the
+rustdoc of `get_server_fn_service` gives the rule. The service leaves a
+`Location` that a server-fn middleware sets as it is. `leptos_axum` 0.8.10 and
+`leptos_actix` 0.8.8 answer a request whose `Accept` contains
+`text/html` and that carries a `Referer` with a `302` to that `Referer`
+when the response of the service has no `Location`; the handlers of this
+crate do not.
 
 ## Payload limits and 413
 

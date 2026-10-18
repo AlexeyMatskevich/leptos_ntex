@@ -14,6 +14,7 @@ use std::{
 
 use crate::entry::{Refusal, terminating};
 use crate::owner::{Bare, Boundary, Stopped, bounded, bounded_body, caught};
+use crate::server_fn::handlers::FormRedirects;
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
 use crate::server_fn::websocket::Upgrading;
@@ -177,6 +178,30 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// or HTTP/1.1, and terminates that connection when a poll of the body yields
 /// an error, before it returns the error, also when the handler polls that
 /// body itself.
+///
+/// # Form redirect
+///
+/// The service runs the function inside a service of its own, inside the
+/// middleware of the function. When `Res::redirect` of [`NtexServerResponse`]
+/// set the status `302` and a `Location` on the response of the function, as
+/// `server_fn` does to send a request whose `Accept` contains `text/html`
+/// back to the page of its form, that service settles the redirect before the
+/// middleware gets the response. It reads the `Location` against the origin
+/// of the request, the scheme and the host that ntex's `ConnectionInfo` gives
+/// for it (see the crate-level "Proxy headers" note):
+///
+/// - A `Location` that begins with `/` names itself; an absolute URI whose
+///   scheme and authority equal those of that origin, ignoring ASCII case,
+///   names its path and query. When each byte of the reference that the
+///   `Location` names is printable ASCII other than space (`!` to `~`), its
+///   first byte is `/` and its second byte, if it has one, is neither `/` nor
+///   `\`, the `Location` becomes that reference, without a final `?` that is
+///   its only `?`.
+/// - Otherwise the `Location` is removed, and the response gets back the
+///   status that it had before the first call of `Res::redirect` on it.
+///
+/// The service leaves the `Location` and the status that a middleware of the
+/// function sets on its response, also through `Res::redirect`, as they are.
 pub fn get_server_fn_service(
     path: &str,
     method: &HttpMethod,
@@ -250,15 +275,17 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
 }
 
 /// Builds the service that runs `server_fn` with `middleware`: the service of
-/// the function, with each layer of `middleware` wrapped around the service
-/// built so far, in the order of the list, so the first layer is the
-/// innermost, and `Upgrading` of `super::websocket` around all of them.
+/// the function inside `FormRedirects` of `super::handlers`, with each layer
+/// of `middleware` wrapped around the service built so far, in the order of
+/// the list, so the first layer is the innermost, and `Upgrading` of
+/// `super::websocket` around all of them.
 pub(crate) fn chain(
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
     middleware: &[Arc<dyn Layer<NtexRequest, NtexServerResponse>>],
 ) -> BoxedService<NtexRequest, NtexServerResponse> {
-    let service = middleware
-        .iter()
-        .fold(server_fn.boxed(), |service, layer| layer.layer(service));
+    let service = middleware.iter().fold(
+        FormRedirects::around(server_fn.boxed()),
+        |service, layer| layer.layer(service),
+    );
     Upgrading::around(service)
 }

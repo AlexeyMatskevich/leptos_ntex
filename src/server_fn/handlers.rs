@@ -1,27 +1,30 @@
-//! Server-function request dispatch: the per-path handler factory and the
+//! Server-function request dispatch: the per-path handler factory, the
 //! catch-all [`handle_server_fns`] / [`handle_server_fns_with_context`]
-//! entry points.
+//! entry points, and the service that settles the form redirect of a server
+//! function.
 
+use bytes::Bytes;
 use leptos::context::provide_context;
 use ntex::http::{
-    Payload, StatusCode, Uri,
+    Payload, Uri,
     header::{self, HeaderValue},
 };
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
+use send_wrapper::SendWrapper;
 use server_fn::{
     ServerFnTraitObj,
-    error::SERVER_FN_ERROR_HEADER,
-    middleware::{BoxedService, Layer},
+    error::ServerFnErrorErr,
+    middleware::{BoxedService, Layer, Service},
 };
-use std::sync::Arc;
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::entry::{Refusal, Reply};
-use crate::response::{ResponseOptions, accept_header_includes_html};
+use crate::response::ResponseOptions;
 use crate::server_fn::registry::{chain, dispatched, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
-use crate::server_fn::response::NtexServerResponse;
+use crate::server_fn::response::{NtexServerResponse, Redirected};
 use crate::server_fn::websocket::Requirement;
 
 /// What the chain of a server function returned. Built only by
@@ -71,8 +74,7 @@ enum Tail {
     PayloadTooLarge,
     /// With [`Refusal::Handshake`] of the requirement.
     Handshake(Requirement),
-    /// With the response of the chain, after the redirect rules of an HTML
-    /// form, and the fields of the application.
+    /// With the response of the chain and the fields of the application.
     Chain,
 }
 
@@ -112,8 +114,8 @@ impl Marks {
 }
 
 /// Runs a prepared [`BoxedService`] for a server function, setting up the
-/// reactive Owner, provided contexts, referrer-based redirect fixup, and
-/// `ResponseOptions`, and answers as [`Marks::tail`] says. Shared between
+/// reactive Owner, provided contexts and `ResponseOptions`, and answers as
+/// [`Marks::tail`] says. Shared between
 /// the catchall [`handle_server_fns_with_context`] handler and the per-path
 /// [`handle_specific_server_fn_with_context`] handler.
 pub(crate) async fn dispatch_server_fn(
@@ -139,106 +141,23 @@ pub(crate) async fn dispatch_server_fn(
             provide_context(res_options.clone());
             additional_context();
 
-            let accepts_html = req
-                .headers()
-                .get(header::ACCEPT)
-                .and_then(|v| v.to_str().ok())
-                .map(accept_header_includes_html)
-                .unwrap_or(false);
-            let raw_referrer = req.headers().get(header::REFERER).cloned();
-            // The request is consumed by `run_chain` below, so the origin
-            // used for the post-run Location checks is captured up front.
-            let (conn_scheme, conn_host) = {
-                let connection = req.connection_info();
-                (
-                    connection.scheme().to_string(),
-                    connection.host().to_string(),
-                )
-            };
-            let referrer = raw_referrer
-                .as_ref()
-                .and_then(|value| same_origin_location(&conn_scheme, &conn_host, value));
-
             let handshake_request = req.clone();
-            let mut output = run_chain(&mut service, req, payload).await;
+            let output = run_chain(&mut service, req, payload).await;
             let parts = || std::mem::take(&mut *res_options.0.write().or_poisoned());
             // Both registration paths share this tail, including an
             // overflow detected while the server function consumed input.
             match Marks::of(&handshake_request, &output).tail() {
-                Tail::Detached => return Reply::detached(),
-                Tail::PanicAnswer => return Reply::server_fn(output, None),
+                Tail::Detached => Reply::detached(),
+                Tail::PanicAnswer => Reply::server_fn(output, None),
                 Tail::PayloadTooLarge => {
                     let limit = server_fn_config(&handshake_request).payload_limit;
-                    return Reply::refused(Refusal::PayloadTooLarge { limit }, Some(parts()));
+                    Reply::refused(Refusal::PayloadTooLarge { limit }, Some(parts()))
                 }
                 Tail::Handshake(requirement) => {
-                    return Reply::refused(Refusal::Handshake(requirement), Some(parts()));
+                    Reply::refused(Refusal::Handshake(requirement), Some(parts()))
                 }
-                Tail::Chain => {}
+                Tail::Chain => Reply::server_fn(output, Some(parts())),
             }
-            let res = &mut output.0;
-
-            // Whether the post-run `Location` is an echo of the request's
-            // Referer — the signature of server_fn's form-redirect fallback
-            // for an HTML form. It may append a bare `?`, which
-            // `location_matches_referrer` tolerates.
-            let location_is_referrer = raw_referrer.as_ref().is_some_and(|raw| {
-                res.0
-                    .headers()
-                    .get(header::LOCATION)
-                    .is_some_and(|location| location_matches_referrer(location, raw))
-            });
-
-            if accepts_html {
-                if location_is_referrer {
-                    if let Some(referrer) = referrer.clone() {
-                        *res.0.status_mut() = StatusCode::FOUND;
-                        res.0.headers_mut().insert(header::LOCATION, referrer);
-                    } else {
-                        res.0.headers_mut().remove(header::LOCATION);
-                        reset_status_after_redirect_strip(res);
-                    }
-                } else if res.0.status().is_success()
-                    && res.0.headers().get(header::LOCATION).is_none()
-                    && let Some(referrer) = referrer
-                {
-                    *res.0.status_mut() = StatusCode::FOUND;
-                    res.0.headers_mut().insert(header::LOCATION, referrer);
-                }
-            }
-            // No non-HTML branch: when the strict `Accept` parser refuses
-            // HTML (e.g. `text/html;q=0`) this integration deliberately does
-            // NOT strip server_fn's form-redirect on that ground — matching
-            // `leptos_axum` / `leptos_actix`, whose form-redirect fallback
-            // fires on the same loose `contains("text/html")`. (There is no
-            // way to suppress only the fallback: server_fn drives it solely
-            // off `req.accepts()`, which middleware shares — see
-            // `NtexRequest::accepts`.) For that form `302`, as for a user
-            // middleware's own short-circuit `3xx`, the guard below keeps the
-            // `Location` when `same_origin_location` accepts its value and
-            // strips it otherwise.
-
-            // Same-origin invariant for the server_fn-layer `Location`.
-            // The block above only repairs the EXACT referer echo, and
-            // it is gated on the strict `Accept` parser — but server_fn's
-            // own form-redirect fallback gates on a loose
-            // `contains("text/html")` check and rewrites the referer on
-            // the error path (appending the error query), so a
-            // referer-derived `Location` can reach this point in shapes
-            // the block above never sees (`Accept: text/html;q=0`, error
-            // URLs). Rather than chase every shape, enforce the
-            // documented policy wholesale: at this layer a redirect may
-            // only target the current origin. Application-level
-            // redirects via `redirect()`/`ResponseOptions` are applied
-            // by `Reply::finish` AFTER this check and stay untouched.
-            if let Some(location) = res.0.headers().get(header::LOCATION).cloned()
-                && same_origin_location(&conn_scheme, &conn_host, &location).is_none()
-            {
-                res.0.headers_mut().remove(header::LOCATION);
-                reset_status_after_redirect_strip(res);
-            }
-
-            Reply::server_fn(output, Some(parts()))
         })
         .await;
     match built {
@@ -247,40 +166,87 @@ pub(crate) async fn dispatch_server_fn(
     }
 }
 
-/// Resets the status of a response whose `Location` was just stripped — either
-/// because it failed the same-origin invariant or because it was a referer echo
-/// refused by the strict `Accept` parser.
-///
-/// A server-function **error** response carries [`SERVER_FN_ERROR_HEADER`]: it
-/// started life as a `500` from `NtexServerResponse::error_response` that
-/// server_fn's form-redirect fallback then overwrote with `302`. Dropping that
-/// redirect must not silently promote the failure to `200 OK`, so an error
-/// response is restored to `500` while an ordinary, successful form redirect
-/// becomes `200`.
-fn reset_status_after_redirect_strip(res: &mut NtexServerResponse) {
-    if res.0.status().is_redirection() {
-        let was_error = res.0.headers().get(SERVER_FN_ERROR_HEADER).is_some();
-        *res.0.status_mut() = if was_error {
-            StatusCode::INTERNAL_SERVER_ERROR
-        } else {
-            StatusCode::OK
-        };
+/// The service of a server function that settles the form redirect of its
+/// response: the service around the function itself, inside the middleware of
+/// the function, that [`chain`] builds. Built only by
+/// [`FormRedirects::around`].
+pub(crate) struct FormRedirects(BoxedService<NtexRequest, NtexServerResponse>);
+
+impl FormRedirects {
+    /// `service`, the service of a server function itself, inside a
+    /// [`FormRedirects`].
+    pub(crate) fn around(
+        service: BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> BoxedService<NtexRequest, NtexServerResponse> {
+        BoxedService::new(service.ser, Self(service))
     }
 }
 
-fn location_matches_referrer(location: &HeaderValue, referrer: &HeaderValue) -> bool {
-    let Some(location) = location.to_str().ok() else {
-        return false;
+impl Service<NtexRequest, NtexServerResponse> for FormRedirects {
+    /// Runs the inner service and returns its response after
+    /// [`settle_form_redirect`].
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(ServerFnErrorErr) -> Bytes,
+    ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
+        let request = req.0.0.clone();
+        let run = self.0.run(req);
+        Box::pin(SendWrapper::new(async move {
+            let mut response = run.await;
+            settle_form_redirect(&mut response, &request);
+            response
+        }))
+    }
+}
+
+/// Settles the redirect that `Res::redirect` set on `response`, the response
+/// of the service of a server function for `request`, by the rule of the
+/// section "Form redirect" of the rustdoc of
+/// [`get_server_fn_service`](crate::get_server_fn_service): the mark of
+/// `Res::redirect` is [`Redirected`], the reference that the rule keeps is the
+/// one that [`same_origin_location`] returns, and the status that it gives
+/// back is [`Redirected::replaced`].
+fn settle_form_redirect(response: &mut NtexServerResponse, request: &HttpRequest) {
+    let Some(Redirected { replaced }) = response.0.extensions_mut().remove::<Redirected>() else {
+        return;
     };
-    let Some(referrer) = referrer.to_str().ok() else {
-        return false;
+    let target = {
+        let connection = request.connection_info();
+        response
+            .0
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| same_origin_location(connection.scheme(), connection.host(), value))
     };
-    location == referrer || location.strip_suffix('?') == Some(referrer)
+    match target {
+        Some(target) => {
+            response
+                .0
+                .headers_mut()
+                .insert(header::LOCATION, without_an_empty_query(target));
+        }
+        None => {
+            response.0.headers_mut().remove(header::LOCATION);
+            *response.0.status_mut() = replaced;
+        }
+    }
+}
+
+/// `reference` without its last byte when that byte is its only `?`.
+fn without_an_empty_query(reference: HeaderValue) -> HeaderValue {
+    let bytes = reference.as_bytes();
+    match bytes.iter().position(|byte| *byte == b'?') {
+        Some(at) if at + 1 == bytes.len() => {
+            HeaderValue::from_bytes(&bytes[..at]).unwrap_or(reference)
+        }
+        _ => reference,
+    }
 }
 
 /// Returns either `None` or, unchanged, the reference relative to the origin of
 /// the connection, given by `conn_scheme` and `conn_host`, that the `Location`
-/// or `Referer` value `value` names.
+/// value `value` names.
 ///
 /// A value that begins with `/` names itself. An absolute URI whose scheme and
 /// authority equal those of the connection, ignoring ASCII case, names its path
@@ -452,13 +418,17 @@ where
 ///   [`get_server_fn_service`](crate::get_server_fn_service) and returns the
 ///   answer to a panic that its documentation gives, the handler answers
 ///   with that response as it is, without the `ResponseOptions` of the
-///   context and without the form redirect of an HTML request.
+///   context.
 /// - Otherwise, when a call of `try_into_websocket` for the request, or a
 ///   clone of it, returned an error in a dispatch of this handler, the
 ///   handler answers the handshake with the refusal of the requirement that
 ///   the handshake missed, whose reason phrase names that requirement, in
 ///   place of the response of the service of the function, unless it
 ///   detected a payload overflow in that dispatch.
+///
+/// The service of the function that the handler runs settles the form redirect
+/// of `server_fn` by the rule that the section "Form redirect" of the rustdoc
+/// of [`get_server_fn_service`](crate::get_server_fn_service) gives.
 ///
 /// If your server functions expect some piece of context, make sure to
 /// provide it both here and in
@@ -470,12 +440,11 @@ where
 ///
 /// # Proxy headers
 ///
-/// The dispatcher resolves the request's origin through ntex's `ConnectionInfo`
-/// — which trusts `Forwarded` / `X-Forwarded-Host` / `X-Forwarded-Proto` — to
-/// enforce the same-origin guard on the HTML-form referrer redirect fallback.
-/// Behind a reverse proxy, strip any client-supplied forwarding headers and set
-/// trusted values at the proxy before the request reaches ntex (see the
-/// crate-level "Proxy headers" note).
+/// The service of the function takes the origin of the request for its form
+/// redirect from ntex's `ConnectionInfo`, which trusts `Forwarded` /
+/// `X-Forwarded-Host` / `X-Forwarded-Proto`. Behind a reverse proxy, strip any
+/// client-supplied forwarding headers and set trusted values at the proxy
+/// before the request reaches ntex (see the crate-level "Proxy headers" note).
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -621,124 +590,6 @@ mod tests {
             let value = HeaderValue::from_bytes(b"hello\xfa").unwrap();
 
             to is_rejected_as_unparseable { equal(None) }
-        }
-    }
-
-    // ----- location_matches_referrer: the referer-echo detector ------------
-    // Detects whether server_fn's post-run `Location` is an echo of the
-    // request's `Referer` (its form-redirect fallback's signature), tolerating
-    // a bare trailing `?` server_fn may append. Reached from
-    // `dispatch_server_fn`, but never spec'd directly until now.
-    fn matches_referrer(location: &str, referrer: &str) -> bool {
-        location_matches_referrer(
-            &HeaderValue::from_str(location).unwrap(),
-            &HeaderValue::from_str(referrer).unwrap(),
-        )
-    }
-
-    lets_expect! {
-        expect(matches_referrer(location, referrer)) as location_matches_referrer_fn {
-            let location = "/form";
-            let referrer = "/form";
-
-            to matches_on_an_exact_match { be_true }
-
-            when the_location_has_a_trailing_bare_question_mark {
-                // server_fn's form-redirect fallback may append a bare `?`
-                // to the referer; the detector must still recognize it as
-                // an echo.
-                let location = "/form?";
-                let referrer = "/form";
-                to still_matches { be_true }
-            }
-
-            when the_location_does_not_match_the_referrer {
-                let location = "/form?evil=1";
-                let referrer = "/form";
-                to does_not_match { be_false }
-            }
-        }
-    }
-
-    lets_expect! {
-        expect(location_matches_referrer(&location, &referrer)) as location_matches_referrer_decode_failures {
-            // Both sides start out valid so only the varied side's `to_str()`
-            // Err arm is exercised per context.
-            let location = HeaderValue::from_str("/form").unwrap();
-            let referrer = HeaderValue::from_str("/form").unwrap();
-
-            when the_location_is_not_valid_utf8 {
-                let location = HeaderValue::from_bytes(b"hello\xfa").unwrap();
-                to is_rejected_as_non_matching { equal(false) }
-            }
-
-            when the_referrer_is_not_valid_utf8 {
-                let referrer = HeaderValue::from_bytes(b"hello\xfa").unwrap();
-                to is_rejected_as_non_matching { equal(false) }
-            }
-
-            when both_sides_fail_to_decode_identically {
-                // Both sides carry the SAME invalid-UTF-8 bytes: a
-                // regression that swallowed the `to_str()` Err with
-                // `unwrap_or_default()` (collapsing both to `""`) would
-                // wrongly report a match here, since `"" == ""` is `true`.
-                // The one-sided contexts above cannot catch that specific
-                // regression, because a lone empty side never equals the
-                // other side's real value either way.
-                let location = HeaderValue::from_bytes(b"hello\xfa").unwrap();
-                let referrer = HeaderValue::from_bytes(b"hello\xfa").unwrap();
-                to still_does_not_match { equal(false) }
-            }
-        }
-    }
-
-    // ----- reset_status_after_redirect_strip: post-strip status repair -----
-    // Resets the status of a response whose `Location` was just stripped.
-    // Only fires when the CURRENT status is a redirection; a non-redirect
-    // status must be left untouched — that no-op branch was previously
-    // reachable only indirectly (and never independently pinned).
-    fn reset_status(status: StatusCode, with_error_header: bool) -> StatusCode {
-        let mut response = HttpResponse::build(status);
-        if with_error_header {
-            response.header(
-                SERVER_FN_ERROR_HEADER,
-                HeaderValue::from_static("ServerFnError"),
-            );
-        }
-        let mut res = NtexServerResponse::from(response.finish());
-        reset_status_after_redirect_strip(&mut res);
-        res.0.status()
-    }
-
-    lets_expect! {
-        expect(reset_status(status, with_error_header)) as reset_status_after_redirect_strip_fn {
-            let status = StatusCode::FOUND;
-            let with_error_header = false;
-
-            to resets_a_stripped_success_redirect_to_200 { equal(StatusCode::OK) }
-
-            when the_response_carries_the_server_fn_error_header {
-                let with_error_header = true;
-                to resets_a_stripped_error_redirect_to_500 {
-                    equal(StatusCode::INTERNAL_SERVER_ERROR)
-                }
-            }
-
-            when the_status_is_not_a_redirection {
-                // The `is_redirection()` guard's false branch: called on a
-                // response that never had a redirect at all — must be a
-                // strict no-op, not just "not 500".
-                let status = StatusCode::OK;
-                to leaves_the_status_unchanged { equal(StatusCode::OK) }
-            }
-
-            when the_status_is_not_a_redirection_and_not_ok {
-                // A second non-redirection status (404), so the no-op isn't
-                // merely coincidental with the 200 default already used
-                // elsewhere in this table.
-                let status = StatusCode::NOT_FOUND;
-                to leaves_the_status_unchanged { equal(StatusCode::NOT_FOUND) }
-            }
         }
     }
 }

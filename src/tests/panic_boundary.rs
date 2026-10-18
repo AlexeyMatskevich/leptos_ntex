@@ -96,9 +96,8 @@
 //! `PanicResponse::is_answer` does not take for the answer to a panic, and
 //! which the dispatch of the adapter applies to the response of its
 //! function; the request of [`PanicCase::NestedService`] accepts HTML and
-//! has a `Referer` of its origin, for which that dispatch redirects a
-//! response with a success status, and [`Answering::Accepted`] is such a
-//! response. Pruned:
+//! has a `Referer` of its origin, and [`Answering::Accepted`] is a response
+//! with a success status. Pruned:
 //! - [`Answering::Accepted`] for the handler of the application: it neither
 //!   redirects nor reads the status of the response.
 //! - The panic responses whose body panics, for the other places than a

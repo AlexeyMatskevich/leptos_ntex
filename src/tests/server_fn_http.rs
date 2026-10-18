@@ -75,6 +75,141 @@ async fn two_layers() -> Result<String, ServerFnError> {
     Ok("ran".into())
 }
 
+/// The `Location` of another origin that [`Answer`] sets.
+const IDENTITY_PROVIDER: &str = "https://idp.example/authorize";
+
+/// What the server-function middleware of a function of the
+/// `middleware_answers` specification answers.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    /// Without running the function, `302` with [`IDENTITY_PROVIDER`] as its
+    /// `Location`.
+    RedirectsToAnotherOrigin,
+    /// Without running the function, `201` with
+    /// `Location: http://other.test/items/1`.
+    CreatesElsewhere,
+    /// After the function, a new `200` with the body `replaced`.
+    Replaces,
+    /// After the function, `Res::redirect` of the response of the function to
+    /// [`IDENTITY_PROVIDER`].
+    RedirectsItsResponse,
+}
+
+struct Answers(Answer);
+struct Answering {
+    answer: Answer,
+    inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+}
+
+impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Answering {
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+        use server_fn::response::Res;
+        match self.answer {
+            Answer::RedirectsToAnotherOrigin => {
+                drop(req);
+                Box::pin(async {
+                    NtexServerResponse::from(
+                        ntex::web::HttpResponse::Found()
+                            .header(header::LOCATION, IDENTITY_PROVIDER)
+                            .finish(),
+                    )
+                })
+            }
+            Answer::CreatesElsewhere => {
+                drop(req);
+                Box::pin(async {
+                    NtexServerResponse::from(
+                        ntex::web::HttpResponse::Created()
+                            .header(header::LOCATION, "http://other.test/items/1")
+                            .finish(),
+                    )
+                })
+            }
+            Answer::Replaces => {
+                let answer = self.inner.run(req);
+                Box::pin(async move {
+                    drop(answer.await);
+                    NtexServerResponse::from(ntex::web::HttpResponse::Ok().body("replaced"))
+                })
+            }
+            Answer::RedirectsItsResponse => {
+                let answer = self.inner.run(req);
+                Box::pin(async move {
+                    let mut response = answer.await;
+                    response.redirect(IDENTITY_PROVIDER);
+                    response
+                })
+            }
+        }
+    }
+}
+
+impl server_fn::middleware::Layer<NtexRequest, NtexServerResponse> for Answers {
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<NtexRequest, NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(
+            inner.ser,
+            Answering {
+                answer: self.0,
+                inner,
+            },
+        )
+    }
+}
+
+#[server(name = RedirectedAway, prefix = "/api", endpoint = "redirected_away", server = crate::NtexServerFnBackend)]
+#[middleware(Answers(Answer::RedirectsToAnotherOrigin))]
+async fn redirected_away() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+#[server(name = CreatedElsewhere, prefix = "/api", endpoint = "created_elsewhere", server = crate::NtexServerFnBackend)]
+#[middleware(Answers(Answer::CreatesElsewhere))]
+async fn created_elsewhere() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+#[server(name = Replaced, prefix = "/api", endpoint = "replaced", server = crate::NtexServerFnBackend)]
+#[middleware(Answers(Answer::Replaces))]
+async fn replaced() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+#[server(name = RedirectedResponse, prefix = "/api", endpoint = "redirected_response", server = crate::NtexServerFnBackend)]
+#[middleware(Answers(Answer::RedirectsItsResponse))]
+async fn redirected_response() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+/// A request to the function whose middleware answers as `answer`: a form
+/// post of the page `form` (`accept: text/html` and that `referer`), or,
+/// without `form`, a request for JSON.
+fn answered_spec(answer: Answer, form: Option<&'static str>) -> RequestSpec {
+    let uri = match answer {
+        Answer::RedirectsToAnotherOrigin => RedirectedAway::PATH,
+        Answer::CreatesElsewhere => CreatedElsewhere::PATH,
+        Answer::Replaces => Replaced::PATH,
+        Answer::RedirectsItsResponse => RedirectedResponse::PATH,
+    };
+    RequestSpec {
+        uri: uri.into(),
+        body: String::new(),
+        accept: Some(if form.is_some() {
+            "text/html"
+        } else {
+            "application/json"
+        }),
+        referer: form,
+        ..Default::default()
+    }
+}
+
 /// The server functions of the `middleware_layers` specification, by the
 /// number of `#[middleware]` attributes they carry.
 #[derive(Clone, Copy)]
@@ -129,7 +264,42 @@ struct ResponseSnapshot {
     body: Vec<u8>,
 }
 
+/// What serves the server functions of a specification.
+#[derive(Clone, Copy)]
+enum Registration {
+    /// The route of `handle_server_fns`.
+    CatchAll,
+    /// The routes that `register_leptos_routes` registers for the path of
+    /// each function.
+    ByPath,
+    /// A handler of the application that runs the service of
+    /// `get_server_fn_service` and returns its response.
+    OwnHandler,
+}
+
+/// The handler of [`Registration::OwnHandler`].
+async fn applications_own_handler(
+    req: ntex::web::HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> ntex::web::HttpResponse {
+    let mut service =
+        crate::get_server_fn_service(req.path(), req.method()).expect("the function is registered");
+    service
+        .run(NtexRequest::from((req, payload.into_inner())))
+        .await
+        .take()
+}
+
 async fn response(spec: RequestSpec, config_registration: bool) -> ResponseSnapshot {
+    let registration = if config_registration {
+        Registration::ByPath
+    } else {
+        Registration::CatchAll
+    };
+    served(spec, registration).await
+}
+
+async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapshot {
     register_explicit::<EchoName>();
     register_explicit::<EchoNameGet>();
     register_explicit::<DrainStreamingInput>();
@@ -142,15 +312,28 @@ async fn response(spec: RequestSpec, config_registration: bool) -> ResponseSnaps
     register_explicit::<NoLayers>();
     register_explicit::<OneLayer>();
     register_explicit::<TwoLayers>();
+    register_explicit::<RedirectedAway>();
+    register_explicit::<CreatedElsewhere>();
+    register_explicit::<Replaced>();
+    register_explicit::<RedirectedResponse>();
     let mut app =
         NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(spec.limit));
-    if config_registration {
-        let routes = gen_route_list(UnitApp);
-        app = app.configure(|cfg| {
-            register_leptos_routes(cfg, routes.clone(), unit_shell);
-        });
-    } else {
-        app = app.route("/api/{tail}*", handle_server_fns());
+    match registration {
+        Registration::ByPath => {
+            let routes = gen_route_list(UnitApp);
+            app = app.configure(|cfg| {
+                register_leptos_routes(cfg, routes.clone(), unit_shell);
+            });
+        }
+        Registration::CatchAll => {
+            app = app.route("/api/{tail}*", handle_server_fns());
+        }
+        Registration::OwnHandler => {
+            app = app.route(
+                "/api/{tail}*",
+                ntex::web::post().to(applications_own_handler),
+            );
+        }
     }
     let app = test::init_service(app).await;
     let mut request = test::TestRequest::with_uri(&spec.uri)
@@ -233,37 +416,14 @@ fn have_layer_marks(
 fn have_client_redirect(response: &ResponseSnapshot) -> AssertionResult {
     equal(true)(&response.headers.contains_key(REDIRECT_HEADER))
 }
-fn target_same_origin_form(response: &ResponseSnapshot) -> AssertionResult {
-    let location = response
-        .headers
-        .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok());
-    let valid = location
-        .and_then(|s| s.parse::<ntex::http::Uri>().ok())
-        .is_some_and(|uri| {
-            uri.scheme_str() == Some("http")
-                && uri.authority().map(|v| v.as_str()) == Some("example.test:8080")
-                && uri.path() == "/form"
-                && uri.query().is_none_or(str::is_empty)
-        });
-    if valid {
-        Ok(())
-    } else {
-        Err(AssertionError::new(vec![format!(
-            "expected same-origin form target without query data, got {location:?}"
-        )]))
-    }
-}
 fn carry_form_error(response: &ResponseSnapshot) -> AssertionResult {
     let location = response
         .headers
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok());
-    if location.is_some_and(|s| {
-        s.starts_with("http://example.test:8080/form?")
-            && s.contains("__path=")
-            && s.contains("__err=")
-    }) {
+    if location
+        .is_some_and(|s| s.starts_with("/form?") && s.contains("__path=") && s.contains("__err="))
+    {
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
@@ -485,17 +645,16 @@ lets_expect! {
         let per_path = false;
         to normalize_same_origin { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
         when referer_is_missing { let referer = None; to use_root { have_status(StatusCode::FOUND), have_header("location", Some("/")) } }
+        when referer_has_a_query { let referer = Some("http://example.test:8080/form?step=2"); to keep_the_query { have_status(StatusCode::FOUND), have_header("location", Some("/form?step=2")) } }
         when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         when referer_is_protocol_relative { let referer = Some("//other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
-        // server_fn currently uses a loose HTML check, so its form redirect
-        // fires under q=0 too; the origin guard keeps its `Location` when
-        // `same_origin_location` accepts it. Preserve this until that
-        // dependency contract changes.
+        // server_fn 0.8.13 reads `Accept` by `contains("text/html")`, so its
+        // form redirect is given under q=0 too.
         when html_has_zero_quality {
             let accept = "text/html;q=0";
-            to preserve_dependency_redirect { have_status(StatusCode::FOUND), target_same_origin_form }
+            to preserve_dependency_redirect { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
             when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         }
         when registration_is_per_path {
@@ -549,6 +708,65 @@ lets_expect! {
         when registration_is_per_path {
             let per_path = true;
             to preserve_middleware_response { have_status(StatusCode::NOT_MODIFIED), have_header("location", None) }
+        }
+    }
+    expect(run_ntex(served(answered_spec(answer, form), registration))) as middleware_answers {
+        let answer = Answer::RedirectsToAnotherOrigin;
+        let form: Option<&'static str> = None;
+        let registration = Registration::CatchAll;
+        to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+        when registration_is_per_path {
+            let registration = Registration::ByPath;
+            to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+        }
+        when the_service_is_run_by_the_applications_own_handler {
+            let registration = Registration::OwnHandler;
+            to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+        }
+        when the_middleware_creates_a_resource_elsewhere {
+            let answer = Answer::CreatesElsewhere;
+            to keep_its_location { have_status(StatusCode::CREATED), have_header("location", Some("http://other.test/items/1")) }
+        }
+        when the_middleware_replaces_the_response_of_the_function {
+            let answer = Answer::Replaces;
+            to answer_with_that_response { have_status(StatusCode::OK), have_header("location", None), have_body("replaced") }
+            when the_request_is_a_form_post_of_a_page_of_the_origin {
+                let form = Some("http://example.test:8080/form");
+                to answer_with_that_response { have_status(StatusCode::OK), have_header("location", None), have_body("replaced") }
+                when registration_is_per_path {
+                    let registration = Registration::ByPath;
+                    to answer_with_that_response { have_status(StatusCode::OK), have_header("location", None), have_body("replaced") }
+                }
+            }
+        }
+        when the_middleware_redirects_the_response_of_the_function {
+            let answer = Answer::RedirectsItsResponse;
+            to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+            when the_request_is_a_form_post_of_a_page_of_another_origin {
+                let form = Some("http://other.test/form");
+                to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+                when registration_is_per_path {
+                    let registration = Registration::ByPath;
+                    to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+                }
+                when the_service_is_run_by_the_applications_own_handler {
+                    let registration = Registration::OwnHandler;
+                    to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
+                }
+            }
+        }
+    }
+    expect(run_ntex(served(form_spec("text/html", referer, error), Registration::OwnHandler))) as form_redirect_of_a_service_run_by_the_application {
+        let referer = Some("http://example.test:8080/form");
+        let error = false;
+        to redirect_to_the_page_by_its_path { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
+        when the_referer_belongs_to_another_origin {
+            let referer = Some("http://other.test/form");
+            to answer_with_the_response_of_the_function { have_status(StatusCode::OK), have_header("location", None), have_body("\"Hello, Alice\"") }
+            when the_function_fails {
+                let error = true;
+                to answer_with_the_error_of_the_function { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) }
+            }
         }
     }
     expect(run_ntex(response(layered_spec(layers), per_path))) as middleware_layers {

@@ -1,6 +1,6 @@
-//! The references that [`same_origin_location`] emits for a `Location` or
-//! `Referer` value, checked against the `url` crate, a parser of the WHATWG
-//! URL Standard, and against the reference that the value names (`read`).
+//! The references that [`same_origin_location`] emits for a `Location`
+//! value, checked against the `url` crate, a parser of the WHATWG URL
+//! Standard, and against the reference that the value names (`read`).
 //!
 //! The space: each byte that a `HeaderValue` holds, as `from_bytes` accepts
 //! it, at the first and the second position of a path with each tail of

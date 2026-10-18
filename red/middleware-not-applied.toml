@@ -15,5 +15,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = ".fold(server_fn.boxed(), |service, layer| layer.layer(service))"
-replace = ".fold(server_fn.boxed(), |service, _| service)"
+find = "        |service, layer| layer.layer(service),\n"
+replace = "        |service, _| service,\n"

@@ -52,6 +52,14 @@ impl From<HttpResponse> for NtexServerResponse {
     }
 }
 
+/// What `Res::redirect` of [`NtexServerResponse`] leaves in the extensions of
+/// the response whose status it sets to `302`: the status of that response
+/// before the first such call.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Redirected {
+    pub(crate) replaced: StatusCode,
+}
+
 impl<E> TryRes<E> for NtexServerResponse
 where
     E: FromServerFnError,
@@ -121,6 +129,10 @@ impl Res for NtexServerResponse {
     fn redirect(&mut self, path: &str) {
         match HeaderValue::from_str(path) {
             Ok(path) => {
+                if !self.0.extensions().contains::<Redirected>() {
+                    let replaced = self.0.status();
+                    self.0.extensions_mut().insert(Redirected { replaced });
+                }
                 *self.0.status_mut() = StatusCode::FOUND;
                 self.0.headers_mut().insert(header::LOCATION, path);
             }

@@ -489,10 +489,8 @@ async fn drain_streaming_input(
 //
 // A server_fn middleware `Layer` that short-circuits `service.run` with its OWN
 // response (an auth-redirect `302`, or a conditional `304`), never calling the
-// inner server fn. `dispatch_server_fn`'s referer-redirect sanitization must
-// leave these 3xx responses intact for a non-HTML client — none of them is
-// server_fn's referer-derived form-redirect fallback. Drives
-// the `middleware_redirect` contract in `server_fn_http`.
+// inner server fn. Drives the `middleware_redirect` and
+// `middleware_not_modified` contracts in `server_fn_http`.
 //
 // One generic `Layer` carries a builder fn pointer so each guarded server fn
 // can short-circuit with a different response without duplicating the

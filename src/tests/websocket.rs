@@ -426,9 +426,9 @@ struct Case {
     /// Whether the application wraps its routes in an ntex middleware that
     /// adds the line `x-app: ntex` to the responses that lack it.
     ntex_middleware: bool,
-    /// Whether the handshake carries `accept: text/html` and a `referer` of
-    /// its own origin, as a form of a page would.
-    accepts_html: bool,
+    /// The `referer` of a handshake that carries `accept: text/html` with
+    /// it, as a form of a page would; `None` for a handshake without both.
+    html_referer: Option<&'static str>,
 }
 
 fn case(
@@ -437,7 +437,7 @@ fn case(
     runner: Runner,
     callback_field: Option<(&'static str, &'static str)>,
     ntex_middleware: bool,
-    accepts_html: bool,
+    html_referer: Option<&'static str>,
 ) -> Case {
     Case {
         body,
@@ -445,7 +445,7 @@ fn case(
         runner,
         callback_field,
         ntex_middleware,
-        accepts_html,
+        html_referer,
     }
 }
 
@@ -805,10 +805,10 @@ fn handshake(case: Case) -> Seen {
         };
         let mut peer = shaped_peer(case, fixture, cleanups).await;
         let mut call = support::ws::handshake(ShapedWebsocket::PATH);
-        if case.accepts_html {
+        if let Some(referer) = case.html_referer {
             call = call
                 .header("accept", "text/html")
-                .header("referer", "http://example.test/form");
+                .header("referer", referer);
         }
         peer.send(&wire::request(
             &call,
@@ -990,13 +990,13 @@ fn have_line(name: &'static str, value: &'static str) -> impl Fn(&Seen) -> Asser
 }
 
 lets_expect! {
-    expect(handshake(case(body, layer, runner, callback_field, ntex_middleware, accepts_html))) as websocket_function_handshake {
+    expect(handshake(case(body, layer, runner, callback_field, ntex_middleware, html_referer))) as websocket_function_handshake {
         let body = Body::ReturnsAfter(0);
         let layer = Layer::Passes;
         let runner = Runner::CatchAll;
         let callback_field: Option<(&'static str, &'static str)> = None;
         let ntex_middleware = false;
-        let accepts_html = false;
+        let html_referer: Option<&'static str> = None;
         to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
         when the_body_suspends_before_returning {
             when once {
@@ -1181,6 +1181,10 @@ lets_expect! {
                 to sends_it_with_the_101 { have(status) equal(101), have(lines) equal(handshake_lines_with(&[("content-security-policy", "default-src 'self'")])) }
             }
         }
+        when the_handshake_accepts_html_from_a_page_of_another_origin {
+            let html_referer = Some("http://other.test/form");
+            to switches_protocols_and_echoes { have(status) equal(101), have(frames) equal(the_echo()) }
+        }
         when the_body_redirects {
             let body = Body::Redirects;
             to sends_the_redirect_fields_with_the_101 {
@@ -1214,13 +1218,21 @@ lets_expect! {
                     have(body) equal(replaced()),
                     have(output_dropped_in_its_context) equal(Some(true)),
                 }
+                when the_handshake_accepts_html {
+                    let html_referer = Some("http://example.test/form");
+                    to answers_with_that_response_and_drops_the_output {
+                        have(status) equal(200),
+                        have(body) equal(replaced()),
+                        have(output_dropped_in_its_context) equal(Some(true)),
+                    }
+                }
             }
             when a_middleware_panics_after_the_function_returned {
                 let layer = Layer::PanicsAfterTheFunction;
                 to answers_with_500_and_drops_the_output { have(status) equal(500), have(output_dropped_in_its_context) equal(Some(true)) }
             }
             when the_handshake_accepts_html {
-                let accepts_html = true;
+                let html_referer = Some("http://example.test/form");
                 to answers_with_a_redirect_to_the_form_and_drops_the_output {
                     have(status) equal(302),
                     have_line("location", "/form"),
@@ -1246,7 +1258,7 @@ lets_expect! {
             }
         }
     }
-    expect(left(case(body, layer, runner, None, false, false))) as a_websocket_function_whose_client_leaves_before_the_answer {
+    expect(left(case(body, layer, runner, None, false, None))) as a_websocket_function_whose_client_leaves_before_the_answer {
         let layer = Layer::Passes;
         let runner = Runner::CatchAll;
         when the_body_waits_at_its_first_suspension {

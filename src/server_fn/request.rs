@@ -190,13 +190,16 @@ where
     /// [`get_server_fn_service`](crate::get_server_fn_service) what a handler
     /// of the application that runs the service is to do. The form redirect of
     /// `server_fn` gives the response of the function to a handshake with
-    /// `Accept: text/html` the status `302`. [`redirect`](crate::redirect) sets
-    /// no status for a request that does not accept HTML, so its fields go with
-    /// the `101`. Fields that an ntex middleware adds to the response of the
-    /// handler are not part of the `101`. The connection is read only after the
-    /// `101`, so the input stream yields no message before the function returns
-    /// its output stream, and a function that waits for a message of its input
-    /// stream before it returns its output stream does not return. When ntex
+    /// `Accept: text/html` the status `302`, which that response keeps when
+    /// the service keeps the `Location` of that redirect by the rule that the
+    /// section "Form redirect" of the rustdoc of `get_server_fn_service` gives.
+    /// [`redirect`](crate::redirect) sets no status for a request that does not
+    /// accept HTML, so its fields go with the `101`. Fields that an ntex
+    /// middleware adds to the response of the handler are not part of the
+    /// `101`. The connection is read only after the `101`, so the input stream
+    /// yields no message before the function returns its output stream, and a
+    /// function that waits for a message of its input stream before it returns
+    /// its output stream does not return. When ntex
     /// reports the connection disconnected before the response that decides
     /// whether the service switches the connection is returned, the future of
     /// the function and its middleware is dropped. Called outside the service

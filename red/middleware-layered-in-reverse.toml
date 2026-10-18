@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = "        .iter()\n        .fold(server_fn.boxed()"
-replace = "        .iter()\n        .rev()\n        .fold(server_fn.boxed()"
+find = "middleware.iter().fold("
+replace = "middleware.iter().rev().fold("

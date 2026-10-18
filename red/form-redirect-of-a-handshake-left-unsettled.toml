@@ -1,0 +1,11 @@
+about = "the chain of a server function is built without the service that settles the form redirect, so a WebSocket handshake with accept: text/html and a referer of another origin is answered with the 302 of that redirect instead of switching protocols"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake::when_the_handshake_accepts_html_from_a_page_of_another_origin::to_switches_protocols_and_echoes",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "        FormRedirects::around(server_fn.boxed()),\n"
+replace = "        server_fn.boxed(),\n"

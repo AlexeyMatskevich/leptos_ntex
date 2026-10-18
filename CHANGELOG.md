@@ -150,7 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   status set through `ResponseOptions`, for a server-function middleware that
   sets another status or answers with a response of its own, and for the `302`
   that the form redirect of `server_fn` gives a handshake with
-  `Accept: text/html`; the rustdoc of `try_into_websocket` gives the rule. The
+  `Accept: text/html` when the service of the function keeps its `Location`;
+  the rustdoc of `try_into_websocket` gives the rule. The
   `101` now carries the header fields that the application sets through
   `ResponseOptions` and on the response of the function, except the fields that
   the section "Header fields" of the rustdoc of `ResponseOptions` does not make
@@ -185,11 +186,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Refuse the path value `/<TAB>/other.test/form` in the same-origin check of
-  the server-function handlers, which accepted it in 0.8.0: against an `http`
-  base, the `url` crate, a parser of the WHATWG URL Standard, resolves that
-  reference to another origin. The section "Server-fn dispatch" of
-  `ACTIX_TO_NTEX_NOTES.md` describes what the handlers do with a `Location`
-  of the server-function layer that this check refuses.
+  the form redirect of a server function, which accepted it in 0.8.0: against
+  an `http` base, the `url` crate, a parser of the WHATWG URL Standard,
+  resolves that reference to another origin. The section "Form redirect" of
+  the rustdoc of `get_server_fn_service` gives what the service of a server
+  function does with a `Location` that this check refuses.
 
 ### Added
 
@@ -598,22 +599,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wake ntex while a body waited, for example after a streamed server
   function returned its stream without an `.await` before it, and the body
   and the `Owner` were kept until the next chunk came.
+- Leave, in the service of a server function, the `Location` and the status
+  of the response that a server-function middleware gives as the middleware
+  sets them, for example a `302` to an identity provider of another origin.
+  The section "Form redirect" of the rustdoc of `get_server_fn_service` gives
+  the redirect that the service settles. The server-function handlers of
+  0.8.0 removed each
+  `Location` of the response of the service that their same-origin check
+  refused, and then gave a `3xx` response the status `500` when it carried
+  the `serverfnerror` header and `200` otherwise.
 
 ### Changed
 
 - Check the path and query of an absolute URI of the origin of the
-  connection, in a `Location` or `Referer` value, by the rule of the
-  same-origin check of the server-function handlers for a path value. In
+  connection, in a `Location` value, by the rule of the same-origin check of
+  the form redirect of a server function for a path value. In
   0.8.0 the check returned them unchecked, so for
   `http://<origin>//other.test/form` it returned `//other.test/form`, a
   reference that it refused when it was given as a value.
-- Narrow the bytes that the same-origin check of the server-function handlers
-  accepts in a path value, a `Location` or `Referer` value that begins with
-  `/`, to printable ASCII other than space (`!` to `~`). In 0.8.0 the check
+- Narrow the bytes that the same-origin check of the form redirect of a server
+  function accepts in a path value, a `Location` value that begins with `/`,
+  to printable ASCII other than space (`!` to `~`). In 0.8.0 the check
   accepted each path value that held only visible ASCII, spaces and tabs and
   whose second byte was neither `/` nor `\`, while it refused an absolute URI
   of the origin that held a space or a tab in its path or query, which `Uri`
   of `http` 1.5.0 does not parse.
+- Settle the redirect that `server_fn` gives an HTML form post in the service
+  of the server function, inside its middleware, by the rule of the section
+  "Form redirect" of the rustdoc of `get_server_fn_service`. The service that
+  `get_server_fn_service` returns now settles it too; in 0.8.0 that service
+  left it as `server_fn` set it. The `Location` that the rule keeps is now the
+  reference relative to the origin also for the redirect of an error of the
+  function and for a request whose `Accept` gives `text/html` the weight 0,
+  where the handlers of 0.8.0 kept an absolute URI of the origin as it was.
+  The handlers no longer redirect a successful response without a `Location`
+  to a `Referer` of the origin of a request that accepts HTML, which the
+  handlers of 0.8.0 did, for example for a response that a server-function
+  middleware gave in place of the response of the function.
 - Raise the minimum versions of direct dependencies to the versions that this
   repository's `Cargo.lock` held when they were raised: `ntex` 3.12.3,
   `ntex-rt` 3.17.2, `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn`

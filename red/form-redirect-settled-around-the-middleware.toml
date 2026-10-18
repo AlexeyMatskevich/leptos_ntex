@@ -1,0 +1,25 @@
+about = "the service that settles the form redirect is put around the middleware of a server function instead of inside it, so it removes a Location of another origin that a middleware sets through Res::redirect"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::when_registration_is_per_path::to_keep_its_location",
+    "tests::server_fn_http::expect_middleware_answers::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::when_the_service_is_run_by_the_applications_own_handler::to_keep_its_location",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = """
+    let service = middleware.iter().fold(
+        FormRedirects::around(server_fn.boxed()),
+        |service, layer| layer.layer(service),
+    );
+    Upgrading::around(service)
+"""
+replace = """
+    let service = middleware
+        .iter()
+        .fold(server_fn.boxed(), |service, layer| layer.layer(service));
+    Upgrading::around(FormRedirects::around(service))
+"""
