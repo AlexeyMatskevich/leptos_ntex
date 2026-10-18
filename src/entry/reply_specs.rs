@@ -1313,3 +1313,117 @@ lets_expect! {
         }
     }
 }
+
+/// The body of a response that [`framing_handed_to_ntex`] hands to [`sent`],
+/// by its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SizeOfTheBody {
+    None,
+    Empty,
+    Sized,
+    Stream,
+}
+
+/// The framing that the head of a response tells ntex, as [`sent`] hands
+/// it to ntex.
+#[derive(Debug, PartialEq, Eq)]
+struct HeadFraming {
+    /// Whether ntex may frame a streamed body in chunks.
+    chunked: bool,
+    /// Whether the head closes the connection after the response.
+    closes: bool,
+    /// The names of the framing lines that the head carries.
+    lines: Vec<&'static str>,
+}
+
+/// The [`HeadFraming`] of the response that [`sent`] hands to ntex for a
+/// GET of `version`, from a response with `status` whose body has the size
+/// of `body` and whose head has the lines `transfer-encoding: chunked` and
+/// `content-length: 3` of its own.
+fn framing_handed_to_ntex(version: Version, body: SizeOfTheBody, status: u16) -> HeadFraming {
+    let request = ntex::web::test::TestRequest::default()
+        .version(version)
+        .to_http_request();
+    let body = match body {
+        SizeOfTheBody::None => Body::None,
+        SizeOfTheBody::Empty => Body::Empty,
+        SizeOfTheBody::Sized => Body::from(Bytes::from_static(b"abc")),
+        SizeOfTheBody::Stream => Body::from_message(OneBody(Some(Ok(Bytes::from_static(b"abc"))))),
+    };
+    let response = HttpResponse::build(StatusCode::from_u16(status).unwrap())
+        .header(header::TRANSFER_ENCODING, "chunked")
+        .header(header::CONTENT_LENGTH, "3")
+        .body(body);
+    let response = sent(&request, response);
+    let head = response.head();
+    HeadFraming {
+        chunked: head.chunked(),
+        closes: head.connection_type() == ntex::http::ConnectionType::Close,
+        lines: ["transfer-encoding", "content-length"]
+            .into_iter()
+            .filter(|&name| head.headers.contains_key(name))
+            .collect(),
+    }
+}
+
+/// The framing of a head that leaves the framing to ntex: chunks for a
+/// streamed body, the connection kept, and no framing line of its own.
+fn left_to_ntex() -> HeadFraming {
+    HeadFraming {
+        chunked: true,
+        closes: false,
+        lines: vec![],
+    }
+}
+
+lets_expect! {
+    expect(framing_handed_to_ntex(version, body, status)) as the_framing_of_a_response_handed_to_ntex {
+        let version = Version::HTTP_11;
+        let body = SizeOfTheBody::Stream;
+        let status = 200;
+
+        to is_left_to_ntex { equal(left_to_ntex()) }
+        when the_body_has_a_length {
+            let body = SizeOfTheBody::Sized;
+            to is_left_to_ntex { equal(left_to_ntex()) }
+        }
+        when the_body_is_empty {
+            let body = SizeOfTheBody::Empty;
+            to is_left_to_ntex { equal(left_to_ntex()) }
+        }
+        when there_is_no_body {
+            let body = SizeOfTheBody::None;
+            to is_left_to_ntex { equal(left_to_ntex()) }
+        }
+        when the_request_is_http_10 {
+            let version = Version::HTTP_10;
+            to frames_no_chunks_and_closes_the_connection {
+                equal(HeadFraming { chunked: false, closes: true, lines: vec![] })
+            }
+            when the_body_has_a_length {
+                let body = SizeOfTheBody::Sized;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when the_body_is_empty {
+                let body = SizeOfTheBody::Empty;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when there_is_no_body {
+                let body = SizeOfTheBody::None;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+            when the_status_forbids_content {
+                let status = 204;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+        }
+        when the_request_is_http_2 {
+            let version = Version::HTTP_2;
+            to is_left_to_ntex { equal(left_to_ntex()) }
+            when the_body_has_a_length {
+                let body = SizeOfTheBody::Sized;
+                to is_left_to_ntex { equal(left_to_ntex()) }
+            }
+        }
+    }
+}

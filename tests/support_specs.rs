@@ -2573,6 +2573,55 @@ fn frames_in_memory(frames: &[u8], count: usize, step_ms: u64, setup: Setup) -> 
     })
 }
 
+/// What the server half of a transport in memory does after it wrote its
+/// bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerHalf {
+    /// It is dropped, which ends the connection.
+    Dropped,
+    /// It stays, so the connection does not end.
+    Kept,
+}
+
+/// The first response of [`carried_in_memory`]: `GET /` answered with a
+/// body of a length.
+const FIRST: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello";
+
+/// What a peer in memory reads to the end of the connection after it read
+/// the response to `GET /`, when the server half of its transport wrote
+/// [`FIRST`] and then `rest`, and then did what `server` says, in a run
+/// with a step deadline of [`RUN_STEP_MS`], with a step deadline of 25 ms
+/// for the reads.
+fn carried_in_memory(rest: &'static [u8], server: ServerHalf) -> Ended<Carried> {
+    ended(|| {
+        run_with_deadline_ms(RUN_STEP_MS, move || async move {
+            let (client, half) = IoTest::create();
+            let mut peer = MemoryPeer::over(client);
+            half.write(FIRST);
+            half.write(rest);
+            let kept = match server {
+                ServerHalf::Dropped => {
+                    drop(half);
+                    None
+                }
+                ServerHalf::Kept => Some(half),
+            };
+            let ended = with_step_deadline_ms(25, async {
+                peer.response(&Call::get("/")).await;
+                peer.read_to_end().await
+            })
+            .await;
+            drop(kept);
+            Carried {
+                head: ended.head.map(|head| (head.status, lines_of(head.headers))),
+                after_head: String::from_utf8(ended.after_head).unwrap(),
+                status_lines: ended.status_lines,
+                end: ended.end,
+            }
+        })
+    })
+}
+
 fn frame(fin: bool, opcode: OpCode, payload: &[u8]) -> Frame {
     Frame {
         fin,
@@ -2738,6 +2787,36 @@ lets_expect! {
             let setup = Setup::Slow;
             to fails_with_the_name_of_the_step {
                 equal(Ended::Failed("the frame: no progress within 25ms".to_owned()))
+            }
+        }
+    }
+
+    expect(carried_in_memory(rest, server)) as the_end_of_a_connection_read_in_memory {
+        let rest: &'static [u8] = b"HTTP/1.0 200 OK\r\n\r\nto the end";
+        let server = ServerHalf::Dropped;
+        to carries_the_head_and_each_byte_after_it_that_no_response_read {
+            equal(Ended::Returned(Carried {
+                head: Some((200, vec![])),
+                after_head: "to the end".to_owned(),
+                status_lines: 1,
+                end: End::Eof,
+            }))
+        }
+        when nothing_follows_the_responses_read_before {
+            let rest: &'static [u8] = b"";
+            to carries_no_head {
+                equal(Ended::Returned(Carried {
+                    head: None,
+                    after_head: String::new(),
+                    status_lines: 0,
+                    end: End::Eof,
+                }))
+            }
+        }
+        when the_server_keeps_the_connection {
+            let server = ServerHalf::Kept;
+            to fails_with_the_name_of_the_step {
+                equal(Ended::Failed("the end of the connection: no progress within 25ms".to_owned()))
             }
         }
     }

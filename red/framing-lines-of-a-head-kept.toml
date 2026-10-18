@@ -1,0 +1,21 @@
+about = "the transfer-encoding and content-length lines that a head carries are handed to ntex"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_body_has_a_length::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_body_is_empty::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_there_is_no_body::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_10::to_frames_no_chunks_and_closes_the_connection",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_10::when_the_body_has_a_length::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_10::when_the_body_is_empty::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_10::when_there_is_no_body::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_10::when_the_status_forbids_content::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_2::to_is_left_to_ntex",
+    "entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_2::when_the_body_has_a_length::to_is_left_to_ntex",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    head.headers.remove(header::TRANSFER_ENCODING);\n    head.headers.remove(header::CONTENT_LENGTH);\n"
+replace = ""

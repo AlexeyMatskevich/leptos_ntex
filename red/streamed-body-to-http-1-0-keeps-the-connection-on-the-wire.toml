@@ -1,0 +1,11 @@
+about = "the head of a streamed body to a request of HTTP/1.0 keeps the connection type that the request asked for"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_answering_http_10::when_the_client_asks_to_keep_the_connection::to_answer_the_next_request_right_after_each_body",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        head.set_connection_type(ConnectionType::Close);\n"
+replace = "        let _ = ConnectionType::Close;\n"

@@ -372,6 +372,147 @@ async fn streamed_reply() -> Result<server_fn::codec::TextStream, ServerFnError>
     ])))
 }
 
+/// The chunks of the streamed body with which the middleware of
+/// [`FramedByItsMiddleware`] answers.
+const OWN_FRAMING_CHUNKS: [&str; 2] = ["framed ", "by its end"];
+
+/// The answer of the middleware of [`FramedByItsMiddleware`]: a streamed
+/// body of [`OWN_FRAMING_CHUNKS`], with the lines `transfer-encoding:
+/// chunked` and `content-length: 3` of its own.
+fn answer_with_own_framing() -> MwRes {
+    MwRes::from(
+        HttpResponse::Ok()
+            .header("transfer-encoding", "chunked")
+            .header("content-length", "3")
+            .streaming(futures::stream::iter(OWN_FRAMING_CHUNKS.map(|chunk| {
+                Ok::<_, std::convert::Infallible>(ntex::util::Bytes::from_static(chunk.as_bytes()))
+            }))),
+    )
+}
+
+#[server(
+    name = FramedByItsMiddleware,
+    prefix = "/api",
+    endpoint = "framed_by_its_middleware",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_with_own_framing))]
+async fn framed_by_its_middleware() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
+/// What a [`BodyLayer`] of the application does with the body of each
+/// response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    /// Wraps the body in [`Suffixed`] and turns chunked coding back on, as
+    /// the `Compress` middleware of ntex 3.12.3 does with a body that it
+    /// encodes.
+    Reencoding,
+    /// Wraps the body in [`Suffixed`].
+    Appending,
+    /// Reads the body to its end before it returns the response, and puts
+    /// the bytes it read in its place.
+    Buffering,
+}
+
+/// The bytes that [`Suffixed`] writes after the end of the body it wraps.
+const LAYER_SUFFIX: &str = " and the end of the layer";
+
+/// A body that yields the chunks of `body` and then [`LAYER_SUFFIX`], and
+/// does not poll `body` after its end.
+struct Suffixed {
+    body: ntex::http::body::ResponseBody<ntex::http::body::Body>,
+    suffix: Option<ntex::util::Bytes>,
+}
+
+impl ntex::http::body::MessageBody for Suffixed {
+    fn size(&self) -> ntex::http::body::BodySize {
+        ntex::http::body::BodySize::Stream
+    }
+
+    fn poll_next_chunk(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<ntex::util::Bytes, std::rc::Rc<dyn std::error::Error>>>>
+    {
+        if self.suffix.is_none() {
+            return std::task::Poll::Ready(None);
+        }
+        match self.body.poll_next_chunk(cx) {
+            std::task::Poll::Ready(None) => std::task::Poll::Ready(self.suffix.take().map(Ok)),
+            polled => polled,
+        }
+    }
+}
+
+/// A middleware of the application that does what its [`Layer`] says with
+/// the body of each response.
+struct BodyLayer(Layer);
+
+impl<S> ntex::service::Middleware<S, ntex::service::cfg::SharedCfg> for BodyLayer {
+    type Service = BodyLayerService<S>;
+
+    fn create(&self, service: S, _: ntex::service::cfg::SharedCfg) -> Self::Service {
+        BodyLayerService {
+            service,
+            layer: self.0,
+        }
+    }
+}
+
+/// The service of [`BodyLayer`].
+struct BodyLayerService<S> {
+    service: S,
+    layer: Layer,
+}
+
+impl<S, E> ntex::service::Service<ntex::web::WebRequest<E>> for BodyLayerService<S>
+where
+    S: ntex::service::Service<ntex::web::WebRequest<E>, Response = ntex::web::WebResponse>,
+    E: ntex::web::ErrorRenderer,
+{
+    type Response = ntex::web::WebResponse;
+    type Error = S::Error;
+
+    ntex::forward_poll!(service);
+    ntex::forward_ready!(service);
+    ntex::forward_shutdown!(service);
+
+    async fn call(
+        &self,
+        req: ntex::web::WebRequest<E>,
+        ctx: ntex::service::ServiceCtx<'_, Self>,
+    ) -> Result<ntex::web::WebResponse, S::Error> {
+        use ntex::http::body::{Body, MessageBody, ResponseBody};
+        let mut response = ctx.call(&self.service, req).await?;
+        let suffixed = |body| {
+            ResponseBody::Other(Body::from_message(Suffixed {
+                body,
+                suffix: Some(ntex::util::Bytes::from_static(LAYER_SUFFIX.as_bytes())),
+            }))
+        };
+        Ok(match self.layer {
+            Layer::Reencoding => response.map_body(|head, body| {
+                head.no_chunking(false);
+                suffixed(body)
+            }),
+            Layer::Appending => response.map_body(|_, body| suffixed(body)),
+            Layer::Buffering => {
+                let mut body = response.take_body();
+                let mut read = Vec::new();
+                while let Some(Ok(chunk)) =
+                    std::future::poll_fn(|cx| body.poll_next_chunk(cx)).await
+                {
+                    read.extend_from_slice(&chunk);
+                }
+                response
+                    .map_body(|_, _| ResponseBody::Other(Body::from(ntex::util::Bytes::from(read))))
+            }
+        })
+    }
+}
+
 /// Static routes `/about`, whose page renders, `/fields`, whose page sets
 /// the fields of [`Fields::File`], `/gone`, whose render sets `410 Gone`,
 /// and `/empty`, whose render sets `204 No Content`.
@@ -470,6 +611,7 @@ async fn site(entry: Entry) -> Site {
     crate::register_explicit::<StreamedReply>();
     crate::register_explicit::<AlwaysErr>();
     crate::register_explicit::<GuardedByRedirect>();
+    crate::register_explicit::<FramedByItsMiddleware>();
     crate::register_explicit::<EchoWebsocket>();
     Site {
         root,
@@ -1330,6 +1472,27 @@ where
     })
 }
 
+/// [`exchanged`] with the application of `entry` under [`BodyLayer`] of
+/// `layer`.
+fn exchanged_under<T, F>(
+    entry: Entry,
+    layer: Layer,
+    exchange: impl FnOnce(MemoryPeer) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+{
+    on_stand(entry, move || async move {
+        let site = site(entry).await;
+        let root = site.root.clone();
+        let peer = MemoryPeer::serve(application!(entry, site).middleware(BodyLayer(layer))).await;
+        let outcome = exchange(peer).await;
+        drop(root);
+        outcome
+    })
+}
+
 /// [`exchanged`] with two peers of one service of the application, whose
 /// first two cache misses of a static page wait for each other.
 fn exchanged_by_two_misses<T, F>(
@@ -1687,6 +1850,405 @@ fn silenced_unlike(silenced: Silenced, sent: Sent) -> Vec<(Entry, String)> {
         .collect()
 }
 
+/// Whether the request of an entry is sent over HTTP/1.0 to the leaves of
+/// HTTP/1.0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Http10 {
+    /// It is, and its answer does not depend on the version.
+    Sent,
+    /// It is not, for the reason given.
+    NotSent(&'static str),
+}
+
+/// Whether the request of `entry` is sent over HTTP/1.0 to the leaves of
+/// HTTP/1.0.
+fn http_10(entry: Entry) -> Http10 {
+    match entry {
+        Entry::ReadTooLarge => Http10::NotSent("its body is chunked, which HTTP/1.0 does not have"),
+        Entry::RefusedHandshake => Http10::NotSent(
+            "a WebSocket handshake requires HTTP/1.1 (RFC 6455, section 4.1), so its answer depends on the version",
+        ),
+        Entry::RenderedOutOfOrder
+        | Entry::RenderedInOrder
+        | Entry::RenderedAsync
+        | Entry::RenderedForPost
+        | Entry::UnsupportedMode
+        | Entry::FallbackShell
+        | Entry::FallbackFile
+        | Entry::FallbackRefusedCoding
+        | Entry::FallbackFailedPrecondition
+        | Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackMalformedRange
+        | Entry::PackageAsset
+        | Entry::PackageMiss
+        | Entry::StaticHit
+        | Entry::StaticHitWithFields
+        | Entry::StaticFailedPrecondition
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticMalformedRange
+        | Entry::StaticMiss
+        | Entry::StaticError
+        | Entry::StaticWithoutContent
+        | Entry::StaticSpelling
+        | Entry::FunctionResult
+        | Entry::FunctionStream
+        | Entry::FunctionError
+        | Entry::FunctionMiddleware
+        | Entry::FunctionFormRedirect
+        | Entry::FunctionAtItsPath
+        | Entry::CatchAllWithoutFunction
+        | Entry::CatchAllWrongMethod
+        | Entry::DeclaredTooLarge
+        | Entry::WithoutRequestScope => Http10::Sent,
+    }
+}
+
+/// How a client of HTTP/1.0 sends a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Http10Form {
+    /// As it is, without a `connection` line.
+    Plain,
+    /// With `connection: keep-alive`.
+    KeepAlive,
+    /// With the method HEAD.
+    Head,
+}
+
+impl Http10Form {
+    /// `call` in this form.
+    fn of(self, call: Call) -> Call {
+        match self {
+            Self::Plain => call,
+            Self::KeepAlive => call.header("connection", "keep-alive"),
+            Self::Head => Call {
+                method: "HEAD",
+                ..call
+            },
+        }
+    }
+}
+
+/// What a client of HTTP/1.0 reads of the response to a request, from the
+/// bytes that the connection carried to its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReadOverHttp10 {
+    status: u16,
+    /// The values of its `transfer-encoding` lines.
+    transfer_encoding: Vec<String>,
+    /// The values of its `content-length` lines.
+    content_length: Vec<String>,
+    /// The values of its `connection` lines.
+    connection: Vec<String>,
+    /// Nothing for a status that forbids a body (1xx, 204, 304). Otherwise,
+    /// for HEAD, every byte after the head; for another method, the bytes
+    /// after the head up to the length of its one `content-length` line, the
+    /// chunks joined under its one `transfer-encoding: chunked` line, and
+    /// without either line every byte after the head.
+    body: String,
+    /// Whether a status line follows the body: the request sent after it on
+    /// the connection was answered.
+    next_answered: bool,
+}
+
+/// What a client of HTTP/1.0 reads of the response to `call` in `form`,
+/// sent with `framing` to the application of `entry` and, in
+/// [`Http10Form::KeepAlive`], followed on the connection by `call`, by
+/// [`read_of`]. A client that does not ask to keep the connection sends
+/// nothing after its request.
+fn read_over_http_10(
+    entry: Entry,
+    form: Http10Form,
+    call: Call,
+    framing: Framing,
+) -> Result<ReadOverHttp10, String> {
+    exchanged(entry, move |peer| read_from(peer, form, call, framing))?
+}
+
+/// Sends `call` in `form` with `framing` over HTTP/1.0 to `peer`, followed
+/// by `call` in [`Http10Form::KeepAlive`], and reads the connection to its
+/// end with [`read_of`].
+async fn read_from(
+    mut peer: MemoryPeer,
+    form: Http10Form,
+    call: Call,
+    framing: Framing,
+) -> Result<ReadOverHttp10, String> {
+    let mut bytes = wire::request(&form.of(call.clone()), Version::Http10, framing);
+    if form == Http10Form::KeepAlive {
+        bytes.extend(wire::request(&call, Version::Http10, framing));
+    }
+    peer.send(&bytes);
+    read_of(peer.read_to_end().await, form == Http10Form::Head)
+}
+
+/// What a client reads of the response that `ended` carried first, to a
+/// request with the method HEAD when `head_only`, as [`ReadOverHttp10`]
+/// says.
+///
+/// The area of this reading: a connection that carries a response head,
+/// with at most one `content-length` line whose value is decimal digits or
+/// with one `transfer-encoding: chunked` line and no `content-length` line,
+/// whose chunked body ends; `Err` names another connection, so that the leaf
+/// fails and the area is revisited.
+fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp10, String> {
+    let Some(head) = ended.head else {
+        return Err("the reading over HTTP/1.0 reads connections that carry a response; revisit it for a connection that carried none".to_owned());
+    };
+    let after_head = ended.after_head.as_slice();
+    let length = match head.values("content-length").as_slice() {
+        [] => None,
+        [value] => Some(
+            std::str::from_utf8(value)
+                .ok()
+                .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|digits| digits.parse::<usize>().ok())
+                .ok_or_else(|| {
+                    format!(
+                        "the reading over HTTP/1.0 reads a content-length of decimal digits; revisit it for {:?}",
+                        String::from_utf8_lossy(value)
+                    )
+                })?,
+        ),
+        values => {
+            return Err(format!(
+                "the reading over HTTP/1.0 reads at most one content-length line; revisit it for {:?}",
+                texts(values)
+            ));
+        }
+    };
+    let chunked = match (head.values("transfer-encoding").as_slice(), length) {
+        ([], _) => false,
+        ([coding], None) if coding.eq_ignore_ascii_case(b"chunked") => true,
+        (codings, _) => {
+            return Err(format!(
+                "the reading over HTTP/1.0 reads one transfer-encoding: chunked line without a content-length line; revisit it for {:?} with content-length {length:?}",
+                texts(codings)
+            ));
+        }
+    };
+    let dechunked;
+    let (body, rest) = match (head.status, length) {
+        (100..=199 | 204 | 304, _) => (&[][..], after_head),
+        _ if head_only => (after_head, &[][..]),
+        (_, Some(length)) => after_head.split_at(length.min(after_head.len())),
+        _ if chunked => {
+            let Some((body, taken)) = wire::dechunked(after_head, after_head) else {
+                return Err(format!(
+                    "the reading over HTTP/1.0 reads chunked bodies that end; revisit it for a connection that ended inside one: {:?}",
+                    String::from_utf8_lossy(after_head)
+                ));
+            };
+            dechunked = body;
+            (dechunked.as_slice(), &after_head[taken..])
+        }
+        _ => (after_head, &[][..]),
+    };
+    Ok(ReadOverHttp10 {
+        status: head.status,
+        transfer_encoding: lines(&head, "transfer-encoding"),
+        content_length: lines(&head, "content-length"),
+        connection: lines(&head, "connection"),
+        body: String::from_utf8_lossy(body).into_owned(),
+        next_answered: wire::status_lines(rest) > 0,
+    })
+}
+
+/// The request of `entry` as a client of HTTP/1.0 sends it: a POST
+/// without a body carries `content-length: 0`, which HTTP/1.0 requires of
+/// a POST (RFC 1945, section 8.3).
+fn request_over_http_10(entry: Entry) -> (Call, Framing) {
+    let (call, framing) = request(entry);
+    if call.method == "POST" && call.body.is_empty() {
+        (call.body([""]), framing)
+    } else {
+        (call, framing)
+    }
+}
+
+/// The body of the response to `call`, sent with `framing` to the
+/// application of `entry` over HTTP/1.1, as text: empty when the status
+/// forbids a body.
+fn body_over_http_11(entry: Entry, call: Call, framing: Framing) -> Result<String, String> {
+    exchanged(entry, move |mut peer| async move {
+        peer.send(&wire::request(&call, Version::Http11, framing));
+        match peer.response(&call).await.body {
+            wire::Body::Forbidden => String::new(),
+            wire::Body::Complete(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    })
+}
+
+/// A producer of the responses that the leaves of HTTP/1.0 read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Producer {
+    /// The handler of the entry, for its [`request_over_http_10`].
+    Of(Entry),
+    /// The handler of [`Entry::FallbackFile`] for a GET of its file with
+    /// [`SATISFIED_RANGE`], which the file satisfies: ntex-files answers
+    /// `206 Partial Content` with a streamed body.
+    SatisfiedRange,
+}
+
+/// A `Range` that `hello.txt` of the site, six bytes long, satisfies.
+const SATISFIED_RANGE: &str = "bytes=1-3";
+
+impl Producer {
+    /// The producers of the leaves of HTTP/1.0: each entry of [`Entry::ALL`]
+    /// for which [`http_10`] gives [`Http10::Sent`], then
+    /// [`Producer::SatisfiedRange`].
+    fn over_http_10() -> Vec<Producer> {
+        Entry::ALL
+            .iter()
+            .copied()
+            .filter(|&entry| http_10(entry) == Http10::Sent)
+            .map(Producer::Of)
+            .chain([Producer::SatisfiedRange])
+            .collect()
+    }
+
+    /// The entry whose application answers, the request and how it delimits
+    /// its body.
+    fn request(self) -> (Entry, Call, Framing) {
+        match self {
+            Producer::Of(entry) => {
+                let (call, framing) = request_over_http_10(entry);
+                (entry, call, framing)
+            }
+            Producer::SatisfiedRange => (
+                Entry::FallbackFile,
+                Call::get("/hello.txt").header("range", SATISFIED_RANGE),
+                Framing::ContentLength,
+            ),
+        }
+    }
+}
+
+/// The producers among `producers` whose entry, for [`Http10Form::Head`],
+/// has the method [`Methods::GetAndHead`], and whose response to their
+/// request in `form` over HTTP/1.0 is read by [`read_over_http_10`]
+/// otherwise than this; each with what differs:
+///
+/// - It has no `transfer-encoding` line.
+/// - Its body has as many bytes as the body of the response to the request
+///   over HTTP/1.1, and for HEAD none. Two renders of a page differ in
+///   their nonces, so the bytes themselves are not compared. Without a
+///   `content-length` line, the body runs to the end of the connection, so
+///   chunk lines make it longer.
+/// - When its status allows a body and it has no `content-length` line, it
+///   has no `connection: keep-alive` line.
+/// - In [`Http10Form::KeepAlive`], for a request without a body, a status
+///   line follows its body: when its status forbids a body or it has a
+///   `content-length` line, right after that body, and else right after as
+///   many bytes as the body over HTTP/1.1 has: ntex 3.12.3 answers that
+///   next request also right after a body that the end of the connection
+///   delimits. After a request with a body, whether the connection is
+///   kept depends on how much of that body was read, which this leaf does
+///   not set.
+fn misframed_over_http_10(producers: &[Producer], form: Http10Form) -> Vec<(Producer, String)> {
+    producers
+        .iter()
+        .copied()
+        .map(|producer| (producer, producer.request()))
+        .filter(|(_, (entry, _, _))| {
+            form != Http10Form::Head || method(*entry) == Methods::GetAndHead
+        })
+        .filter_map(|(producer, (entry, call, framing))| {
+            let without_a_body = call.body.iter().all(Vec::is_empty);
+            let reference = match form {
+                Http10Form::Head => Ok(String::new()),
+                Http10Form::Plain | Http10Form::KeepAlive => {
+                    body_over_http_11(entry, call.clone(), framing)
+                }
+            };
+            let observed = reference.and_then(|reference| {
+                read_over_http_10(entry, form, call, framing).map(|read| (reference, read))
+            });
+            let (reference, read) = match observed {
+                Ok(observed) => observed,
+                Err(failure) => return Some((producer, failure)),
+            };
+            let mut found = Vec::new();
+            if !read.transfer_encoding.is_empty() {
+                found.push(format!("transfer-encoding {:?}", read.transfer_encoding));
+            }
+            let bodiless = matches!(read.status, 100..=199 | 204 | 304);
+            let delimited_by_close = read.content_length.is_empty() && !bodiless;
+            let (body, after_body) = if delimited_by_close && form == Http10Form::KeepAlive {
+                let (body, after_body) = read
+                    .body
+                    .as_bytes()
+                    .split_at(reference.len().min(read.body.len()));
+                (body, Some(after_body))
+            } else {
+                (read.body.as_bytes(), None)
+            };
+            if body.len() != reference.len() {
+                found.push(format!(
+                    "a body of {} bytes, {:?}, where the body over HTTP/1.1 has {}, {reference:?}",
+                    body.len(),
+                    String::from_utf8_lossy(body),
+                    reference.len()
+                ));
+            }
+            if delimited_by_close
+                && read
+                    .connection
+                    .iter()
+                    .any(|value| value.eq_ignore_ascii_case("keep-alive"))
+            {
+                found.push(
+                    "connection: keep-alive with a body that the end of the connection delimits"
+                        .to_owned(),
+                );
+            }
+            let next_answered = match after_body {
+                Some(after_body) => wire::is_status_line(after_body),
+                None => read.next_answered,
+            };
+            if form == Http10Form::KeepAlive && without_a_body && !next_answered {
+                found.push(format!(
+                    "no status line follows the body of a {} with content-length {:?}, after which the connection carried {:?}",
+                    read.status,
+                    read.content_length,
+                    after_body.map(String::from_utf8_lossy)
+                ));
+            }
+            (!found.is_empty()).then(|| (producer, found.join("; ")))
+        })
+        .collect()
+}
+
+/// What a client of HTTP/1.0 reads of the response to the request of
+/// [`FramedByItsMiddleware`] with `content-length: 0`, in `form`, sent to
+/// the application of [`Entry::FunctionMiddleware`], by
+/// [`read_over_http_10`].
+fn read_of_own_framing_over_http_10(form: Http10Form) -> Result<ReadOverHttp10, String> {
+    let call = Call::post(FramedByItsMiddleware::PATH)
+        .header("host", "example.test")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json")
+        .body([""]);
+    read_over_http_10(
+        Entry::FunctionMiddleware,
+        form,
+        call,
+        Framing::ContentLength,
+    )
+}
+
+/// What a client of HTTP/1.0 reads of the response to the
+/// [`request_over_http_10`] of [`Entry::FunctionStream`], sent to its
+/// application under [`BodyLayer`] of `layer`, by [`read_of`].
+fn read_under_layer_over_http_10(layer: Layer) -> Result<ReadOverHttp10, String> {
+    let (call, framing) = request_over_http_10(Entry::FunctionStream);
+    exchanged_under(Entry::FunctionStream, layer, move |peer| {
+        read_from(peer, Http10Form::Plain, call, framing)
+    })?
+}
+
+/// The body of the response of [`StreamedReply`]: its chunks joined.
+const STREAMED_REPLY_BODY: &str = "first second";
+
 /// Where the specifications of this file provoke a refusal of the adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Provocation {
@@ -1816,6 +2378,74 @@ lets_expect! {
         when the_render_of_a_static_page_set_204 {
             let silenced = Silenced::ByItsAnswer;
             to carry_neither_content_nor_its_framing { equal(Vec::<(Entry, String)>::new()) }
+        }
+    }
+    expect(misframed_over_http_10(&Producer::over_http_10(), form)) as the_entries_answering_http_10 {
+        let form = Http10Form::Plain;
+        to frame_no_body_in_chunks_and_end_a_body_without_a_length_with_the_connection {
+            equal(Vec::<(Producer, String)>::new())
+        }
+        when the_client_asks_to_keep_the_connection {
+            let form = Http10Form::KeepAlive;
+            to answer_the_next_request_right_after_each_body {
+                equal(Vec::<(Producer, String)>::new())
+            }
+        }
+        when the_request_is_head {
+            let form = Http10Form::Head;
+            to carry_no_transfer_coding_and_no_body { equal(Vec::<(Producer, String)>::new()) }
+        }
+    }
+    expect(read_under_layer_over_http_10(layer)) as the_streamed_answer_of_a_handler_under_a_body_layer_of_the_application_over_http_10 {
+        let layer = Layer::Reencoding;
+        to carries_the_chunks_of_the_layer_to_the_last_one {
+            equal(Ok(ReadOverHttp10 {
+                status: 200,
+                transfer_encoding: vec!["chunked".to_owned()],
+                content_length: vec![],
+                connection: vec![],
+                body: format!("{STREAMED_REPLY_BODY}{LAYER_SUFFIX}"),
+                next_answered: false,
+            }))
+        }
+        when the_layer_appends_without_chunks {
+            let layer = Layer::Appending;
+            to carries_the_body_and_what_the_layer_appends_to_the_end_of_the_connection {
+                equal(Ok(ReadOverHttp10 {
+                    status: 200,
+                    transfer_encoding: vec![],
+                    content_length: vec![],
+                    connection: vec![],
+                    body: format!("{STREAMED_REPLY_BODY}{LAYER_SUFFIX}"),
+                    next_answered: false,
+                }))
+            }
+        }
+        when the_layer_buffers_the_body {
+            let layer = Layer::Buffering;
+            to carries_the_body_with_its_length {
+                equal(Ok(ReadOverHttp10 {
+                    status: 200,
+                    transfer_encoding: vec![],
+                    content_length: vec![STREAMED_REPLY_BODY.len().to_string()],
+                    connection: vec![],
+                    body: STREAMED_REPLY_BODY.to_owned(),
+                    next_answered: false,
+                }))
+            }
+        }
+    }
+    expect(read_of_own_framing_over_http_10(form)) as the_streamed_answer_of_a_middleware_with_framing_lines_of_its_own_over_http_10 {
+        let form = Http10Form::Plain;
+        to is_delimited_by_the_end_of_the_connection_alone {
+            equal(Ok(ReadOverHttp10 {
+                status: 200,
+                transfer_encoding: vec![],
+                content_length: vec![],
+                connection: vec![],
+                body: "framed by its end".to_owned(),
+                next_answered: false,
+            }))
         }
     }
     expect(provocations_answered_otherwise()) as the_entries_provoking_the_refusals {

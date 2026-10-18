@@ -1,0 +1,9 @@
+about = "a streamed body to a request of HTTP/1.0 is left to the chunked coding of ntex"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = ["entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_10::to_frames_no_chunks_and_closes_the_connection"]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        head.no_chunking(true);\n"
+replace = ""

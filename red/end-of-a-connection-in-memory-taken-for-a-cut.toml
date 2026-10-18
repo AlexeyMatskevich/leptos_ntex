@@ -1,0 +1,12 @@
+about = "a peer in memory that reads to the end of a connection takes that end for a connection cut before a unit"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+fails = [
+    "expect_the_end_of_a_connection_read_in_memory::to_carries_the_head_and_each_byte_after_it_that_no_response_read",
+    "expect_the_end_of_a_connection_read_in_memory::when_nothing_follows_the_responses_read_before::to_carries_no_head",
+]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "                if bytes.is_empty() {\n                    break;\n                }\n"
+replace = "                if bytes.is_empty() {\n                    incomplete(\"the end of the connection\", &self.unread);\n                }\n"

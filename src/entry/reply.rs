@@ -9,7 +9,7 @@ use crate::server_fn::handlers::ChainOutput;
 use crate::static_routes::RenderedError;
 use ntex::{
     http::{
-        Method, StatusCode, Version,
+        ConnectionType, Method, ResponseHead, StatusCode, Version,
         body::{Body, BodySize, MessageBody, ResponseBody},
         header::{self, HeaderMap, HeaderName, HeaderValue},
     },
@@ -344,15 +344,60 @@ impl Reply {
 /// `response` as ntex sends it for `req`: with the body of
 /// [`without_content`] in place of its body, which is dropped without a
 /// poll, when that function gives one, and else with its body inside
-/// [`Contained`].
+/// [`Contained`]; with its head framed by [`frame`].
 fn sent(req: &HttpRequest, response: HttpResponse) -> HttpResponse {
     let status = response.status();
-    let io = held(req.version(), req.io().cloned());
+    let version = req.version();
+    let io = held(version, req.io().cloned());
     let head_only = req.method() == Method::HEAD;
-    response.map_body(|_, body| match without_content(status, body.size()) {
-        Some(bodiless) => ResponseBody::Other(bodiless),
-        None => contained(body, io, head_only),
+    response.map_body(|head, body| {
+        let body = match without_content(status, body.size()) {
+            Some(bodiless) => ResponseBody::Other(bodiless),
+            None => contained(body, io, head_only),
+        };
+        frame(head, delimited_by_close(version, body.size()));
+        body
     })
+}
+
+/// Whether [`frame`] turns off chunked coding and sets the connection type
+/// `Close` for the response to a request of `version` whose body, as
+/// [`sent`] hands it to ntex, has `size`: for `Version::HTTP_10` and
+/// `BodySize::Stream`.
+///
+/// A server must not send `Transfer-Encoding` in a response to a request
+/// of HTTP/1.0 (RFC 9112, section 6.1), and without chunked coding only the
+/// close of the connection delimits a body of unknown length (RFC 9112,
+/// section 6.3).
+fn delimited_by_close(version: Version, size: BodySize) -> bool {
+    version == Version::HTTP_10 && size == BodySize::Stream
+}
+
+/// Leaves the framing of a response to the encoder of ntex: removes the
+/// `Transfer-Encoding` and `Content-Length` lines from `head`, and, when
+/// `closes`, which [`sent`] takes from [`delimited_by_close`], holds, turns
+/// off chunked coding and sets the connection type `Close`. The end of the
+/// connection after the response is left to ntex: a body layer of the
+/// application can write after the end of the body that [`sent`] gives, or
+/// read that body to its end before the head is written.
+///
+/// The HTTP/1 encoder of ntex 3.12.3 does not take the version of the
+/// request into account when it chooses chunked coding for a streamed body.
+/// It writes the framing of a body from its size, and for a streamed body
+/// that it does not chunk it also writes the `Transfer-Encoding` and
+/// `Content-Length` lines of the head, so the head keeps none of them.
+///
+/// A client of HTTP/1.0 that asks to keep the connection and sends its next
+/// request, without a body, before the end of a body that the close of the
+/// connection delimits reads the answer of ntex 3.12.3 to that request right
+/// after the body.
+fn frame(head: &mut ResponseHead, closes: bool) {
+    head.headers.remove(header::TRANSFER_ENCODING);
+    head.headers.remove(header::CONTENT_LENGTH);
+    if closes {
+        head.no_chunking(true);
+        head.set_connection_type(ConnectionType::Close);
+    }
 }
 
 /// Whether a response whose status is `status` has no content, whatever its

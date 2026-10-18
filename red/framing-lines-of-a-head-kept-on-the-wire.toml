@@ -1,0 +1,9 @@
+about = "the transfer-encoding and content-length lines that a head carries are handed to ntex"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = ["tests::reply_contract::expect_the_streamed_answer_of_a_middleware_with_framing_lines_of_its_own_over_http_10::to_is_delimited_by_the_end_of_the_connection_alone"]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    head.headers.remove(header::TRANSFER_ENCODING);\n    head.headers.remove(header::CONTENT_LENGTH);\n"
+replace = ""

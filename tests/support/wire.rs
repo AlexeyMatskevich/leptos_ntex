@@ -247,7 +247,13 @@ pub fn framed(bytes: &[u8], call: &Call) -> Option<(Framed, usize)> {
 /// The body of a chunked message at the start of `rest` and the number of
 /// bytes it takes, or `None` when `rest` ends before it does. `bytes` is the
 /// whole response, for the message of a refusal.
-fn dechunked(rest: &[u8], bytes: &[u8]) -> Option<(Vec<u8>, usize)> {
+///
+/// # Panics
+///
+/// Fails the leaf through `super::runtime::fail` on chunks outside the area
+/// of [`framed`]: an invalid chunk size, a size too large to address, a
+/// chunk longer than its size, or trailer fields.
+pub fn dechunked(rest: &[u8], bytes: &[u8]) -> Option<(Vec<u8>, usize)> {
     let mut body = Vec::new();
     let mut at = 0;
     loop {
@@ -343,7 +349,7 @@ pub fn status_lines(bytes: &[u8]) -> usize {
 /// Whether `bytes` begins with a status line: its first line is not empty,
 /// and `httparse` reads it as the status line of a response through its end,
 /// whatever follows it.
-fn is_status_line(bytes: &[u8]) -> bool {
+pub fn is_status_line(bytes: &[u8]) -> bool {
     if matches!(bytes.first(), None | Some(b'\r' | b'\n')) {
         return false;
     }
@@ -724,5 +730,40 @@ impl MemoryPeer {
         .await;
         self.client.remote_buffer_cap(0);
         value
+    }
+
+    /// Reads, as the named step `the end of the connection` of
+    /// `super::runtime::within`, until the server ends the connection, and
+    /// returns what it carried after the units that the peer read before,
+    /// as [`TcpPeer::read_to_end`] does. The transport of
+    /// `ntex::io::testing` ends when the server closes or drops its half,
+    /// and the client half takes every byte it is given, so the end is
+    /// [`End::Eof`] and `write_stopped_at` is `None`. While it reads, the
+    /// server may write up to `READ_ALLOWANCE` bytes; when it returns, the
+    /// allowance is zero. The bytes it returns do not stay for the next read
+    /// of the peer.
+    ///
+    /// # Panics
+    ///
+    /// Fails the leaf through `super::runtime::fail` on bytes outside the
+    /// area of [`ended`].
+    pub async fn read_to_end(&mut self) -> Ended {
+        within("the end of the connection", async {
+            loop {
+                self.client.remote_buffer_cap(READ_ALLOWANCE);
+                let bytes = self
+                    .client
+                    .read()
+                    .await
+                    .expect("the transport of ntex::io::testing reads without errors");
+                if bytes.is_empty() {
+                    break;
+                }
+                self.unread.extend_from_slice(&bytes);
+            }
+        })
+        .await;
+        self.client.remote_buffer_cap(0);
+        ended(&std::mem::take(&mut self.unread), None, End::Eof)
     }
 }
