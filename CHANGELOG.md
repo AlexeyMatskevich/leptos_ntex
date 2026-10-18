@@ -182,6 +182,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: await the future on the thread that created it instead of
   passing it where `Send` is required.
 
+### Security
+
+- Refuse the path value `/<TAB>/other.test/form` in the same-origin check of
+  the server-function handlers, which accepted it in 0.8.0: against an `http`
+  base, the `url` crate, a parser of the WHATWG URL Standard, resolves that
+  reference to another origin. The section "Server-fn dispatch" of
+  `ACTIX_TO_NTEX_NOTES.md` describes what the handlers do with a `Location`
+  of the server-function layer that this check refuses.
+
 ### Added
 
 - Add `PanicResponse`. An application registers it with `App::state` to set
@@ -592,6 +601,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Check the path and query of an absolute URI of the origin of the
+  connection, in a `Location` or `Referer` value, by the rule of the
+  same-origin check of the server-function handlers for a path value. In
+  0.8.0 the check returned them unchecked, so for
+  `http://<origin>//other.test/form` it returned `//other.test/form`, a
+  reference that it refused when it was given as a value.
+- Narrow the bytes that the same-origin check of the server-function handlers
+  accepts in a path value, a `Location` or `Referer` value that begins with
+  `/`, to printable ASCII other than space (`!` to `~`). In 0.8.0 the check
+  accepted each path value that held only visible ASCII, spaces and tabs and
+  whose second byte was neither `/` nor `\`, while it refused an absolute URI
+  of the origin that held a space or a tab in its path or query, which `Uri`
+  of `http` 1.5.0 does not parse.
 - Raise the minimum versions of direct dependencies to the versions that this
   repository's `Cargo.lock` held when they were raised: `ntex` 3.12.3,
   `ntex-rt` 3.17.2, `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn`

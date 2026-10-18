@@ -479,33 +479,53 @@ lets_expect! {
         to redirect_html_client { have_status(StatusCode::FOUND), have_header("location", Some("/about")) }
         when client_accepts_json { let accept = "application/json"; to signal_client_navigation { have_status(StatusCode::OK), have_header("location", Some("/about")), have_client_redirect } }
     }
-    expect(run_ntex(response(form_spec(accept, referer, false), false))) as successful_form_fallback {
+    expect(run_ntex(response(form_spec(accept, referer, false), per_path))) as successful_form_fallback {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
+        let per_path = false;
         to normalize_same_origin { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
         when referer_is_missing { let referer = None; to use_root { have_status(StatusCode::FOUND), have_header("location", Some("/")) } }
         when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         when referer_is_protocol_relative { let referer = Some("//other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
-        // server_fn currently uses a loose HTML check. Preserve its same-origin
-        // q=0 fallback until that dependency contract changes; keep the origin guard.
+        when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
+        when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
+        // server_fn currently uses a loose HTML check, so its form redirect
+        // fires under q=0 too; the origin guard keeps its `Location` when
+        // `same_origin_location` accepts it. Preserve this until that
+        // dependency contract changes.
         when html_has_zero_quality {
             let accept = "text/html;q=0";
             to preserve_dependency_redirect { have_status(StatusCode::FOUND), target_same_origin_form }
             when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         }
+        when registration_is_per_path {
+            let per_path = true;
+            when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
+            when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
+        }
     }
     expect(run_ntex(response(RequestSpec { scheme: Some("https"), ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, false))) as different_scheme_form {
         to omit_location { have_status(StatusCode::OK), have_header("location", None) }
     }
-    expect(run_ntex(response(form_spec(accept, referer, true), false))) as failed_form_fallback {
+    expect(run_ntex(response(form_spec(accept, referer, true), per_path))) as failed_form_fallback {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
+        let per_path = false;
         to preserve_form_error { have_status(StatusCode::FOUND), carry_form_error }
         when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+        when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+        when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+        when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
         when html_has_zero_quality {
             let accept = "text/html;q=0";
             to preserve_form_error { have_status(StatusCode::FOUND), carry_form_error }
             when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+        }
+        when registration_is_per_path {
+            let per_path = true;
+            when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+            when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+            when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
         }
     }
     expect(run_ntex(response(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: Some(accept), referer, ..Default::default() }, per_path))) as middleware_redirect {

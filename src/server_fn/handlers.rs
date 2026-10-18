@@ -208,14 +208,15 @@ pub(crate) async fn dispatch_server_fn(
             }
             // No non-HTML branch: when the strict `Accept` parser refuses
             // HTML (e.g. `text/html;q=0`) this integration deliberately does
-            // NOT strip server_fn's form-redirect — matching `leptos_axum` /
-            // `leptos_actix`, whose form-redirect fallback fires on the same
-            // loose `contains("text/html")`. A same-origin form `302` is left
-            // intact, and a user middleware's own short-circuit `3xx` is
-            // likewise untouched. (There is no way to suppress only the
-            // fallback: server_fn drives it solely off `req.accepts()`, which
-            // middleware shares — see `NtexRequest::accepts`.) The cross-origin
-            // case is still handled by the same-origin guard below.
+            // NOT strip server_fn's form-redirect on that ground — matching
+            // `leptos_axum` / `leptos_actix`, whose form-redirect fallback
+            // fires on the same loose `contains("text/html")`. (There is no
+            // way to suppress only the fallback: server_fn drives it solely
+            // off `req.accepts()`, which middleware shares — see
+            // `NtexRequest::accepts`.) For that form `302`, as for a user
+            // middleware's own short-circuit `3xx`, the guard below keeps the
+            // `Location` when `same_origin_location` accepts its value and
+            // strips it otherwise.
 
             // Same-origin invariant for the server_fn-layer `Location`.
             // The block above only repairs the EXACT referer echo, and
@@ -277,31 +278,23 @@ fn location_matches_referrer(location: &HeaderValue, referrer: &HeaderValue) -> 
     location == referrer || location.strip_suffix('?') == Some(referrer)
 }
 
-/// Accepts a `Location`/`Referer` value only when it stays on the current
-/// origin: either an origin-relative path (`/...`, but not the
-/// protocol-relative `//...`) or an absolute URI whose scheme and authority
-/// match the connection. Returns the same-origin path-and-query form, or
-/// `None` for everything else (cross-origin, protocol-relative,
-/// `javascript:`-style schemes, unparseable values).
+/// Returns either `None` or, unchanged, the reference relative to the origin of
+/// the connection, given by `conn_scheme` and `conn_host`, that the `Location`
+/// or `Referer` value `value` names.
+///
+/// A value that begins with `/` names itself. An absolute URI whose scheme and
+/// authority equal those of the connection, ignoring ASCII case, names its path
+/// and query as [`Uri`] reads them. The reference is returned when
+/// [`origin_relative`] accepts it; a value that names no reference, or whose
+/// reference `origin_relative` refuses, gives `None`.
 fn same_origin_location(
     conn_scheme: &str,
     conn_host: &str,
     value: &HeaderValue,
 ) -> Option<HeaderValue> {
     let value = value.to_str().ok()?;
-    // An origin-relative path is a SINGLE leading '/'. Reject both the
-    // protocol-relative `//host` form and the backslash-prefixed `/\host`
-    // form: browsers fold `\` to `/` in HTTP(S) URLs, so a `Location: /\evil.com`
-    // resolves as the cross-origin `//evil.com` and would otherwise slip
-    // through this same-origin fast path. A bare `/` (len 1) has no second
-    // byte and stays same-origin.
-    if value.starts_with('/')
-        && !value
-            .as_bytes()
-            .get(1)
-            .is_some_and(|b| *b == b'/' || *b == b'\\')
-    {
-        return HeaderValue::from_str(value).ok();
+    if value.starts_with('/') {
+        return origin_relative(value);
     }
 
     let uri = value.parse::<Uri>().ok()?;
@@ -310,9 +303,24 @@ fn same_origin_location(
     if !scheme.eq_ignore_ascii_case(conn_scheme) || !authority.eq_ignore_ascii_case(conn_host) {
         return None;
     }
+    origin_relative(uri.path_and_query()?.as_str())
+}
 
-    let path_and_query = uri.path_and_query().map_or("/", |pq| pq.as_str());
-    HeaderValue::from_str(path_and_query).ok()
+/// Returns `reference`, unchanged, as a header value when each of its bytes is
+/// printable ASCII other than space (`!` to `~`), its first byte is `/`, and
+/// its second byte, if it has one, is neither `/` nor `\`; otherwise `None`.
+///
+/// Against an `http` base, the `url` crate, a parser of the WHATWG URL
+/// Standard, resolves `//host`, `/\host` and `/<TAB>/host` to another origin.
+fn origin_relative(reference: &str) -> Option<HeaderValue> {
+    let bytes = reference.as_bytes();
+    let printable = bytes.iter().all(|byte| (b'!'..=b'~').contains(byte));
+    let rooted = bytes.first() == Some(&b'/') && !matches!(bytes.get(1), Some(b'/' | b'\\'));
+    if printable && rooted {
+        HeaderValue::from_str(reference).ok()
+    } else {
+        None
+    }
 }
 
 /// Returns an ntex [`Route`] bound to a single, pre-resolved server
@@ -512,14 +520,11 @@ mod tests {
     use super::*;
     use lets_expect::lets_expect;
 
-    // ----- same_origin_location: the post-run Location safety guard -------
-    // A redirect `Location` reaching the server-fn layer may only target the
-    // current origin. The guard accepts an origin-relative path or a
-    // scheme+authority-matching absolute URI (returning the path-and-query
-    // form), and rejects everything else. The connection origin is fixed at
-    // `http://example.test:8080`. The load-bearing negative is the
-    // backslash-prefixed `/\host`: browsers fold `\` to `/`, so it must be
-    // treated as the cross-origin `//host`, not as a same-origin path.
+    // ----- same_origin_location: values of each form ----------------------
+    // The rule is the rustdoc of `same_origin_location` and `origin_relative`;
+    // `handlers_location_specs.rs` checks the references that
+    // `same_origin_location` emits, over the space that its module doc gives.
+    // The connection origin is fixed at `http://example.test:8080`.
     fn same_origin(value: &str) -> Option<String> {
         same_origin_location(
             "http",
@@ -594,10 +599,8 @@ mod tests {
             }
 
             when the_value_is_a_javascript_scheme_uri {
-                // The docstring explicitly calls out `javascript:`-style
-                // schemes as a rejected case — `alert(1)` here parses as a
-                // URI opaque part, not an authority, so `authority()` is
-                // `None`.
+                // A `javascript:` URI is not an absolute URI of the origin of
+                // the connection.
                 let value = "javascript:alert(1)";
                 to is_rejected { equal(None) }
             }
@@ -743,3 +746,7 @@ mod tests {
 #[cfg(test)]
 #[path = "handlers_specs.rs"]
 mod specs;
+
+#[cfg(test)]
+#[path = "handlers_location_specs.rs"]
+mod location_specs;

@@ -1,0 +1,9 @@
+about = "the check of an emitted reference refuses only a second byte /, so the path /\\h, which the url crate reads against an http base as a reference to the host h, is emitted"
+spec = "src/server_fn/handlers_location_specs.rs"
+target = "lib"
+fails = ["server_fn::handlers::location_specs::expect_the_references_emitted_for_a_header_value::when_the_value_is_a_path::when_the_reference_is_resolved_against_the_origin::to_stay_inside_the_origin", "server_fn::handlers::location_specs::expect_the_references_emitted_for_a_header_value::when_the_value_is_an_absolute_uri_of_the_origin::when_the_reference_is_resolved_against_the_origin::to_stay_inside_the_origin", "server_fn::handlers::location_specs::expect_the_bytes_that_a_path_keeps::when_the_byte_follows_the_leading_slash::to_are_the_printable_ascii_bytes_but_a_slash_and_a_backslash"]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "!matches!(bytes.get(1), Some(b'/' | b'\\\\'));\n"
+replace = "!matches!(bytes.get(1), Some(b'/'));\n"

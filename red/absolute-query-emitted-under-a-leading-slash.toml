@@ -1,0 +1,9 @@
+about = "the path and query of an absolute URI of the origin that begins with ? is given a leading / before the check, so http://example.test:8080?h is emitted as /?h, a reference other than the ?h that the value names"
+spec = "src/server_fn/handlers_location_specs.rs"
+target = "lib"
+fails = ["server_fn::handlers::location_specs::expect_the_references_emitted_for_a_header_value::when_the_value_is_an_absolute_uri_of_the_origin::when_the_reference_is_set_beside_the_value::to_are_the_reference_that_the_value_names"]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    origin_relative(uri.path_and_query()?.as_str())\n"
+replace = "    let reference = uri.path_and_query()?.as_str();\n    match reference.strip_prefix('?') {\n        Some(query) => origin_relative(&format!(\"/?{query}\")),\n        None => origin_relative(reference),\n    }\n"

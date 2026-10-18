@@ -1,0 +1,9 @@
+about = "the check of an emitted reference takes any byte of a path, so it accepts the paths /<TAB>/other.test/form and /form page"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = ["tests::server_fn_http::expect_successful_form_fallback::when_referer_has_a_tab_before_a_second_slash::to_omit_location", "tests::server_fn_http::expect_successful_form_fallback::when_referer_holds_a_space::to_omit_location", "tests::server_fn_http::expect_successful_form_fallback::when_registration_is_per_path::when_referer_has_a_tab_before_a_second_slash::to_omit_location", "tests::server_fn_http::expect_failed_form_fallback::when_referer_has_a_tab_before_a_second_slash::to_preserve_error_status", "tests::server_fn_http::expect_failed_form_fallback::when_registration_is_per_path::when_referer_has_a_tab_before_a_second_slash::to_preserve_error_status", "tests::server_fn_http::expect_successful_form_fallback::when_registration_is_per_path::when_referer_holds_a_space::to_omit_location", "tests::server_fn_http::expect_failed_form_fallback::when_referer_holds_a_space::to_preserve_error_status", "tests::server_fn_http::expect_failed_form_fallback::when_registration_is_per_path::when_referer_holds_a_space::to_preserve_error_status"]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let printable = bytes.iter().all(|byte| (b'!'..=b'~').contains(byte));\n"
+replace = "    let printable = true;\n"

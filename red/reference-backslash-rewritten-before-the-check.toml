@@ -1,0 +1,9 @@
+about = "each backslash of a reference is rewritten as %5C before the check, so the path /\\h is emitted as /%5Ch, a reference other than the one that the value names"
+spec = "src/server_fn/handlers_location_specs.rs"
+target = "lib"
+fails = ["server_fn::handlers::location_specs::expect_the_references_emitted_for_a_header_value::when_the_value_is_a_path::when_the_reference_is_set_beside_the_value::to_are_the_reference_that_the_value_names", "server_fn::handlers::location_specs::expect_the_references_emitted_for_a_header_value::when_the_value_is_an_absolute_uri_of_the_origin::when_the_reference_is_set_beside_the_value::to_are_the_reference_that_the_value_names"]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "fn origin_relative(reference: &str) -> Option<HeaderValue> {\n"
+replace = "fn origin_relative(reference: &str) -> Option<HeaderValue> {\n    let escaped = reference.replace('\\\\', \"%5C\");\n    let reference = escaped.as_str();\n"

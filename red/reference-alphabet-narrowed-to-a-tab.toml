@@ -1,0 +1,9 @@
+about = "the check of an emitted reference refuses a tab but keeps the other bytes outside printable ASCII, so a space in a path is emitted"
+spec = "src/server_fn/handlers_location_specs.rs"
+target = "lib"
+fails = ["server_fn::handlers::location_specs::expect_the_bytes_that_a_path_keeps::when_the_byte_follows_the_leading_slash::to_are_the_printable_ascii_bytes_but_a_slash_and_a_backslash", "server_fn::handlers::location_specs::expect_the_bytes_that_a_path_keeps::when_the_byte_follows_a_byte_of_the_first_segment::to_are_the_printable_ascii_bytes"]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let printable = bytes.iter().all(|byte| (b'!'..=b'~').contains(byte));\n"
+replace = "    let printable = !bytes.contains(&b'\\t');\n"
