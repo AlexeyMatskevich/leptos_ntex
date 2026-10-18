@@ -1,0 +1,11 @@
+about = "a route walk holds no gate, so two walks on two threads run at once and the end of one of them ends the suppression of the loading of resources for the other"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_two_route_walks_on_two_threads::to_leave_the_resources_of_both_apps_unloaded",
+]
+
+[[edit]]
+file = "src/routes/walk_gate.rs"
+find = "    let _held = Held::take(own);\n"
+replace = "    let _ = own;\n"

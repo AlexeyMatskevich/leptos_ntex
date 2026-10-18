@@ -1,0 +1,11 @@
+about = "a route walk called from the code of a page leaves the mark of the gate of its own thread set, so a walk that started on another thread while the page was in a step waits for that thread, while the walk of the page waits for the walk on the other thread to end, and neither walk goes on"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_page_that_walks_routes_after_a_step_as_a_route_walk_starts::to_loads_its_resource_once",
+]
+
+[[edit]]
+file = "src/routes/walk_gate.rs"
+find = "            own.state().running = false;\n"
+replace = ""

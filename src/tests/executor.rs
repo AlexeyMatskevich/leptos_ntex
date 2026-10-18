@@ -43,8 +43,8 @@ fn Empty() -> impl IntoView {
 // generates is a plain `#[test]`, not `#[ntex::test]`, so no ntex runtime runs
 // on its thread.
 fn generate_routes_without_a_ntex_runtime() {
-    let _routes = gen_route_list(Empty);
-    let _routes2 = gen_route_list(Empty);
+    let _routes = crate::generate_route_list(Empty);
+    let _routes2 = crate::generate_route_list(Empty);
 }
 
 lets_expect! {
@@ -362,10 +362,10 @@ fn after_the_walk(work: WalkWork, runtime: WalkRuntime, call: WalkCall) -> After
         let app = move || walked_app(work, panic_text, app_probes.clone());
         let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match call {
             WalkCall::RouteList => {
-                let _routes = gen_route_list(app);
+                let _routes = crate::generate_route_list(app);
                 None
             }
-            WalkCall::WithTheGeneratorKept => Some(gen_route_list_with_ssg(app).1),
+            WalkCall::WithTheGeneratorKept => Some(crate::generate_route_list_with_ssg(app).1),
         }));
         let (generator, escaped) = match walk {
             Ok(generator) => (generator, None),
@@ -692,23 +692,24 @@ enum RouterLeft {
 /// over `()`.
 fn router_state(left: RouterLeft, resets: usize) -> (bool, bool) {
     use leptos_router::RouteList;
-    // Each `RouteList::generate` is a walk, serialized as the walks of
-    // `gen_route_list` are.
-    let _guard = super::gen_write_guard();
-    let walk = std::panic::catch_unwind(move || {
-        RouteList::generate(move || -> () {
-            if matches!(left, RouterLeft::AbortedWalkWithARegisteredList) {
-                RouteList::register(RouteList::from(Vec::new()));
-            }
-            std::panic::resume_unwind(Box::new("the walked app stops"))
-        })
-    });
-    assert!(walk.is_err(), "the fixture walk must not finish");
-    for _ in 0..resets {
-        let _ = RouteList::generate(|| ());
-    }
-    let collecting = RouteList::is_generating();
-    (collecting, RouteList::generate(|| ()).is_some())
+    // Each `RouteList::generate` is a walk, which runs in the gate of the
+    // walks of the adapter.
+    crate::routes::walk_gate::exclusive(|| {
+        let walk = std::panic::catch_unwind(move || {
+            RouteList::generate(move || -> () {
+                if matches!(left, RouterLeft::AbortedWalkWithARegisteredList) {
+                    RouteList::register(RouteList::from(Vec::new()));
+                }
+                std::panic::resume_unwind(Box::new("the walked app stops"))
+            })
+        });
+        assert!(walk.is_err(), "the fixture walk must not finish");
+        for _ in 0..resets {
+            let _ = RouteList::generate(|| ());
+        }
+        let collecting = RouteList::is_generating();
+        (collecting, RouteList::generate(|| ()).is_some())
+    })
 }
 
 lets_expect! {

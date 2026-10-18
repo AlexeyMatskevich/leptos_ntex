@@ -194,7 +194,7 @@ async fn site(
         let page = page.clone();
         move || page.view()
     };
-    let routes = crate::tests::gen_route_list(app_fn.clone());
+    let routes = crate::generate_route_list(app_fn.clone());
     let policy = match limits {
         Some(limits) => {
             let policy = StaticRoutePolicy::open(root, StaticStorageLimits::new(), limits)
@@ -464,7 +464,7 @@ fn docs() -> impl IntoView {
 /// file of a static page; the lines of the static runtime afterwards.
 async fn never_admitted() -> Vec<String> {
     let root = crate::tests::temp_site_root("static_reports_never_admitted");
-    let (routes, generator) = crate::tests::gen_route_list_with_ssg(docs);
+    let (routes, generator) = crate::generate_route_list_with_ssg(docs);
     let failed = generator
         .try_generate(&options(&root))
         .await
@@ -480,7 +480,7 @@ async fn never_admitted() -> Vec<String> {
 async fn regeneration_without_route_parameters() -> Served {
     let root = crate::tests::temp_site_root("static_reports_unavailable");
     let page = Page::default();
-    let routes = crate::tests::gen_route_list(move || page.view());
+    let routes = crate::generate_route_list(move || page.view());
     let runtime = routes[0].runtime.clone();
     let app = test::init_service(
         App::new()
@@ -519,7 +519,7 @@ async fn error_render_at_startup(stored: bool, look: AtRead) -> Vec<String> {
     }
     let file = root.join("pages/live.html");
     let _reads = test_hooks::on_reads(file.clone(), vec![look.hook(file)]);
-    let (routes, generator) = crate::tests::gen_route_list_with_ssg(missing_page);
+    let (routes, generator) = crate::generate_route_list_with_ssg(missing_page);
     let generated = generator.try_generate(&options(&root)).await;
     assert!(generated.is_ok(), "an error render does not fail the path");
     routes[0].runtime.reports()

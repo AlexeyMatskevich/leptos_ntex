@@ -719,11 +719,11 @@ server functions consistently across apps sharing a process. Name
 function of the binary, and do not link another Leptos server integration
 into it; the documentation of `NtexServerFnBackend` says why.
 
-Leptos currently suppresses resource loading with process-wide state while it
-enumerates routes. Concurrent enumeration and active SSR in separate apps can
-leave a resource pending. Enumerating routes during application startup avoids
-that overlap; it is an upstream limitation, not an isolation guarantee supplied
-by this adapter.
+`leptos_server` 0.8.7 keeps the flag that suppresses the loading of resources
+during a route walk in one static of the process. The rustdoc of
+`generate_route_list` says which code of the pages of this adapter a walk of
+the `generate_route_list*` functions does not overlap, and which lock not to
+hold while calling them.
 
 ### Proxy headers
 

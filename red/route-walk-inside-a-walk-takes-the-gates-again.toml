@@ -1,0 +1,11 @@
+about = "a route walk that the app of a walk calls on the same thread takes the gates of the walks again, which its thread already holds, so the inner walk never returns"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_route_walk_inside_the_app_of_a_walk::to_returns_the_routes_of_the_inner_app",
+]
+
+[[edit]]
+file = "src/routes/walk_gate.rs"
+find = "        if local.walking.get() {\n            None\n"
+replace = "        if false {\n            None\n"

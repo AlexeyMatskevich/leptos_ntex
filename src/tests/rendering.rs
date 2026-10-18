@@ -40,10 +40,6 @@ fn render_page(marker: &'static str) -> impl Fn(&Page) -> AssertionResult {
     }
 }
 
-// The upstream global suppression race is covered by a separate controlled
-// reproduction. Resource-bearing fixtures here serialize against generation;
-// this guard does not establish production isolation (see ROUTE_GEN_VS_RENDER).
-#[allow(clippy::await_holding_lock)]
 async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
     registration: Registration,
     app_fn: fn() -> A,
@@ -52,7 +48,7 @@ async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
     method: HttpMethod,
     has_resource: bool,
 ) -> Page {
-    let routes = gen_route_list(app_fn);
+    let routes = crate::generate_route_list(app_fn);
     let app = NtexApp::new();
     let app = match registration {
         Registration::App => app.leptos_routes(routes, shell),
@@ -61,11 +57,6 @@ async fn registered_page<A: IntoView + 'static, V: IntoView + 'static>(
         }),
     };
     let app = test::init_service(app).await;
-    let _resource_guard = has_resource.then(|| {
-        ROUTE_GEN_VS_RENDER
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    });
     // Out-of-order streaming must send the shell with its fallback before the
     // resource resolves; blocking modes await the value inside the response,
     // so their resource is released up front.
@@ -753,7 +744,7 @@ mod keyed_lists {
     }
 
     async fn keyed_list_page(mode: Mode, place: Place, keys: Keys) -> Page {
-        let routes = gen_route_list(KeyedListApp);
+        let routes = crate::generate_route_list(KeyedListApp);
         let app = test::init_service(NtexApp::new().leptos_routes(routes, keyed_list_shell)).await;
         let release = (place == Place::SuspenseFallback).then(|| {
             let (release, pending) = oneshot::channel();

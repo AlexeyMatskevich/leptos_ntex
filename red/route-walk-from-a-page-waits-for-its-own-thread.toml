@@ -1,0 +1,11 @@
+about = "a route walk called from the code of a page keeps its own thread marked as running application code, so the walk waits for its own thread and never ends"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_page_rendered_while_a_route_walk_runs::when_the_walk_runs_in_the_page_of_another_route::to_loads_its_resource_once",
+]
+
+[[edit]]
+file = "src/routes/walk_gate.rs"
+find = "            own.state().running = false;\n"
+replace = ""

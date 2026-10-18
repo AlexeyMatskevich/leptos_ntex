@@ -281,7 +281,7 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
                 view! { <ParamsApp origin payload=panicking.clone() /> }.into_any()
             }
         };
-        let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+        let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
         match scope {
             Scope::PageOfARequest | Scope::StaticPageOfACacheMiss => {
                 let app =
@@ -794,7 +794,7 @@ fn regenerated_after(
             let probe = probe.clone();
             move || regenerating_app(probe.clone())
         };
-        let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+        let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
         probe
             .renders_so_far
             .store(0, std::sync::atomic::Ordering::SeqCst);
@@ -1169,7 +1169,7 @@ fn after_a_nested_panic(depth: Depth, last: Last, first_scope: FirstScope) -> Af
             let probe = probe.clone();
             move || regenerating_app(probe.clone())
         };
-        let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+        let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
         probe
             .renders_so_far
             .store(0, std::sync::atomic::Ordering::SeqCst);

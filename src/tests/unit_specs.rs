@@ -522,7 +522,7 @@ fn active_paths_after_excluding(excluded: &[&str]) -> Vec<String> {
     } else {
         Some(excluded.iter().map(|s| s.to_string()).collect())
     };
-    gen_route_list_with_exclusions(StaticApp, excluded)
+    crate::generate_route_list_with_exclusions(StaticApp, excluded)
         .into_iter()
         .filter(|listing| !listing.exclude)
         .map(|listing| listing.path().to_string())
@@ -561,7 +561,7 @@ fn active_root_listings_from_empty_tree(excluded: &[&str]) -> usize {
     } else {
         Some(excluded.iter().map(|s| s.to_string()).collect())
     };
-    gen_route_list_with_exclusions(EmptyApp, excluded)
+    crate::generate_route_list_with_exclusions(EmptyApp, excluded)
         .into_iter()
         .filter(|listing| !listing.exclude && listing.path() == "/")
         .count()
@@ -601,9 +601,9 @@ enum SegmentKind {
 
 fn segment_kind_route_paths(kind: SegmentKind) -> Vec<String> {
     let listings = match kind {
-        SegmentKind::Param => gen_route_list(ParamRouteApp),
-        SegmentKind::Splat => gen_route_list(SplatRouteApp),
-        SegmentKind::OptionalParam => gen_route_list(OptionalParamRouteApp),
+        SegmentKind::Param => crate::generate_route_list(ParamRouteApp),
+        SegmentKind::Splat => crate::generate_route_list(SplatRouteApp),
+        SegmentKind::OptionalParam => crate::generate_route_list(OptionalParamRouteApp),
     };
     listings.into_iter().map(|r| r.path().to_string()).collect()
 }
@@ -637,7 +637,7 @@ lets_expect! {
 // dropping the `!raw.is_empty()` or `!raw.starts_with('/')` guard
 // collapses `/outer/inner` into `outerinner`.
 lets_expect! {
-    expect(gen_route_list(NestedApp).into_iter().map(|route| route.path().to_string()).collect::<Vec<_>>()) as nested_route_paths {
+    expect(crate::generate_route_list(NestedApp).into_iter().map(|route| route.path().to_string()).collect::<Vec<_>>()) as nested_route_paths {
         to separates_parent_and_child_segments { equal(vec!["/outer/inner".to_string()]) }
     }
 }

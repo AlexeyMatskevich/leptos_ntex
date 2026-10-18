@@ -104,25 +104,29 @@ pub(crate) fn process() {
 /// describes, and returns its output. `work` runs in a life of its own with
 /// [`Tasks::Park`] over a new root Owner with an `SsrSharedContext`; on a
 /// panic of `work`, a walk of `()` ends the route collection of
-/// `leptos_router` before the life ends.
+/// `leptos_router` before the life ends. The life, from its creation to its
+/// end, runs in [`exclusive`](crate::routes::walk_gate::exclusive).
 pub(crate) fn traverse<T>(work: impl FnOnce() -> T) -> T {
     process();
-    let walk = Life::root(
-        OnPanic::Resume,
-        Tasks::Park,
-        Some(Arc::new(SsrSharedContext::new())),
-    );
-    match std::panic::catch_unwind(AssertUnwindSafe(|| walk.enter(work))) {
-        Ok(walked) => {
-            walk.end();
-            walked.unwrap_or_else(|cause| unreachable!("a new life that resumes panics: {cause}"))
+    crate::routes::walk_gate::exclusive(|| {
+        let walk = Life::root(
+            OnPanic::Resume,
+            Tasks::Park,
+            Some(Arc::new(SsrSharedContext::new())),
+        );
+        match std::panic::catch_unwind(AssertUnwindSafe(|| walk.enter(work))) {
+            Ok(walked) => {
+                walk.end();
+                walked
+                    .unwrap_or_else(|cause| unreachable!("a new life that resumes panics: {cause}"))
+            }
+            Err(payload) => {
+                crate::owner::contained([|| drop(leptos_router::RouteList::generate(|| ()))]);
+                walk.end();
+                std::panic::resume_unwind(payload)
+            }
         }
-        Err(payload) => {
-            crate::owner::contained([|| drop(leptos_router::RouteList::generate(|| ()))]);
-            walk.end();
-            std::panic::resume_unwind(payload)
-        }
-    }
+    })
 }
 
 /// Starts application work that does not arrive through a route: calls

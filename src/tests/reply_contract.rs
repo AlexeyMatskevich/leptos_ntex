@@ -654,7 +654,7 @@ async fn site(entry: Entry) -> Site {
             entry,
             Entry::StaticMiss | Entry::StaticError | Entry::StaticSpelling
         ) {
-        let (pages, generator) = gen_route_list_with_ssg(StaticPages);
+        let (pages, generator) = crate::generate_route_list_with_ssg(StaticPages);
         if generated {
             generator
                 .try_generate(&options)

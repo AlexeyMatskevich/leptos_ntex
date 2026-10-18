@@ -394,7 +394,7 @@ impl Site {
             Arc::new(move || page(gate.clone(), streams.clone(), render_scopes.clone()).into_any())
         };
         let callback_copies = Arc::new(AtomicUsize::new(0));
-        let (routes, generator) = crate::tests::gen_route_list_with_exclusions_and_ssg_and_context(
+        let (routes, generator) = crate::generate_route_list_with_exclusions_and_ssg_and_context(
             {
                 let app_fn = app_fn.clone();
                 let copy = CallbackCopy::original(callback_copies.clone());

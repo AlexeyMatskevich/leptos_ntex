@@ -120,7 +120,7 @@ struct GenerationObservation {
 async fn generation_observation(kind: StaticAppKind) -> GenerationObservation {
     let root = temp_site_root("static_generation_contract");
     let app_fn = move || static_view(kind);
-    let (_routes, generator) = gen_route_list_with_ssg(app_fn);
+    let (_routes, generator) = crate::generate_route_list_with_ssg(app_fn);
     generator
         .try_generate(&static_options(&root))
         .await
@@ -202,7 +202,7 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
             static_view(kind)
         }
     };
-    let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+    let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     let options = static_options(&root);
     if request.pregenerate {
         generator
@@ -400,7 +400,7 @@ fn StaticStatusCodeApp() -> impl IntoView {
 /// the site root.
 async fn statuses_kept_out_of_the_site_root() -> Vec<u16> {
     let root = temp_site_root("static_status_codes");
-    let (_routes, generator) = gen_route_list_with_ssg(StaticStatusCodeApp);
+    let (_routes, generator) = crate::generate_route_list_with_ssg(StaticStatusCodeApp);
     generator
         .try_generate(&static_options(&root))
         .await
@@ -579,7 +579,7 @@ async fn concurrent_regeneration(delete_after_first: bool) -> RegenerationObserv
             }
         }
     };
-    let routes = crate::tests::gen_route_list(app_fn.clone());
+    let routes = crate::generate_route_list(app_fn.clone());
     let app = test::init_service(
         NtexApp::new()
             .state(static_options(&root))
@@ -663,7 +663,7 @@ async fn repeated_static_hits() -> RepeatedStaticObservation {
             StaticHeaderApp()
         }
     };
-    let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+    let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     generator
         .try_generate(&static_options(&root))
         .await
@@ -772,7 +772,7 @@ async fn terminated_regeneration_inner(
             </Routes></Router> }
         }
     };
-    let routes = crate::tests::gen_route_list(app_fn.clone());
+    let routes = crate::generate_route_list(app_fn.clone());
     let runtime = routes[0].runtime.clone();
     let app = test::init_service(
         NtexApp::new()
@@ -1069,8 +1069,11 @@ async fn regeneration_scope_inner(
             }
         };
         let additional = || provide_context(AdditionalRegenerationContext(31));
-        let (routes, generator) =
-            gen_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, additional);
+        let (routes, generator) = crate::generate_route_list_with_exclusions_and_ssg_and_context(
+            app_fn.clone(),
+            None,
+            additional,
+        );
         if startup {
             generator
                 .try_generate(&options)
@@ -1199,7 +1202,7 @@ async fn static_name_request(uri: &'static str, file: &'static str) -> StaticNam
             StaticSplatApp()
         }
     };
-    let (routes, _generator) = gen_route_list_with_ssg(app_fn.clone());
+    let (routes, _generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     let app = test::init_service(
         NtexApp::new()
             .state(static_options(&root))
@@ -1293,7 +1296,7 @@ async fn colliding_directory_request(
     second: &'static str,
 ) -> CollidingDirectoryObservation {
     let root = temp_site_root("static_colliding_directory");
-    let (routes, _generator) = gen_route_list_with_ssg(StaticSplatApp);
+    let (routes, _generator) = crate::generate_route_list_with_ssg(StaticSplatApp);
     let app = test::init_service(
         NtexApp::new()
             .state(static_options(&root))
@@ -1372,7 +1375,8 @@ struct SlugGeneration {
 /// under the site root.
 async fn slug_generation(slug: &'static str, file: &'static str) -> SlugGeneration {
     let root = temp_site_root("static_slug_generation");
-    let (_routes, generator) = gen_route_list_with_ssg(move || view! { <StaticSlugApp slug /> });
+    let (_routes, generator) =
+        crate::generate_route_list_with_ssg(move || view! { <StaticSlugApp slug /> });
     let failed = match generator.try_generate(&static_options(&root)).await {
         Ok(_) => Vec::new(),
         Err(error) => error
@@ -1502,7 +1506,7 @@ struct AliasObservation {
 /// `/about` and `/`.
 async fn alias_request(first: &'static str) -> AliasObservation {
     let root = temp_site_root("static_alias");
-    let (routes, _generator) = gen_route_list_with_ssg(StaticAliasApp);
+    let (routes, _generator) = crate::generate_route_list_with_ssg(StaticAliasApp);
     let app = test::init_service(
         NtexApp::new()
             .state(static_options(&root))
@@ -1598,7 +1602,7 @@ async fn spelling_request(
             StaticAliasApp()
         }
     };
-    let (routes, _generator) = gen_route_list_with_ssg(app_fn.clone());
+    let (routes, _generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     let app = test::init_service(
         NtexApp::new()
             .state(static_options(&root))
@@ -1847,7 +1851,7 @@ async fn empty_segment_request(
             StaticRestApp()
         }
     };
-    let (routes, _generator) = gen_route_list_with_ssg(app_fn.clone());
+    let (routes, _generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     let app = test::init_service(
         NtexApp::new()
             .state(static_options(&root))
@@ -1941,7 +1945,7 @@ async fn spelling_alias_request(
     } else {
         FileNames::Distinct
     };
-    let (routes, _generator) = gen_route_list_with_ssg(StaticRestApp);
+    let (routes, _generator) = crate::generate_route_list_with_ssg(StaticRestApp);
     let app = test::init_service(
         NtexApp::new()
             .state(static_options(&root))
@@ -2122,7 +2126,7 @@ fn long_route_request(uri: String) -> Option<String> {
                     StaticSplatApp()
                 }
             };
-            let (routes, _generator) = gen_route_list_with_ssg(app_fn.clone());
+            let (routes, _generator) = crate::generate_route_list_with_ssg(app_fn.clone());
             let app = test::init_service(
                 NtexApp::new()
                     .state(static_options(&root))
@@ -2243,7 +2247,7 @@ fn long_route_generation(slug: String) -> Option<String> {
                     view! { <StaticSlugsApp slugs=slugs.clone() /> }
                 }
             };
-            let (_routes, generator) = gen_route_list_with_ssg(app_fn);
+            let (_routes, generator) = crate::generate_route_list_with_ssg(app_fn);
             let before = count.load(std::sync::atomic::Ordering::Relaxed);
             let failed = match generator.try_generate(&static_options(&root)).await {
                 Ok(_) => Vec::new(),
@@ -2358,7 +2362,7 @@ fn param_generation(
                     view! { <StaticParamApp slug /> }
                 }
             };
-            let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+            let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
             let options = static_options(&root);
             let generated = match generator.try_generate(&options).await {
                 Ok(report) => Ok(report.completed),
@@ -2558,7 +2562,7 @@ fn observed_requests(start: RenderStart) -> Vec<ObservedRequest> {
             let seen = seen.clone();
             move || view! { <StaticRequestApp seen=seen.clone() /> }
         };
-        let (routes, generator) = gen_route_list_with_ssg(app_fn.clone());
+        let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
         match start {
             RenderStart::Startup => {
                 generator
@@ -2715,7 +2719,7 @@ fn startup_calls(routes: StartupRoutes, bounded: bool) -> Vec<StartupCall> {
             }
         };
         let (_routes, generator) =
-            gen_route_list_with_exclusions_and_ssg_and_context(app_fn, None, context);
+            crate::generate_route_list_with_exclusions_and_ssg_and_context(app_fn, None, context);
         let generator = if bounded {
             let policy = crate::StaticRoutePolicy::open(
                 &*root,
@@ -3012,8 +3016,9 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
         };
         let create = move || match entry {
             GeneratorEntry::New => {
-                let routes = {
-                    let _guard = super::gen_write_guard();
+                // A walk of `RouteList::generate` runs in the gate of the
+                // walks of the adapter.
+                let routes = crate::routes::walk_gate::exclusive(|| {
                     let _restore = crate::owner::RestoreOwner::capture();
                     Owner::new_root(None)
                         .with(|| {
@@ -3023,11 +3028,14 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
                             leptos_router::RouteList::generate(&app_fn)
                         })
                         .expect("the app has a route")
-                };
+                });
                 crate::StaticRouteGenerator::new(&routes, app_fn, context)
             }
             GeneratorEntry::GeneratedWithTheRouteList => {
-                gen_route_list_with_exclusions_and_ssg_and_context(app_fn, None, context).1
+                crate::generate_route_list_with_exclusions_and_ssg_and_context(
+                    app_fn, None, context,
+                )
+                .1
             }
         };
         let generator = {
@@ -3403,8 +3411,11 @@ fn regeneration_run(render: InstallingRender) -> RegenerationRun {
         };
         let app_fn = move || regeneration_app(parent.clone(), child.clone());
         let context = || provide_context(RouteMarker(3));
-        let (routes, generator) =
-            gen_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, context);
+        let (routes, generator) = crate::generate_route_list_with_exclusions_and_ssg_and_context(
+            app_fn.clone(),
+            None,
+            context,
+        );
         match render {
             InstallingRender::Startup => {
                 generator

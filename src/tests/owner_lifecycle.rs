@@ -784,11 +784,12 @@ async fn end_request(
             let (end_subscription, subscription_end) = futures::channel::oneshot::channel();
             let subscription_end = Arc::new(Mutex::new(Some(subscription_end)));
             let app_fn = move || static_hook_app(subscription_end.clone());
-            let (routes, generator) = super::gen_route_list_with_exclusions_and_ssg_and_context(
-                app_fn.clone(),
-                None,
-                || {},
-            );
+            let (routes, generator) =
+                crate::generate_route_list_with_exclusions_and_ssg_and_context(
+                    app_fn.clone(),
+                    None,
+                    || {},
+                );
             drop(generator);
             let context = probe.clone();
             let app = test::init_service(
@@ -825,11 +826,12 @@ async fn end_request(
         }
         Stage::RouteWalkEnded => {
             let context = probe.clone();
-            let (_routes, generator) = super::gen_route_list_with_exclusions_and_ssg_and_context(
-                || view! { <p>"walked"</p> },
-                None,
-                move || context.context(),
-            );
+            let (_routes, generator) =
+                crate::generate_route_list_with_exclusions_and_ssg_and_context(
+                    || view! { <p>"walked"</p> },
+                    None,
+                    move || context.context(),
+                );
             kept = Some(generator);
         }
     }

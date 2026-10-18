@@ -3733,7 +3733,7 @@ mod waiter_registration_contract {
                 </Routes></Router> }
             }
         };
-        let routes = crate::tests::gen_route_list(app.clone());
+        let routes = crate::generate_route_list(app.clone());
         count.store(0, Ordering::SeqCst);
         let runtime = routes[0].runtime.clone();
         let regenerate = routes[0].regenerate.clone();

@@ -167,7 +167,7 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
             )
         }
     };
-    let mut routes = crate::tests::gen_route_list(app_fn.clone());
+    let mut routes = crate::generate_route_list(app_fn.clone());
     if matches!(case, RequestCase::SubscriptionFull) {
         let regeneration = routes[0].regenerate[0].clone();
         routes[0].regenerate.push(regeneration);
@@ -220,7 +220,7 @@ async fn miss_while_the_slot_is_held() -> (bool, StatusCode) {
     .await
     .unwrap();
     let app_fn = move || shell(renders.clone(), signals.clone(), false, false);
-    let routes = crate::tests::gen_route_list(app_fn.clone());
+    let routes = crate::generate_route_list(app_fn.clone());
     policy.configure_routes(&routes).unwrap();
     let runtime = routes[0].runtime.clone();
     let app = test::init_service(
@@ -299,7 +299,7 @@ async fn startup(case: StartupCase) -> (usize, usize, bool) {
             )
         }
     };
-    let (_, generator) = crate::tests::gen_route_list_with_ssg(app_fn);
+    let (_, generator) = crate::generate_route_list_with_ssg(app_fn);
     let result = generator
         .with_static_policy(policy)
         .unwrap()
@@ -445,7 +445,7 @@ async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
         let hold = hold.clone();
         move || refreshed_shell(signals.clone(), hold.clone())
     };
-    let (_, generator) = crate::tests::gen_route_list_with_ssg(app_fn);
+    let (_, generator) = crate::generate_route_list_with_ssg(app_fn);
     let runtime = generator.1.clone();
     let options = options(&root);
     let mut generate = std::pin::pin!(
@@ -803,7 +803,7 @@ async fn live() -> Live {
         let signals = signals.clone();
         move || shell(renders.clone(), signals.clone(), true, false)
     };
-    let routes = crate::tests::gen_route_list(app_fn.clone());
+    let routes = crate::generate_route_list(app_fn.clone());
     policy.configure_routes(&routes).unwrap();
     let runtime = routes[0].runtime.clone();
     renders.store(0, Ordering::SeqCst);
@@ -932,7 +932,7 @@ async fn default_failed_publication() -> (StatusCode, usize, usize) {
         let signals = signals.clone();
         move || shell(renders.clone(), signals.clone(), true, false)
     };
-    let routes = crate::tests::gen_route_list(app_fn.clone());
+    let routes = crate::generate_route_list(app_fn.clone());
     let _failure = test_hooks::on_digest(
         root.join("pages/live.html"),
         Box::new(|| Err(io::Error::other("controlled initial publication failure"))),
@@ -1008,7 +1008,7 @@ async fn first_publication_fails(bounded: bool, stored: bool) -> RegenerationKep
         let signals = signals.clone();
         move || regenerated_page(signals.clone())
     };
-    let (_, mut generator) = crate::tests::gen_route_list_with_ssg(app_fn);
+    let (_, mut generator) = crate::generate_route_list_with_ssg(app_fn);
     if bounded {
         let policy = StaticRoutePolicy::open(
             &*root,
@@ -1696,7 +1696,7 @@ async fn requested_paths(
         let rendered_status = rendered_status.clone();
         move || status_shell(renders.clone(), signals.clone(), rendered_status.clone())
     };
-    let (routes, generator) = crate::tests::gen_route_list_with_ssg(app_fn.clone());
+    let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     if let Some(units) = units {
         let limits = StaticWorkLimits::new().with_subscriptions(units);
         let policy = StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), limits)

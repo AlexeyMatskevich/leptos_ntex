@@ -320,7 +320,7 @@ async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapsh
         NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(spec.limit));
     match registration {
         Registration::ByPath => {
-            let routes = gen_route_list(UnitApp);
+            let routes = crate::generate_route_list(UnitApp);
             app = app.configure(|cfg| {
                 register_leptos_routes(cfg, routes.clone(), unit_shell);
             });

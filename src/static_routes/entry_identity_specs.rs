@@ -159,7 +159,7 @@ fn shell() -> impl IntoView {
 fn listings() -> Vec<NtexRouteListing> {
     static LISTINGS: OnceLock<Vec<NtexRouteListing>> = OnceLock::new();
     LISTINGS
-        .get_or_init(|| crate::tests::gen_route_list(shell))
+        .get_or_init(|| crate::generate_route_list(shell))
         .clone()
 }
 #[derive(Debug)]
@@ -186,7 +186,6 @@ struct Observation {
 }
 fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
     let routes = listings();
-    let _render_guard = crate::tests::ROUTE_GEN_VS_RENDER.read().unwrap();
     crate::tests::run_ntex(async move {
         ntex::time::timeout(ntex::time::Millis(10_000), async move {
             let root = crate::tests::temp_site_root("pending_static_entry");

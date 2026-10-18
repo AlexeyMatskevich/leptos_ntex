@@ -624,6 +624,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Location` of the response of the service that their same-origin check
   refused, and then gave a `3xx` response the status `500` when it carried
   the `serverfnerror` header and `200` otherwise.
+- Add a gate for the route walks of the `generate_route_list*` functions. The
+  rustdoc of `generate_route_list` says which walks and which code of pages
+  these walks do not overlap, which lock not to hold while calling these
+  functions, and what such a walk inside the app of another leaves. The
+  rustdoc of `try_init_executor` says when a resource that a task of an
+  executor other than `NtexExecutor` creates during a walk of these functions
+  on another thread does not load. `leptos_server` 0.8.7 keeps the flag that
+  suppresses the loading of resources during a walk in one static of the
+  process. In 0.8.0 a resource that a page created on another thread while a
+  walk ran did not load, and a page that awaited such a resource did not end
+  its response; a walk that ended while a walk on another thread ran let the
+  resources that the app of that walk created afterwards load.
 
 ### Changed
 

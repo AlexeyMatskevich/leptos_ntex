@@ -467,11 +467,12 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                     .site_root(root.path().to_string_lossy().into_owned())
                     .site_pkg_dir("")
                     .build();
-                let (routes, generator) = super::gen_route_list_with_exclusions_and_ssg_and_context(
-                    static_app,
-                    None,
-                    || {},
-                );
+                let (routes, generator) =
+                    crate::generate_route_list_with_exclusions_and_ssg_and_context(
+                        static_app,
+                        None,
+                        || {},
+                    );
                 drop(generator);
                 let app = test::init_service(
                     ntex::web::App::new()
@@ -490,7 +491,7 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                     .site_root(root.path().to_string_lossy().into_owned())
                     .site_pkg_dir("")
                     .build();
-                let (_, generator) = super::gen_route_list_with_exclusions_and_ssg_and_context(
+                let (_, generator) = crate::generate_route_list_with_exclusions_and_ssg_and_context(
                     static_app,
                     None,
                     move || {
@@ -522,8 +523,11 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                         EmptyUntilDropped(dropped_signal.lock().unwrap().take())
                     })
                 };
-                let (_, generator) =
-                    super::gen_route_list_with_exclusions_and_ssg_and_context(app_fn, None, || {});
+                let (_, generator) = crate::generate_route_list_with_exclusions_and_ssg_and_context(
+                    app_fn,
+                    None,
+                    || {},
+                );
                 generator
                     .try_generate(&options)
                     .await

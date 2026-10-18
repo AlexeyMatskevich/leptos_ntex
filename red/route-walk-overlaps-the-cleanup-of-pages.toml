@@ -1,0 +1,14 @@
+about = "the batches of destructor steps run outside the gate of the route walks, so an on_cleanup hook that the cleanup of a page on another thread runs overlaps a walk, and a resource that the hook creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::to_loads_the_resource_that_it_creates_once",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::when_the_page_renders_in_order::to_loads_the_resource_that_it_creates_once",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::when_the_page_streams_out_of_order::to_loads_the_resource_that_it_creates_once",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::when_the_page_is_partially_blocked::to_loads_the_resource_that_it_creates_once",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    let _batch = crate::routes::walk_gate::app_run();\n"
+replace = ""

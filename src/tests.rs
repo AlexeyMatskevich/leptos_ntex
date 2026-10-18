@@ -720,85 +720,6 @@ pub(crate) fn temp_site_root(name: &str) -> TempSiteRoot {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Route-generation vs. render serialization (test-only workaround).
-//
-// Upstream leptos races on the PROCESS-GLOBAL `IS_SUPPRESSING_RESOURCE_LOAD`
-// flag: `RouteList::generate` (run inside every `generate_route_list*`) flips
-// it on while it walks the app, and any `Resource` whose FIRST poll lands in
-// that window latches `pending()` forever — permanently hanging an
-// in-order/async streaming render that creates a resource (e.g. the
-// `SuspendedView` fixture). The bug is in `leptos_server`/`leptos_router`, not
-// this crate, and reproduces with no ntex at all; it is NOT fixed here because
-// a blocking lock across `.await` in the crate's own code could deadlock real
-// single-threaded apps. Instead the test suite serializes the two sides:
-// generation takes the WRITE side (brief, synchronous), and the only fixtures
-// that build a `Resource` during render take the READ side, so a generation
-// window can never overlap a resource's first poll. Consequently these tests
-// do not cover concurrent generation and live SSR; a separate controlled
-// reproduction demonstrates that upstream limitation. Remove this guard only
-// after scoped suppression is available and that reproduction passes.
-pub(super) static ROUTE_GEN_VS_RENDER: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-fn gen_write_guard() -> std::sync::RwLockWriteGuard<'static, ()> {
-    ROUTE_GEN_VS_RENDER
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Serialized [`generate_route_list`] — see [`ROUTE_GEN_VS_RENDER`].
-pub(super) fn gen_route_list<IV>(
-    app_fn: impl Fn() -> IV + 'static + Send + Clone,
-) -> Vec<crate::NtexRouteListing>
-where
-    IV: leptos::IntoView + 'static,
-{
-    let _guard = gen_write_guard();
-    crate::generate_route_list(app_fn)
-}
-
-/// Serialized [`generate_route_list_with_ssg`] — see [`ROUTE_GEN_VS_RENDER`].
-pub(super) fn gen_route_list_with_ssg<IV>(
-    app_fn: impl Fn() -> IV + 'static + Send + Clone,
-) -> (Vec<crate::NtexRouteListing>, crate::StaticRouteGenerator)
-where
-    IV: leptos::IntoView + 'static,
-{
-    let _guard = gen_write_guard();
-    crate::generate_route_list_with_ssg(app_fn)
-}
-
-/// Serialized [`generate_route_list_with_exclusions`] — see
-/// [`ROUTE_GEN_VS_RENDER`].
-pub(super) fn gen_route_list_with_exclusions<IV>(
-    app_fn: impl Fn() -> IV + 'static + Send + Clone,
-    excluded: Option<Vec<String>>,
-) -> Vec<crate::NtexRouteListing>
-where
-    IV: leptos::IntoView + 'static,
-{
-    let _guard = gen_write_guard();
-    crate::generate_route_list_with_exclusions(app_fn, excluded)
-}
-
-/// Serialized [`generate_route_list_with_exclusions_and_ssg_and_context`] —
-/// see [`ROUTE_GEN_VS_RENDER`].
-pub(super) fn gen_route_list_with_exclusions_and_ssg_and_context<IV>(
-    app_fn: impl Fn() -> IV + 'static + Send + Clone,
-    excluded_routes: Option<Vec<String>>,
-    additional_context: impl Fn() + 'static + Send + Clone,
-) -> (Vec<crate::NtexRouteListing>, crate::StaticRouteGenerator)
-where
-    IV: leptos::IntoView + 'static,
-{
-    let _guard = gen_write_guard();
-    crate::generate_route_list_with_exclusions_and_ssg_and_context(
-        app_fn,
-        excluded_routes,
-        additional_context,
-    )
-}
-
 mod answer_destruction;
 mod connection_lifetime;
 mod executor;
@@ -807,6 +728,7 @@ mod owner_lifecycle;
 mod panic_boundary;
 mod rendering;
 mod response_fields;
+mod route_walks;
 mod server_fn_http;
 mod static_routes;
 mod task_ownership;

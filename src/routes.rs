@@ -16,6 +16,8 @@ use std::sync::Arc;
 use crate::response::ResponseOptions;
 use crate::static_routes::StaticRouteGenerator;
 
+pub(crate) mod walk_gate;
+
 /// A route that this application can serve.
 ///
 /// Produced by [`generate_route_list`] and consumed by
@@ -214,6 +216,45 @@ impl NtexRouteListing {
 /// adapter, and `RouteList::is_generating` returns `false` on this thread
 /// afterwards.
 ///
+/// With `leptos_router` 0.8.15 and `leptos_server` 0.8.7, a walk
+/// suppresses the loading of resources through one flag of the process,
+/// which the end of any walk clears. The walks of the `generate_route_list*`
+/// functions on different threads run one at a time, so the end of one of
+/// them does not end the suppression for the other.
+///
+/// A walk of these functions does not overlap the calls and polls that the
+/// adapter makes of the code of a page of a route of
+/// [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes)
+/// rendered as `OutOfOrder`, `PartiallyBlocked`, `InOrder` or `Async` on
+/// another thread, nor the `on_cleanup` hooks that run as the adapter cleans
+/// up the root Owner of such a page there, where that code starts no walk of
+/// these functions. The walk waits until that thread returns from the
+/// outermost call, poll or destruction in which the adapter runs
+/// application code, and a call or poll of that code that starts during the
+/// walk waits until the walk ends, so a resource that such a page creates as
+/// it renders loads.
+/// For a walk of these functions that the code of a page of such a route
+/// rendered as `Async` calls, a call or poll of the code of a page of such a
+/// route rendered as `Async` on another thread that starts during that walk
+/// waits until the walk ends. A walk on another thread that waits for the
+/// code of the page that calls such a walk goes on once that code calls the
+/// walk, and a resource that this page creates as it renders after that
+/// walk returned loads. Do not call this function while holding a lock for which the code of such a
+/// page can wait. [`try_init_executor`] says when a resource that a task of
+/// an executor other than [`NtexExecutor`](crate::NtexExecutor) creates
+/// during a walk of these functions on another thread does not load.
+///
+/// What the two paragraphs above say about walks and code on different
+/// threads need not hold for a walk, nor for application code that the
+/// adapter runs, on a thread whose thread-local values are being destroyed.
+///
+/// A walk of these functions that the app of a walk of these functions
+/// calls on the same thread runs inside that walk, and its end clears the
+/// flag for the rest of the enclosing walk: a resource that the app of the
+/// enclosing walk creates once the inner walk returned loads. The routes
+/// that this app renders once the inner walk returned are not in the list
+/// that the enclosing walk returns.
+///
 /// The other `generate_route_list*` functions walk the app in the same way.
 pub fn generate_route_list<IV>(
     app_fn: impl Fn() -> IV + 'static + Send + Clone,
@@ -290,6 +331,13 @@ where
 /// executor won the process-global installation. If it moves request work to
 /// another thread, access to [`Request`](crate::Request) panics and its final
 /// drop retains request state; see its thread-affinity contract.
+///
+/// A task that `any_spawner` hands to an executor other than
+/// [`NtexExecutor`](crate::NtexExecutor), polled by that executor outside the
+/// calls, polls and destructions in which the adapter runs application code,
+/// can run while a route walk of [`generate_route_list`] on another thread
+/// suppresses the loading of resources, and a resource that it creates then
+/// does not load.
 pub fn try_init_executor() -> Result<(), any_spawner::ExecutorError> {
     crate::entry::install()
 }
@@ -380,7 +428,7 @@ mod tests {
     // dropped its whole segment (turning `/users/{id}` into a wrong-but-live
     // `/users/`), and an empty name emitted `{}` / `{}*` glued onto the
     // previous segment with no `/` separator. Neither shape is reachable
-    // through the public route API (`gen_route_list` expands optionals first
+    // through the public route API (`generate_route_list` expands optionals first
     // and leptos never emits an empty segment name), so they are pinned here
     // directly against the private `NtexPath` trait.
     fn ntex_path(segments: Vec<PathSegment>) -> String {
@@ -503,15 +551,12 @@ mod tests {
         view! { <h1>"probe"</h1> }
     }
 
-    // Runs `generate_route_list_with_exclusions_and_ssg_and_context` (through
-    // the test suite's `ROUTE_GEN_VS_RENDER`-serialized wrapper — see
-    // `crate::tests` — so this cannot race a concurrently-running rendering
-    // test's first `Resource` poll under the parallel test harness), marking
+    // Runs `generate_route_list_with_exclusions_and_ssg_and_context`, marking
     // `ran` once `additional_context` executes inside route generation.
     fn context_ran_during_generation(excluded: Option<Vec<String>>) -> bool {
         let ran = Arc::new(Mutex::new(false));
         let ran_inner = ran.clone();
-        let _ = crate::tests::gen_route_list_with_exclusions_and_ssg_and_context(
+        let _ = crate::generate_route_list_with_exclusions_and_ssg_and_context(
             ContextProbeApp,
             excluded,
             move || {
@@ -533,10 +578,8 @@ mod tests {
     // `excluded_routes` list, independent of whether that path also
     // happens to be a real route. Its `mode`/`methods`/`regenerate` must
     // stay the documented placeholder defaults while `exclude` is `true`.
-    // Also goes through the serialized wrapper — see
-    // `context_ran_during_generation` above.
     fn excluded_placeholder_listing() -> NtexRouteListing {
-        let (routes, _generator) = crate::tests::gen_route_list_with_exclusions_and_ssg_and_context(
+        let (routes, _generator) = crate::generate_route_list_with_exclusions_and_ssg_and_context(
             ContextProbeApp,
             Some(vec!["/not-a-real-route".to_string()]),
             || {},
