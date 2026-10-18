@@ -136,6 +136,23 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// argument on the `#[server]` attribute so that the server function is
 /// dispatched through the ntex runtime.
 ///
+/// Name this backend on every `#[server]` function of the binary. The
+/// handlers of this crate find the server function of a request among the
+/// functions of [`register_explicit`] and the entries that the `inventory`
+/// registry of `server_fn` holds for the request and response types of this
+/// backend, and server_fn 0.8.13 keeps one registry for all pairs of
+/// request and response types (its `inventory::Collect` implementation for
+/// `ServerFnTraitObj`). This crate therefore reads the entry of a function
+/// of another backend as an entry of this one, and a request to the path of
+/// that function calls it through the types of this backend, which is
+/// undefined behavior. The functions of another Leptos server integration
+/// linked into the same binary are in that registry too, so such a binary
+/// is not supported.
+/// server_fn_macro 0.8.10 and 0.8.11, which expand `#[server]`, give a
+/// function a backend of the `axum` or the `actix` module of `server_fn` in
+/// place of the backend that `server =` names when their `ssr` feature and
+/// one of their `axum`, `actix` and `generic` features are enabled.
+///
 /// A task that the backend's `Server::spawn` starts in one of the reactive
 /// scopes of a request that [`NtexExecutor`] lists, while a static route
 /// renders a page, or while

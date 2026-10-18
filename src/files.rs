@@ -121,9 +121,10 @@ where
     )
 }
 
-/// A GET [`Route`] that first tries to serve a file from `options.site_root`
-/// matching the request URI, and falls back to rendering `shell` with a
-/// `404 Not Found` status if the file is missing.
+/// A [`Route`] for `GET` and `HEAD` requests that first tries to serve a
+/// file from `options.site_root` matching the request URI, and falls back to
+/// rendering `shell` with a `404 Not Found` status if the file is missing.
+/// A request with another method passes the route by.
 ///
 /// Useful as a catch-all after route registration:
 ///

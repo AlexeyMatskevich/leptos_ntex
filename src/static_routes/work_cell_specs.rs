@@ -1560,6 +1560,13 @@ lets_expect! {
         }
         when rendering {
             let standing = Standing::Rendering;
+            when a_request_arrives {
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+            }
+            when a_startup_page_arrives {
+                let event = Event::AStartupPageArrives;
+                to shares_the_render_of_its_creator { have(outcome) equal(Outcome::Shared) }
+            }
             when the_task_checks_for_abandonment {
                 let event = Event::TheTaskChecksForAbandonment;
                 to keeps_rendering { have(outcome) equal(Outcome::Pending) }

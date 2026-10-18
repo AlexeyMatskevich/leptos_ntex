@@ -137,6 +137,48 @@ CSS, and their precompressed `.br` / `.gz` siblings. `file_and_error_handler`
 is the catch-all fallback: it first serves a safe file hit from `site_root`,
 then renders the Leptos shell with `404 Not Found` when no file exists.
 
+The documentation of `file_and_error_handler` names the methods that its
+route takes. In ntex 3.12.3, a request that no service of an `App` takes, or
+that a scope of it, at any depth, without a `default_service` of its own
+takes by its path while no service of the scope takes it, goes to the
+`default_service` of the `App` (`AppRouting::call`, `Scope::register`,
+`ScopeRouter::call`), and an `App` without one answers it with an empty `404`
+without reading its body. A scope with a `default_service` of its own hands
+such a request to that service, and a resource that takes a request by its
+path and has no route for its method answers it as the documentation of
+`Resource::default_service` says. With the wiring above on ntex 3.12.3, a
+`POST` request over HTTP/1.1 with a body of 1 MiB to the path of a page, of a
+file of the package directory or of no file was answered with that `404`, and
+then the same connection sent a second response,
+`431 Request Header Fields Too Large`.
+With a `default_service` that reads the body before it answers, the same
+requests were answered with the `404` alone:
+
+```rust,no_run
+use ntex::web::{self, App as NtexApp, HttpResponse};
+
+let _app = NtexApp::new().default_service(web::to(
+    |mut body: web::types::Payload| async move {
+        while let Some(Ok(_)) = ntex::util::stream_recv(&mut body).await {}
+        HttpResponse::NotFound().finish()
+    },
+));
+```
+
+The `Compress` middleware of ntex 3.12.3 does not encode a response that has a
+`Content-Encoding` field, and to a response that it encodes it adds
+`Content-Encoding` and leaves the `ETag` field as it is (`Encoder::response`).
+A response of this crate that serves a file and that `Compress` encodes
+therefore keeps its `ETag` while its bytes become the encoded ones. The
+`ETag` of a response of this crate that serves a file, when the response
+carries one, is the strong `ETag` that ntex-files 3.2.0 writes for the file
+(`NamedFile::into_response`); the section "Header fields" of the
+documentation of `ResponseOptions` says which fields set by the application
+join such a response. For a file whose response carries an `ETag`, the
+encoded and the identity representation therefore carry one strong `ETag`.
+A response that sends the bytes of a precompressed `.br` or `.gz` sibling
+carries its `Content-Encoding` field, so `Compress` leaves it as it is.
+
 ## Public API at a glance
 
 | Item | Purpose |
@@ -511,6 +553,16 @@ resolved.
 The documentation of `try_generate` says, with and without a policy, after which
 outcomes of the publication of a page it installs regeneration subscriptions.
 
+The adapter sets no time limit on the render of a static page: bound the work
+of a render, such as the fetches of its resources, in the application. When
+only requests wait for the render of a route without regeneration, the
+generation of its page drops the render once the last of them leaves; the
+render of a route that declares regeneration goes on when its callers leave.
+While a render goes on, the requests and the paths of `try_generate` that join
+the generation of its page wait for it (see above), and under the render limit
+of a policy it holds a render slot, so the generation of a path of
+`try_generate` that waits for a slot can wait behind it.
+
 Static generation writes the warnings described here as `tracing` events with
 the target `leptos_ntex_unofficial::diag` when the `tracing` feature is enabled,
 and otherwise as stderr lines that start with `warning: `. Without the
@@ -540,11 +592,28 @@ scan storage. Managed publications take an exclusive root lock and wait for one
 another; the site inventory is scanned once per process and then kept exact
 from the directories a publication touches, and a publication generation in the
 control record tells cooperating processes when their cached inventory is
-stale. Installing a policy never waits behind a publisher and reports `Busy`
-instead. The render permit remains held until blocking I/O actually ends, even
-after request cancellation. Unlimited publishers use the same root control
-file, without the inventory scan, and refuse writing into a managed root unless
-they bind its policy.
+stale. Installing a policy does not wait for the root control file while
+another holder has it and reports `Busy` instead. The render permit remains
+held until blocking I/O actually ends, even after request cancellation.
+Unlimited publishers use the same root control file, without the inventory
+scan, and refuse writing into a managed root unless they bind its policy.
+
+The adapter takes each lock on a lock file of static pages, that is on the
+`.leptos-static-policy.lock` of the site root, of a directory above it or of a
+directory under it, on the scratch bucket lock of a page and on the
+`.leptos-static-publish.lock` of the directory of a page, with a wait and
+without a time limit, with one exception: `StaticRoutePolicy::open` does not
+wait for the `.leptos-static-policy.lock` of the root that it installs a
+policy in, and reports `Busy` while another holder has that lock. A wait lasts
+while another holder has the lock in a mode that excludes its own. The read
+of a stored page, for a request or for a generation, and a publication wait
+in a task of `ntex::rt::spawn_blocking` (see above), and
+`StaticRoutePolicy::open` waits where its documentation says that its
+blocking work runs. A holder that does not release such a lock, such as a
+cooperating process that hangs in a publication, keeps each read, publication
+and installation of a policy that waits for the lock waiting, with the task
+or the thread that waits. Stopping such a holder is left to the operator of
+the deployment.
 
 Installing a storage policy currently requires Unix. The policy is immutable
 and stored in `.leptos-static-policy.lock`; all cooperating writers for that root
@@ -645,7 +714,10 @@ responsibility for that native value, including its thread and destruction.
 Executor installation and server-function registration are process-wide.
 `try_init_executor()` detects an already selected executor; it does not validate
 that the calling thread is currently running a compatible runtime. Register
-server functions consistently across apps sharing a process.
+server functions consistently across apps sharing a process. Name
+`server = leptos_ntex_unofficial::NtexServerFnBackend` on every `#[server]`
+function of the binary, and do not link another Leptos server integration
+into it; the documentation of `NtexServerFnBackend` says why.
 
 Leptos currently suppresses resource loading with process-wide state while it
 enumerates routes. Concurrent enumeration and active SSR in separate apps can

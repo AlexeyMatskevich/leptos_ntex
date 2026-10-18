@@ -248,6 +248,22 @@ lets_expect! {
             let request = FileRequest { method: HttpMethod::POST, ..Default::default() };
             to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
         }
+        when the_method_is_put {
+            let request = FileRequest { method: HttpMethod::PUT, ..Default::default() };
+            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
+        }
+        when the_method_is_delete {
+            let request = FileRequest { method: HttpMethod::DELETE, ..Default::default() };
+            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
+        }
+        when the_method_is_patch {
+            let request = FileRequest { method: HttpMethod::PATCH, ..Default::default() };
+            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
+        }
+        when the_method_is_options {
+            let request = FileRequest { method: HttpMethod::OPTIONS, ..Default::default() };
+            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
+        }
         when additional_context_sets_a_header {
             let request = FileRequest { context: true, ..Default::default() };
             to applies_the_header_on_a_file_hit { have(context) equal(Some("yes".to_owned())) }

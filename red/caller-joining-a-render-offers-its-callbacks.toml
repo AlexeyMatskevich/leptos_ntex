@@ -1,0 +1,12 @@
+about = "a request or a page of try_generate that arrives while the render of its work runs offers its callbacks for a later render instead of sharing the render that runs"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_rendering::when_a_request_arrives::to_shares_the_render_of_its_creator",
+    "static_routes::work::specs::expect_a_static_work::when_rendering::when_a_startup_page_arrives::to_shares_the_render_of_its_creator",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        Turn::Rendering => false,\n    };\n    let waiting = match policy.map(StaticRoutePolicy::waiter).transpose() {\n"
+replace = "        Turn::Rendering => true,\n    };\n    let waiting = match policy.map(StaticRoutePolicy::waiter).transpose() {\n"

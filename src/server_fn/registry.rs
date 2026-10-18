@@ -70,10 +70,11 @@ fn upsert(
 /// Explicitly registers a server function with this integration.
 ///
 /// On native targets you normally do not need to call this — the
-/// `#[server]` macro emits an `inventory::submit!` entry that this
-/// crate picks up at startup, so every
-/// `#[server(server = NtexServerFnBackend)]` function registers itself
-/// automatically. Call this function only on platforms where `inventory`
+/// `#[server]` macro emits an `inventory::submit!` entry, and this crate
+/// reads the entries of the `inventory` registry as the documentation of
+/// [`NtexServerFnBackend`](crate::NtexServerFnBackend) says, so a
+/// `#[server(server = NtexServerFnBackend)]` function is registered without
+/// this call. Call this function only on platforms where `inventory`
 /// does not work (wasm/edge runtimes like Cloudflare Workers or Deno
 /// Deploy), or when you need to register a type defined outside the normal
 /// macro flow.

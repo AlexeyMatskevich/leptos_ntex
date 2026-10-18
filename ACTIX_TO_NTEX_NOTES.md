@@ -37,10 +37,11 @@ Places where the axum integration has a better primitive than actix
 does; all of them adapted to ntex types:
 
 - **`file_and_error_handler` / `file_and_error_handler_with_context`.**
-  A GET route that first tries to serve a file from
-  `options.site_root`, and on miss renders the shell with `404 Not
-  Found`. Uses `ntex_files::NamedFile` for the hit path so MIME, ETag,
-  and Last-Modified are automatic. Actix's SSR integration doesn't
+  A route that first tries to serve a file from `options.site_root`,
+  and on miss renders the shell with `404 Not Found`; the documentation
+  of `file_and_error_handler` names the methods that it takes. Uses
+  `ntex_files::NamedFile` for the hit path, so MIME, ETag, and
+  Last-Modified come from ntex-files. Actix's SSR integration doesn't
   ship an equivalent helper.
 - **`site_pkg_dir_service(options)`.** Ready-to-use ntex scope for
   `options.site_pkg_dir` under `options.site_root`, analogous to
