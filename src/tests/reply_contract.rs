@@ -2399,6 +2399,349 @@ fn read_of_switched_over_http_11() -> Result<SwitchedOverHttp11, String> {
     })?
 }
 
+/// The body with which the middlewares of [`SilencedByItsMiddleware`],
+/// [`ResetByItsMiddleware`] and [`NotModifiedByItsMiddleware`] answer.
+const SILENCED_BODY: &str = "set by its middleware";
+
+/// The answer of a middleware that answers `STATUS` with the body of known
+/// length [`SILENCED_BODY`].
+fn answer_with_a_body<const STATUS: u16>() -> MwRes {
+    MwRes::from(
+        HttpResponse::build(StatusCode::from_u16(STATUS).expect("a status of the leaves"))
+            .body(SILENCED_BODY),
+    )
+}
+
+#[server(
+    name = SilencedByItsMiddleware,
+    prefix = "/api",
+    endpoint = "silenced_by_its_middleware",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_with_a_body::<204>))]
+async fn silenced_by_its_middleware() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
+#[server(
+    name = ResetByItsMiddleware,
+    prefix = "/api",
+    endpoint = "reset_by_its_middleware",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_with_a_body::<205>))]
+async fn reset_by_its_middleware() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
+#[server(
+    name = NotModifiedByItsMiddleware,
+    prefix = "/api",
+    endpoint = "not_modified_by_its_middleware",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_with_a_body::<304>))]
+async fn not_modified_by_its_middleware() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
+/// The chunks of the streamed body with which the middleware of
+/// [`HintedByItsMiddleware`] answers.
+const HINTED_CHUNKS: [&str; 2] = ["hinted ", "by its middleware"];
+
+/// The answer of the middleware of [`HintedByItsMiddleware`]: `103` with a
+/// streamed body of [`HINTED_CHUNKS`], on a head whose chunked coding it
+/// leaves as `HttpResponse::build` sets it.
+fn answer_hinting_with_a_stream() -> MwRes {
+    MwRes::from(
+        HttpResponse::build(StatusCode::from_u16(103).expect("103 is a status")).streaming(
+            futures::stream::iter(HINTED_CHUNKS.map(|chunk| {
+                Ok::<_, std::convert::Infallible>(ntex::util::Bytes::from_static(chunk.as_bytes()))
+            })),
+        ),
+    )
+}
+
+#[server(
+    name = HintedByItsMiddleware,
+    prefix = "/api",
+    endpoint = "hinted_by_its_middleware",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_hinting_with_a_stream))]
+async fn hinted_by_its_middleware() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
+/// The body of the response with which the [`crate::PanicResponse`] of
+/// [`read_of_a_finished_service_response`] answers a panic of
+/// [`PanicsInItsBody`], which panics with `std::panic::resume_unwind`, so its
+/// panic prints nothing.
+const PANIC_BODY: &str = "answered a panic";
+
+#[server(
+    name = PanicsInItsBody,
+    prefix = "/api",
+    endpoint = "panics_in_its_body",
+    server = crate::NtexServerFnBackend
+)]
+async fn panics_in_its_body() -> Result<String, ServerFnError> {
+    std::panic::resume_unwind(Box::new(
+        "the function panics for the leaves of the answer to a panic",
+    ))
+}
+
+/// The function whose service a handler of the application runs in
+/// [`read_of_a_finished_service_response`], by the body of its response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Output {
+    /// The body of known length of [`EchoName`], called as the request of
+    /// [`Entry::FunctionResult`] calls it: `"Hello, Alice"` in JSON, with
+    /// the status `200`.
+    Sized,
+    /// The answer of the middleware of [`SilencedByItsMiddleware`] (`204`),
+    /// [`ResetByItsMiddleware`] (`205`) or [`NotModifiedByItsMiddleware`]
+    /// (`304`), by the status: that status with the body of known length
+    /// [`SILENCED_BODY`].
+    SizedUnderItsOwn(u16),
+    /// The streamed body of [`StreamedReply`], whose chunks are `first `
+    /// and `second`, with the status `200`.
+    Streamed,
+    /// The answer of the middleware of [`HintedByItsMiddleware`]: `103` with
+    /// a streamed body of [`HINTED_CHUNKS`].
+    StreamedUnderItsOwn103,
+    /// The answer to the panic of [`PanicsInItsBody`] from a
+    /// [`crate::PanicResponse`] that answers the status with the body of
+    /// known length [`PANIC_BODY`].
+    AnswerToAPanic(u16),
+}
+
+/// What a handler of the application does with the response of the service
+/// of a server function before it returns that response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Finish {
+    /// Leaves the response as the service returned it.
+    AsReturned,
+    /// Sets the status and keeps the body.
+    KeepsTheBody(u16),
+    /// Sets the status and removes the body as the example of the rustdoc
+    /// of `get_server_fn_service` does.
+    RemovesTheBody(u16),
+    /// Sets the status and puts, with `Response::set_body`, `Body::Empty`
+    /// in place of the body for `205` and `Body::None` for another status.
+    SetsTheBody(u16),
+}
+
+/// `response` as `finish` leaves it.
+fn finished(finish: Finish, mut response: HttpResponse) -> HttpResponse {
+    let status = |status: u16| StatusCode::from_u16(status).expect("a status of the leaves");
+    let set_body = |mut response: HttpResponse, code: u16| {
+        *response.status_mut() = status(code);
+        response.set_body(if code == 205 {
+            ntex::http::body::Body::Empty
+        } else {
+            ntex::http::body::Body::None
+        })
+    };
+    match finish {
+        Finish::AsReturned => response,
+        Finish::KeepsTheBody(code) => {
+            *response.status_mut() = status(code);
+            response
+        }
+        Finish::RemovesTheBody(code) => {
+            *response.status_mut() = status(code);
+            let body = if code == 205 {
+                ntex::http::body::Body::Empty
+            } else {
+                ntex::http::body::Body::None
+            };
+            response.map_body(|_, _| ntex::http::body::ResponseBody::Other(body))
+        }
+        Finish::SetsTheBody(code) => set_body(response, code),
+    }
+}
+
+/// The body that a response hands to ntex, told apart as the `Compress`
+/// middleware of ntex 3.12.3 tells bodies apart (`Encoder::response`).
+#[derive(Debug, PartialEq, Eq)]
+enum Handed {
+    /// `ResponseBody::Other(Body::None)`.
+    OtherNone,
+    /// `ResponseBody::Other(Body::Empty)`.
+    OtherEmpty,
+    /// Another `ResponseBody::Other`, with its size.
+    Other(ntex::http::body::BodySize),
+    /// `ResponseBody::Body`, with its size.
+    Body(ntex::http::body::BodySize),
+}
+
+/// The body that the response `200` with the body of known length
+/// [`SILENCED_BODY`] hands to ntex as `finish` leaves it.
+fn handed_by(finish: Finish) -> Handed {
+    use ntex::http::body::{Body, MessageBody, ResponseBody};
+    match finished(finish, HttpResponse::Ok().body(SILENCED_BODY)).body() {
+        ResponseBody::Other(Body::None) => Handed::OtherNone,
+        ResponseBody::Other(Body::Empty) => Handed::OtherEmpty,
+        ResponseBody::Other(body) => Handed::Other(body.size()),
+        ResponseBody::Body(body) => Handed::Body(body.size()),
+    }
+}
+
+/// The response of the service of the server function at the path and the
+/// method of `req` from `get_server_fn_service`, as `finish` leaves it.
+async fn finished_service_response(
+    finish: Finish,
+    req: ntex::web::HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> HttpResponse {
+    finished(finish, returns_the_service_response(req, payload).await)
+}
+
+/// The text of the response to the second request on the connection of
+/// [`read_of_a_finished_service_response`].
+const NEXT_BODY: &str = "next";
+
+/// What a client of HTTP/1.1 reads of a response from the bytes that its
+/// connection carried after the head of that response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReadUpToTheNextResponse {
+    status: u16,
+    /// The values of its `content-length` lines.
+    content_length: Vec<String>,
+    /// The values of its `transfer-encoding` lines.
+    transfer_encoding: Vec<String>,
+    /// The bytes after its head up to the first position at which
+    /// [`wire::is_status_line`] holds, as text: what a client that sent its
+    /// next request on the connection reads where the status line of the
+    /// response to that request is to begin, when the head of this response
+    /// delimits no body.
+    before_the_next_status_line: String,
+    /// The status and the body of the response that begins at that status
+    /// line.
+    next: (u16, String),
+}
+
+/// The request of a function at `path` that takes no arguments: a POST with
+/// `content-length: 0`.
+fn posted_without_arguments(path: &str) -> Call {
+    Call::post(path)
+        .header("host", "example.test")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("accept", "application/json")
+        .body([""])
+}
+
+/// What a client of HTTP/1.1 reads, by [`ReadUpToTheNextResponse`], of the
+/// response to a request of the function of `output`, sent on one
+/// connection before `GET /next` with `connection: close`, when an
+/// application whose route at the path of that function is
+/// [`finished_service_response`] of `finish`, and whose route at `/next`
+/// answers `200` with [`NEXT_BODY`], returns that response.
+fn read_of_a_finished_service_response(
+    output: Output,
+    finish: Finish,
+) -> Result<ReadUpToTheNextResponse, String> {
+    let entry = match output {
+        Output::Sized => Entry::FunctionResult,
+        Output::SizedUnderItsOwn(_)
+        | Output::StreamedUnderItsOwn103
+        | Output::AnswerToAPanic(_) => Entry::FunctionMiddleware,
+        Output::Streamed => Entry::FunctionStream,
+    };
+    let answer_to_a_panic = match output {
+        Output::AnswerToAPanic(status) => Some(StatusCode::from_u16(status).map_err(|_| {
+            format!("the answer to a panic answers a status; revisit it for {status}")
+        })?),
+        _ => None,
+    };
+    let (call, framing) = match output {
+        Output::Sized | Output::Streamed => request(entry),
+        Output::SizedUnderItsOwn(status) => {
+            let path = match status {
+                204 => SilencedByItsMiddleware::PATH,
+                205 => ResetByItsMiddleware::PATH,
+                304 => NotModifiedByItsMiddleware::PATH,
+                _ => {
+                    return Err(format!(
+                        "the functions whose middleware answers with a body answer 204, 205 and 304; revisit them for {status}"
+                    ));
+                }
+            };
+            (posted_without_arguments(path), Framing::ContentLength)
+        }
+        Output::StreamedUnderItsOwn103 => (
+            posted_without_arguments(HintedByItsMiddleware::PATH),
+            Framing::ContentLength,
+        ),
+        Output::AnswerToAPanic(_) => (
+            posted_without_arguments(PanicsInItsBody::PATH),
+            Framing::ContentLength,
+        ),
+    };
+    let next = Call::get("/next")
+        .header("host", "example.test")
+        .header("connection", "close");
+    let mut bytes = wire::request(&call, Version::Http11, framing);
+    bytes.extend(wire::request(
+        &next,
+        Version::Http11,
+        Framing::ContentLength,
+    ));
+    on_stand(entry, move || async move {
+        let app = App::new()
+            .route(
+                &call.target,
+                ntex::web::post().to(
+                    move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                        finished_service_response(finish, req, payload)
+                    },
+                ),
+            )
+            .route(
+                "/next",
+                ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
+            );
+        let app = match answer_to_a_panic {
+            Some(status) => app.state(crate::PanicResponse::new(move |_| {
+                HttpResponse::build(status).body(PANIC_BODY)
+            })),
+            None => app,
+        };
+        let mut peer = MemoryPeer::serve(app).await;
+        peer.send(&bytes);
+        let ended = peer.read_to_end().await;
+        let Some(head) = ended.head else {
+            return Err("the reading up to the next response reads connections that carry a response; revisit it for a connection that carried none".to_owned());
+        };
+        let after_head = ended.after_head.as_slice();
+        let Some(at) = (0..after_head.len()).find(|at| wire::is_status_line(&after_head[*at..]))
+        else {
+            return Err(format!(
+                "the reading up to the next response reads connections that carry a second status line; revisit it for: {:?}",
+                String::from_utf8_lossy(after_head)
+            ));
+        };
+        let Some((next_response, _)) = wire::framed(&after_head[at..], &next) else {
+            return Err(format!(
+                "the reading up to the next response reads connections that carry that response to its end; revisit it for: {:?}",
+                String::from_utf8_lossy(&after_head[at..])
+            ));
+        };
+        let next_body = match next_response.body {
+            wire::Body::Complete(body) => String::from_utf8_lossy(&body).into_owned(),
+            wire::Body::Forbidden => String::new(),
+        };
+        Ok(ReadUpToTheNextResponse {
+            status: head.status,
+            content_length: lines(&head, "content-length"),
+            transfer_encoding: lines(&head, "transfer-encoding"),
+            before_the_next_status_line: String::from_utf8_lossy(&after_head[..at]).into_owned(),
+            next: (next_response.head.status, next_body),
+        })
+    })?
+}
+
 /// What a client of HTTP/1.0 reads of the response to the
 /// [`request_over_http_10`] of [`Entry::FunctionStream`], sent to its
 /// application under [`BodyLayer`] of `layer`, by [`read_of`].
@@ -2659,6 +3002,233 @@ lets_expect! {
                 content_length: vec![],
                 after_head: "switched by its middleware".to_owned(),
             }))
+        }
+    }
+    expect(handed_by(finish)) as the_body_that_a_handler_hands_to_ntex_for_a_status_without_content {
+        when it_removes_the_body_as_the_example_of_the_service_does {
+            when the_status_is_204 {
+                let finish = Finish::RemovesTheBody(204);
+                to is_the_other_body_none { equal(Handed::OtherNone) }
+            }
+            when the_status_is_205 {
+                let finish = Finish::RemovesTheBody(205);
+                to is_the_other_body_empty { equal(Handed::OtherEmpty) }
+            }
+            when the_status_is_304 {
+                let finish = Finish::RemovesTheBody(304);
+                to is_the_other_body_none { equal(Handed::OtherNone) }
+            }
+        }
+        when it_sets_the_body_with_set_body {
+            when the_status_is_204 {
+                let finish = Finish::SetsTheBody(204);
+                to is_the_body_of_the_response_without_a_size { equal(Handed::Body(ntex::http::body::BodySize::None)) }
+            }
+            when the_status_is_205 {
+                let finish = Finish::SetsTheBody(205);
+                to is_the_body_of_the_response_of_the_empty_size { equal(Handed::Body(ntex::http::body::BodySize::Empty)) }
+            }
+            when the_status_is_304 {
+                let finish = Finish::SetsTheBody(304);
+                to is_the_body_of_the_response_without_a_size { equal(Handed::Body(ntex::http::body::BodySize::None)) }
+            }
+        }
+    }
+    expect(read_of_a_finished_service_response(output, finish)) as the_response_of_the_service_of_a_function_returned_by_a_handler_of_the_application_over_http_11 {
+        let output = Output::Sized;
+
+        when the_handler_sets_204_and_keeps_the_body {
+            let finish = Finish::KeepsTheBody(204);
+            to carries_the_body_after_a_head_without_a_length_where_the_next_status_line_is_read {
+                equal(Ok(ReadUpToTheNextResponse {
+                    status: 204,
+                    content_length: vec![],
+                    transfer_encoding: vec![],
+                    before_the_next_status_line: "\"Hello, Alice\"".to_owned(),
+                    next: (200, NEXT_BODY.to_owned()),
+                }))
+            }
+        }
+        when the_handler_sets_204_and_removes_the_body {
+            let finish = Finish::RemovesTheBody(204);
+            to is_followed_by_the_next_response_right_after_its_head {
+                equal(Ok(ReadUpToTheNextResponse {
+                    status: 204,
+                    content_length: vec![],
+                    transfer_encoding: vec![],
+                    before_the_next_status_line: String::new(),
+                    next: (200, NEXT_BODY.to_owned()),
+                }))
+            }
+        }
+        when the_handler_sets_205_and_keeps_the_body {
+            let finish = Finish::KeepsTheBody(205);
+            to carries_the_body_as_its_content_after_a_head_with_its_length {
+                equal(Ok(ReadUpToTheNextResponse {
+                    status: 205,
+                    content_length: vec!["14".to_owned()],
+                    transfer_encoding: vec![],
+                    before_the_next_status_line: "\"Hello, Alice\"".to_owned(),
+                    next: (200, NEXT_BODY.to_owned()),
+                }))
+            }
+        }
+        when the_handler_sets_205_and_removes_the_body {
+            let finish = Finish::RemovesTheBody(205);
+            to carries_a_length_of_zero_and_is_followed_by_the_next_response_right_after_its_head {
+                equal(Ok(ReadUpToTheNextResponse {
+                    status: 205,
+                    content_length: vec!["0".to_owned()],
+                    transfer_encoding: vec![],
+                    before_the_next_status_line: String::new(),
+                    next: (200, NEXT_BODY.to_owned()),
+                }))
+            }
+        }
+        when the_handler_sets_304_and_keeps_the_body {
+            let finish = Finish::KeepsTheBody(304);
+            to carries_the_body_after_a_head_with_its_length_where_the_next_status_line_is_read {
+                equal(Ok(ReadUpToTheNextResponse {
+                    status: 304,
+                    content_length: vec!["14".to_owned()],
+                    transfer_encoding: vec![],
+                    before_the_next_status_line: "\"Hello, Alice\"".to_owned(),
+                    next: (200, NEXT_BODY.to_owned()),
+                }))
+            }
+        }
+        when the_handler_sets_304_and_removes_the_body {
+            let finish = Finish::RemovesTheBody(304);
+            to is_followed_by_the_next_response_right_after_its_head {
+                equal(Ok(ReadUpToTheNextResponse {
+                    status: 304,
+                    content_length: vec![],
+                    transfer_encoding: vec![],
+                    before_the_next_status_line: String::new(),
+                    next: (200, NEXT_BODY.to_owned()),
+                }))
+            }
+        }
+        when the_middleware_of_the_function_answers_with_a_body_that_the_handler_keeps {
+            let finish = Finish::AsReturned;
+
+            when its_status_is_204 {
+                let output = Output::SizedUnderItsOwn(204);
+                to carries_the_body_after_a_head_without_a_length_where_the_next_status_line_is_read {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 204,
+                        content_length: vec![],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: SILENCED_BODY.to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+            when its_status_is_205 {
+                let output = Output::SizedUnderItsOwn(205);
+                to carries_the_body_as_its_content_after_a_head_with_its_length {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 205,
+                        content_length: vec![SILENCED_BODY.len().to_string()],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: SILENCED_BODY.to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+            when its_status_is_304 {
+                let output = Output::SizedUnderItsOwn(304);
+                to carries_the_body_after_a_head_with_its_length_where_the_next_status_line_is_read {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 304,
+                        content_length: vec![SILENCED_BODY.len().to_string()],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: SILENCED_BODY.to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+        }
+        when it_is_the_answer_to_a_panic_with_a_body_that_the_handler_returns_as_it_is {
+            let finish = Finish::AsReturned;
+
+            when its_status_is_204 {
+                let output = Output::AnswerToAPanic(204);
+                to carries_the_body_after_a_head_without_a_length_where_the_next_status_line_is_read {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 204,
+                        content_length: vec![],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: PANIC_BODY.to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+            when its_status_is_205 {
+                let output = Output::AnswerToAPanic(205);
+                to carries_the_body_as_its_content_after_a_head_with_its_length {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 205,
+                        content_length: vec![PANIC_BODY.len().to_string()],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: PANIC_BODY.to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+            when its_status_is_304 {
+                let output = Output::AnswerToAPanic(304);
+                to carries_the_body_after_a_head_with_its_length_where_the_next_status_line_is_read {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 304,
+                        content_length: vec![PANIC_BODY.len().to_string()],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: PANIC_BODY.to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+        }
+        when the_body_is_streamed {
+            let output = Output::Streamed;
+
+            when the_handler_sets_103_and_keeps_the_body {
+                let finish = Finish::KeepsTheBody(103);
+                to carries_its_chunks_after_a_chunked_head {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 103,
+                        content_length: vec![],
+                        transfer_encoding: vec!["chunked".to_owned()],
+                        before_the_next_status_line: "6\r\nfirst \r\n6\r\nsecond\r\n0\r\n\r\n".to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+            when the_handler_sets_101_and_keeps_the_body {
+                let finish = Finish::KeepsTheBody(101);
+                to carries_its_chunks_after_a_chunked_head {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 101,
+                        content_length: vec![],
+                        transfer_encoding: vec!["chunked".to_owned()],
+                        before_the_next_status_line: "6\r\nfirst \r\n6\r\nsecond\r\n0\r\n\r\n".to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+            when the_middleware_of_the_function_answers_103_with_it_and_the_handler_keeps_it {
+                let output = Output::StreamedUnderItsOwn103;
+                let finish = Finish::AsReturned;
+                to carries_its_chunks_after_a_chunked_head {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 103,
+                        content_length: vec![],
+                        transfer_encoding: vec!["chunked".to_owned()],
+                        before_the_next_status_line: "7\r\nhinted \r\n11\r\nby its middleware\r\n0\r\n\r\n".to_owned(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
         }
     }
     expect(provocations_answered_otherwise()) as the_entries_provoking_the_refusals {

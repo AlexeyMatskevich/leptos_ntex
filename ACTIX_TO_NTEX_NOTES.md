@@ -100,7 +100,9 @@ The public API of this crate that has no counterpart in either `leptos_actix` or
   routing.
 - **`get_server_fn_service()`.**  Returns the service that runs a server
   function, found by path and method, with its middleware, for advanced
-  compositions; its documentation says how the service answers a panic.
+  compositions; its documentation says how the service answers a panic,
+  and its section "Status and body" what the handler that returns the
+  response of the service is responsible for.
 - **`try_init_executor()`.**  Fallible executor installation that
   returns `AlreadySet` instead of panicking, for apps that mix
   runtimes and want to fail fast at startup.

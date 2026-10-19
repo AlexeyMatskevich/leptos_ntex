@@ -1,0 +1,12 @@
+about = "the head of a response with a streamed body to a request of HTTP/1.1 gets chunked coding turned off, so the streamed body of the service of get_server_fn_service goes out without chunks"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_response_of_the_service_of_a_function_returned_by_a_handler_of_the_application_over_http_11::when_the_body_is_streamed::when_the_handler_sets_103_and_keeps_the_body::to_carries_its_chunks_after_a_chunked_head",
+    "tests::reply_contract::expect_the_response_of_the_service_of_a_function_returned_by_a_handler_of_the_application_over_http_11::when_the_body_is_streamed::when_the_handler_sets_101_and_keeps_the_body::to_carries_its_chunks_after_a_chunked_head",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    } else if !(head.status.is_informational() || forbids_content(head.status)) {\n        head.no_chunking(false);\n"
+replace = "    } else if !(head.status.is_informational() || forbids_content(head.status)) {\n        head.no_chunking(true);\n"
