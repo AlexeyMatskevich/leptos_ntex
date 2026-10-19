@@ -569,8 +569,10 @@ fn switching_protocols(
     protocol: Option<header::HeaderValue>,
     application: header::HeaderMap,
 ) -> HttpResponse {
-    // ntex's HTTP/1 encoder treats 101 as a stream regardless of BodySize.
-    // Disable chunking explicitly; removing the header alone is insufficient.
+    // While chunking is on, the head of this 101 carries
+    // `Transfer-Encoding: chunked` even with that field removed from the
+    // response below, since the HTTP/1 encoder of ntex 3.12.3 frames the head
+    // of a 101 as that of a streamed body. Disable chunking explicitly.
     let mut response = ws::handshake_response(request.head())
         .no_chunking()
         .finish();

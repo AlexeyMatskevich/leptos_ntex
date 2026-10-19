@@ -323,8 +323,8 @@ versions it accepts are declared once, by `Requirement` and
 `SUPPORTED_VERSIONS` in `src/server_fn/websocket.rs`, and the reason phrase of
 the refusal of each requirement by `Requirement::reason`. The configured
 subprotocol is echoed only when offered. The upgrade explicitly disables HTTP
-chunking: removing `Transfer-Encoding` alone does not prevent ntex's HTTP/1
-encoder from recreating it for a 101 response.
+chunking: removing `Transfer-Encoding` alone does not prevent the HTTP/1
+encoder of ntex 3.12.3 from writing it for a 101 response.
 
 Origin policy, authentication and CSRF checks can run in middleware or in the
 function: the WebSocket server-function body executes before the 101 response.

@@ -85,13 +85,13 @@ semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 server_fn = { version = "0.8.13", features = ["cbor"] }
 socket2 = "0.6.5"
-syn = { version = "2.0.119", default-features = false, features = ["derive", "full", "parsing"] }
+syn = { version = "2.0.119", default-features = false, features = ["derive", "full", "parsing", "visit"] }
 toml = { version = "1.1.6", default-features = false, features = ["parse", "serde"] }
 url = "2.5.8"
 
 # Records in Cargo.lock the packages that `--features ntex/tokio` adds: see
 # the spec
-# `each_feature_set_with_and_without_ntex_tokio_resolves_to_packages_in_the_lockfile`
+# `each_feature_set_with_and_without_the_runtime_feature_resolves_to_packages_in_the_lockfile`
 # in tests/locked_packages.rs.
 [target.'cfg(any())'.dev-dependencies]
 ntex = { version = "~3.12.3", features = ["tokio"] }

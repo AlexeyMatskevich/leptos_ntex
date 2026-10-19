@@ -49,8 +49,10 @@ jobs:
           fi
           echo "FEATURES=$features" >> "$GITHUB_ENV"
           cargo test --locked --no-default-features --features "$features"
-      - name: Check that Cargo.lock records the packages of each feature set with and without ntex/tokio
-        if: matrix.runtime == 'ntex/tokio' && matrix.features == ''
+      - name: Check that Cargo.lock records the packages of each feature set with and without ${{ matrix.runtime }}
+        if: matrix.runtime != '' && matrix.features == ''
+        env:
+          RUNTIME_FEATURE: ${{ matrix.runtime }}
         run: cargo test --locked --no-default-features --features "$FEATURES" --test locked_packages -- --ignored
 
   # Compiles the library for a Windows target, so portable code cannot come to

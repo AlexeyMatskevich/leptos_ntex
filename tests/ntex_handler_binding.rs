@@ -24,7 +24,7 @@ use std::{
 };
 use syn::{
     FnArg, GenericArgument, Generics, ImplItem, Item, PathArguments, TraitItem, Type,
-    TypeParamBound, WherePredicate,
+    TypeParamBound, WherePredicate, visit::Visit,
 };
 
 /// The part of the output of `cargo metadata --format-version 1` read here.
@@ -194,91 +194,214 @@ fn quote_type(ty: &Type) -> String {
     }
 }
 
-/// Whether `bound` is `ServiceFactory` with a `WebRequest` as its first type
-/// argument.
-fn serves_web_requests(bound: &syn::Path) -> bool {
-    last(bound) == "ServiceFactory"
+/// Whether `bound` is `IntoServiceFactory` with a `WebRequest` as its second
+/// type argument.
+fn reads_a_service(bound: &syn::Path) -> bool {
+    last(bound) == "IntoServiceFactory"
         && type_arguments(bound)
-            .first()
+            .get(1)
             .map(|ty| type_name(ty))
             .as_deref()
             == Some("WebRequest")
 }
 
-/// What a function with `bounds` and `inputs` takes.
-///
-/// The area of this reading: a parameter takes a service of a `WebRequest`
-/// through a type bound by `IntoServiceFactory<S, WebRequest<..>>`, where `S`
-/// is bound by `ServiceFactory<.., Response = ..>`. A parameter whose own
-/// type is bound by `ServiceFactory<WebRequest<..>, ..>` is outside it, and
-/// the reading panics for it, so that the rule is revisited.
-fn takes<'a>(
-    bounds: &BTreeMap<String, Vec<&syn::Path>>,
-    inputs: impl IntoIterator<Item = &'a FnArg>,
-) -> Vec<Takes> {
-    for (index, input) in inputs.into_iter().enumerate() {
-        let FnArg::Typed(input) = input else {
-            continue;
-        };
-        let key = match &*input.ty {
-            Type::ImplTrait(_) => format!("impl argument {index}"),
-            ty => quote_type(ty),
-        };
-        if !key.is_empty()
-            && bounds
-                .get(&key)
+/// What `path`, a trait bound among `bounds`, says that a function takes:
+/// [`Takes::Handler`] for a bound whose last segment is `Handler`; for a
+/// bound for which [`reads_a_service`] holds,
+/// `IntoServiceFactory<S, WebRequest<..>>`, the `Response` of the first
+/// `ServiceFactory` bound of `S` that has one: [`Takes::AnsweringService`]
+/// for a path whose last segment is `WebResponse`, [`Takes::PassingService`]
+/// for `WebRequest`, and a panic for any other `Response` or for none;
+/// `None` for any other bound.
+fn reading(path: &syn::Path, bounds: &BTreeMap<String, Vec<&syn::Path>>) -> Option<Takes> {
+    match last(path).as_str() {
+        "Handler" => Some(Takes::Handler),
+        "IntoServiceFactory" if reads_a_service(path) => {
+            let service = type_arguments(path)
+                .first()
+                .map(|ty| quote_type(ty))
+                .unwrap_or_default();
+            let response = bounds
+                .get(&service)
                 .into_iter()
                 .flatten()
-                .any(|bound| serves_web_requests(bound))
+                .filter(|bound| last(bound) == "ServiceFactory")
+                .find_map(|bound| match bound.segments.last().map(|s| &s.arguments) {
+                    Some(PathArguments::AngleBracketed(arguments)) => {
+                        arguments.args.iter().find_map(|argument| match argument {
+                            GenericArgument::AssocType(assoc) if assoc.ident == "Response" => {
+                                Some(type_name(&assoc.ty))
+                            }
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                });
+            Some(match response.as_deref() {
+                Some("WebResponse") => Takes::AnsweringService,
+                Some("WebRequest") => Takes::PassingService,
+                other => panic!(
+                    "the rule assumes that a service of a WebRequest answers with \
+                     WebResponse or WebRequest, not {other:?}; revisit it"
+                ),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The identifiers by which [`reading`] recognizes what it reads.
+const READ_NAMES: [&str; 2] = ["Handler", "WebRequest"];
+
+/// The first segment of each path without a qualified self in `ty`.
+fn first_segments(ty: &Type) -> BTreeSet<String> {
+    struct Names(BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
+            if ty.qself.is_none()
+                && let Some(first) = ty.path.segments.first()
+            {
+                self.0.insert(first.ident.to_string());
+            }
+            syn::visit::visit_type_path(self, ty);
+        }
+    }
+    let mut names = Names(BTreeSet::new());
+    names.visit_type(ty);
+    names.0
+}
+
+/// The walk of the type of a parameter that [`takes`] describes.
+struct Reach<'a, 'b> {
+    generics: &'b [&'a Generics],
+    /// The bounds that [`reading`] reads.
+    read: &'b [&'a syn::Path],
+    /// The type parameters reached so far.
+    reached: BTreeSet<String>,
+    /// How many trait bounds, fn-pointer types and bounded types of
+    /// where-predicates enclose the visited node.
+    depth: usize,
+}
+
+impl<'a> Reach<'a, '_> {
+    /// Visits the declared bounds of the type parameter `name` of
+    /// `generics`, and each where-predicate whose bounded type has `name` as
+    /// one of its [`first_segments`], once for each name.
+    fn reach(&mut self, name: &syn::Ident) {
+        if !self.reached.insert(name.to_string()) {
+            return;
+        }
+        let generics = self.generics;
+        for generics in generics {
+            for param in generics.type_params().filter(|param| param.ident == *name) {
+                for bound in &param.bounds {
+                    self.visit_type_param_bound(bound);
+                }
+            }
+            for predicate in generics.where_clause.iter().flat_map(|w| &w.predicates) {
+                if let WherePredicate::Type(predicate) = predicate
+                    && first_segments(&predicate.bounded_ty).contains(&name.to_string())
+                {
+                    self.depth += 1;
+                    self.visit_type(&predicate.bounded_ty);
+                    self.depth -= 1;
+                    for bound in &predicate.bounds {
+                        self.visit_type_param_bound(bound);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Reach<'a, '_> {
+    fn visit_trait_bound(&mut self, bound: &'a syn::TraitBound) {
+        if self
+            .read
+            .iter()
+            .any(|read| std::ptr::eq(*read, &bound.path))
         {
+            return;
+        }
+        self.depth += 1;
+        syn::visit::visit_trait_bound(self, bound);
+        self.depth -= 1;
+    }
+
+    fn visit_type_bare_fn(&mut self, ty: &'a syn::TypeBareFn) {
+        self.depth += 1;
+        syn::visit::visit_type_bare_fn(self, ty);
+        self.depth -= 1;
+    }
+
+    fn visit_type_path(&mut self, ty: &'a syn::TypePath) {
+        if ty.qself.is_none()
+            && let Some(first) = ty.path.segments.first()
+        {
+            self.reach(&first.ident);
+        }
+        syn::visit::visit_type_path(self, ty);
+    }
+
+    fn visit_path(&mut self, path: &'a syn::Path) {
+        if self.depth == 0 && last(path) == "WebRequest" {
+            return;
+        }
+        syn::visit::visit_path(self, path);
+    }
+
+    fn visit_path_segment(&mut self, segment: &'a syn::PathSegment) {
+        let name = segment.ident.to_string();
+        if READ_NAMES.contains(&name.as_str()) {
             panic!(
-                "the rule reads a service of a WebRequest that a parameter takes through \
-                 IntoServiceFactory, not a parameter bound by ServiceFactory itself; revisit it"
+                "a parameter reaches {name} outside the forms that the rule reads; \
+                 the area of the rule is in the documentation of takes; revisit it"
             );
         }
+        syn::visit::visit_path_segment(self, segment);
     }
-    let mut found = Vec::new();
-    for path in bounds.values().flatten() {
-        match last(path).as_str() {
-            "Handler" => found.push(Takes::Handler),
-            "IntoServiceFactory" => {
-                let arguments = type_arguments(path);
-                if arguments.get(1).map(|ty| type_name(ty)).as_deref() != Some("WebRequest") {
-                    continue;
-                }
-                let service = arguments
-                    .first()
-                    .map(|ty| quote_type(ty))
-                    .unwrap_or_default();
-                let response = bounds
-                    .get(&service)
-                    .into_iter()
-                    .flatten()
-                    .filter(|bound| last(bound) == "ServiceFactory")
-                    .find_map(|bound| match bound.segments.last().map(|s| &s.arguments) {
-                        Some(PathArguments::AngleBracketed(arguments)) => {
-                            arguments.args.iter().find_map(|argument| match argument {
-                                GenericArgument::AssocType(assoc) if assoc.ident == "Response" => {
-                                    Some(type_name(&assoc.ty))
-                                }
-                                _ => None,
-                            })
-                        }
-                        _ => None,
-                    });
-                found.push(match response.as_deref() {
-                    Some("WebResponse") => Takes::AnsweringService,
-                    Some("WebRequest") => Takes::PassingService,
-                    other => panic!(
-                        "the rule assumes that a service of a WebRequest answers with \
-                         WebResponse or WebRequest, not {other:?}; revisit it"
-                    ),
-                });
+}
+
+/// What a function with `generics` and `inputs` takes: [`reading`] of each
+/// trait bound that [`bounds`] collects from them.
+///
+/// The area of this reading is the type of each typed parameter in
+/// `inputs`, walked by the visitor of `syn` together with what it reaches:
+/// for each type parameter of `generics` that the first segment of a path
+/// without a qualified self names, its declared bounds and each
+/// where-predicate whose bounded type names it so, transitively. The walk
+/// does not enter a trait bound that is one of the bounds collected by
+/// [`bounds`] and that [`reading`] reads, nor a path whose last segment is
+/// `WebRequest` and that no trait bound, no fn-pointer type and no bounded
+/// type of a where-predicate encloses. A path segment of [`READ_NAMES`]
+/// that the walk reaches panics, so that the rule is revisited.
+fn takes<'a>(
+    generics: &[&'a Generics],
+    inputs: &'a syn::punctuated::Punctuated<FnArg, syn::Token![,]>,
+) -> Vec<Takes> {
+    let bounds = bounds(generics.iter().copied(), inputs);
+    let read: Vec<&syn::Path> = bounds
+        .values()
+        .flatten()
+        .copied()
+        .filter(|path| reading(path, &bounds).is_some())
+        .collect();
+    for input in inputs {
+        if let FnArg::Typed(input) = input {
+            Reach {
+                generics,
+                read: &read,
+                reached: BTreeSet::new(),
+                depth: 0,
             }
-            _ => {}
+            .visit_type(&input.ty);
         }
     }
-    found
+    bounds
+        .values()
+        .flatten()
+        .filter_map(|path| reading(path, &bounds))
+        .collect()
 }
 
 /// The visibility of an item as written.
@@ -323,8 +446,7 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<Function>) {
     for item in items {
         match item {
             Item::Fn(function) => {
-                let bounds = bounds([&function.sig.generics], &function.sig.inputs);
-                if takes(&bounds, &function.sig.inputs).contains(&kind) {
+                if takes(&[&function.sig.generics], &function.sig.inputs).contains(&kind) {
                     found.push(Function {
                         file: file.to_owned(),
                         owner: None,
@@ -342,11 +464,8 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<Function>) {
                 };
                 for item in &block.items {
                     if let ImplItem::Fn(function) = item {
-                        let bounds = bounds(
-                            [&block.generics, &function.sig.generics],
-                            &function.sig.inputs,
-                        );
-                        if takes(&bounds, &function.sig.inputs).contains(&kind) {
+                        let generics = [&block.generics, &function.sig.generics];
+                        if takes(&generics, &function.sig.inputs).contains(&kind) {
                             found.push(Function {
                                 file: file.to_owned(),
                                 owner: Some(owner.clone()),
@@ -360,11 +479,8 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<Function>) {
             Item::Trait(definition) => {
                 for item in &definition.items {
                     if let TraitItem::Fn(function) = item {
-                        let bounds = bounds(
-                            [&definition.generics, &function.sig.generics],
-                            &function.sig.inputs,
-                        );
-                        if takes(&bounds, &function.sig.inputs).contains(&kind) {
+                        let generics = [&definition.generics, &function.sig.generics];
+                        if takes(&generics, &function.sig.inputs).contains(&kind) {
                             found.push(Function {
                                 file: file.to_owned(),
                                 owner: Some(definition.ident.to_string()),
@@ -604,6 +720,80 @@ lets_expect! {
         when its_parameter_is_bound_by_service_factory_itself {
             let source = "pub fn service<S, Err>(service: S) where S: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
             to panic
+        }
+        when its_parameter_is_bound_by_service {
+            let source = "pub fn service<S, Err>(service: S) where S: Service<WebRequest<Err>, Response = WebResponse> {}";
+            to panic
+        }
+        when its_parameter_is_an_impl_argument_bound_by_service {
+            let source = "pub fn service<Err>(service: impl Service<WebRequest<Err>, Response = WebResponse>) {}";
+            to panic
+        }
+        when its_parameter_is_a_reference_to_a_type_bound_by_service {
+            let source = "pub fn service<S, Err>(service: &S) where S: Service<WebRequest<Err>, Response = WebResponse> {}";
+            to panic
+        }
+        when the_bound_of_its_parameter_names_a_web_request_only_as_its_response {
+            let source = "pub fn filter<S, Err>(service: S) where S: ServiceFactory<Request, Response = WebRequest<Err>> {}";
+            to panic
+        }
+        when the_bound_of_its_parameter_names_a_web_request_as_the_argument_of_a_closure {
+            let source = "pub fn service<F, Err>(service: F) where F: Fn(WebRequest<Err>) -> WebResponse {}";
+            to panic
+        }
+        when the_bound_of_its_parameter_names_no_web_request {
+            let source = "pub fn service<F>(service: F) where F: Fn(Request) -> Response {}";
+            to takes_no_service_of_a_web_request { equal(Vec::<String>::new()) }
+        }
+        when its_parameter_is_an_impl_argument_of_the_into_service_factory_form {
+            let source = "pub fn service<U, Err>(service: impl IntoServiceFactory<U, WebRequest<Err>>) where U: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
+            to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_is_a_web_request_whose_error_renderer_reaches_a_service_of_a_web_request {
+            let source = "impl<S, Err> Service<WebRequest<Err>> for WebMiddleware<S, Err> where S: Service<WebRequest<Err>, Response = WebResponse>, Err: ErrorRenderer, Err::Container: From<S::Error> { async fn call(&self, req: WebRequest<Err>, ctx: ServiceCtx<'_, Self>) -> Result<Self::Response, Self::Error> { todo!() } }";
+            to takes_no_service_of_a_web_request { equal(Vec::<String>::new()) }
+        }
+
+        when the_type_of_its_parameter_writes_the_bound_itself {
+            when as_a_boxed_trait_object {
+                let source = "pub fn service<Err>(service: Box<dyn Service<WebRequest<Err>, Response = WebResponse>>) {}";
+                to panic
+            }
+            when as_a_reference_to_a_trait_object {
+                let source = "pub fn service<Err>(service: &dyn ServiceFactory<WebRequest<Err>, Response = WebResponse>) {}";
+                to panic
+            }
+            when as_a_trait_object_of_the_into_service_factory_form {
+                let source = "pub fn service<U, Err>(service: Box<dyn IntoServiceFactory<U, WebRequest<Err>>>) where U: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
+                to panic
+            }
+            when as_a_trait_object_of_handler {
+                let source = "pub fn service<Args, Err>(service: Box<dyn Handler<Args, Err>>) {}";
+                to panic
+            }
+            when as_the_input_of_a_function_pointer {
+                let source = "pub fn service<Err>(service: fn(WebRequest<Err>) -> WebResponse) {}";
+                to panic
+            }
+        }
+
+        when the_type_of_its_parameter_reaches_the_bound_through_a_type_parameter {
+            when named_in_an_impl_argument {
+                let source = "pub fn service<S, Err>(service: impl Fn(S)) where S: Service<WebRequest<Err>, Response = WebResponse> {}";
+                to panic
+            }
+            when named_by_the_bound_of_another_type_parameter {
+                let source = "pub fn service<F, S, Err>(service: F) where F: Fn(S), S: Service<WebRequest<Err>, Response = WebResponse> {}";
+                to panic
+            }
+            when whose_associated_type_it_is {
+                let source = "pub fn service<T, Err>(service: T::Service) where T: ServiceFactory<WebRequest<Err>> {}";
+                to panic
+            }
+            when bound_by_a_where_predicate_on_a_reference_to_it {
+                let source = "pub fn service<S, Err>(service: S) where for<'a> &'a S: Service<WebRequest<Err>> {}";
+                to panic
+            }
         }
     }
 

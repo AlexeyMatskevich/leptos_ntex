@@ -6,8 +6,9 @@
 //! `Cargo.lock` need not record (the spec
 //! `a_package_whose_dependency_has_an_optional_dependency` below). The check
 //! of this repository resolves the full dependency graph, which may download
-//! packages, so it is ignored by default. Run it with
-//! `cargo test --locked --test locked_packages -- --ignored`.
+//! packages, so it is ignored by default. Run it with the runtime feature
+//! to check in the environment variable `RUNTIME_FEATURE`:
+//! `RUNTIME_FEATURE=ntex/tokio cargo test --locked --test locked_packages -- --ignored`.
 //!
 //! Cargo reads the manifest and resolves it (`cargo metadata`), `serde_json`
 //! reads its output, and the `toml` crate reads `Cargo.lock`.
@@ -74,21 +75,25 @@ fn metadata(root: &Path, arguments: &[&str]) -> Metadata {
     serde_json::from_slice(&output.stdout).expect("cargo metadata prints format 1")
 }
 
-/// One line for each package that Cargo, reading the manifest and
-/// `Cargo.lock` in `root` with `--locked` and the feature arguments
-/// `features`, resolves for any target, and that `Cargo.lock` does not
-/// record with the same name, version and source.
+/// The [`unlocked_packages`] of the resolution that Cargo, reading the
+/// manifest and `Cargo.lock` in `root` with `--locked` and the feature
+/// arguments `features`, makes for any target, and of that `Cargo.lock`.
+fn unlocked_packages_in(root: &Path, features: &[&str]) -> Vec<String> {
+    let metadata = metadata(root, &[&["--locked"][..], features].concat());
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock is read");
+    let lock: Lockfile = toml::from_str(&lock).expect("Cargo.lock is a lockfile");
+    unlocked_packages(metadata, &lock)
+}
+
+/// One line, in sorted order, for each package that `metadata` resolves and
+/// that `lock` does not record with the same name, version and source.
 ///
 /// The check is written for packages whose source `cargo metadata` prints
 /// as none, for a path, or as `registry+<url>`, which `Cargo.lock` records
 /// in the same form. For a resolved package with any other source, one line
 /// names the assumption: `the check is written for packages from paths and
 /// registries; revise it for <name> <version> from <source>`.
-fn unlocked_packages_in(root: &Path, features: &[&str]) -> Vec<String> {
-    let metadata = metadata(root, &[&["--locked"][..], features].concat());
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock is read");
-    let lock: Lockfile = toml::from_str(&lock).expect("Cargo.lock is a lockfile");
-
+fn unlocked_packages(metadata: Metadata, lock: &Lockfile) -> Vec<String> {
     let mut unlocked = Vec::new();
     let resolve = metadata
         .resolve
@@ -133,11 +138,19 @@ fn unlocked_packages_in(root: &Path, features: &[&str]) -> Vec<String> {
 
 /// Runs [`unlocked_packages_in`] on this repository with
 /// `--no-default-features` and each subset of the features that its
-/// manifest declares, other than `default`, each without and with
-/// `ntex/tokio`, and fails with the lines of each.
+/// manifest declares, other than `default`, each without and with the
+/// feature that the environment variable `RUNTIME_FEATURE` names, and fails
+/// with the lines of each. It panics when `RUNTIME_FEATURE` is unset or
+/// empty.
 #[test]
 #[ignore = "resolving the full dependency graph may download packages"]
-fn each_feature_set_with_and_without_ntex_tokio_resolves_to_packages_in_the_lockfile() {
+fn each_feature_set_with_and_without_the_runtime_feature_resolves_to_packages_in_the_lockfile() {
+    let runtime = std::env::var("RUNTIME_FEATURE")
+        .ok()
+        .filter(|runtime| !runtime.is_empty())
+        .expect(
+            "RUNTIME_FEATURE names the runtime feature that the check adds to each feature set",
+        );
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = metadata(root, &["--no-deps", "--offline"]);
     let [package] = manifest.packages.as_slice() else {
@@ -151,7 +164,7 @@ fn each_feature_set_with_and_without_ntex_tokio_resolves_to_packages_in_the_lock
         .collect();
     let mut unlocked = Vec::new();
     for subset in 0..1usize << own.len() {
-        for runtime in [None, Some("ntex/tokio")] {
+        for runtime in [None, Some(runtime.as_str())] {
             let features: Vec<&str> = own
                 .iter()
                 .enumerate()
@@ -170,6 +183,36 @@ fn each_feature_set_with_and_without_ntex_tokio_resolves_to_packages_in_the_lock
         }
     }
     assert!(unlocked.is_empty(), "{}", unlocked.join("\n"));
+}
+
+/// The source of a package from crates.io, as the `Cargo.lock` of this
+/// repository records it.
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+/// The output of `cargo metadata` that resolves one package, `name` at
+/// `version` from `source`, or from a path for `None`.
+fn resolving(name: &str, version: &str, source: Option<&str>) -> Metadata {
+    let id = format!(
+        "{}#{name}@{version}",
+        source.unwrap_or("path+file:///fixture")
+    );
+    serde_json::from_value(serde_json::json!({
+        "packages": [{ "id": id, "name": name, "version": version, "source": source, "features": {} }],
+        "resolve": { "nodes": [{ "id": id }] },
+    }))
+    .expect("the output of cargo metadata")
+}
+
+/// The `Cargo.lock` that records one package, `name` at `version` from
+/// `source`, or from a path for `None`.
+fn locking(name: &str, version: &str, source: Option<&str>) -> Lockfile {
+    let source = source
+        .map(|source| format!("source = \"{source}\"\n"))
+        .unwrap_or_default();
+    toml::from_str(&format!(
+        "version = 4\n\n[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n{source}"
+    ))
+    .expect("a Cargo.lock")
 }
 
 /// A package directory, removed when dropped: the package `fixture` with
@@ -238,6 +281,57 @@ impl Drop for Fixture {
 }
 
 lets_expect! {
+    expect(unlocked_packages(resolving(name, version, source), &locking(locked_name, locked_version, locked_source))) as a_resolved_package_from_a_registry {
+        let name = "wasi";
+        let version = "0.11.1";
+        let source = Some(CRATES_IO);
+        let locked_name = name;
+        let locked_version = version;
+        let locked_source = source;
+
+        to is_not_reported_when_the_lock_records_it { equal(Vec::<String>::new()) }
+
+        when the_lock_records_another_version_of_it {
+            let locked_version = "0.11.0";
+            to is_reported_as_missing {
+                equal(vec![format!("wasi 0.11.1 from {CRATES_IO} is not in Cargo.lock")])
+            }
+        }
+        when the_lock_records_it_from_another_registry {
+            let locked_source = Some("registry+https://example.com/index");
+            to is_reported_as_missing {
+                equal(vec![format!("wasi 0.11.1 from {CRATES_IO} is not in Cargo.lock")])
+            }
+        }
+        when the_lock_records_no_package_of_its_name {
+            let locked_name = "wasip2";
+            to is_reported_as_missing {
+                equal(vec![format!("wasi 0.11.1 from {CRATES_IO} is not in Cargo.lock")])
+            }
+        }
+
+        when it_comes_from_a_path_instead {
+            let source = None;
+
+            to is_not_reported_when_the_lock_records_it { equal(Vec::<String>::new()) }
+
+            when the_lock_records_another_version_of_it {
+                let locked_version = "0.11.0";
+                to is_reported_as_missing { equal(vec!["wasi 0.11.1 is not in Cargo.lock".to_string()]) }
+            }
+        }
+        when it_comes_from_a_git_repository_instead {
+            let source = Some("git+https://github.com/example/wasi?branch=main#0123456789abcdef0123456789abcdef01234567");
+            to names_the_assumption_of_the_check_also_when_the_lock_records_it {
+                equal(vec![
+                    "the check is written for packages from paths and registries; revise it for \
+                     wasi 0.11.1 from git+https://github.com/example/wasi?branch=main#0123456789abcdef0123456789abcdef01234567"
+                        .to_string(),
+                ])
+            }
+        }
+    }
+
     expect(unlocked_packages_in(&fixture.0, &features)) as a_package_whose_dependency_has_an_optional_dependency {
         let tables = "";
         let fixture = Fixture::package(tables);
@@ -246,8 +340,9 @@ lets_expect! {
         when it_is_built_without_features {
             to reports_nothing { equal(Vec::<String>::new()) }
         }
-        when it_is_built_with_all_of_its_own_features {
-            let features = vec!["--all-features"];
+        when it_is_built_with_a_feature_of_its_own_that_enables_the_feature_of_the_dependency {
+            let tables = "[features]\nextra = [\"dep/with-extra\"]\n";
+            let features = vec!["--features", "extra"];
             to reports_nothing { equal(Vec::<String>::new()) }
         }
         when it_is_built_with_the_feature_of_the_dependency_that_adds_the_optional_one {
