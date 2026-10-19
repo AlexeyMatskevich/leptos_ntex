@@ -214,12 +214,14 @@ signatures, and runnable snippets.
 Nothing is enabled by default.
 
 With `islands-router`, `tachys` 0.2.19 implements `SerializableKey`, which
-`<For>` requires of its key type, only for types that implement
-`serde::Serialize`; implement it for the key type, for example by deriving it.
-With this feature, the keys of `<For>` items can be written into HTML comments
-of the page without escaping, so a key that holds user input can end such a
-comment and inject markup. Key `<For>` items by values that hold no user input,
-such as numeric ids.
+`<For>` of `leptos` 0.8.20 requires of its key type, only for types that
+implement `serde::Serialize`; implement it for the key type, for example by
+deriving it. For a key type of another crate that does not implement it, key
+`<For>` items by a local type that wraps the key and implements
+`serde::Serialize`. With this feature, the keys of `<For>` items can be written
+into HTML comments of the page without escaping, so a key that holds user input
+can end such a comment and inject markup. Key `<For>` items by values that hold
+no user input, such as numeric ids.
 
 ## Configuring server-fn limits
 
@@ -411,10 +413,11 @@ owns the generation.
 
 When a cache miss starts a new generation, its app function and
 `additional_context` become the rendering callbacks for later regeneration
-events. Requests joining a generation already in progress share that result.
-An existing subscription retains its initial reactive scope and is not recreated
-for a cache miss, including when the initial generation creates a relative
-`site_root`. Static file hits do not run rendering callbacks.
+events. A request that joins a generation that another request already waits for
+shares the result of that generation. An existing subscription retains its
+initial reactive scope and is not recreated for a cache miss, including when the
+initial generation creates a relative `site_root`. Static file hits do not run
+rendering callbacks.
 
 Generation work is keyed by the publication directory entry: the physical
 parent directory plus the entry's stored spelling as listed by that directory,
@@ -565,23 +568,23 @@ of a policy it holds a render slot, so the generation of a path of
 
 Static generation writes the warnings described here as `tracing` events with
 the target `leptos_ntex_unofficial::diag` when the `tracing` feature is enabled,
-and otherwise as stderr lines that start with `warning: `. Without the
-`tracing` feature, the thread that makes a report writes its line to stderr
-itself and goes on once that write returns. A generation whose render or
-publication fails is reported once, with its path, however many cache misses
-wait for it and when none does, as for a regeneration after an ISR trigger. An
-error render that leaves a published page in place is reported: a
-page that the same generation published earlier, or a page that an earlier
-process left on disk when a path of `try_generate` renders it and the generation
-reads that page. A generation that looks for the stored page and cannot read it
-reports that, and proceeds as if no page were stored. A route that declares
-regeneration is reported when the render that was to install the regeneration
-provides no route parameters, as when the app function renders the route without
-a `Router`. A work limit that refuses is reported at its first refusal, and
-again only after a unit of it has become free, not for each refused request. A
-generation whose task panics is reported with its path. When a panic closes the
-request scope of a worker, or that scope closes while requests wait for a
-generation it ran, one line reports how many of its generations ended with it.
+and otherwise as stderr lines that start with `warning: `. Without the `tracing`
+feature, the thread that makes a report writes its line to stderr itself and
+goes on once that write returns. A generation whose render or publication fails
+is reported once, with its path, however many cache misses wait for it and when
+none does, as for a regeneration after an ISR trigger. An error render that
+leaves a published page in place is reported: a page that the same generation
+published earlier, or a page that an earlier process left on disk when a path of
+`try_generate` renders it and the generation reads that page. A generation that
+looks for the stored page and cannot read it reports that, and proceeds as if no
+page were stored. A route that declares regeneration is reported when the render
+that was to install the regeneration provides no route parameters, as when the
+app function renders the route without a `Router`. A work limit that refuses is
+reported at its first refusal, and again only after a unit of it has become
+free, not for each refused request. A generation whose task panics is reported
+with its path. When a panic closes the request scope of a worker, or a request
+waited for a generation that the scope ran as that generation ended with the
+scope, one line reports how many of its generations ended with it.
 
 Storage accounting includes existing assets, metadata, hidden locks, staging,
 crash remnants and missing parent directories. It reserves the publication peak
@@ -643,26 +646,28 @@ same wrapper supports ntex's default Neon backend and its Tokio backend; enable
 `features = ["tokio"]` on the application's `ntex` dependency to select Tokio.
 `RequestRuntime` preserves that selection and does not install a Tokio executor.
 
-A panic of application code while the adapter answers a request does not
-unwind into the ntex runtime. That covers what the handler of a route that a
-function of this crate builds runs, what the future that
-`handle_response_inner` returns runs, the reactive scopes of a request that
-the documentation of `NtexExecutor` lists, with the `on_cleanup` hooks that
-run when such a scope ends, the tasks spawned through `NtexExecutor` or the
-`Server::spawn` of `NtexServerFnBackend`, as their documentation says, the
-render of a page of a static route for the cache misses that wait for its
-generation, and the service that `get_server_fn_service` returns, as the
-documentation of that function says. The request is answered as the
-documentation of `PanicResponse` says,
-and another request in progress on the same worker is still answered. State that
-the application shares between requests may be left inconsistent by the
-panic; report the failure from the application's own code if the process must
-stop. The documentation of `NtexExecutor` says under which reactive Owner the
-tasks spawned through it run and, for each scope that it names, that a panic
-of such a task spawned in the scope stops it, and what sees that stop. The documentation of
-`NtexServerFnBackend` says when a panic of a task of its `Server::spawn` stops
-such a scope, and what the stop of the reactive scope of a request does to the
-tasks that keep it.
+A panic of application code while the adapter answers a request does not unwind
+into the ntex runtime. That covers what the handler of a route that a function
+of this crate builds runs, what the future that `handle_response_inner` returns
+runs, the reactive scopes of a request that the documentation of `NtexExecutor`
+lists, with the `on_cleanup` hooks that run when such a scope ends, the tasks
+spawned through `NtexExecutor` or the `Server::spawn` of `NtexServerFnBackend`,
+as their documentation says, the render of a page of a static route for the
+cache misses that wait for its generation, and the service that
+`get_server_fn_service` returns, as the documentation of that function says.
+Apart from a panic of such an `on_cleanup` hook, the request is answered as the
+documentation of `PanicResponse` says. A panic of an `on_cleanup` hook that the
+`additional_context` callback of a route built by
+`render_app_async_with_context` registers leaves the answer as it is and is
+reported once. Another request in progress on the same worker is still answered.
+State that the application shares between requests may be left inconsistent by
+the panic; report the failure from the application's own code if the process
+must stop. The documentation of `NtexExecutor` says under which reactive Owner
+the tasks spawned through it run and, for each scope that it names, that a panic
+of such a task spawned in the scope stops it, and what sees that stop. The
+documentation of `NtexServerFnBackend` says when a panic of a task of its
+`Server::spawn` stops such a scope, and what the stop of the reactive scope of a
+request does to the tasks that keep it.
 
 `Request` is a clonable, transferable handle to a native request owned by that
 scope. Access the native request through `request.with(|http| ...)`: access on

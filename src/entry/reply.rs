@@ -461,10 +461,10 @@ fn delimited_by_close(version: Version, size: BodySize) -> bool {
 /// response with an informational status (RFC 9112, section 6.1), and
 /// writes the bytes that follow the switch of protocols in chunks.
 ///
-/// A client of HTTP/1.0 that asks to keep the connection and sends its next
-/// request, without a body, before the end of a body that the close of the
-/// connection delimits reads the answer of ntex 3.12.3 to that request right
-/// after the body.
+/// A client of HTTP/1.0 that asks to keep the connection on a request without a
+/// body, and then sends its next request without a body before the end of the
+/// body of the response, which the close of the connection delimits, reads the
+/// answer of ntex 3.12.3 to that request right after the body.
 fn frame(head: &mut ResponseHead, version: Version, size: BodySize) {
     head.headers.remove(header::TRANSFER_ENCODING);
     head.headers.remove(header::CONTENT_LENGTH);

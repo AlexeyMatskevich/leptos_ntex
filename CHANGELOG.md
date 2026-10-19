@@ -118,29 +118,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: give the paths that a static route resolves, and the files that
   these handlers serve, names that do not begin with `.` once these code
   points are removed.
-- With the `islands-router` feature, also enable `tachys/islands`, through a
-  new optional dependency on `tachys`, required as `0.2.19`. With
-  `tachys/islands`, `tachys` 0.2.19 wrote the key of each item of a keyed
-  list, serialized as JSON, into the branch marker of the item, for example
-  `<!--bo-item-1-->`, both in its streamed rendering
-  (`to_html_async_with_buf`) and in its synchronous rendering
-  (`to_html_with_buf`), which `leptos` 0.8.20 uses for the fallback of a
-  pending `<Suspense>` in an out-of-order stream and for the fallback of an
+- With the `islands-router` feature, also enable `tachys/islands`, through a new
+  optional dependency on `tachys`, required as `0.2.19`. With `tachys/islands`,
+  `tachys` 0.2.19 wrote the key of each item of a keyed list, serialized as
+  JSON, into the branch marker of the item, for example `<!--bo-item-1-->`, both
+  in its streamed rendering (`to_html_async_with_buf`) and in its synchronous
+  rendering (`to_html_with_buf`), which `leptos` 0.8.20 uses for the fallback of
+  a pending `<Suspense>` in an out-of-order stream and for the fallback of an
   `<ErrorBoundary>`. In these fallbacks and with `tachys/islands`, `tachys`
-  0.2.18 wrote the marker without the key, `<!--bo-item-->`, and the key as
-  text before the item, so `0.2.19` is required. 0.8.0 enabled only
+  0.2.18 wrote the marker without the key, `<!--bo-item-->`, and the key as text
+  before the item, so `0.2.19` is required. 0.8.0 enabled only
   `leptos/islands-router`, and its streamed rendering wrote these markers with
-  an empty key, `<!--bo-item--->`. `leptos_axum` 0.8.9 and `leptos_actix`
-  0.8.8 enable `tachys/islands` under their `islands-router` feature. `<For>`
-  of `leptos` 0.8.20 requires its key type to implement `SerializableKey`;
-  with `tachys/islands`, `tachys` 0.2.19 implements it only for types that
-  implement `serde::Serialize`, and without it for every type. `tachys` 0.2.19
-  wrote the key into the marker, an HTML comment, without escaping it, so a
-  key whose JSON contains `-->` ends the comment, and the rest of the key is
-  parsed as markup of the page. With this feature, key `<For>` items by values
-  that hold no user input, such as numeric ids. Migration: implement
-  `serde::Serialize` for the key type of each `<For>`, for example by deriving
-  it.
+  an empty key, `<!--bo-item--->`. `leptos_axum` 0.8.9 and `leptos_actix` 0.8.8
+  enable `tachys/islands` under their `islands-router` feature. `<For>` of
+  `leptos` 0.8.20 requires its key type to implement `SerializableKey`; with
+  `tachys/islands`, `tachys` 0.2.19 implements it only for types that implement
+  `serde::Serialize`, and without it for every type. `tachys` 0.2.19 wrote the
+  key into the marker, an HTML comment, without escaping it, so a key whose JSON
+  contains `-->` ends the comment, and the rest of the key is parsed as markup
+  of the page. With this feature, key `<For>` items by values that hold no user
+  input, such as numeric ids. Migration: implement `serde::Serialize` for the
+  key type of each `<For>`, for example by deriving it; the note on `<For>` keys
+  in [README.md](README.md) names what to do for a key type of another crate.
 - Run a WebSocket server function before the `101` response. In the service of a
   server function, which the handlers of this crate and `get_server_fn_service`
   build, `NtexRequest::try_into_websocket` now checks the handshake without
@@ -149,33 +148,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can now be answered over HTTP, for example for an error of the function, for a
   status set through `ResponseOptions`, for a server-function middleware that
   sets another status or answers with a response of its own, and for the `302`
-  that the form redirect of `server_fn` gives a handshake with
-  `Accept: text/html` when the service of the function keeps its `Location`;
-  the rustdoc of `try_into_websocket` gives the rule. The
-  `101` now carries the header fields that the application sets through
-  `ResponseOptions` and on the response of the function, except the fields that
-  the section "Header fields" of the rustdoc of `ResponseOptions` does not make
-  application fields, such as `Upgrade`, `Sec-WebSocket-Accept`, `Content-Type`
-  and `ETag`. Fields that an ntex middleware adds to the response of the handler
-  are not part of the `101`. Since the connection is read only
-  after the `101`, a function that waits for a message of its input stream
-  before it returns its output stream now does not return; the rustdoc of
-  `try_into_websocket` gives the response that decides whether the service
-  switches the connection. Tasks spawned through `Server::spawn` of
-  `NtexServerFnBackend` while the handlers of this crate dispatch a WebSocket
-  server function are now also cancelled when the connection that
-  `try_into_websocket` prepared for the handshake is released without switching
-  protocols; the rustdoc of `NtexServerFnBackend` gives the rule. 0.8.0 took the
-  connection and wrote the `101` in `try_into_websocket`, before the function
-  ran and without the fields of the application. With 0.8.0, the client of a
-  function that returned an error received the `101` and a Close frame without a
-  status code, and so did the client of a function that suspended twice before
-  it returned its output stream, in place of the messages of the function.
-  Migration: return the output stream of a WebSocket server function without
-  waiting for a message of its input stream, for example by building the output
-  stream from the input stream. To refuse the handshake in the function, for
-  example for a request that is not authenticated, set a status through
-  `ResponseOptions` before the function returns.
+  that the form redirect of `server_fn` gives a handshake with `Accept:
+  text/html` when the service of the function keeps its `Location`; the rustdoc
+  of `try_into_websocket` gives the rule. The `101` now carries the header
+  fields that the application sets through `ResponseOptions` and on the response
+  of the function, except the fields that the section "Header fields" of the
+  rustdoc of `ResponseOptions` does not make application fields, such as
+  `Upgrade`, `Sec-WebSocket-Accept`, `Content-Type` and `ETag`. Fields that an
+  ntex middleware adds to the response of the handler are not part of the `101`.
+  Since the connection is read only after the `101`, a function that waits for a
+  message of its input stream before it returns its output stream now does not
+  return; the rustdoc of `try_into_websocket` gives the response that decides
+  whether the service switches the connection. Tasks spawned through
+  `Server::spawn` of `NtexServerFnBackend` while the handlers of this crate
+  dispatch a WebSocket server function are now also cancelled when the
+  connection that `try_into_websocket` prepared for the handshake is released
+  without switching protocols; the rustdoc of `NtexServerFnBackend` gives the
+  rule. 0.8.0 took the connection and wrote the `101` in `try_into_websocket`,
+  before the function ran and without the fields of the application. With 0.8.0,
+  the client of a function that returned an error received the `101` and a Close
+  frame without a status code, and so did the client of a function that
+  suspended twice before it returned its output stream, in place of the messages
+  of the function. Migration: return the output stream of a WebSocket server
+  function without waiting for a message of its input stream, for example by
+  building the output stream from the input stream. To refuse the handshake in
+  the function, for example for a request that is not authenticated, set a
+  status through `ResponseOptions` before the function returns.
 - Return a future that is not `Send` from
   `StaticRouteGenerator::try_generate`. The future holds the reactive scope
   in which it calls the application, which belongs to the thread that polls
@@ -481,20 +479,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExtendResponse::from_app` is removed once `leptos_integration_utils` ships
   a `Drop`-based cleanup. 0.8.0 made its removal depend on further
   guarantees, such as restoring the caller's context.
-- Run a task that `Server::spawn` of `NtexServerFnBackend` starts in a
-  reactive scope of a request that the documentation of `NtexExecutor` lists,
-  other than the dispatch of a server function, while a static route renders a
-  page, or while `StaticRouteGenerator::try_generate` calls the
-  `additional_context` callback outside the render of a page, inside the
-  reactive scope of that request, render or call, and a task that it starts in
-  the scope of a regeneration function of a static page that the documentation
-  of `NtexExecutor` defines under the reactive Owner of the render that
-  installed the function, and keep the scope in which it started until the task
-  ends, as in a dispatch of a server function. In 0.8.0 such a task ran under
-  the Owner that was current on the thread when it was polled, and
-  `Server::spawn` did not keep the Owner that was current where it was called
-  for the task, although the rustdoc of `NtexServerFnBackend` said that
-  `Server::spawn` retained the request context until the task finished.
+- Run a task that `Server::spawn` of `NtexServerFnBackend` starts in a reactive
+  scope of a request that the documentation of `NtexExecutor` lists, other than
+  the dispatch of a server function, while a static route renders a page, or
+  while `StaticRouteGenerator::try_generate` calls the `additional_context`
+  callback outside the render of a page, inside the reactive scope of that
+  request, render or call, and run a task that it starts in the scope of a
+  regeneration function of a static page, which the documentation of
+  `NtexExecutor` defines, under the reactive Owner of the render that installed
+  the function, and keep the scope in which it started until the task ends, as
+  in a dispatch of a server function. In 0.8.0 such a task ran under the Owner
+  that was current on the thread when it was polled, and `Server::spawn` did not
+  keep the Owner that was current where it was called for the task, although the
+  rustdoc of `NtexServerFnBackend` said that `Server::spawn` retained the
+  request context until the task finished.
 - Answer HEAD without polling the body of the response on the shell that
   `file_and_error_handler` and `file_and_error_handler_with_context` render
   for a path without a file. 0.8.0 handed this body to ntex as it was, and
@@ -520,14 +518,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `Server::spawn` returned `Ok(())` once that call returned. After a
   panic of the app during the walk, `RouteList::is_generating` returned
   `true` on the calling thread.
-- Answer with `406` and leave out the content and selection fields set
-  through `ResponseOptions` when `file_and_error_handler_with_context`
-  refuses a request that accepts none of the codings in which the file is
-  stored. The freshness and the application fields set there, cookies
-  among them, are still sent. 0.8.0 applied the status and each header
-  field that the context callback set there to this `406`. The sections
-  "Status" and "Header fields" of the rustdoc of `ResponseOptions` give
-  the rule.
+- Answer with `406` and leave out the content and selection fields set through
+  `ResponseOptions` when `file_and_error_handler_with_context` refuses a request
+  that accepts none of the codings in which the file is stored. 0.8.0 applied
+  the status and each header field that the context callback set there to this
+  `406`. The sections "Status" and "Header fields" of the rustdoc of
+  `ResponseOptions` give the rule.
 - Answer a request that the evaluation of a stored file refuses, for a
   static page served from its published file and for a file that
   `file_and_error_handler`, `file_and_error_handler_with_context` or
@@ -574,6 +570,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   finds, it evaluated the file from `200` and then applied the status set
   in its context; and it sent the `304` of a file with `Content-Length: 0`.
   The section "Status" of the rustdoc of `ResponseOptions` gives the rule.
+- Send the `404` of the adapter, the `500` that it answers in place of an
+  informational status and the `304` of a stored file without
+  `Content-Encoding` under the `Compress` middleware of ntex 3.12.3: the adapter
+  hands their empty body to ntex as `ResponseBody::Other(Body::Empty)`, which
+  that middleware passes on without an encoder. 0.8.0 handed it as
+  `ResponseBody::Body`, which that middleware encodes when it negotiates a
+  coding for the request; such a response then carried `Content-Encoding` and a
+  streamed body.
 - Answer `500` in place of a response whose status, set through
   `ResponseOptions`, is informational (`1xx`), and report the first such
   status in a process once. This `500` leaves out the content and the
@@ -582,15 +586,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with that status. The sections "Status" and "Header fields" of the
   rustdoc of `ResponseOptions` give the rule.
 - Hand ntex a streamed response of a handler of the adapter to an HTTP/1.0
-  request without chunked transfer coding, which a response to HTTP/1.0 must
-  not use (RFC 9112, section 6.1), and with the connection type `Close`, so
-  that the close of the connection ends its body. 0.8.0 sent such a response
-  in chunks, with `transfer-encoding: chunked`. The `Compress` middleware of
-  ntex 3.12.3 turns chunked coding back on for a body that it encodes. An
-  HTTP/1.0 client that sends `connection: keep-alive` and its next request,
-  without a body, before the end of such a body reads the response to that
-  request right after the body. The head of the response that a handler of
-  the adapter hands to ntex no longer carries `Transfer-Encoding` or
+  request without chunked transfer coding, which a response to HTTP/1.0 must not
+  use (RFC 9112, section 6.1), and with the connection type `Close`, so that the
+  close of the connection ends its body. 0.8.0 sent such a response in chunks,
+  with `transfer-encoding: chunked`. The `Compress` middleware of ntex 3.12.3
+  turns chunked coding back on for a body that it encodes. An HTTP/1.0 client
+  that sends a request without a body with `connection: keep-alive`, and then
+  its next request without a body before the end of such a body, reads the
+  response to that request right after the body. The head of the response that a
+  handler of the adapter hands to ntex no longer carries `Transfer-Encoding` or
   `Content-Length` lines.
 - Remove the `Transfer-Encoding` and `Content-Length` lines from the head of
   the response that the service of `get_server_fn_service` returns, and turn
@@ -607,14 +611,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line, so chunks end such a body. The rustdoc of `get_server_fn_service`
   gives the rule for its service. 0.8.0 sent such a body without chunks and
   with the `Content-Length` line of the head, when the head had one.
-- Release the body of a response of a handler of the adapter, and the
-  reactive `Owner` that the body holds, when the client closes an HTTP/1
-  connection while that body waits for its next chunk. While the body
-  waits, it wakes ntex once a second, and a wake after the close lets ntex
-  drop the body. In 0.8.0 the close of the connection did not always
-  wake ntex while a body waited, for example after a streamed server
-  function returned its stream without an `.await` before it, and the body
-  and the `Owner` were kept until the next chunk came.
+- Release the body of a response of a handler of the adapter, and the reactive
+  `Owner` that the body holds, when the client closes an HTTP/1 connection while
+  that body waits for its next chunk. While the body waits, it wakes ntex once a
+  second, and a wake after the close lets ntex drop the body. In 0.8.0 the close
+  of the connection did not always wake ntex while a body waited, for example
+  after a streamed server function without arguments returned its stream without
+  an `.await` before it, and the body and the `Owner` were kept until the next
+  chunk came.
 - Leave, in the service of a server function, the `Location` and the status
   of the response that a server-function middleware gives as the middleware
   sets them, for example a `302` to an identity provider of another origin.
@@ -800,18 +804,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waiting for a unit takes it. 0.8.0 wrote
   `static rendering or storage failed: static <resource> capacity exhausted
   (limit <n>)` for each refused cache miss.
-- Report how many static generations ended with the request scope that ran
-  them when a panic closes that scope, `static generations ended with the
-  request scope that ran them, which a panic closed: <n>`, or when that scope
-  closes while callers wait for one of them, `static generations ended with
-  the request scope that ran them while callers waited: <n>`. A panic closes
-  the scope when the scope closes while its thread unwinds, or after the
-  runner of `RequestRuntime` returned the panic of its thread. A scope that no
-  panic closes reports nothing while no caller waits. The count includes the
-  generations whose task the runtime destroyed before the scope closed. A
-  static generation whose task panics while it is polled, or takes a step out
-  of turn, reports `static generation of <path> ended before it completed`,
-  whether or not callers wait for it, and the scope does not count it.
+- Report how many static generations ended with the request scope that ran them
+  when a panic closes that scope, `static generations ended with the request
+  scope that ran them, which a panic closed: <n>`, or when a caller waited for
+  one of them as it ended, `static generations ended with the request scope that
+  ran them while callers waited: <n>`. A panic closes the scope when the scope
+  closes while its thread unwinds, or after the runner of `RequestRuntime`
+  returned the panic of its thread. A scope that no panic closes reports nothing
+  when no caller waited for any of them as it ended. The count includes the
+  generations whose task the runtime destroyed before the scope closed. A static
+  generation whose task panics while it is polled, or takes a step out of turn,
+  reports `static generation of <path> ended before it completed`, whether or
+  not callers wait for it, and the scope does not count it.
 - Fail a step of static generation whose blocking task did not complete with
   `<step> did not complete: its blocking task panicked or its thread pool
   stopped`, where the step is the lookup of the generation of a path,
@@ -845,20 +849,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `eprintln!`, which panics when the write fails.
 - Name, in the reason phrase of the refusal of a server-function WebSocket
   handshake, the requirement that the handshake missed. 0.8.0 refused three
-  kinds of handshake with the reason phrase `No WebSocket UPGRADE header
-  found`, which names another requirement; they are now refused with:
-  `WebSocket requires HTTP/1.1` for an HTTP/1.0 request,
-  `Invalid Sec-WebSocket-Protocol` for `Sec-WebSocket-Protocol` fields that
-  do not hold a list of unique tokens, and `Connection upgrade is not
-  available` for a request that ntex did not flag as an upgrade, such as one
-  with `Connection: keep-alive, Upgrade` and `Content-Length: 0` after its
-  `Upgrade` field. The status codes and the `Allow` and
-  `Sec-WebSocket-Version` fields of the refusals are as in 0.8.0. For a
-  refused handshake, `NtexRequest::try_into_websocket` returns the error
-  that the error type builds from `ServerFnErrorErr::Request` with the reason
-  phrase of the refusal, which is `ServerFnError::Request` for
-  `ServerFnError`; in 0.8.0 the message was the description of the
-  handshake error of ntex, such as `Websocket upgrade is expected`.
+  kinds of handshake with the reason phrase `No WebSocket UPGRADE header found`,
+  which names another requirement; they are now refused with: `WebSocket
+  requires HTTP/1.1` for an HTTP/1.0 request, `Invalid Sec-WebSocket-Protocol`
+  for `Sec-WebSocket-Protocol` fields that do not hold a non-empty list of
+  unique tokens, and `Connection upgrade is not available` for a request that
+  ntex did not flag as an upgrade, such as one with `Connection: keep-alive,
+  Upgrade` and `Content-Length: 0` after its `Upgrade` field, and for a request
+  that carries no connection, such as a request of the test request builder of
+  ntex. The status codes and the `Allow` and `Sec-WebSocket-Version` fields of
+  the refusals are as in 0.8.0. For a refused handshake,
+  `NtexRequest::try_into_websocket` returns the error that the error type builds
+  from `ServerFnErrorErr::Request` with the reason phrase of the refusal, which
+  is `ServerFnError::Request` for `ServerFnError`; in 0.8.0 the message was the
+  description of the handshake error of ntex, such as `Websocket upgrade is
+  expected`.
 - Write the error about an optional parameter left in a route path after the
   expansion of optional segments, which the adapter reports before it writes
   the segment into the ntex path as a required parameter, through the
@@ -886,62 +891,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server function now runs under a root Owner; in 0.8.0 its Owner was a child
   of the Owner that was current in the handler, whose contexts the callback
   could read.
-- Answer a request with `500 Internal Server Error`, or with the response of
-  the `PanicResponse` that the application registered (see Added), when
-  application code panics in the handler of a route of the adapter or in the
-  future of `handle_response_inner` while the adapter prepares its response,
-  as [README.md](README.md) says, instead of letting the panic unwind out of
-  the handler into the ntex runtime, as 0.8.0 did. A panic in the destructor
-  of the `additional_context` callback or of the `app_fn` of
-  `handle_response_inner`, when the future that it returns is dropped before
-  its first poll, is reported once and does not leave the drop, as the
-  documentation of that function says; in 0.8.0 it left the drop.
-  When the panic begins after the headers of the response were sent, as in a
-  `<Suspense>` of an out-of-order stream, the body of the response ends with
-  an error, and the client reads a response that ends early. Each such panic
-  is reported once, and another request in progress on the same worker is
-  answered. A panic of a task that `leptos::task::spawn_local` or
-  `Server::spawn` of `NtexServerFnBackend` started in the reactive scope of
-  such a request is reported once, ends the task and stops that scope while
-  the scope exists: the request is then answered with that response when the
-  adapter has not built its response yet, the body of the response ends with an error
-  when it is being sent, and otherwise the answer stays as it is. A task of
-  `Server::spawn` keeps that scope until the task ends. A panic that stops the
-  reactive scope of such a request cancels the tasks of `Server::spawn` that
-  keep that scope. When nothing holds the scope any more, the panic of a task
-  of `leptos::task::spawn_local` is reported once and ends the task, and the
-  runtime goes on. The documentation of `NtexExecutor` lists the reactive
-  scopes of a request, what holds each of them and what sees its stop, and
-  that of `NtexServerFnBackend` what a stop does to its tasks. Such a panic
-  of a task spawned in the reactive scope of the render of a page of a static
-  route, in the scope of a regeneration function of a static page that the
-  documentation of `NtexExecutor` defines, or in the reactive scope of the
-  calls of `StaticRouteGenerator::try_generate` into the application, stops
-  that scope as well, and the documentation of `NtexExecutor` says what sees
-  that stop; the stop of the scope of a regeneration function ends the stream
-  of that function, while the other regeneration streams of the page go on.
-  A panic of a task that
-  `leptos::task::spawn_local` or `Server::spawn` started outside the reactive
-  scopes in which the adapter runs application code is reported once and ends
-  the task, and the runtime goes on. A panic in the destructor of the
-  future of a task that `leptos::task::spawn_local` started outside those
-  scopes, when the task destroys that future after it ended, is reported once
-  as well, and the runtime goes on. In 0.8.0 the panic of a task that
-  `leptos::task::spawn_local` or `Server::spawn` started unwound out of the
-  task into the ntex runtime.
-- Contain a panic of a server function or of its server-function middleware
-  in the service that `get_server_fn_service` returns, and terminate the
-  HTTP/1 connection of its request when the body of its response yields an
-  error, as the documentation of `get_server_fn_service` says. When a
-  server-function middleware returns the answer of that service to a panic,
-  the handler of `handle_server_fns_with_context` answers with it as it is,
-  as the documentation of that function says. Another request in progress on
-  the same worker is answered after such a panic. In 0.8.0 such a panic unwound out
-  of `get_server_fn_service`, out of the future of the service or out of the
-  body of its response, and an error of that body did not terminate the
-  connection, which 0.8.0 did for the responses of the handlers of the
-  adapter. The service now wraps the function in the `layer` of each
-  middleware at its first run, not in `get_server_fn_service`.
+- Answer a request with `500 Internal Server Error`, or with the response of the
+  `PanicResponse` that the application registered (see Added), when application
+  code panics in the handler of a route of the adapter or in the future of
+  `handle_response_inner` while the adapter prepares its response, as
+  [README.md](README.md) says, instead of letting the panic unwind out of the
+  handler into the ntex runtime, as 0.8.0 did. A panic in the destructor of the
+  `additional_context` callback or of the `app_fn` of `handle_response_inner`,
+  when the future that it returns is dropped before its first poll, is reported
+  once and does not leave the drop, as the documentation of that function says;
+  in 0.8.0 it left the drop. When the panic begins after the headers of the
+  response were sent, as in a `<Suspense>` of an out-of-order stream, the body
+  of the response ends with an error, and the client reads a response that ends
+  early. Each such panic is reported once, and another request in progress on
+  the same worker is answered. A panic of a task that
+  `leptos::task::spawn_local` or `Server::spawn` of `NtexServerFnBackend`
+  started in the reactive scope of such a request is reported once, ends the
+  task and stops that scope while the scope exists: the request is then answered
+  with that response when the adapter has not built its response yet, the body
+  of the response ends with an error when it is being sent, and otherwise the
+  answer stays as it is. A task of `Server::spawn` keeps that scope until the
+  task ends. A panic that stops the reactive scope of such a request cancels the
+  tasks of `Server::spawn` that keep that scope. When nothing holds the scope
+  any more, the panic of a task of `leptos::task::spawn_local` is reported once
+  and ends the task, and the runtime goes on. The documentation of
+  `NtexExecutor` lists the reactive scopes of a request, what holds each of them
+  and what sees its stop, and that of `NtexServerFnBackend` what a stop does to
+  its tasks. Such a panic of a task spawned in the reactive scope of the render
+  of a page of a static route, in the scope of a regeneration function of a
+  static page that the documentation of `NtexExecutor` defines, or in the
+  reactive scope of the calls of `StaticRouteGenerator::try_generate` into the
+  application, stops that scope as well, and the documentation of `NtexExecutor`
+  says what sees that stop; the stop of the scope of a regeneration function
+  ends the stream of that function, while the other regeneration streams of the
+  page go on. A panic of a task that `leptos::task::spawn_local` or
+  `Server::spawn` started outside the reactive scopes in which the adapter runs
+  application code is reported once and ends the task, and the runtime goes on.
+  A panic in the destructor of the future of a task that
+  `leptos::task::spawn_local` started outside those scopes, when the task
+  destroys that future after it ended, is reported once as well, and the runtime
+  goes on. In 0.8.0 the panic of a task that `leptos::task::spawn_local` or
+  `Server::spawn` started unwound out of the task into the ntex runtime.
+- Contain a panic of a server function or of its server-function middleware in
+  the service that `get_server_fn_service` returns, and terminate the HTTP/1
+  connection of its request when the body of its response yields an error, as
+  the documentation of `get_server_fn_service` says. When a server-function
+  middleware returns the answer of that service to a panic, the handler of
+  `handle_server_fns_with_context` answers with it as it is, as the
+  documentation of that function says. Another request in progress on the same
+  worker is answered after such a panic. In 0.8.0 such a panic unwound out of
+  `get_server_fn_service`, out of the future of the service or out of the body
+  of its response, and an error of that body did not terminate the connection,
+  which 0.8.0 did for the responses of the handlers of the adapter. The service
+  now wraps the function in the `layer` of each middleware at its first run, not
+  in `get_server_fn_service`.
 - Keep a panic in the destructor of a native request inside the root future
   of `RequestRuntime` when the runtime destroys that request on its own
   thread because the last `Request` handle of it was dropped on another

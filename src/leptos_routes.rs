@@ -38,10 +38,11 @@ pub trait LeptosRoutes {
     /// Like [`LeptosRoutes::leptos_routes`], but injects additional reactive
     /// context for server-function dispatch and rendering.
     ///
-    /// Static file hits do not render or run this callback. Requests joining
-    /// an active static generation share its result and context. A miss starting
-    /// a new generation supplies its callbacks for subsequent regeneration events;
-    /// the existing subscription keeps its original scope.
+    /// Static file hits do not render or run this callback. A request that
+    /// joins a static generation that another request already waits for shares
+    /// its result and context. A miss starting a new generation supplies its
+    /// callbacks for subsequent regeneration events; the existing subscription
+    /// keeps its original scope.
     fn leptos_routes_with_context<IV>(
         self,
         paths: Vec<NtexRouteListing>,

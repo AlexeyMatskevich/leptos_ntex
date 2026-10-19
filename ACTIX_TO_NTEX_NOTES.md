@@ -36,13 +36,14 @@ Crate-root attributes match too: `#![forbid(unsafe_code)]`,
 Places where the axum integration has a better primitive than actix
 does; all of them adapted to ntex types:
 
-- **`file_and_error_handler` / `file_and_error_handler_with_context`.**
-  A route that first tries to serve a file from `options.site_root`,
-  and on miss renders the shell with `404 Not Found`; the documentation
-  of `file_and_error_handler` names the methods that it takes. Uses
-  `ntex_files::NamedFile` for the hit path, so MIME, ETag, and
-  Last-Modified come from ntex-files. Actix's SSR integration doesn't
-  ship an equivalent helper.
+- **`file_and_error_handler` / `file_and_error_handler_with_context`.** A route
+  that first tries to serve a file from `options.site_root`, and on miss renders
+  the shell with `404 Not Found`; the documentation of `file_and_error_handler`
+  names the methods that it takes. Serves the hit path with
+  `ntex_files::NamedFile`; the sections "Status" and "Header fields" of the
+  rustdoc of `ResponseOptions` say what the context of
+  `file_and_error_handler_with_context` changes in that response. Actix's SSR
+  integration doesn't ship an equivalent helper.
 - **`site_pkg_dir_service(options)`.** Ready-to-use ntex scope for
   `options.site_pkg_dir` under `options.site_root`, analogous to
   axum's `ServeDir` wrapper. Both this helper and the catch-all
@@ -76,8 +77,8 @@ does; all of them adapted to ntex types:
 
 ## Original to this crate
 
-Public API that has no counterpart in either `leptos_actix` or
-`leptos_axum`:
+The public API of this crate that has no counterpart in either `leptos_actix` or
+`leptos_axum` includes:
 
 - **`extract_with_err<T, Err>()`.**  Like `extract()` but
   parameterised over the ntex error renderer. Needed because ntex
@@ -103,6 +104,14 @@ Public API that has no counterpart in either `leptos_actix` or
 - **`try_init_executor()`.**  Fallible executor installation that
   returns `AlreadySet` instead of panicking, for apps that mix
   runtimes and want to fail fast at startup.
+- **`StaticRoutePolicy` and `StaticRouteGenerator::with_static_policy`.** Opt-in
+  limits for one static site root, built from `StaticStorageLimits` and
+  `StaticWorkLimits`, to which `with_static_policy` binds a generator; "Optional
+  static admission" below describes them.
+- **`RequestScope` and `RequestRuntime`.**  The scope that owns the native
+  requests of a thread for a bounded lifetime, and the ntex runner that adds
+  such a scope to a runtime backend; "Managed request lifetime" below describes
+  them.
 - **Per-method server-fn routing.** When registered through
   `leptos_routes*`, every `(path, method)` gets its own `Route` with
   a method filter so a wrong method is rejected at the router level
@@ -153,23 +162,21 @@ not stylistic:
   needs explicit collection of foreign retirements while it remains open.
   Native clones deliberately extracted by the application retain their own
   origin-thread lifetime requirements.
-- **Executor bridge.** ntex supports three runtimes (`tokio`, `compio`,
-  the default `neon`) and `any_spawner` knows about none of them.
-  `NtexExecutor` implements `any_spawner::CustomExecutor` by
-  delegating `spawn` / `spawn_local` to `ntex::rt::spawn`, which
-  abstracts all three backends and keeps the spawned task on the same
-  arbiter that handles the request. The tasks of the route walk that the
-  rustdoc of `generate_route_list` defines are the exception, as it says.
-  `tests/executor_clean_start.rs` checks that each public name of the
-  classes `Start` and `ApplicationRoute` of `tests/support/surface.rs`
-  installs `NtexExecutor`, and the rustdoc of `try_init_executor` says what
-  repeated calls of that helper do; it lets apps that mix runtimes fail fast
-  at startup with `ExecutorError::AlreadySet`. Installation does not check
-  whether the caller is currently inside a compatible runtime. When another
-  executor was installed first, `try_init_executor` returns that error; the
-  other functions that install the executor go through `entry::process` in
-  `src/entry.rs`, whose rustdoc says when it warns, and the header of
-  `src/diag.rs` says where the diagnostics of the adapter go.
+- **Executor bridge.** ntex supports three runtimes (`tokio`, `compio`, the
+  default `neon`) and `any_spawner` knows about none of them. `NtexExecutor`
+  implements `any_spawner::CustomExecutor` by delegating `spawn` / `spawn_local`
+  to `ntex::rt::spawn`, which abstracts all three backends and keeps the spawned
+  task on the same arbiter that handles the request. The tasks of the route walk
+  that the rustdoc of `generate_route_list` defines are the exception, as it
+  says. `tests/executor_clean_start.rs` checks that each public name of the
+  classes `Start` and `ApplicationRoute` of `tests/support/surface.rs` installs
+  `NtexExecutor`, and the rustdoc of `try_init_executor` says what repeated
+  calls of that helper do; it lets apps that mix runtimes fail fast at startup
+  with `ExecutorError::AlreadySet`. Installation does not check whether the
+  caller is currently inside a compatible runtime. When another executor was
+  installed first, `try_init_executor` returns that error; `entry::process` in
+  `src/entry.rs` says when the adapter warns about another executor, and the
+  header of `src/diag.rs` says where the diagnostics of the adapter go.
 
 ## State threading
 
