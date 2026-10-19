@@ -25,8 +25,9 @@ pub(crate) enum PathRefusal {
     ForbiddenCharacter,
     /// The path is neither empty nor begins with `/`.
     NotAbsolute,
-    /// A segment that [`ArtifactPath::parse`] reserves: it would name the
-    /// file of another static page or a directory of one.
+    /// A segment that [`ArtifactPath::parse`] reserves: it would name the file
+    /// of another static page, or a directory at the name of the file of
+    /// another static page.
     ReservedName,
 }
 

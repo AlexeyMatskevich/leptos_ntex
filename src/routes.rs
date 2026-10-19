@@ -224,25 +224,25 @@ impl NtexRouteListing {
 ///
 /// A walk of these functions does not overlap the calls and polls that the
 /// adapter makes of the code of a page of a route of
-/// [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes)
-/// rendered as `OutOfOrder`, `PartiallyBlocked`, `InOrder` or `Async` on
-/// another thread, nor the `on_cleanup` hooks that run as the adapter cleans
-/// up the root Owner of such a page there, where that code starts no walk of
-/// these functions. The walk waits until that thread returns from the
-/// outermost call, poll or destruction in which the adapter runs
-/// application code, and a call or poll of that code that starts during the
-/// walk waits until the walk ends, so a resource that such a page creates as
-/// it renders loads.
-/// For a walk of these functions that the code of a page of such a route
-/// rendered as `Async` calls, a call or poll of the code of a page of such a
-/// route rendered as `Async` on another thread that starts during that walk
-/// waits until the walk ends. A walk on another thread that waits for the
-/// code of the page that calls such a walk goes on once that code calls the
-/// walk, and a resource that this page creates as it renders after that
-/// walk returned loads. Do not call this function while holding a lock for which the code of such a
-/// page can wait. [`try_init_executor`] says when a resource that a task of
-/// an executor other than [`NtexExecutor`](crate::NtexExecutor) creates
-/// during a walk of these functions on another thread does not load.
+/// [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes) rendered
+/// as `OutOfOrder`, `PartiallyBlocked`, `InOrder` or `Async` on another thread,
+/// nor the `on_cleanup` hooks that run as the adapter cleans up the root Owner
+/// of such a page there, where that code starts no walk of these functions. The
+/// walk waits until that thread returns from the outermost call, poll or
+/// destruction in which the adapter runs application code, and a call or poll
+/// of that code that starts during the walk waits until the walk ends, so a
+/// resource that such a page creates as it renders loads. For a walk of these
+/// functions that the code of a page of such a route rendered as `Async` calls,
+/// a call or poll of the code of a page of such a route rendered as `Async` on
+/// another thread that starts during that walk waits until the walk ends. A
+/// walk on another thread that waits for the code of the page that calls such a
+/// walk goes on once that code calls the walk, and a resource that this page
+/// creates as it renders after that walk returned loads. Do not call this
+/// function while holding a lock for which application code that the adapter
+/// runs on another thread, in a call, poll or destruction, can wait.
+/// [`try_init_executor`] says when a resource that a task of an executor other
+/// than [`NtexExecutor`](crate::NtexExecutor) creates during a walk of these
+/// functions on another thread does not load.
 ///
 /// What the two paragraphs above say about walks and code on different
 /// threads need not hold for a walk, nor for application code that the

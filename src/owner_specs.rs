@@ -1,8 +1,9 @@
-//! A stream held in a life keeps the life, and the body of a life that stops yields one error, and stopping a life wakes
-//! the tasks that wait on what it holds, and what a life holds is destroyed
-//! in the scope of the life, and the payload of a caught panic is destroyed
-//! under the Owner of the code that drops it, where a panic of its destructor
-//! is reported and does not leave the drop.
+//! A stream held in a life keeps the life, and the body of a life that stops
+//! yields one error, and stopping a life wakes the tasks that wait on what it
+//! holds, and what a life holds is destroyed in the scope of the life, and the
+//! payload of a caught panic is destroyed under the Owner of the code that
+//! drops it, where a panic of its destructor is reported and does not leave the
+//! drop.
 
 use super::*;
 use futures::{Stream, StreamExt};
@@ -190,8 +191,8 @@ enum Sizing {
     StoppedBefore,
 }
 
-/// A body of four bytes that counts the calls of its `size`, and panics in
-/// them when `panics`.
+/// A body without chunks that reports a size of four bytes, counts the calls of
+/// its `size`, and panics in them when `panics`.
 struct Counted {
     calls: Rc<std::cell::Cell<usize>>,
     panics: bool,

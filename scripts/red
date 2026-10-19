@@ -177,10 +177,10 @@ def classify(fails, seen):
     - NotRun: a leaf is not in the listing of the unedited binary, or is
       ignored in it.
     - Misfiled: a leaf is defined in a file other than `spec`, by the
-      listing of the unedited binary. `selected` reads the files that an
-      entry touches from its `spec`, so an entry is Red only when `spec`
-      names the file of each of its leaves; leaves of several files take
-      an entry per file.
+      listing of the unedited binary. Of the fields of an entry that
+      `selected` reads, `spec` is the one that names the file of its
+      leaves, so an entry is Red only when `spec` names the file of each
+      of its leaves; leaves of several files take an entry per file.
     - BaselineRed: a leaf does not pass without the edits.
     - Unbuildable: the edited copy does not compile.
     - Hang: the leaves did not finish within the time limit.
@@ -1495,11 +1495,11 @@ def harness_command(target, *arguments):
     ]
 
 
-# The runner through which `listing_command` runs a test binary. A test
-# binary of a stable or beta toolchain prints the JSON listing that
-# `read_listing` reads when `RUSTC_BOOTSTRAP` is set; the runner sets it for
-# the test binary alone, so the build runs in the environment that
-# `harness_command` builds in.
+# The runner through which `listing_command` runs a test binary. It sets
+# `RUSTC_BOOTSTRAP`, for the `-Z unstable-options` that `listing_command`
+# passes, in the environment of the test binary alone, so the build runs in
+# the environment that `harness_command` builds in. `read_listing` says
+# which output it reads.
 LISTING_RUNNER = 'target."cfg(all())".runner = ["env", "RUSTC_BOOTSTRAP=1"]'
 
 

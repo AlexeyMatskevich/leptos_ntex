@@ -106,9 +106,12 @@ struct Aftermath {
     subscriptions: usize,
     /// Regeneration streams of the page not dropped yet.
     live_streams: usize,
-    /// What the generation of the page holds for the application, observed
-    /// on the thread of the worker that started it once the request scope
-    /// that owns the generation closed, before that thread exits.
+    /// What the generation of the page holds for the application, observed on
+    /// the thread of the worker that started it, before that thread exits:
+    /// under [`Fate::ClosesItsScopeWhileRunning`] and
+    /// [`Fate::ClosesANestedScope`], inside its System, which still runs, once
+    /// the scope that the fate closes closed; under the other fates, once its
+    /// System returned or panicked.
     held: Held,
     /// The status of the cache miss on another worker that joined the
     /// render; `None` when it did not come within [`DEADLINE`].
@@ -116,13 +119,14 @@ struct Aftermath {
     /// The status of the next cache miss of the page on that worker, made
     /// once the joiner was answered.
     next_miss: Option<StatusCode>,
-    /// The status of a request for the published page on another worker,
-    /// made once the fate of the worker played out while the workers kept
-    /// the static runtime; `None` when the page was not published then, or
-    /// the answer did not come within [`DEADLINE`].
+    /// The status of a request for the page on another worker, made once the
+    /// fate of the worker played out, when the standing is not
+    /// [`Standing::RenderingForACaller`] and the holders are [`Holders::Kept`];
+    /// `None` when that request was not made, or its answer did not come within
+    /// [`DEADLINE`].
     next_request: Option<StatusCode>,
     /// Calls of the regeneration stream factory of the page once that request
-    /// was answered.
+    /// was answered; `0` when it was not made.
     subscriptions_after_the_next_request: usize,
     /// The diagnostic lines of the static runtime of the listing; none once
     /// nothing holds that runtime.
@@ -917,8 +921,9 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
         Some((thread, observed, channels)) => (Some((thread, observed)), Some(channels)),
         None => (None, None),
     };
-    // What the generation holds is observed on the thread of the worker
-    // once its System returned or panicked, before the thread exits.
+    // On the thread of the worker, before the thread exits: the aftermath
+    // that `owner` observed inside the System, or, when it observed none,
+    // what the generation holds once the System returned or panicked.
     let owner_thread = {
         let site = site.clone();
         std::thread::spawn(move || {

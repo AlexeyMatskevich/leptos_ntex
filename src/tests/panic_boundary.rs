@@ -171,9 +171,8 @@ enum PanicCase {
     /// The `layer` of a server-function middleware, which wraps the
     /// function before it runs.
     MiddlewareLayer,
-    /// The `size` of the body of the response that a server-function
-    /// middleware answers with in place of a function that requests with
-    /// this method call.
+    /// The `size` of the body of the response that a server-function middleware
+    /// answers with in place of a function called with this method.
     BodySize(Verb),
     /// The shell of `file_and_error_handler_with_context` for a path
     /// without a file.

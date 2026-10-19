@@ -309,14 +309,13 @@ impl Generation {
     }
 }
 
-/// Whether a render with a reactive scope, whose publication ended as
-/// `result`, installs the regeneration of its route, when `bounded` by a
-/// policy and with the page on disk after it (`page_published`) or not.
-/// Without a policy it does. Under a policy it does when the page is
-/// published or rendered inline, or when a failed publication leaves a page
-/// on disk, which a cache hit serves, so that a later event can publish it;
-/// a failed publication of a page that is not on disk installs nothing, and
-/// the next cache miss of the page starts a generation.
+/// Whether a render with a reactive scope, whose publication ended as `result`,
+/// installs the regeneration of its route, when `bounded` by a policy and with
+/// the page on disk after it (`page_published`) or not. Without a policy it
+/// does. Under a policy it does when the page is published or rendered inline,
+/// or when a failed publication leaves a page on disk, which a cache hit
+/// serves, so that a later event can publish it; a failed publication of a page
+/// that is not on disk installs nothing.
 fn installs(bounded: bool, result: &StaticResult, page_published: bool) -> bool {
     !bounded || result.is_ok() || page_published
 }

@@ -75,7 +75,7 @@ pub(crate) enum Boundary {
     /// A call or a poll of application code inside a [`Life`] that
     /// contains its panics.
     Life,
-    /// A task that [`spawn`] started.
+    /// A poll of a task that [`spawn`] spawned on the ntex runtime.
     Task,
     /// The handler of a route of the adapter, in [`guarded`].
     Handler,
@@ -129,16 +129,16 @@ impl Boundary {
 /// returns [`Stopped`]. Stopping a life wakes the tasks that last polled
 /// its [`InLife`]s.
 ///
-/// A life that [`Life::branch`] makes is a branch of the life that it was
-/// made from, its trunk: a `Life` that runs application code under the root
-/// Owner of its trunk, with the [`OnPanic`] and the [`Tasks`] of its trunk,
-/// and is stopped on its own. It holds its trunk, so the trunk ends after
-/// it, and it ends no Owner itself. What the paragraph above says of a life
-/// holds for a branch: a panic in its [`Life::enter`], in a poll of its
-/// [`InLife`]s or in a task that [`spawn`] started for it stops the branch
-/// and nothing else, and a stop of its trunk or of another branch of that
-/// trunk does not stop it. [`Life::here`] says when a task that the executor
-/// of the adapter or `Server::spawn` starts is spawned for a branch.
+/// A life that [`Life::branch`] makes is a branch of the life that it was made
+/// from, its trunk: a `Life` that runs application code under the root Owner of
+/// its trunk, with the [`OnPanic`] and the [`Tasks`] of its trunk, and is
+/// stopped on its own. It holds its trunk, so the trunk ends after it, and it
+/// ends no Owner itself. What the paragraph above says of a life holds for a
+/// branch: a panic in its [`Life::enter`], in a poll of its [`InLife`]s or in a
+/// poll of a task that [`spawn`] spawned on the ntex runtime for it stops the
+/// branch and nothing else, and a stop of its trunk or of another branch of
+/// that trunk does not stop it. [`Life::here`] says when a task that the
+/// executor of the adapter or `Server::spawn` starts is spawned for a branch.
 pub(crate) struct Life(Rc<LifeInner>);
 
 struct LifeInner {
@@ -330,11 +330,11 @@ impl Life {
     /// Where the code that runs now runs, when the current Owner is the
     /// root Owner of a life that runs on this thread, or a descendant of it:
     ///
-    /// - The place that [`RUNNING`] names, when it is that life or a branch
-    ///   of it, also after it has ended. [`RUNNING`] names the life or the
-    ///   branch of each call of [`Life::enter`], poll of an [`InLife`] and
-    ///   destruction of its value, and, in each poll of a task that
-    ///   [`spawn`] started and its destruction, the place that [`spawn`] was
+    /// - The place that [`RUNNING`] names, when it is that life or a branch of
+    ///   it, also after it has ended. [`RUNNING`] names the life or the branch
+    ///   of each call of [`Life::enter`], poll of an [`InLife`] and destruction
+    ///   of its value, and, in each poll of a task that [`spawn`] spawned on
+    ///   the ntex runtime and its destruction, the place that [`spawn`] was
     ///   given for the task, or no place when it was given none.
     /// - Otherwise that life, while `LifeInner::end` has not removed it from
     ///   `LIVES`.
@@ -444,9 +444,9 @@ impl Life {
     /// destroyed under the root Owner of the life. The body is asked for its
     /// size once, here, under the same Owner, and reports that size from then
     /// on: the HTTP/1 dispatcher of ntex 3.12.3 asks for it after the handler
-    /// returned the response. `Err` when the life is stopped already, or when
-    /// that call panics, which stops the life as a panic in a poll of the
-    /// body does.
+    /// returned the response. `Err` when the life is stopped already; a panic
+    /// of that call goes as a panic in a poll of the body does, as the
+    /// [`OnPanic`] of the life says.
     pub(crate) fn attach(self, response: HttpResponse) -> Result<HttpResponse, Stopped> {
         let (response, body) = response.into_parts();
         let mut body = self.in_life(Box::pin(body), None, None);
@@ -654,7 +654,8 @@ impl<S: futures::Stream + ?Sized> futures::Stream for InLife<S> {
 
 impl<B: MessageBody + Unpin + ?Sized> InLife<B> {
     /// The size of the body, from a call of its `size` under its scope; the
-    /// cause when the life is stopped or the call panics.
+    /// cause when the life is stopped. A panic of the call goes as the
+    /// [`OnPanic`] of the life says.
     fn measure(&mut self) -> Result<BodySize, Stopped> {
         if let Some(cause) = self.stopped() {
             return Err(cause);
@@ -1064,7 +1065,7 @@ pub(crate) fn spawn(
     Ok(())
 }
 
-/// A task that [`spawn`] started in `place`.
+/// A task that [`spawn`] spawned on the ntex runtime in `place`.
 struct TaskShell {
     task: Unowned<dyn Future<Output = ()>>,
     place: Option<Place>,

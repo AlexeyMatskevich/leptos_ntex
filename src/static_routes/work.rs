@@ -472,11 +472,11 @@ pub(super) struct Rendered {
 }
 
 /// What a render reports: a failure, other than a refusal of a pool of the
-/// policy, which its pool reports; an error render that left a published
-/// page in place; a look at the stored page that could not read it; and a
-/// declared regeneration that the render could not install. A successful
-/// publication, and an error render of a page that was not on disk, report
-/// nothing.
+/// policy, which its pool reports; an error render that left a published page
+/// in place; a look at the stored page that could not read it; and a declared
+/// regeneration that the render could not install. The last two are reported
+/// whatever the outcome of the render; a successful publication, and an error
+/// render of a page that was not on disk, add no report of their own.
 fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Vec<Report> {
     let outcome = match &rendered.result {
         Ok(StaticOutcome::Published) => None,
@@ -969,12 +969,13 @@ impl StaticRuntime {
     /// under any spelling of its key.
     ///
     /// An open work admits or refuses a caller as [`join`] says; whether the
-    /// caller's thread has a request scope does not change what it answers. A new work is registered only under the request
-    /// scope `entry.owner` names, and ends when that scope closes; without one
-    /// the caller is [`Admission::Unowned`], before any unit is taken. A new
-    /// work is governed by `entry.policy`; it is not registered when that
-    /// policy has no waiting unit for its creator, then when it has fewer
-    /// stream units than `entry.streams`.
+    /// caller's thread has a request scope does not change what it answers. A
+    /// new work is registered only under the request scope `entry.owner` names,
+    /// and ends when that scope closes; without one the caller is
+    /// [`Admission::Unowned`], before any unit is taken. A new work is governed
+    /// by `entry.policy`; it is not registered when that policy has no waiting
+    /// unit for its creator, then when it has fewer stream units than
+    /// `entry.streams`.
     pub(super) fn admit(self: &Arc<Self>, entry: Entry) -> Admission {
         let Entry {
             key,
@@ -1337,8 +1338,9 @@ pub(super) enum Begin {
         callbacks: Option<Box<RenderTemplate>>,
         for_startup: bool,
     },
-    /// Nothing is wanted, or the policy refused a render slot: the callers
-    /// received the refusal, and a due refresh was dropped.
+    /// Nothing is wanted, or the policy refused a render slot; in the second
+    /// case the callers received the refusal, and a refresh that was due, if
+    /// any, was dropped.
     Nothing,
 }
 

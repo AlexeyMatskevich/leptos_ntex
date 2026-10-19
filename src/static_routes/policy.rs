@@ -179,7 +179,8 @@ struct PolicyInner {
 /// process. Work counters are shared only by clones of this handle. Independent
 /// and overlapping managed roots are unsupported. Install a policy only while
 /// no publisher uses an overlapping, different root. Publishers using exactly
-/// the same root are coordinated during installation. Existing artifacts are counted and never evicted.
+/// the same root are coordinated during installation. Existing artifacts are
+/// counted and never evicted.
 ///
 /// Bind listings or their generator before the root starts generating: a
 /// binding is scoped to its canonical site root, so one runtime can serve
@@ -473,11 +474,10 @@ impl PermitPool {
     pub(super) fn acquire_one(self: &Arc<Self>) -> Result<Permit, Refusal> {
         self.acquire(1)
     }
-    /// Takes one unit now, or queues a ticket for one when no unit is free;
-    /// one acquisition of the pool lock decides which. A pool whose limit is
-    /// zero refuses instead: it has no unit to wait for. Queueing refuses
-    /// nobody; [`Ticket::redeem_or_refuse`] refuses a caller that does not wait
-    /// until the queue hands the ticket a unit.
+    /// Takes one unit now, or queues a ticket for one when no unit is free; one
+    /// acquisition of the pool lock decides which. A pool whose limit is zero
+    /// refuses instead: it has no unit to wait for. Queueing refuses nobody;
+    /// [`Ticket::redeem_or_refuse`] says whom a queued ticket refuses.
     ///
     /// Units go to waiting tickets in the order the tickets queued: a unit
     /// that returns while a ticket waits is handed to the ticket that has

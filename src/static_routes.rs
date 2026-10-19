@@ -325,9 +325,10 @@ fn swap_ascii_case(name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     })
 }
 
-/// Whether `name` is a staging name, which [`scratch::staging_name`] makes,
-/// or a name of the form `.leptos-<digest>.tmp.<pid>.<n>` that 0.8.0 staged
-/// under. A staged file is renamed away while its directory is listed.
+/// Whether `name` starts with `.leptos-` and ends with `.tmp` or contains
+/// `.tmp.`, the forms of the staging names that `scratch::staging_name` makes
+/// and of the names `.leptos-<digest>.tmp.<pid>.<n>` that 0.8.0 staged under. A
+/// staged file is renamed away while its directory is listed.
 fn is_transient_publication_name(name: &std::ffi::OsStr) -> bool {
     let bytes = name.as_encoded_bytes();
     bytes.starts_with(b".leptos-")
@@ -902,12 +903,12 @@ impl StaticRouteGenerator {
     ///
     /// Returns [`StaticGenerationError`] when one or more paths have an error;
     /// its [`failures`](StaticGenerationError::failures) lists them. Without an
-    /// active request scope on this thread, a path whose page has no
-    /// generation open is listed and not published, and the missing scope is
-    /// also reported on stderr, at most once per process. A resolved path that cannot name the file of a static
-    /// page, such as one whose last segment is `index`, is listed without
-    /// being rendered or published; its error does not say what makes the
-    /// path invalid.
+    /// active request scope on this thread, a path whose page has no generation
+    /// open is listed and not published, and the missing scope is also reported
+    /// on stderr, at most once per process. A resolved path that cannot name
+    /// the file of a static page, such as one whose last segment is `index`, is
+    /// listed without being rendered or published; its error does not say what
+    /// makes the path invalid.
     pub async fn try_generate(
         self,
         options: &LeptosOptions,

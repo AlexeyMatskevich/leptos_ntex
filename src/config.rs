@@ -120,8 +120,8 @@ impl LeptosServerFnConfig {
         self
     }
 
-    /// Sets the bounded channel capacity used by server-function
-    /// WebSocket streams.
+    /// Sets [`ws_channel_buffer`](Self::ws_channel_buffer), the buffer size of
+    /// the WebSocket channels of streaming server functions.
     pub const fn with_ws_channel_buffer(mut self, ws_channel_buffer: usize) -> Self {
         self.ws_channel_buffer = ws_channel_buffer;
         self

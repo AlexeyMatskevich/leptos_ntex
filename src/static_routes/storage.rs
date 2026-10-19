@@ -573,14 +573,14 @@ impl PublicationGuard {
         Ok(())
     }
     /// Before the admission of a bound publisher, runs `find`, which must not
-    /// change the root, and, when it finds something, announces the
-    /// publication as [`PublicationGuard::admit`] does before it creates
-    /// files, and only then runs `reclaim` on what `find` found, so a change
-    /// that `reclaim` makes is announced as `StorageInner::cached` requires
-    /// even when `reclaim` then fails or its process ends before it returns.
-    /// An unlimited publisher gets `None` without running either,
-    /// because only its admission refuses a destination inside a managed
-    /// root.
+    /// change the root, and, when it finds something, announces the publication
+    /// as [`PublicationGuard::admit`] does before it creates files, and only
+    /// then runs `reclaim` on what `find` found, so a change that `reclaim`
+    /// makes is announced as `StorageInner::cached` requires even when
+    /// `reclaim` then fails or its process ends before it returns. An unlimited
+    /// publisher gets `None` without running either, so a destination of it
+    /// inside a directory that a policy manages is refused by its admission,
+    /// and the files staged there stay in place.
     pub(super) fn reclaim_before_admission<F, T>(
         &self,
         find: impl FnOnce() -> io::Result<Option<F>>,

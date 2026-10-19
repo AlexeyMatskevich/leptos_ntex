@@ -62,15 +62,14 @@ impl ScratchLock {
     /// of the lock files that [`lock_name`] names, and removes the files
     /// that an earlier holder staged for the page and left.
     ///
-    /// A staging name of the page is created only by [`ScratchLock::stage`]
-    /// and removed by its [`Staged`], which cannot outlive the lock. A
-    /// regular file that is under a staging name of the page once the lock
-    /// is held was therefore left by an earlier holder that ended before
-    /// removing it, such as a killed process, and it is removed here. If
-    /// it cannot be removed, the lock is not returned, and the error names
-    /// the file; the page cannot be staged until the file is removed. An
-    /// entry of another type is not a staged file; it is left in place, and
-    /// [`ScratchLock::stage`] refuses it.
+    /// A staging name of the page is created only by [`ScratchLock::stage`] and
+    /// removed by its [`Staged`], which cannot outlive the lock. A regular file
+    /// that is under a staging name of the page once the lock is held was
+    /// therefore left by an earlier holder that ended before removing it, such
+    /// as a killed process, and it is removed here. If it cannot be removed,
+    /// the lock is not returned, and the error names the file; the page cannot
+    /// be staged while the file stays. An entry of another type is not a staged
+    /// file; it is left in place, and [`ScratchLock::stage`] refuses it.
     pub(super) fn acquire(dir: cap_std::fs::Dir, name: &Path) -> io::Result<Self> {
         let lock = crate::fs_boundary::lock_entry(&dir, &lock_name(name), true)?;
         for staging in staged_files(&dir, name)? {
