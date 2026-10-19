@@ -167,13 +167,40 @@ enum Handshake {
 }
 
 /// `call` with the values of its lines `name` replaced by `value`.
+///
+/// # Panics
+///
+/// When `call` has no line `name`, through [`with_line`].
 fn replaced(mut call: Call, name: &str, value: &str) -> Call {
+    with_line(&call, name);
     for (line, bytes) in &mut call.headers {
         if line == name {
             *bytes = value.as_bytes().to_vec();
         }
     }
     call
+}
+
+/// `call` without its lines `name`.
+///
+/// # Panics
+///
+/// When `call` has no line `name`, through [`with_line`].
+fn without(mut call: Call, name: &str) -> Call {
+    with_line(&call, name);
+    call.headers.retain(|(line, _)| line != name);
+    call
+}
+
+/// Fails the leaf when `call` has no line `name`: the variants of
+/// [`Handshake`] that edit a line are written for the lines of
+/// `support::ws::handshake`, and a variant that edits a line that the
+/// handshake does not have would send that handshake unchanged.
+fn with_line(call: &Call, name: &str) {
+    assert!(
+        call.headers.iter().any(|(line, _)| line == name),
+        "the variants of Handshake edit the lines of support::ws::handshake; revisit them for a handshake without the line {name}"
+    );
 }
 
 /// The call of `handshake` to `target` and the version it is sent in.
@@ -185,12 +212,7 @@ fn sent(handshake: Handshake, target: &str) -> (Call, Version) {
             replaced(call, "sec-websocket-version", version),
             Version::Http11,
         ),
-        Handshake::WithoutVersion => {
-            let mut call = call;
-            call.headers
-                .retain(|(line, _)| line != "sec-websocket-version");
-            (call, Version::Http11)
-        }
+        Handshake::WithoutVersion => (without(call, "sec-websocket-version"), Version::Http11),
         Handshake::WithTwoVersionLines => {
             (call.header("sec-websocket-version", "13"), Version::Http11)
         }

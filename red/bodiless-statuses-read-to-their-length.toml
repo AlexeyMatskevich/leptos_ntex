@@ -1,9 +1,15 @@
 about = "the reader of a response takes a body after a 1xx or 304 head"
 spec = "tests/support_specs.rs"
 target = "support_specs"
-fails = ["expect_a_response_read_from_a_peer::when_the_status_is_not_modified::to_reads_nothing_past_the_head", "expect_a_response_read_from_a_peer::when_the_status_is_informational::to_reads_nothing_past_the_head"]
+fails = [
+    "expect_a_response_read_from_a_peer::when_the_status_is_not_modified::to_reads_nothing_past_the_head",
+    "expect_a_response_read_from_a_peer::when_the_status_is_informational::to_reads_nothing_past_the_head",
+    "expect_the_delimiter_of_the_body_of_a_response::when_the_status_is_informational::to_is_forbidden_by_the_status",
+    "expect_the_delimiter_of_the_body_of_a_response::when_the_status_is_304::to_is_forbidden_by_the_status",
+    "expect_the_delimiter_of_the_body_of_a_response::when_the_method_is_head::when_the_status_forbids_a_body::to_is_forbidden_by_the_status",
+]
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "|| matches!(status, 100..=199 | 204 | 304) {\n"
-replace = "|| matches!(status, 204) {\n"
+find = "    matches!(status, 100..=199 | 204 | 304)\n"
+replace = "    matches!(status, 204)\n"

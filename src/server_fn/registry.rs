@@ -14,7 +14,7 @@ use std::{
 
 use crate::entry::{Refusal, terminating};
 use crate::owner::{Bare, Boundary, Stopped, bounded, bounded_body, caught};
-use crate::server_fn::handlers::FormRedirects;
+use crate::server_fn::handlers::settle_form_redirect;
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
 use crate::server_fn::websocket::Upgrading;
@@ -288,10 +288,10 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
 }
 
 /// Builds the service that runs `server_fn` with `middleware`: the service of
-/// the function inside `FormRedirects` of `super::handlers`, with each layer
-/// of `middleware` wrapped around the service built so far, in the order of
-/// the list, so the first layer is the innermost, and `Upgrading` of
-/// `super::websocket` around all of them.
+/// the function inside [`FormRedirects`], with each layer of `middleware`
+/// wrapped around the service built so far, in the order of the list, so the
+/// first layer is the innermost, and `Upgrading` of `super::websocket` around
+/// all of them.
 pub(crate) fn chain(
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
     middleware: &[Arc<dyn Layer<NtexRequest, NtexServerResponse>>],
@@ -301,4 +301,39 @@ pub(crate) fn chain(
         |service, layer| layer.layer(service),
     );
     Upgrading::around(service)
+}
+
+/// The service of a server function that settles the form redirect of its
+/// response: the service around the function itself, inside the middleware of
+/// the function, that [`chain`] builds. Built only by
+/// [`FormRedirects::around`], which is private to this module; [`chain`]
+/// places it.
+struct FormRedirects(BoxedService<NtexRequest, NtexServerResponse>);
+
+impl FormRedirects {
+    /// `service`, the service of a server function itself, inside a
+    /// [`FormRedirects`].
+    fn around(
+        service: BoxedService<NtexRequest, NtexServerResponse>,
+    ) -> BoxedService<NtexRequest, NtexServerResponse> {
+        BoxedService::new(service.ser, Self(service))
+    }
+}
+
+impl Service<NtexRequest, NtexServerResponse> for FormRedirects {
+    /// Runs the inner service and returns its response after
+    /// [`settle_form_redirect`].
+    fn run(
+        &mut self,
+        req: NtexRequest,
+        _ser: fn(ServerFnErrorErr) -> Bytes,
+    ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
+        let request = req.0.0.clone();
+        let run = self.0.run(req);
+        Box::pin(SendWrapper::new(async move {
+            let mut response = run.await;
+            settle_form_redirect(&mut response, &request);
+            response
+        }))
+    }
 }

@@ -1,0 +1,12 @@
+about = "a peer on a TCP connection writes with the timeout of its connect, whatever the step deadline of the write"
+spec = "tests/support_specs.rs"
+target = "support_specs"
+timeout = 300
+fails = [
+    "expect_a_write_to_a_peer_that_never_reads::to_fails_with_the_name_of_the_step_at_the_step_deadline_of_the_write",
+]
+
+[[edit]]
+file = "tests/support/wire.rs"
+find = "        self.write_timeout = timeout_after(self.write_timeout, step_deadline(), |deadline| {\n"
+replace = "        self.write_timeout = timeout_after(self.write_timeout, self.write_timeout, |deadline| {\n"

@@ -1,0 +1,11 @@
+about = "the output channel of a WebSocket connection gets a buffer of one message whatever ws_channel_buffer is configured, so a producer of output stops before the configured buffer is full"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_peer_that_stops_reading::when_the_channel_buffer_is_eight::to_takes_the_buffer_and_one_reservation_before_the_producer_stops",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "        let (output_tx, output) = mpsc::channel(capacity);\n"
+replace = "        let (output_tx, output) = mpsc::channel(1);\n"

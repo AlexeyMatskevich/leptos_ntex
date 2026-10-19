@@ -5,5 +5,5 @@ fails = ["expect_a_response_read_from_a_peer::when_the_end_of_the_connection_del
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "        ([], []) => outside(\"a body delimited by the end of the connection\", bytes),\n"
-replace = "        ([], []) => (rest.to_vec(), rest.len()),\n"
+find = "        Ok(Delimiter::Close) => outside(\"a body delimited by the end of the connection\", bytes),\n"
+replace = "        Ok(Delimiter::Close) => (rest.to_vec(), rest.len()),\n"

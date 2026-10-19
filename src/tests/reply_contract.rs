@@ -1171,9 +1171,9 @@ const NAMED_REFUSALS: [Entry; 6] = [
 /// field of content or of selection that the context set, or lacks a field
 /// of freshness or of the application that the context set; each with what
 /// was observed. When those entries, with those for which
-/// [`refuses_a_range`] holds, are not [`NAMED_REFUSALS`], the entries in
-/// which they differ, each with a message that the rustdoc is to be
-/// revised for it.
+/// [`refuses_a_range`] holds, and [`NAMED_REFUSALS`] differ in an entry,
+/// whatever their order, the entries in which they differ, each with a
+/// message that the rustdoc is to be revised for it.
 ///
 /// [`Fields::Classes`] sets the status `202`, from which the evaluation of a
 /// file reads no range, so an entry whose handler runs [`context`] and for
@@ -1186,23 +1186,24 @@ fn refusals_with_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, Str
         .copied()
         .filter(|&entry| author(entry) == Author::Adapter && context_of(entry) == Context::Runs)
         .collect::<Vec<_>>();
-    if refusals != NAMED_REFUSALS {
-        return entries
-            .iter()
-            .copied()
-            .filter(|entry| refusals.contains(entry) != NAMED_REFUSALS.contains(entry))
-            .map(|entry| {
-                (
-                    entry,
-                    format!(
-                        "the sections \"Status\" and \"Header fields\" of the rustdoc of \
-                         ResponseOptions name the refusals {NAMED_REFUSALS:?} among the entries, \
-                         and the refusals after the context are {refusals:?}: revise them for \
-                         this entry"
-                    ),
-                )
-            })
-            .collect();
+    let unnamed = entries
+        .iter()
+        .copied()
+        .filter(|entry| refusals.contains(entry) != NAMED_REFUSALS.contains(entry))
+        .map(|entry| {
+            (
+                entry,
+                format!(
+                    "the sections \"Status\" and \"Header fields\" of the rustdoc of \
+                     ResponseOptions name the refusals {NAMED_REFUSALS:?} among the entries, \
+                     and the refusals after the context are {refusals:?}: revise them for \
+                     this entry"
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    if !unnamed.is_empty() {
+        return unnamed;
     }
     refusals
         .into_iter()
@@ -2000,11 +2001,10 @@ struct ReadOverHttp1 {
     content_length: Vec<String>,
     /// The values of its `connection` lines.
     connection: Vec<String>,
-    /// Nothing for a status that forbids a body (1xx, 204, 304). Otherwise,
-    /// for HEAD, every byte after the head; for another method, the bytes
-    /// after the head up to the length of its one `content-length` line, the
-    /// chunks joined under its one `transfer-encoding: chunked` line, and
-    /// without either line every byte after the head.
+    /// By the [`wire::Delimiter`] of the response: nothing for
+    /// `ForbiddenByTheStatus`; every byte after the head for
+    /// `ForbiddenByTheMethod` and `Close`; the bytes after the head up to the
+    /// length for `Length`; the chunks joined for `Chunked`.
     body: String,
     /// Whether a status line follows the body: the request sent after it on
     /// the connection was answered.
@@ -2046,53 +2046,30 @@ async fn read_from(
 /// request with the method HEAD when `head_only`, as [`ReadOverHttp1`]
 /// says.
 ///
-/// The area of this reading: a connection that carries a response head,
-/// with at most one `content-length` line whose value is decimal digits or
-/// with one `transfer-encoding: chunked` line and no `content-length` line,
-/// whose chunked body ends; `Err` names another connection, so that the leaf
-/// fails and the area is revisited.
+/// The area of this reading: a connection that carries a response head
+/// whose body [`wire::delimiter`] reads, and whose chunked body ends; `Err`
+/// names another connection, so that the leaf fails and the area is
+/// revisited.
 fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp1, String> {
     let Some(head) = ended.head else {
         return Err("the reading over HTTP/1 reads connections that carry a response; revisit it for a connection that carried none".to_owned());
     };
     let after_head = ended.after_head.as_slice();
-    let length = match head.values("content-length").as_slice() {
-        [] => None,
-        [value] => Some(
-            std::str::from_utf8(value)
-                .ok()
-                .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|digits| digits.parse::<usize>().ok())
-                .ok_or_else(|| {
-                    format!(
-                        "the reading over HTTP/1 reads a content-length of decimal digits; revisit it for {:?}",
-                        String::from_utf8_lossy(value)
-                    )
-                })?,
-        ),
-        values => {
-            return Err(format!(
-                "the reading over HTTP/1 reads at most one content-length line; revisit it for {:?}",
-                texts(values)
-            ));
-        }
-    };
-    let chunked = match (head.values("transfer-encoding").as_slice(), length) {
-        ([], _) => false,
-        ([coding], None) if coding.eq_ignore_ascii_case(b"chunked") => true,
-        (codings, _) => {
-            return Err(format!(
-                "the reading over HTTP/1 reads one transfer-encoding: chunked line without a content-length line; revisit it for {:?} with content-length {length:?}",
-                texts(codings)
-            ));
-        }
-    };
+    // `wire::delimiter` reads a method other than HEAD as it reads GET.
+    let method = if head_only { "HEAD" } else { "GET" };
+    let delimiter = wire::delimiter(&head, method).map_err(|what| {
+        format!(
+            "the reading over HTTP/1 reads the bodies that wire::delimiter reads; revisit it for {what}: content-length {:?}, transfer-encoding {:?}",
+            lines(&head, "content-length"),
+            lines(&head, "transfer-encoding")
+        )
+    })?;
     let dechunked;
-    let (body, rest) = match (head.status, length) {
-        (100..=199 | 204 | 304, _) => (&[][..], after_head),
-        _ if head_only => (after_head, &[][..]),
-        (_, Some(length)) => after_head.split_at(length.min(after_head.len())),
-        _ if chunked => {
+    let (body, rest) = match delimiter {
+        wire::Delimiter::ForbiddenByTheStatus => (&[][..], after_head),
+        wire::Delimiter::ForbiddenByTheMethod | wire::Delimiter::Close => (after_head, &[][..]),
+        wire::Delimiter::Length(length) => after_head.split_at(length.min(after_head.len())),
+        wire::Delimiter::Chunked => {
             let Some((body, taken)) = wire::dechunked(after_head, after_head) else {
                 return Err(format!(
                     "the reading over HTTP/1 reads chunked bodies that end; revisit it for a connection that ended inside one: {:?}",
@@ -2102,7 +2079,6 @@ fn read_of(ended: wire::Ended, head_only: bool) -> Result<ReadOverHttp1, String>
             dechunked = body;
             (dechunked.as_slice(), &after_head[taken..])
         }
-        _ => (after_head, &[][..]),
     };
     Ok(ReadOverHttp1 {
         status: head.status,
@@ -2232,7 +2208,7 @@ fn misframed_over_http_10(producers: &[Producer], form: Http10Form) -> Vec<(Prod
             if !read.transfer_encoding.is_empty() {
                 found.push(format!("transfer-encoding {:?}", read.transfer_encoding));
             }
-            let bodiless = matches!(read.status, 100..=199 | 204 | 304);
+            let bodiless = wire::forbids_a_body(read.status);
             let delimited_by_close = read.content_length.is_empty() && !bodiless;
             let (body, after_body) = if delimited_by_close && form == Http10Form::KeepAlive {
                 let (body, after_body) = read

@@ -435,15 +435,21 @@ lets_expect! {
     }
 }
 
-/// A field of each class of [`field_rule`]: of [`FieldRule::Protocol`] and
-/// of each [`FieldClass`], in this order.
-const OF_EACH_RULE: [&str; 5] = [
-    "upgrade",
-    "etag",
-    "content-language",
-    "cache-control",
-    "x-application",
-];
+/// A field of each class of [`field_rule`]: `upgrade`, of
+/// [`FieldRule::Protocol`], and the first field of [`SAMPLES`] of each
+/// [`FieldClass`], in the order of [`FieldClass::ALL`]. A class without a
+/// field of [`SAMPLES`] is left out here, and [`classes_without_a_sample`]
+/// names it.
+fn of_each_rule() -> Vec<&'static str> {
+    std::iter::once("upgrade")
+        .chain(FieldClass::ALL.iter().filter_map(|class| {
+            SAMPLES
+                .iter()
+                .find(|(_, of)| of == class)
+                .map(|(name, _)| *name)
+        }))
+        .collect()
+}
 
 /// The header map with the values `values` of the fields `names`, each
 /// field with each value, in this order.
@@ -483,17 +489,17 @@ fn line(name: &str, value: &str) -> (String, String) {
 
 lets_expect! {
     expect(switching(answered, set)) as the_fields_of_the_application_for_the_101 {
-        let answered = fields_with(&OF_EACH_RULE, &["answered"]);
+        let answered = fields_with(&of_each_rule(), &["answered"]);
         let set: Option<HeaderMap> = None;
         to are_its_application_fields_alone { equal(vec![line("x-application", "answered")]) }
         when the_response_has_several_values_of_a_field {
-            let answered = fields_with(&OF_EACH_RULE, &["first", "second"]);
+            let answered = fields_with(&of_each_rule(), &["first", "second"]);
             to keep_each_value_in_its_order {
                 equal(vec![line("x-application", "first"), line("x-application", "second")])
             }
         }
         when the_application_set_fields_through_response_options {
-            let set = Some(fields_with(&OF_EACH_RULE, &["set"]));
+            let set = Some(fields_with(&of_each_rule(), &["set"]));
             to join_its_application_fields_after_those_of_the_response {
                 equal(vec![line("x-application", "answered"), line("x-application", "set")])
             }
@@ -706,6 +712,27 @@ async fn answer_of(kind: RefusalKind) -> Answer {
     }
 }
 
+/// The status of the response of [`RefusalKind::ApplicationPanic`] to a
+/// request whose application registers, as its `PanicResponse`, a function
+/// that answers with the status `registered` and no body, or registers none
+/// without `registered`, and whether `PanicResponse::is_answer` takes that
+/// response for the answer to a panic.
+fn answer_to_a_panic(registered: Option<u16>) -> (u16, bool) {
+    let mut request = ntex::web::test::TestRequest::default();
+    if let Some(status) = registered {
+        request = request.state(crate::PanicResponse::new(move |_| {
+            HttpResponse::build(StatusCode::from_u16(status).unwrap()).finish()
+        }));
+    }
+    let response = RefusalKind::ApplicationPanic
+        .sample()
+        .response(&request.to_http_request());
+    (
+        response.status().as_u16(),
+        crate::PanicResponse::is_answer(&response),
+    )
+}
+
 /// An [`Answer`] with `status`, no reason phrase, no header fields and no
 /// body.
 fn bare(status: u16) -> Answer {
@@ -718,6 +745,27 @@ fn bare(status: u16) -> Answer {
 }
 
 lets_expect! {
+    expect(answer_to_a_panic(registered)) as the_answer_to_a_panic_of_application_code {
+        let registered = None;
+        to is_a_500_taken_for_the_answer_to_a_panic { equal((500, true)) }
+        when the_application_registers_a_panic_response {
+            let registered = Some(418);
+            to is_that_response_taken_for_the_answer_to_a_panic { equal((418, true)) }
+            when that_response_has_the_status_100 {
+                let registered = Some(100);
+                to is_a_500_taken_for_the_answer_to_a_panic { equal((500, true)) }
+            }
+            when that_response_has_the_status_101 {
+                let registered = Some(101);
+                to is_a_500_taken_for_the_answer_to_a_panic { equal((500, true)) }
+            }
+            when that_response_has_the_status_103 {
+                let registered = Some(103);
+                to is_a_500_taken_for_the_answer_to_a_panic { equal((500, true)) }
+            }
+        }
+    }
+
     expect(samples_of_another_kind()) as the_samples_of_the_refusals {
         to are_each_of_their_own_kind { equal(Vec::<RefusalKind>::new()) }
     }
@@ -1384,6 +1432,57 @@ lets_expect! {
     }
 }
 
+/// For each status of `200`, `404`, `204`, `205` and `304`, in this order,
+/// and each size of `None`, `Empty`, `Sized(3)` and `Stream`, in this order,
+/// the status, the size and the size of the body that [`without_content`]
+/// gives for them, if it gives one.
+fn bodies_without_content() -> Vec<(u16, BodySize, Option<BodySize>)> {
+    [200, 404, 204, 205, 304]
+        .into_iter()
+        .flat_map(|status| {
+            [
+                BodySize::None,
+                BodySize::Empty,
+                BodySize::Sized(3),
+                BodySize::Stream,
+            ]
+            .map(|size| {
+                let body = without_content(StatusCode::from_u16(status).unwrap(), size);
+                (status, size, body.map(|body| body.size()))
+            })
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(bodies_without_content()) as the_body_without_content_of_a_response {
+        to follows_its_status_and_otherwise_a_size_without_bytes {
+            equal(vec![
+                (200, BodySize::None, Some(BodySize::None)),
+                (200, BodySize::Empty, Some(BodySize::Empty)),
+                (200, BodySize::Sized(3), None),
+                (200, BodySize::Stream, None),
+                (404, BodySize::None, Some(BodySize::None)),
+                (404, BodySize::Empty, Some(BodySize::Empty)),
+                (404, BodySize::Sized(3), None),
+                (404, BodySize::Stream, None),
+                (204, BodySize::None, Some(BodySize::None)),
+                (204, BodySize::Empty, Some(BodySize::None)),
+                (204, BodySize::Sized(3), Some(BodySize::None)),
+                (204, BodySize::Stream, Some(BodySize::None)),
+                (205, BodySize::None, Some(BodySize::Empty)),
+                (205, BodySize::Empty, Some(BodySize::Empty)),
+                (205, BodySize::Sized(3), Some(BodySize::Empty)),
+                (205, BodySize::Stream, Some(BodySize::Empty)),
+                (304, BodySize::None, Some(BodySize::None)),
+                (304, BodySize::Empty, Some(BodySize::None)),
+                (304, BodySize::Sized(3), Some(BodySize::None)),
+                (304, BodySize::Stream, Some(BodySize::None)),
+            ])
+        }
+    }
+}
+
 /// The body of a response that [`framing_handed_to_ntex`] and
 /// [`body_handed_out`] hand out, by its size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1601,11 +1700,11 @@ fn left_to_ntex_with_chunks_turned_off() -> HeadFraming {
     }
 }
 
-/// The statuses of a response by the class of its content: `200`, with
-/// content; `101` and `103`, informational (RFC 9110, section 15.2); and
-/// `204`, `205` and `304`, without content (RFC 9110, sections 6.4.1,
-/// 15.3.6 and 15.4.5).
-const STATUSES_BY_CONTENT: [u16; 6] = [200, 101, 103, 204, 205, 304];
+/// The statuses of a response by the class of its content: `200`, `302`
+/// and `500`, with content; `101` and `103`, informational (RFC 9110,
+/// section 15.2); and `204`, `205` and `304`, without content (RFC 9110,
+/// sections 6.4.1, 15.3.6 and 15.4.5).
+const STATUSES_BY_CONTENT: [u16; 8] = [200, 302, 500, 101, 103, 204, 205, 304];
 
 /// For each status of [`STATUSES_BY_CONTENT`], in its order, that status
 /// and the [`HeadFraming`] of [`framing_handed_to_ntex`] for `producer`,
@@ -1977,6 +2076,8 @@ lets_expect! {
         to keeps_chunks_on {
             equal(vec![
                 (200, left_to_ntex()),
+                (302, left_to_ntex()),
+                (500, left_to_ntex()),
                 (101, left_to_ntex()),
                 (103, left_to_ntex()),
                 (204, left_to_ntex()),
@@ -1989,6 +2090,8 @@ lets_expect! {
             to turns_chunks_on_for_a_status_with_content_alone {
                 equal(vec![
                     (200, left_to_ntex()),
+                    (302, left_to_ntex()),
+                    (500, left_to_ntex()),
                     (101, left_to_ntex_with_chunks_turned_off()),
                     (103, left_to_ntex_with_chunks_turned_off()),
                     (204, left_to_ntex_with_chunks_turned_off()),
@@ -2002,6 +2105,8 @@ lets_expect! {
             to keeps_chunks_on {
                 equal(vec![
                     (200, left_to_ntex()),
+                    (302, left_to_ntex()),
+                    (500, left_to_ntex()),
                     (101, left_to_ntex()),
                     (103, left_to_ntex()),
                     (204, left_to_ntex()),
@@ -2014,6 +2119,8 @@ lets_expect! {
                 to turns_chunks_on_for_a_status_with_content_alone {
                     equal(vec![
                         (200, left_to_ntex()),
+                        (302, left_to_ntex()),
+                        (500, left_to_ntex()),
                         (101, left_to_ntex_with_chunks_turned_off()),
                         (103, left_to_ntex_with_chunks_turned_off()),
                         (204, left_to_ntex_with_chunks_turned_off()),
@@ -2028,6 +2135,8 @@ lets_expect! {
             to closes_the_connection_after_a_streamed_body_and_keeps_chunks_on_otherwise {
                 equal(vec![
                     (200, delimited_by_the_close()),
+                    (302, delimited_by_the_close()),
+                    (500, delimited_by_the_close()),
                     (101, delimited_by_the_close()),
                     (103, delimited_by_the_close()),
                     (204, left_to_ntex()),
@@ -2040,6 +2149,8 @@ lets_expect! {
                 to closes_the_connection_after_a_streamed_body_and_keeps_chunks_off_otherwise {
                     equal(vec![
                         (200, delimited_by_the_close()),
+                        (302, delimited_by_the_close()),
+                        (500, delimited_by_the_close()),
                         (101, delimited_by_the_close()),
                         (103, delimited_by_the_close()),
                         (204, left_to_ntex_with_chunks_turned_off()),
@@ -2055,6 +2166,8 @@ lets_expect! {
             to keeps_chunks_on {
                 equal(vec![
                     (200, left_to_ntex()),
+                    (302, left_to_ntex()),
+                    (500, left_to_ntex()),
                     (101, left_to_ntex()),
                     (103, left_to_ntex()),
                     (204, left_to_ntex()),
@@ -2067,6 +2180,8 @@ lets_expect! {
                 to turns_chunks_on_for_a_status_with_content_alone {
                     equal(vec![
                         (200, left_to_ntex()),
+                        (302, left_to_ntex()),
+                        (500, left_to_ntex()),
                         (101, left_to_ntex_with_chunks_turned_off()),
                         (103, left_to_ntex_with_chunks_turned_off()),
                         (204, left_to_ntex_with_chunks_turned_off()),
@@ -2080,6 +2195,8 @@ lets_expect! {
                 to keeps_chunks_on {
                     equal(vec![
                         (200, left_to_ntex()),
+                        (302, left_to_ntex()),
+                        (500, left_to_ntex()),
                         (101, left_to_ntex()),
                         (103, left_to_ntex()),
                         (204, left_to_ntex()),
@@ -2092,6 +2209,8 @@ lets_expect! {
                     to turns_chunks_on_for_a_status_with_content_alone {
                         equal(vec![
                             (200, left_to_ntex()),
+                            (302, left_to_ntex()),
+                            (500, left_to_ntex()),
                             (101, left_to_ntex_with_chunks_turned_off()),
                             (103, left_to_ntex_with_chunks_turned_off()),
                             (204, left_to_ntex_with_chunks_turned_off()),
@@ -2106,6 +2225,8 @@ lets_expect! {
                 to closes_the_connection_after_a_streamed_body {
                     equal(vec![
                         (200, delimited_by_the_close()),
+                        (302, delimited_by_the_close()),
+                        (500, delimited_by_the_close()),
                         (101, delimited_by_the_close()),
                         (103, delimited_by_the_close()),
                         (204, delimited_by_the_close()),
@@ -2118,6 +2239,8 @@ lets_expect! {
                     to closes_the_connection_after_a_streamed_body {
                         equal(vec![
                             (200, delimited_by_the_close()),
+                            (302, delimited_by_the_close()),
+                            (500, delimited_by_the_close()),
                             (101, delimited_by_the_close()),
                             (103, delimited_by_the_close()),
                             (204, delimited_by_the_close()),
@@ -2386,10 +2509,12 @@ lets_expect! {
             let wait = Wait::FiredTimer;
             to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
         }
-        when the_request_is_http_10_and_the_handler_answers_at_its_first_poll {
+        when the_request_is_http_10 {
             let version = wire::Version::Http10;
-            let wait = Wait::ImmediateHandler;
-            to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+            when the_handler_answers_at_its_first_poll {
+                let wait = Wait::ImmediateHandler;
+                to cleans_up_before_the_next_chunk { equal(vec![Event::Closed, Event::Cleaned, Event::Released]) }
+            }
         }
         when earlier_bodies_waited_on_the_connection {
             let earlier = 2;

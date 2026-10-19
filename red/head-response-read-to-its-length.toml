@@ -1,9 +1,16 @@
 about = "the reader of a response takes a body after the head of a response to HEAD"
 spec = "tests/support_specs.rs"
 target = "support_specs"
-fails = ["expect_a_response_read_from_a_peer::when_the_request_is_head::to_reads_nothing_past_the_head", "expect_a_response_read_from_a_peer::when_the_request_is_head::when_a_second_response_follows_on_the_connection::to_reads_the_second_response_whole", "expect_a_response_read_from_a_peer::when_the_request_is_head::when_the_bytes_of_a_body_follow_the_head::to_refuses_the_second_response", "expect_a_response_served_in_memory::when_the_request_is_head::to_has_no_body", "expect_a_response_served_in_memory::when_the_request_is_head::when_a_request_follows_on_the_connection::to_is_followed_by_the_whole_second_response"]
+fails = [
+    "expect_a_response_read_from_a_peer::when_the_request_is_head::to_reads_nothing_past_the_head",
+    "expect_a_response_read_from_a_peer::when_the_request_is_head::when_a_second_response_follows_on_the_connection::to_reads_the_second_response_whole",
+    "expect_a_response_read_from_a_peer::when_the_request_is_head::when_the_bytes_of_a_body_follow_the_head::to_refuses_the_second_response",
+    "expect_a_response_served_in_memory::when_the_request_is_head::to_has_no_body",
+    "expect_a_response_served_in_memory::when_the_request_is_head::when_a_request_follows_on_the_connection::to_is_followed_by_the_whole_second_response",
+    "expect_the_delimiter_of_the_body_of_a_response::when_the_method_is_head::to_is_forbidden_by_the_method",
+]
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "    if call.method == Method::HEAD.as_str() || matches!(status, 100..=199 | 204 | 304) {\n"
-replace = "    let _ = Method::HEAD;\n    if matches!(status, 100..=199 | 204 | 304) {\n"
+find = "    if method == Method::HEAD.as_str() {\n"
+replace = "    if method == Method::HEAD.as_str() && false {\n"

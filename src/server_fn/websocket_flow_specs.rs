@@ -290,12 +290,14 @@ fn a_peer_that_stops_reading(buffer: usize) -> StoppedPeer {
 lets_expect! {
     expect(a_peer_that_stops_reading(buffer)) as a_peer_that_stops_reading {
         let buffer = 1;
+        to takes_the_buffer_and_one_reservation_before_the_producer_stops { have(sent) be_greater_or_equal_to(buffer + 1) }
         to stops_the_producer_within_the_buffer_and_two_messages { have(sent) be_less_or_equal_to(buffer + 2) }
         to holds_at_most_32768_encoded_bytes { have(encoded) be_less_or_equal_to(32768) }
         to delivers_every_message_in_order_once_it_reads { have(received) equal((0..PRODUCED).collect::<Vec<_>>()) }
         to delivers_every_message_intact_once_it_reads { have(intact) be_true }
         when the_channel_buffer_is_eight {
             let buffer = 8;
+            to takes_the_buffer_and_one_reservation_before_the_producer_stops { have(sent) be_greater_or_equal_to(buffer + 1) }
             to stops_the_producer_within_the_buffer_and_two_messages { have(sent) be_less_or_equal_to(buffer + 2) }
             to holds_at_most_32768_encoded_bytes { have(encoded) be_less_or_equal_to(32768) }
             to delivers_every_message_in_order_once_it_reads { have(received) equal((0..PRODUCED).collect::<Vec<_>>()) }

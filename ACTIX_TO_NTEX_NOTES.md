@@ -320,8 +320,8 @@ tasks and must manage them themselves.
 
 What a handshake must satisfy, in the order it is checked, and the protocol
 versions it accepts are declared once, by `Requirement` and
-`SUPPORTED_VERSIONS` in `src/server_fn/websocket.rs`; the reason phrase of a
-refusal names the requirement that the handshake missed. The configured
+`SUPPORTED_VERSIONS` in `src/server_fn/websocket.rs`, and the reason phrase of
+the refusal of each requirement by `Requirement::reason`. The configured
 subprotocol is echoed only when offered. The upgrade explicitly disables HTTP
 chunking: removing `Transfer-Encoding` alone does not prevent ntex's HTTP/1
 encoder from recreating it for a 101 response.

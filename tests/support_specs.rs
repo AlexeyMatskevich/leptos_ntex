@@ -1070,6 +1070,9 @@ enum Script {
     /// Reads until the client has finished writing and holds the connection
     /// without writing until the leaf ends.
     NeverAnswers,
+    /// Holds the connection without reading more of the request or writing
+    /// until the leaf ends.
+    NeverReads,
 }
 
 /// A peer that plays `script` on a new listener, from a thread that is
@@ -1114,6 +1117,9 @@ fn scripted(script: Script) -> (SocketAddr, mpsc::Sender<()>) {
             }
             Script::NeverAnswers => {
                 read_to_the_end(&mut socket);
+                let _ = held.recv();
+            }
+            Script::NeverReads => {
                 let _ = held.recv();
             }
         }
@@ -1261,6 +1267,38 @@ fn the_response_of_a_silent_peer(setup: Setup) -> Ended<Seen> {
             .expect("the peer takes the request");
             peer.finish_writing();
             with_step_deadline_ms(25, async { seen(peer.response(&call)) }).await
+        })
+    })
+}
+
+/// The head of a response with the status `status` and the header lines
+/// `lines`.
+fn head_with(status: u16, lines: &[(&str, &str)]) -> Head {
+    Head {
+        status,
+        reason: String::new(),
+        headers: lines
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.as_bytes().to_vec()))
+            .collect(),
+    }
+}
+
+/// The size of the request of [`the_write_to_a_peer_that_never_reads`]:
+/// 64 MiB, more than the socket buffers of a connection over the loopback
+/// interface take while the peer reads nothing.
+const UNREAD_REQUEST: usize = 64 * 1024 * 1024;
+
+/// How a run with a step deadline of [`RUN_STEP_MS`] ends whose root future
+/// connects to a peer that never reads, and writes [`UNREAD_REQUEST`] bytes
+/// to it with a step deadline of 25 ms.
+fn the_write_to_a_peer_that_never_reads() -> Ended<Result<(), usize>> {
+    let (address, _hold) = scripted(Script::NeverReads);
+    ended(|| {
+        run_with_deadline_ms(RUN_STEP_MS, move || async move {
+            let mut peer = TcpPeer::connect(address);
+            let request = vec![0; UNREAD_REQUEST];
+            with_step_deadline_ms(25, async { peer.send(&request) }).await
         })
     })
 }
@@ -2024,6 +2062,64 @@ lets_expect! {
             to fails_with_the_name_of_the_step {
                 equal(Ended::Failed("the response: no progress within 25ms".to_owned()))
             }
+        }
+    }
+
+    expect(wire::delimiter(&head_with(status, lines), method)) as the_delimiter_of_the_body_of_a_response {
+        let status = 200;
+        let method = "GET";
+        let lines: &[(&str, &str)] = &[("content-length", "5")];
+
+        to is_its_length { equal(Ok(wire::Delimiter::Length(5))) }
+        when the_length_is_not_decimal_digits {
+            let lines: &[(&str, &str)] = &[("content-length", "+5")];
+            to is_outside_the_area {
+                equal(Err("a content-length that is not decimal digits within the range of usize"))
+            }
+        }
+        when the_body_is_chunked {
+            let lines: &[(&str, &str)] = &[("transfer-encoding", "Chunked")];
+            to is_its_chunks { equal(Ok(wire::Delimiter::Chunked)) }
+            when the_head_has_a_length_too {
+                let lines: &[(&str, &str)] = &[("transfer-encoding", "chunked"), ("content-length", "5")];
+                to is_outside_the_area {
+                    equal(Err("this combination of content-length and transfer-encoding"))
+                }
+            }
+        }
+        when the_head_has_neither_line {
+            let lines: &[(&str, &str)] = &[];
+            to is_the_end_of_the_connection { equal(Ok(wire::Delimiter::Close)) }
+        }
+        when the_method_is_head {
+            let method = "HEAD";
+            to is_forbidden_by_the_method { equal(Ok(wire::Delimiter::ForbiddenByTheMethod)) }
+            when it_is_spelled_in_lower_case {
+                let method = "head";
+                to is_its_length { equal(Ok(wire::Delimiter::Length(5))) }
+            }
+            when the_status_forbids_a_body {
+                let status = 304;
+                to is_forbidden_by_the_status { equal(Ok(wire::Delimiter::ForbiddenByTheStatus)) }
+            }
+        }
+        when the_status_is_informational {
+            let status = 101;
+            to is_forbidden_by_the_status { equal(Ok(wire::Delimiter::ForbiddenByTheStatus)) }
+        }
+        when the_status_is_204 {
+            let status = 204;
+            to is_forbidden_by_the_status { equal(Ok(wire::Delimiter::ForbiddenByTheStatus)) }
+        }
+        when the_status_is_304 {
+            let status = 304;
+            to is_forbidden_by_the_status { equal(Ok(wire::Delimiter::ForbiddenByTheStatus)) }
+        }
+    }
+
+    expect(the_write_to_a_peer_that_never_reads()) as a_write_to_a_peer_that_never_reads {
+        to fails_with_the_name_of_the_step_at_the_step_deadline_of_the_write {
+            equal(Ended::Failed("the write to the peer: no progress within 25ms".to_owned()))
         }
     }
 

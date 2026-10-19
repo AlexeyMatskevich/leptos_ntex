@@ -1,9 +1,8 @@
 //! Server-function request dispatch: the per-path handler factory, the
 //! catch-all [`handle_server_fns`] / [`handle_server_fns_with_context`]
-//! entry points, and the service that settles the form redirect of a server
+//! entry points, and the settlement of the form redirect of a server
 //! function.
 
-use bytes::Bytes;
 use leptos::context::provide_context;
 use ntex::http::{
     Payload, Uri,
@@ -11,13 +10,11 @@ use ntex::http::{
 };
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
-use send_wrapper::SendWrapper;
 use server_fn::{
     ServerFnTraitObj,
-    error::ServerFnErrorErr,
-    middleware::{BoxedService, Layer, Service},
+    middleware::{BoxedService, Layer},
 };
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::sync::Arc;
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::entry::{Refusal, Reply};
@@ -166,40 +163,6 @@ pub(crate) async fn dispatch_server_fn(
     }
 }
 
-/// The service of a server function that settles the form redirect of its
-/// response: the service around the function itself, inside the middleware of
-/// the function, that [`chain`] builds. Built only by
-/// [`FormRedirects::around`].
-pub(crate) struct FormRedirects(BoxedService<NtexRequest, NtexServerResponse>);
-
-impl FormRedirects {
-    /// `service`, the service of a server function itself, inside a
-    /// [`FormRedirects`].
-    pub(crate) fn around(
-        service: BoxedService<NtexRequest, NtexServerResponse>,
-    ) -> BoxedService<NtexRequest, NtexServerResponse> {
-        BoxedService::new(service.ser, Self(service))
-    }
-}
-
-impl Service<NtexRequest, NtexServerResponse> for FormRedirects {
-    /// Runs the inner service and returns its response after
-    /// [`settle_form_redirect`].
-    fn run(
-        &mut self,
-        req: NtexRequest,
-        _ser: fn(ServerFnErrorErr) -> Bytes,
-    ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
-        let request = req.0.0.clone();
-        let run = self.0.run(req);
-        Box::pin(SendWrapper::new(async move {
-            let mut response = run.await;
-            settle_form_redirect(&mut response, &request);
-            response
-        }))
-    }
-}
-
 /// Settles the redirect that `Res::redirect` set on `response`, the response
 /// of the service of a server function for `request`, by the rule of the
 /// section "Form redirect" of the rustdoc of
@@ -207,7 +170,7 @@ impl Service<NtexRequest, NtexServerResponse> for FormRedirects {
 /// `Res::redirect` is [`Redirected`], the reference that the rule keeps is the
 /// one that [`same_origin_location`] returns, and the status that it gives
 /// back is [`Redirected::replaced`].
-fn settle_form_redirect(response: &mut NtexServerResponse, request: &HttpRequest) {
+pub(super) fn settle_form_redirect(response: &mut NtexServerResponse, request: &HttpRequest) {
     let Some(Redirected { replaced }) = response.0.extensions_mut().remove::<Redirected>() else {
         return;
     };
@@ -427,8 +390,8 @@ where
 ///   `413` in place of that response.
 /// - When a call of `try_into_websocket` for the request, or a clone of it,
 ///   returned an error in that dispatch, the handler answers the handshake with
-///   the refusal of the requirement that the handshake missed, whose reason
-///   phrase names that requirement, in place of that response.
+///   the refusal of the requirement that the handshake missed, in place of
+///   that response.
 /// - Otherwise the handler answers with that response, whose status and header
 ///   fields the `ResponseOptions` of the context change as the rustdoc of
 ///   [`ResponseOptions`] gives.
@@ -608,3 +571,7 @@ mod specs;
 #[cfg(test)]
 #[path = "handlers_location_specs.rs"]
 mod location_specs;
+
+#[cfg(test)]
+#[path = "handlers_redirect_specs.rs"]
+mod redirect_specs;

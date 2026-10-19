@@ -1,0 +1,11 @@
+about = "without_content gives no body for a response without a body whose status allows content, so that response is handed to ntex through the body of the adapter in place of Body::None"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_body_without_content_of_a_response::to_follows_its_status_and_otherwise_a_size_without_bytes",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        (_, BodySize::None) => Some(Body::None),\n"
+replace = "        (_, BodySize::None) => None,\n"

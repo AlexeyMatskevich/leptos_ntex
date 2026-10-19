@@ -1,9 +1,12 @@
 about = "the reader of a response takes a content-length with a sign for a length"
 spec = "tests/support_specs.rs"
 target = "support_specs"
-fails = ["expect_a_response_read_from_a_peer::when_the_content_length_has_a_sign::to_is_refused_by_the_stand"]
+fails = [
+    "expect_a_response_read_from_a_peer::when_the_content_length_has_a_sign::to_is_refused_by_the_stand",
+    "expect_the_delimiter_of_the_body_of_a_response::when_the_length_is_not_decimal_digits::to_is_outside_the_area",
+]
 
 [[edit]]
 file = "tests/support/wire.rs"
-find = "                .filter(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))\n"
+find = "            .filter(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))\n"
 replace = ""

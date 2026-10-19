@@ -168,20 +168,70 @@ pub struct Ended {
 /// The number of header lines that a response head may have.
 const HEADER_LINES: usize = 64;
 
+/// How the body of a response is delimited, as [`delimiter`] reads it
+/// (RFC 9112, section 6.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delimiter {
+    /// The status forbids a body: [`forbids_a_body`] holds for it.
+    ForbiddenByTheStatus,
+    /// The method of the request forbids a body: HEAD.
+    ForbiddenByTheMethod,
+    /// One `content-length` line, with this length.
+    Length(usize),
+    /// One `transfer-encoding: chunked` line and no `content-length` line.
+    Chunked,
+    /// Neither line: the end of the connection.
+    Close,
+}
+
+/// Whether a response with the status `status` has no body, whatever its
+/// lines: 1xx, 204 and 304 (RFC 9112, section 6.3).
+pub fn forbids_a_body(status: u16) -> bool {
+    matches!(status, 100..=199 | 204 | 304)
+}
+
+/// How the body of the response with `head` to a request with the method
+/// `method` is delimited: by the first of these that holds, the status, the
+/// method, and the `content-length` and `transfer-encoding` lines; `Err`
+/// names a head outside the area of this reading.
+///
+/// The area of this reading: a status for which [`forbids_a_body`] holds,
+/// a method that forbids a body (`HEAD` spelled as [`Method::HEAD`] spells it,
+/// since a method is case-sensitive; any other method, valid or not, does
+/// not), one `content-length` line whose value is decimal digits only
+/// (`1*DIGIT`) and within the range of `usize` and no `transfer-encoding`
+/// line, one `transfer-encoding` line whose value is `chunked` in any case
+/// and no `content-length` line, or neither line.
+pub fn delimiter(head: &Head, method: &str) -> Result<Delimiter, &'static str> {
+    if forbids_a_body(head.status) {
+        return Ok(Delimiter::ForbiddenByTheStatus);
+    }
+    if method == Method::HEAD.as_str() {
+        return Ok(Delimiter::ForbiddenByTheMethod);
+    }
+    match (
+        head.values("content-length").as_slice(),
+        head.values("transfer-encoding").as_slice(),
+    ) {
+        ([length], []) => Some(*length)
+            .filter(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+            .and_then(|digits| std::str::from_utf8(digits).ok()?.parse::<usize>().ok())
+            .map(Delimiter::Length)
+            .ok_or("a content-length that is not decimal digits within the range of usize"),
+        ([], [coding]) if coding.eq_ignore_ascii_case(b"chunked") => Ok(Delimiter::Chunked),
+        ([], []) => Ok(Delimiter::Close),
+        _ => Err("this combination of content-length and transfer-encoding"),
+    }
+}
+
 /// Reads the response to `call` at the start of `bytes`: `Some` of the
 /// response and the number of bytes it takes, or `None` when `bytes` ends
 /// before the response does.
 ///
 /// The area of this reader: a head that `httparse` reads with at most
-/// `HEADER_LINES` header lines, and a body that the method of `call` or the
-/// status forbids (HEAD; 1xx, 204, 304), that one `content-length` line
-/// delimits, or that `transfer-encoding: chunked` delimits, without trailer
-/// fields. It reads no further than the end of the response.
-///
-/// The method forbids a body when it is `HEAD` spelled as [`Method::HEAD`]
-/// spells it, since a method is case-sensitive; any other method, valid or
-/// not, does not. A `content-length` line delimits a body when its value is
-/// decimal digits only (`1*DIGIT`) and within the range of `usize`.
+/// `HEADER_LINES` header lines, and a body whose [`delimiter`] for the
+/// method of `call` is not [`Delimiter::Close`], without trailer fields when
+/// it is chunked. It reads no further than the end of the response.
 ///
 /// # Panics
 ///
@@ -199,41 +249,26 @@ pub fn framed(bytes: &[u8], call: &Call) -> Option<(Framed, usize)> {
         ),
     };
     let head = head_of(&response);
-    let status = head.status;
-    if call.method == Method::HEAD.as_str() || matches!(status, 100..=199 | 204 | 304) {
-        return Some((
-            Framed {
-                head,
-                body: Body::Forbidden,
-            },
-            head_length,
-        ));
-    }
-    let lengths = head.values("content-length");
-    let codings = head.values("transfer-encoding");
     let rest = &bytes[head_length..];
-    let (body, body_length) = match (lengths.as_slice(), codings.as_slice()) {
-        ([length], []) => {
-            let Some(length) = Some(*length)
-                .filter(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
-                .and_then(|digits| std::str::from_utf8(digits).ok()?.parse::<usize>().ok())
-            else {
-                outside(
-                    "a content-length that is not decimal digits within the range of usize",
-                    bytes,
-                )
-            };
+    let (body, body_length) = match delimiter(&head, call.method) {
+        Err(what) => outside(what, bytes),
+        Ok(Delimiter::ForbiddenByTheStatus | Delimiter::ForbiddenByTheMethod) => {
+            return Some((
+                Framed {
+                    head,
+                    body: Body::Forbidden,
+                },
+                head_length,
+            ));
+        }
+        Ok(Delimiter::Length(length)) => {
             if rest.len() < length {
                 return None;
             }
             (rest[..length].to_vec(), length)
         }
-        ([], [coding]) if coding.eq_ignore_ascii_case(b"chunked") => dechunked(rest, bytes)?,
-        ([], []) => outside("a body delimited by the end of the connection", bytes),
-        _ => outside(
-            "this combination of content-length and transfer-encoding",
-            bytes,
-        ),
+        Ok(Delimiter::Chunked) => dechunked(rest, bytes)?,
+        Ok(Delimiter::Close) => outside("a body delimited by the end of the connection", bytes),
     };
     Some((
         Framed {

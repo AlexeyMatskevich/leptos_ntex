@@ -847,10 +847,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Without it they are stderr lines that start with `warning: `, and a failed
   write to stderr is ignored; 0.8.0 wrote them without a prefix through
   `eprintln!`, which panics when the write fails.
-- Name, in the reason phrase of the refusal of a server-function WebSocket
-  handshake, the requirement that the handshake missed. 0.8.0 refused three
-  kinds of handshake with the reason phrase `No WebSocket UPGRADE header found`,
-  which names another requirement; they are now refused with: `WebSocket
+- Refuse three kinds of server-function WebSocket handshake with a reason
+  phrase that names the requirement that the handshake missed. 0.8.0 refused
+  them with the reason phrase `No WebSocket UPGRADE header found`, which names
+  another requirement; they are now refused with: `WebSocket
   requires HTTP/1.1` for an HTTP/1.0 request, `Invalid Sec-WebSocket-Protocol`
   for `Sec-WebSocket-Protocol` fields that do not hold a non-empty list of
   unique tokens, and `Connection upgrade is not available` for a request that
