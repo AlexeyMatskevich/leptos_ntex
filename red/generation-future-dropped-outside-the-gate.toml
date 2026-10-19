@@ -1,0 +1,13 @@
+about = "the future of try_generate is destroyed outside the gate of the route walks, so a future dropped before its first poll destroys the values of the application that the generator holds while a walk on another thread runs its app, and a resource that such a destructor creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_future_of_the_generation_is_dropped_before_its_first_poll::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_future_of_the_generation_is_dropped_before_its_first_poll::when_the_walk_starts_first::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_future_of_the_generation_is_dropped_pending_after_its_first_poll::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let inner = self.inner.take();\n        finish_all([move || {\n            let _restore = RestoreOwner::capture();\n            drop(inner);\n        }]);\n"
+replace = "        let _restore = RestoreOwner::capture();\n        drop(self.inner.take());\n"

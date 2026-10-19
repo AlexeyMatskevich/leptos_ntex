@@ -129,13 +129,14 @@ pub(crate) fn traverse<T>(work: impl FnOnce() -> T) -> T {
     })
 }
 
-/// Starts application work that does not arrive through a route: calls
-/// [`process`], then returns `work` wrapped so that the Owner that is
-/// current when one of its polls or its drop begins is current again when
-/// that poll or drop ends.
+/// Starts application work that does not arrive through a route: returns
+/// `work` in an [`OwnerContextFuture`] whose first poll calls [`process`]
+/// before it polls `work`.
 pub(crate) fn start<F: Future>(work: F) -> impl Future<Output = F::Output> {
-    process();
-    OwnerContextFuture::new(work)
+    OwnerContextFuture::new(async move {
+        process();
+        work.await
+    })
 }
 
 /// An answer that the adapter gives in place of the answer of a handler.
@@ -381,14 +382,15 @@ pub(crate) fn options(req: &HttpRequest) -> Result<LeptosOptions, Refusal> {
 ///
 /// The handler receives the request and its body. A handler that does not
 /// read the body is to hold it until its reply is ready; `route` does not
-/// hold the body for it.
+/// hold the body for it. The route holds the handler in an
+/// [`AppHeld`](crate::owner::AppHeld).
 pub(crate) fn route<Err, H, Fut>(handler: H) -> Route<Err>
 where
     Err: ErrorRenderer,
     H: Fn(HttpRequest, Payload) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
 {
-    let handler = Rc::new(handler);
+    let handler = Rc::new(crate::owner::AppHeld::new(handler));
     bind(move |req, payload| {
         let handler = Rc::clone(&handler);
         serve(req, payload, move |req, payload| handler(req, payload))

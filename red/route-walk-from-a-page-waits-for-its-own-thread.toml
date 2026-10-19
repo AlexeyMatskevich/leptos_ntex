@@ -3,6 +3,7 @@ spec = "src/tests/route_walks.rs"
 target = "lib"
 fails = [
     "tests::route_walks::expect_a_page_rendered_while_a_route_walk_runs::when_the_walk_runs_in_the_page_of_another_route::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_rendered_while_a_route_walk_runs::when_the_walk_runs_in_the_page_of_another_route::when_the_routes_are_registered_on_a_service_config::to_loads_its_resource_once",
 ]
 
 [[edit]]

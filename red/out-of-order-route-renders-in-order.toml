@@ -5,5 +5,5 @@ fails = ["tests::rendering::expect_pending_resource_ssr::to_retains_fallback_and
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "                    self.route(\n                        path,\n                        match mode {\n                            SsrMode::OutOfOrder => render_app_to_stream_with_context(\n"
-replace = "                    self.route(\n                        path,\n                        match mode {\n                            SsrMode::OutOfOrder => render_app_to_stream_in_order_with_context(\n"
+find = "                        self.route(\n                            path,\n                            match mode {\n                                SsrMode::OutOfOrder => render_app_to_stream_with_context(\n"
+replace = "                        self.route(\n                            path,\n                            match mode {\n                                SsrMode::OutOfOrder => render_app_to_stream_in_order_with_context(\n"

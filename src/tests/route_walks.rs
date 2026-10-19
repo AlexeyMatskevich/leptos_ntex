@@ -1,9 +1,18 @@
 //! A route walk of `generate_route_list` beside a page that a route of the
-//! adapter renders on another thread, among them a page that walks the
-//! routes of an app itself, beside the cleanup of such a page, beside the
-//! destruction of the payload of a panic of a task that `NtexExecutor` runs
-//! on another thread, beside the end of a walk on another thread, beside
-//! another walk, and inside the app of a walk.
+//! adapter, registered on an `App` or on a `ServiceConfig`, renders on
+//! another thread, among them a page that walks the routes of an app itself,
+//! beside the cleanup of such a page, beside the destruction of the payload
+//! of a panic of a task that `NtexExecutor` runs on another thread, beside
+//! the end of a walk on another thread, beside another walk, and inside the
+//! app of a walk; and a walk beside the destruction of a value of the
+//! application that the adapter holds on another thread: in the future of
+//! `StaticRouteGenerator::try_generate`, in the handler of a route, in the
+//! arguments of `LeptosRoutes::leptos_routes`, in a `PanicResponse` and in
+//! the service of `get_server_fn_service`. A destruction, and the cleanup
+//! of a page, starts before or after the walk; when the walk starts first,
+//! the thread of a destruction runs before the walk what its scenario runs
+//! before the destruction, and in some scenarios also an empty piece of
+//! application code through the adapter.
 
 use super::support::{
     gate::{Pass, gate},
@@ -32,6 +41,46 @@ async fn by_the_deadline<T>(event: impl Future<Output = T>) -> Option<T> {
     ntex::time::timeout(super::step_deadline(), event)
         .await
         .ok()
+}
+
+/// What `LeptosRoutes::leptos_routes` registers routes on: the
+/// implementations of that trait.
+#[derive(Clone, Copy, Debug)]
+enum Registrar {
+    /// An ntex `App`.
+    TheApp,
+    /// The `ServiceConfig` of `App::configure`, through
+    /// `register_leptos_routes`.
+    AServiceConfig,
+}
+
+impl Registrar {
+    /// `app` with the routes of `paths` and `app_fn` registered through the
+    /// implementation of `LeptosRoutes` that this names.
+    fn register<M, T, Err, IV>(
+        self,
+        app: NtexApp<M, T, Err>,
+        paths: Vec<crate::NtexRouteListing>,
+        app_fn: impl Fn() -> IV + Clone + Send + 'static,
+    ) -> NtexApp<M, T, Err>
+    where
+        T: ntex::service::ServiceFactory<
+                ntex::web::WebRequest<Err>,
+                ntex::service::cfg::SharedCfg,
+                Response = ntex::web::WebRequest<Err>,
+                Error = Err::Container,
+                InitError = (),
+            >,
+        Err: ntex::web::ErrorRenderer,
+        IV: IntoView + 'static,
+    {
+        match self {
+            Self::TheApp => app.leptos_routes(paths, app_fn),
+            Self::AServiceConfig => {
+                app.configure(move |cfg| crate::register_leptos_routes(cfg, paths, app_fn))
+            }
+        }
+    }
 }
 
 /// The polls of the future of the loader of a resource, and the channel on
@@ -170,7 +219,9 @@ enum Walking {
 }
 
 impl Walking {
-    fn start(walker: Walker, stop: Stop) -> Self {
+    /// Starts the walk of `walker`; a page that walks is registered through
+    /// `registrar`.
+    fn start(walker: Walker, stop: Stop, registrar: Registrar) -> Self {
         match walker {
             Walker::AThreadOfItsOwn => {
                 let (ended, ending) = oneshot::channel();
@@ -183,7 +234,8 @@ impl Walking {
             Walker::APage => Self::Page(worker(move || async move {
                 let app = walking_app(stop);
                 let routes = crate::generate_route_list(app.clone());
-                let service = test::init_service(NtexApp::new().leptos_routes(routes, app)).await;
+                let service =
+                    test::init_service(registrar.register(NtexApp::new(), routes, app)).await;
                 let response = test::call_service(
                     &service,
                     test::TestRequest::with_uri("/walks").to_request(),
@@ -257,7 +309,8 @@ impl Page {
 }
 
 /// The page at `/page`, rendered in `mode` on a runtime thread of its own
-/// beside a walk run by `walker`: once the page is registered, the walk
+/// and registered through `registrar`, as is the page of a walker that is a
+/// page, beside a walk run by `walker`: once the page is registered, the walk
 /// starts and stops in its app; the page is then requested and let on until
 /// it creates its resource or waits for the walk at the gate between the
 /// walk and the code that the adapter runs; then the walk is let through.
@@ -267,7 +320,7 @@ impl Page {
 /// It runs on a System without a request scope: part of the close of a
 /// request scope runs as application code on the thread of the run, so it
 /// would wait for a walk that never ends.
-async fn beside_a_walk(walker: Walker, mode: SsrMode) -> Rendered {
+async fn beside_a_walk(walker: Walker, mode: SsrMode, registrar: Registrar) -> Rendered {
     let (beyond, mut met) = mpsc::unbounded::<()>();
     let loads = Loads {
         polls: Arc::new(AtomicUsize::new(0)),
@@ -280,7 +333,7 @@ async fn beside_a_walk(walker: Walker, mode: SsrMode) -> Rendered {
     let worker = worker(move || async move {
         let app = loading_app(mode, loads);
         let routes = crate::generate_route_list(app.clone());
-        let service = test::init_service(NtexApp::new().leptos_routes(routes, app)).await;
+        let service = test::init_service(registrar.register(NtexApp::new(), routes, app)).await;
         let _ = ready.send(thread::current().id());
         let _ = requested.await;
         let response =
@@ -306,7 +359,7 @@ async fn beside_a_walk(walker: Walker, mode: SsrMode) -> Rendered {
         pass: Arc::new(Mutex::new(Some(pass))),
         arrived,
     };
-    let walking = Walking::start(walker, stop);
+    let walking = Walking::start(walker, stop, registrar);
     if by_the_deadline(arrivals.next()).await.is_none() {
         return page.rendered(false).await;
     }
@@ -322,12 +375,19 @@ async fn beside_a_walk(walker: Walker, mode: SsrMode) -> Rendered {
 }
 
 lets_expect! {
-    expect(run_with(ntex::rt::DefaultRuntime, move || beside_a_walk(walker, mode))) as a_page_rendered_while_a_route_walk_runs {
+    expect(run_with(ntex::rt::DefaultRuntime, move || beside_a_walk(walker, mode, registrar))) as a_page_rendered_while_a_route_walk_runs {
         let walker = Walker::AThreadOfItsOwn;
         let mode = SsrMode::Async;
+        let registrar = Registrar::TheApp;
 
         to loads_its_resource_once {
             equal(LOADED_ONCE)
+        }
+        when the_routes_are_registered_on_a_service_config {
+            let registrar = Registrar::AServiceConfig;
+            to loads_its_resource_once {
+                equal(LOADED_ONCE)
+            }
         }
         when the_page_renders_in_order {
             let mode = SsrMode::InOrder;
@@ -351,6 +411,12 @@ lets_expect! {
             let walker = Walker::APage;
             to loads_its_resource_once {
                 equal(LOADED_ONCE)
+            }
+            when the_routes_are_registered_on_a_service_config {
+                let registrar = Registrar::AServiceConfig;
+                to loads_its_resource_once {
+                    equal(LOADED_ONCE)
+                }
             }
         }
     }
@@ -426,11 +492,12 @@ fn stopping_page_app(
     }
 }
 
-/// The page at `/page`, rendered in `mode` on a runtime thread of its own,
-/// which is inside its first step as a walk starts on another thread: the
+/// The page at `/page`, rendered in `mode` on a runtime thread of its own
+/// and registered through `registrar`, which is inside its first step as a
+/// walk starts on another thread: the
 /// page creates its resource once the walk reached its app or waits for
 /// the page.
-async fn a_walk_starting_beside_a_page_in_a_step(mode: SsrMode) -> Rendered {
+async fn a_walk_starting_beside_a_page_in_a_step(mode: SsrMode, registrar: Registrar) -> Rendered {
     let (created, mut creations) = mpsc::unbounded::<()>();
     let loads = Loads {
         polls: Arc::new(AtomicUsize::new(0)),
@@ -445,7 +512,7 @@ async fn a_walk_starting_beside_a_page_in_a_step(mode: SsrMode) -> Rendered {
     let worker = worker(move || async move {
         let app = stopping_page_app(mode, inside_pass, AfterItsStop::CreatesItsResource, loads);
         let routes = crate::generate_route_list(app.clone());
-        let service = test::init_service(NtexApp::new().leptos_routes(routes, app)).await;
+        let service = test::init_service(registrar.register(NtexApp::new(), routes, app)).await;
         let _ = ready.send(());
         let _ = requested.await;
         let response =
@@ -487,11 +554,18 @@ async fn a_walk_starting_beside_a_page_in_a_step(mode: SsrMode) -> Rendered {
 }
 
 lets_expect! {
-    expect(run(move || a_walk_starting_beside_a_page_in_a_step(mode))) as a_page_inside_a_step_as_a_route_walk_starts {
+    expect(run(move || a_walk_starting_beside_a_page_in_a_step(mode, registrar))) as a_page_inside_a_step_as_a_route_walk_starts {
         let mode = SsrMode::Async;
+        let registrar = Registrar::TheApp;
 
         to loads_its_resource_once {
             equal(LOADED_ONCE)
+        }
+        when the_routes_are_registered_on_a_service_config {
+            let registrar = Registrar::AServiceConfig;
+            to loads_its_resource_once {
+                equal(LOADED_ONCE)
+            }
         }
         when the_page_renders_in_order {
             let mode = SsrMode::InOrder;
@@ -514,8 +588,9 @@ lets_expect! {
     }
 }
 
-/// The page at `/page`, rendered as `Async` on a runtime thread of its own,
-/// which is inside its first step as a walk starts on another thread and
+/// The page at `/page`, rendered as `Async` on a runtime thread of its own
+/// and registered through `registrar`, which is inside its first step as a
+/// walk starts on another thread and
 /// walks the routes of [`inner_app`] once it passes its stop: once the walk
 /// waits at the gate, the page is let on; whether the walk then reaches its
 /// app is observed for the step deadline and reported as a value; then the
@@ -523,7 +598,7 @@ lets_expect! {
 ///
 /// It runs on a System without a request scope, for the reason that
 /// [`beside_a_walk`] gives.
-async fn a_walk_starting_beside_a_page_that_walks() -> Rendered {
+async fn a_walk_starting_beside_a_page_that_walks(registrar: Registrar) -> Rendered {
     let (created, _creations) = mpsc::unbounded::<()>();
     let loads = Loads {
         polls: Arc::new(AtomicUsize::new(0)),
@@ -543,7 +618,7 @@ async fn a_walk_starting_beside_a_page_that_walks() -> Rendered {
             loads,
         );
         let routes = crate::generate_route_list(app.clone());
-        let service = test::init_service(NtexApp::new().leptos_routes(routes, app)).await;
+        let service = test::init_service(registrar.register(NtexApp::new(), routes, app)).await;
         let _ = ready.send(());
         let _ = requested.await;
         let response =
@@ -588,36 +663,57 @@ async fn a_walk_starting_beside_a_page_that_walks() -> Rendered {
 }
 
 lets_expect! {
-    expect(run_with(ntex::rt::DefaultRuntime, a_walk_starting_beside_a_page_that_walks)) as a_page_that_walks_routes_after_a_step_as_a_route_walk_starts {
+    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_starting_beside_a_page_that_walks(registrar))) as a_page_that_walks_routes_after_a_step_as_a_route_walk_starts {
+        let registrar = Registrar::TheApp;
+
         to loads_its_resource_once {
             equal(LOADED_ONCE)
+        }
+        when the_routes_are_registered_on_a_service_config {
+            let registrar = Registrar::AServiceConfig;
+            to loads_its_resource_once {
+                equal(LOADED_ONCE)
+            }
         }
     }
 }
 
-/// The pass at which the `on_cleanup` hook of the page of [`cleaning_app`]
-/// stops before it creates its resource, and what counts the loads of that
-/// resource.
+/// What the `on_cleanup` hook of the page of [`cleaning_app`] does the next
+/// time it runs.
+enum HookRun {
+    /// Nothing.
+    Idle,
+    /// It stops at the pass, then creates its resource.
+    StopsAt(Pass),
+    /// It creates its resource.
+    GoesOn,
+}
+
+/// What the `on_cleanup` hook of the page of [`cleaning_app`] does the next
+/// time it runs, after which it does nothing, and what counts the loads of
+/// the resource that it creates.
 #[derive(Clone)]
 struct Hook {
-    pass: HeldPass,
+    run: Arc<Mutex<HookRun>>,
     loads: Loads,
 }
 
 /// An application whose page at `/page`, rendered in `mode`, registers on
-/// its root Owner an `on_cleanup` hook that stops at the pass that `hook`
-/// holds when the hook runs and then creates a resource that counts its
+/// its root Owner an `on_cleanup` hook that does what the [`HookRun`] of
+/// `hook` says when the hook runs; the resource that it creates counts its
 /// loads in the loads of `hook`.
 fn cleaning_app(mode: SsrMode, hook: Hook) -> impl Fn() -> AnyView + Clone + Send + 'static {
     move || {
         let hook = hook.clone();
         on_cleanup(move || {
-            let held = hook.pass.lock().unwrap().take();
-            if let Some(pass) = held {
-                pass.through_blocking();
-                let _ = counted_resource(hook.loads.polls.clone());
-                let _ = hook.loads.created.unbounded_send(());
+            let run = std::mem::replace(&mut *hook.run.lock().unwrap(), HookRun::Idle);
+            match run {
+                HookRun::Idle => return,
+                HookRun::StopsAt(pass) => pass.through_blocking(),
+                HookRun::GoesOn => {}
             }
+            let _ = counted_resource(hook.loads.polls.clone());
+            let _ = hook.loads.created.unbounded_send(());
         });
         let mode = mode.clone();
         view! {
@@ -639,73 +735,155 @@ fn cleaning_app(mode: SsrMode, hook: Hook) -> impl Fn() -> AnyView + Clone + Sen
     }
 }
 
+/// Which of the `on_cleanup` hook of a page and a walk on another thread
+/// starts first.
+#[derive(Clone, Copy, Debug)]
+enum HookFirst {
+    /// The hook starts and stops; then the walk starts.
+    TheHook,
+    /// The page renders and its body is read to its end and kept; the walk
+    /// starts and stops in its app; then the body is dropped.
+    TheWalk,
+}
+
 /// The polls of the loader of the resource that the `on_cleanup` hook of
-/// the page at `/page`, rendered in `mode` on a runtime thread of its own,
-/// creates when the hook stops as a walk starts on another thread: the
-/// hook goes on once the walk reached its app or waits at the gate, and
-/// the walk goes on once the hook created its resource.
-async fn a_walk_starting_beside_a_hook(mode: SsrMode) -> usize {
+/// the page at `/page`, rendered in `mode` on a runtime thread of its own and
+/// registered through `registrar`, creates beside a walk on another thread,
+/// `first` saying which of them starts first. The page reads the body of
+/// its response to its end and then drops it.
+///
+/// When the hook starts first, it stops; the walk starts, the hook goes on
+/// once the walk reached its app or waits at the gate, and the walk goes on
+/// once the hook created its resource. When the walk starts first, it starts
+/// once the page read its body to its end, and stops in its app; the page
+/// then drops its body, and the walk goes on once the thread of the page
+/// waits at the gate or the hook created its resource.
+async fn a_walk_starting_beside_a_hook(
+    first: HookFirst,
+    mode: SsrMode,
+    registrar: Registrar,
+) -> usize {
+    let (beyond, mut met) = mpsc::unbounded::<()>();
     let (created, mut creations) = mpsc::unbounded::<()>();
     let loads = Loads {
         polls: Arc::new(AtomicUsize::new(0)),
-        created,
+        created: match first {
+            HookFirst::TheHook => created,
+            HookFirst::TheWalk => beyond.clone(),
+        },
     };
     let polls = loads.polls.clone();
-    let pass: HeldPass = Arc::new(Mutex::new(None));
+    let run = Arc::new(Mutex::new(HookRun::Idle));
     let hook = Hook {
-        pass: pass.clone(),
+        run: run.clone(),
         loads,
     };
-    let (ready, registered) = oneshot::channel::<()>();
+    let (ready, registered) = oneshot::channel::<ThreadId>();
     let (go, requested) = oneshot::channel::<()>();
+    let (read, body_read) = oneshot::channel::<()>();
+    let (release, released) = oneshot::channel::<()>();
     let page = worker(move || async move {
+        use ntex::http::body::MessageBody;
         let app = cleaning_app(mode, hook);
         let routes = crate::generate_route_list(app.clone());
-        let service = test::init_service(NtexApp::new().leptos_routes(routes, app)).await;
-        let _ = ready.send(());
+        let service = test::init_service(registrar.register(NtexApp::new(), routes, app)).await;
+        let _ = ready.send(thread::current().id());
         let _ = requested.await;
-        let response =
+        let mut response =
             test::call_service(&service, test::TestRequest::with_uri("/page").to_request()).await;
-        let _ = test::read_body(response).await;
+        let mut body = response.take_body();
+        while futures::future::poll_fn(|cx| body.poll_next_chunk(cx))
+            .await
+            .is_some()
+        {}
+        let _ = read.send(());
+        let _ = released.await;
+        drop(body);
+        drop(response);
     });
-    let _ = within("the page is registered", registered).await;
-    let (mut inside, inside_pass) = gate();
-    *pass.lock().unwrap() = Some(inside_pass);
-    let _ = go.send(());
-    inside.reached("the hook of the page stops").await;
-
-    let (beyond, mut met) = mpsc::unbounded::<()>();
-    let (gate, walk_pass) = gate();
-    let stop = Stop {
-        pass: Arc::new(Mutex::new(Some(walk_pass))),
-        arrived: beyond.clone(),
-    };
-    let (start, started) = std::sync::mpsc::channel::<()>();
+    let page_thread = within("the page is registered", registered)
+        .await
+        .expect("the page announces its thread");
+    let (walk, walk_pass) = gate();
     let (returned, walk_return) = oneshot::channel::<()>();
-    let walker = thread::spawn(move || {
-        let _ = started.recv();
-        let _ = crate::generate_route_list(stopping_app(stop));
-        let _ = returned.send(());
-    });
-    crate::routes::walk_gate::waits::on_wait(walker.thread().id(), move || {
-        let _ = beyond.unbounded_send(());
-    });
-    let _ = start.send(());
-    within("the walk reaches its app or waits at the gate", met.next()).await;
-    inside.open();
-    within("the hook creates its resource", creations.next()).await;
-    gate.open();
+    match first {
+        HookFirst::TheHook => {
+            let (mut inside, inside_pass) = gate();
+            *run.lock().unwrap() = HookRun::StopsAt(inside_pass);
+            let _ = go.send(());
+            let _ = release.send(());
+            inside.reached("the hook of the page stops").await;
+
+            let stop = Stop {
+                pass: Arc::new(Mutex::new(Some(walk_pass))),
+                arrived: beyond.clone(),
+            };
+            let (start, started) = std::sync::mpsc::channel::<()>();
+            let walker = thread::spawn(move || {
+                let _ = started.recv();
+                let _ = crate::generate_route_list(stopping_app(stop));
+                let _ = returned.send(());
+            });
+            crate::routes::walk_gate::waits::on_wait(walker.thread().id(), move || {
+                let _ = beyond.unbounded_send(());
+            });
+            let _ = start.send(());
+            within("the walk reaches its app or waits at the gate", met.next()).await;
+            inside.open();
+            within("the hook creates its resource", creations.next()).await;
+        }
+        HookFirst::TheWalk => {
+            *run.lock().unwrap() = HookRun::GoesOn;
+            let _ = go.send(());
+            let _ = within("the page reads its body to its end", body_read).await;
+
+            let (arrived, mut arrivals) = mpsc::unbounded::<()>();
+            let stop = Stop {
+                pass: Arc::new(Mutex::new(Some(walk_pass))),
+                arrived,
+            };
+            thread::spawn(move || {
+                let _ = crate::generate_route_list(stopping_app(stop));
+                let _ = returned.send(());
+            });
+            within("the walk reaches its app", arrivals.next()).await;
+            crate::routes::walk_gate::waits::on_wait(page_thread, move || {
+                let _ = beyond.unbounded_send(());
+            });
+            let _ = release.send(());
+            within(
+                "the page waits at the gate or the hook creates its resource",
+                met.next(),
+            )
+            .await;
+        }
+    }
+    walk.open();
     let _ = within("the walk ends", walk_return).await;
     page.finished("the page ends").await;
     polls.load(Ordering::SeqCst)
 }
 
 lets_expect! {
-    expect(run(move || a_walk_starting_beside_a_hook(mode))) as an_on_cleanup_hook_of_a_page_as_a_route_walk_starts {
+    expect(run(move || a_walk_starting_beside_a_hook(first, mode, registrar))) as an_on_cleanup_hook_of_a_page_as_a_route_walk_starts {
+        let first = HookFirst::TheHook;
         let mode = SsrMode::Async;
+        let registrar = Registrar::TheApp;
 
         to loads_the_resource_that_it_creates_once {
             equal(1)
+        }
+        when the_walk_starts_first {
+            let first = HookFirst::TheWalk;
+            to loads_the_resource_that_it_creates_once {
+                equal(1)
+            }
+        }
+        when the_routes_are_registered_on_a_service_config {
+            let registrar = Registrar::AServiceConfig;
+            to loads_the_resource_that_it_creates_once {
+                equal(1)
+            }
         }
         when the_page_renders_in_order {
             let mode = SsrMode::InOrder;
@@ -728,9 +906,9 @@ lets_expect! {
     }
 }
 
-/// A value whose destructor stops at `pass`, then creates a resource whose
-/// loader sends on `loaded`, then announces on `created` that it created the
-/// resource.
+/// A value whose destructor stops at `pass`, when it holds one, then creates
+/// a resource whose loader sends on `loaded`, then announces on `created`
+/// that it created the resource.
 struct Creating {
     pass: Option<Pass>,
     loaded: Option<oneshot::Sender<()>>,
@@ -753,55 +931,177 @@ impl Drop for Creating {
     }
 }
 
+/// Which of the destruction of a [`Creating`] and a walk on another thread
+/// starts first, and, when the walk does, what the thread that destroys the
+/// value ran before the walk started.
+#[derive(Clone, Copy, Debug)]
+enum First {
+    /// The destructor starts and stops; then the walk starts.
+    TheDestruction,
+    /// The walk starts and stops in its app; then the thread that destroys
+    /// the value goes on to the point at which it destroys it. Before the
+    /// walk starts, the thread runs only what its scenario runs before that
+    /// point.
+    TheWalk,
+    /// As [`First::TheWalk`], on a thread that also ran an empty piece of
+    /// application code through the adapter before the walk started.
+    ApplicationCodeThenTheWalk,
+}
+
+/// What the thread that destroys the value of [`a_walk_beside_a_destructor`]
+/// awaits: [`Cue::destroy`] right before the point at which it destroys the
+/// value, and [`Cue::ended`] before it ends.
+struct Cue {
+    ending: oneshot::Receiver<()>,
+    /// What the thread does at [`Cue::destroy`] when the walk starts first.
+    walk_first: Option<WalkFirst>,
+}
+
+/// What the thread that destroys the value does before that point when the
+/// walk starts first.
+struct WalkFirst {
+    /// It runs an empty piece of application code through the adapter
+    /// first.
+    runs_application_code: bool,
+    /// The channel on which it hands its id.
+    ready: oneshot::Sender<ThreadId>,
+    /// The channel on which it learns that the walk stops in its app.
+    go: oneshot::Receiver<()>,
+}
+
+impl Cue {
+    /// When the walk starts first: runs an empty piece of application code
+    /// on this thread through the adapter when the [`First`] of the scenario
+    /// says so, then hands the id of this thread to the specification and
+    /// waits until the walk stops in its app.
+    async fn destroy(&mut self) {
+        if let Some(walk_first) = self.walk_first.take() {
+            if walk_first.runs_application_code {
+                drop(crate::routes::walk_gate::app_run());
+            }
+            let _ = walk_first.ready.send(thread::current().id());
+            let _ = walk_first.go.await;
+        }
+    }
+
+    /// Waits until the specification lets the thread end.
+    async fn ended(self) {
+        let _ = self.ending.await;
+    }
+}
+
 /// Whether the resource that the destructor of a [`Creating`] creates loads,
 /// when `destroying` starts a runtime thread of its own that destroys that
-/// value, and a walk starts on another thread while that destructor stops:
-/// the destructor goes on once the walk reached its app or waits at the
-/// gate, and the walk goes on once the destructor created its resource. The
-/// thread of `destroying` ends once it receives on its channel.
+/// value, and a walk runs on another thread, `first` saying which of them
+/// starts first.
+///
+/// When the destruction starts first, the walk starts while the destructor
+/// stops; the destructor goes on once the walk reached its app or waits at
+/// the gate, and the walk goes on once the destructor created its resource.
+/// When the walk starts first, the thread of `destroying` goes on to the
+/// point at which it destroys the value once the walk stops in its app; the
+/// walk goes on once that thread waits at the gate or the destructor created
+/// its resource. Whether that thread ran application code through the
+/// adapter before the walk started, other than what its scenario runs
+/// before that point, `first` says.
 ///
 /// The scenarios of this function run one at a time in the process, so that
 /// the walk of one of them does not wait at the gate for the walk of
 /// another of them.
-async fn a_walk_starting_beside_a_destructor(
-    destroying: impl FnOnce(Creating, oneshot::Receiver<()>) -> Worker<()>,
+async fn a_walk_beside_a_destructor(
+    first: First,
+    destroying: impl FnOnce(Creating, Cue) -> Worker<()>,
 ) -> bool {
     static ONE_AT_A_TIME: std::sync::LazyLock<futures::lock::Mutex<()>> =
         std::sync::LazyLock::new(|| futures::lock::Mutex::new(()));
     let _alone = ONE_AT_A_TIME.lock().await;
-    let (created, mut creations) = mpsc::unbounded::<()>();
     let (loaded, load) = oneshot::channel::<()>();
-    let (mut inside, inside_pass) = gate();
-    let value = Creating {
-        pass: Some(inside_pass),
-        loaded: Some(loaded),
-        created,
-    };
     let (end, ending) = oneshot::channel::<()>();
-    let destroyer = destroying(value, ending);
-    inside.reached("the destructor of the value stops").await;
-
     let (beyond, mut met) = mpsc::unbounded::<()>();
-    let (gate, walk_pass) = gate();
-    let stop = Stop {
-        pass: Arc::new(Mutex::new(Some(walk_pass))),
-        arrived: beyond.clone(),
-    };
-    let (start, started) = std::sync::mpsc::channel::<()>();
+    let (walk_gate, walk_pass) = gate();
     let (returned, walk_return) = oneshot::channel::<()>();
-    let walker = thread::spawn(move || {
-        let _ = started.recv();
-        let _ = crate::generate_route_list(stopping_app(stop));
-        let _ = returned.send(());
-    });
-    crate::routes::walk_gate::waits::on_wait(walker.thread().id(), move || {
-        let _ = beyond.unbounded_send(());
-    });
-    let _ = start.send(());
-    within("the walk reaches its app or waits at the gate", met.next()).await;
-    inside.open();
-    within("the destructor creates its resource", creations.next()).await;
-    gate.open();
+    let destroyer = match first {
+        First::TheDestruction => {
+            let (created, mut creations) = mpsc::unbounded::<()>();
+            let (mut inside, inside_pass) = gate();
+            let value = Creating {
+                pass: Some(inside_pass),
+                loaded: Some(loaded),
+                created,
+            };
+            let cue = Cue {
+                ending,
+                walk_first: None,
+            };
+            let destroyer = destroying(value, cue);
+            inside.reached("the destructor of the value stops").await;
+
+            let stop = Stop {
+                pass: Arc::new(Mutex::new(Some(walk_pass))),
+                arrived: beyond.clone(),
+            };
+            let (start, started) = std::sync::mpsc::channel::<()>();
+            let walker = thread::spawn(move || {
+                let _ = started.recv();
+                let _ = crate::generate_route_list(stopping_app(stop));
+                let _ = returned.send(());
+            });
+            crate::routes::walk_gate::waits::on_wait(walker.thread().id(), move || {
+                let _ = beyond.unbounded_send(());
+            });
+            let _ = start.send(());
+            within("the walk reaches its app or waits at the gate", met.next()).await;
+            inside.open();
+            within("the destructor creates its resource", creations.next()).await;
+            destroyer
+        }
+        First::TheWalk | First::ApplicationCodeThenTheWalk => {
+            let value = Creating {
+                pass: None,
+                loaded: Some(loaded),
+                created: beyond.clone(),
+            };
+            let (ready, readiness) = oneshot::channel::<ThreadId>();
+            let (go, going) = oneshot::channel::<()>();
+            let cue = Cue {
+                ending,
+                walk_first: Some(WalkFirst {
+                    runs_application_code: matches!(first, First::ApplicationCodeThenTheWalk),
+                    ready,
+                    go: going,
+                }),
+            };
+            let destroyer = destroying(value, cue);
+            let destroying_thread = within(
+                "the thread that destroys the value is ready to destroy it",
+                readiness,
+            )
+            .await
+            .expect("the thread hands its id");
+
+            let (arrived, mut arrivals) = mpsc::unbounded::<()>();
+            let stop = Stop {
+                pass: Arc::new(Mutex::new(Some(walk_pass))),
+                arrived,
+            };
+            thread::spawn(move || {
+                let _ = crate::generate_route_list(stopping_app(stop));
+                let _ = returned.send(());
+            });
+            within("the walk reaches its app", arrivals.next()).await;
+            crate::routes::walk_gate::waits::on_wait(destroying_thread, move || {
+                let _ = beyond.unbounded_send(());
+            });
+            let _ = go.send(());
+            within(
+                "the destruction waits at the gate or creates its resource",
+                met.next(),
+            )
+            .await;
+            destroyer
+        }
+    };
+    walk_gate.open();
     let _ = within("the walk ends", walk_return).await;
     let loaded = by_the_deadline(load).await.is_some_and(|sent| sent.is_ok());
     let _ = end.send(());
@@ -811,7 +1111,7 @@ async fn a_walk_starting_beside_a_destructor(
     loaded
 }
 
-/// Where the task of [`a_walk_starting_beside_a_payload`] is spawned through
+/// Where the task of [`a_walk_beside_a_payload`] is spawned through
 /// `leptos::task::spawn_local`, which `NtexExecutor` runs.
 #[derive(Clone, Copy, Debug)]
 enum Spawned {
@@ -843,16 +1143,18 @@ impl Spawned {
     }
 }
 
-/// [`a_walk_starting_beside_a_destructor`] of a task spawned as `spawned`
-/// that panics with the value as its payload.
-async fn a_walk_starting_beside_a_payload(spawned: Spawned) -> bool {
-    a_walk_starting_beside_a_destructor(move |payload, ending| {
+/// [`a_walk_beside_a_destructor`], `first` starting first, of a task
+/// spawned as `spawned` that panics with the value as its payload; the
+/// point at which the value is destroyed is the spawn of the task.
+async fn a_walk_beside_a_payload(first: First, spawned: Spawned) -> bool {
+    a_walk_beside_a_destructor(first, move |payload, mut cue| {
         worker(move || async move {
             let _ = crate::try_init_executor();
+            cue.destroy().await;
             let life = spawned.spawn(async move {
                 std::panic::resume_unwind(Box::new(payload));
             });
-            let _ = ending.await;
+            cue.ended().await;
             drop(life);
         })
     })
@@ -860,11 +1162,24 @@ async fn a_walk_starting_beside_a_payload(spawned: Spawned) -> bool {
 }
 
 lets_expect! {
-    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_starting_beside_a_payload(spawned))) as the_payload_of_a_panic_of_a_task_as_a_route_walk_starts {
+    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_beside_a_payload(first, spawned))) as the_payload_of_a_panic_of_a_task_as_a_route_walk_starts {
+        let first = First::TheDestruction;
         let spawned = Spawned::InNoScope;
 
         to loads_the_resource_that_its_destructor_creates {
             be_true
+        }
+        when the_walk_starts_first {
+            let first = First::TheWalk;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_thread_ran_application_code_before_the_walk_started {
+                let first = First::ApplicationCodeThenTheWalk;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+            }
         }
         when the_task_runs_in_a_life_of_the_adapter {
             let spawned = Spawned::InALife;
@@ -930,11 +1245,12 @@ fn holding_app(held: HeldBy, value: Creating) -> impl Fn() -> AnyView + Clone + 
     }
 }
 
-/// [`a_walk_starting_beside_a_destructor`] of a walk of `called`, of an app
-/// that holds the value as `held` says, on a thread that runs no
-/// application code through the adapter outside that walk.
+/// [`a_walk_beside_a_destructor`], the destruction starting first, of a
+/// walk of `called`, of an app that holds the value as `held` says, on a
+/// thread that runs no application code through the adapter outside that
+/// walk.
 async fn a_walk_starting_beside_the_end_of_a_walk(called: Called, held: HeldBy) -> bool {
-    a_walk_starting_beside_a_destructor(move |value, ending| {
+    a_walk_beside_a_destructor(First::TheDestruction, move |value, cue| {
         worker(move || async move {
             let _ = crate::try_init_executor();
             let app = holding_app(held, value);
@@ -947,7 +1263,7 @@ async fn a_walk_starting_beside_the_end_of_a_walk(called: Called, held: HeldBy) 
                     ))
                 }
             }));
-            let _ = ending.await;
+            cue.ended().await;
         })
     })
     .await
@@ -1143,6 +1459,699 @@ lets_expect! {
         }
         to leaves_the_routes_that_the_outer_app_renders_after_it_out_of_the_outer_list {
             have(outer) equal(Some(vec![String::from("/")]))
+        }
+    }
+}
+
+/// A [`Creating`] that application closures, which are `Clone`, `Send` and
+/// `Sync`, share: the value is destroyed with the last of their copies.
+type Shared = Arc<Mutex<Creating>>;
+
+/// The [`LeptosOptions`] of a run of `try_generate` whose site root is
+/// `root`.
+fn generation_options(root: &std::path::Path) -> LeptosOptions {
+    LeptosOptions::builder()
+        .output_name("route_walks")
+        .site_root(root.to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build()
+}
+
+/// The payload of the panic of the application code of these scenarios.
+const APP_PANIC: &str = "the app panics during the generation";
+
+/// How the future of `StaticRouteGenerator::try_generate` of a generator
+/// whose additional context holds the value ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Generation {
+    /// The generator has no routes, and the future is polled until it
+    /// completes.
+    Completes,
+    /// The generator has no routes; the additional context panics, through
+    /// `resume_unwind`, when the generation calls it, and the panic leaves
+    /// the future.
+    PanicsInItsApp,
+    /// The generator has no routes, and the future is dropped before its
+    /// first poll.
+    IsDroppedBeforeItsFirstPoll,
+    /// The generator has a static route whose parameters never come; the
+    /// future is polled once, returns `Pending`, and is dropped.
+    IsDroppedPendingAfterItsFirstPoll,
+}
+
+/// An application with the static route `/pending`, whose parameters never
+/// come.
+fn pending_app() -> impl IntoView {
+    let route = StaticRoute::new().prerender_params(
+        futures::future::pending::<leptos_router::static_routes::StaticParamsMap>,
+    );
+    view! {
+        <Router>
+            <Routes fallback=|| ()>
+                <Route path=path!("/pending") ssr=SsrMode::Static(route) view=|| "pending page"/>
+            </Routes>
+        </Router>
+    }
+}
+
+/// The future of `try_generate` of a generator whose additional context
+/// holds `value`, ended as `generation` says, after `cue` let it go to that
+/// end; the generator holds the only copies of the value.
+async fn a_generation_ending(generation: Generation, value: Creating, cue: &mut Cue) {
+    let held: Shared = Arc::new(Mutex::new(value));
+    let context = move || {
+        let _held = &held;
+        if generation == Generation::PanicsInItsApp {
+            std::panic::resume_unwind(Box::new(APP_PANIC));
+        }
+    };
+    let generator = match generation {
+        Generation::IsDroppedPendingAfterItsFirstPoll => {
+            let (listing, generator) =
+                crate::generate_route_list_with_exclusions_and_ssg_and_context(
+                    pending_app,
+                    None,
+                    context,
+                );
+            drop(listing);
+            generator
+        }
+        _ => crate::StaticRouteGenerator::new(&leptos_router::RouteList::new(), || (), context),
+    };
+    let root = crate::tests::temp_site_root("route_walks_generation");
+    let options = generation_options(&root);
+    let mut generating = Box::pin(generator.try_generate(&options));
+    cue.destroy().await;
+    match generation {
+        Generation::Completes | Generation::PanicsInItsApp => {
+            let _ =
+                futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(generating)).await;
+        }
+        Generation::IsDroppedBeforeItsFirstPoll => drop(generating),
+        Generation::IsDroppedPendingAfterItsFirstPoll => {
+            let first = futures::poll!(generating.as_mut());
+            assert!(
+                first.is_pending(),
+                "the generation waits for the parameters of its static route"
+            );
+            drop(generating);
+        }
+    }
+}
+
+/// [`a_walk_beside_a_destructor`], `first` starting first, of a value that
+/// the generation of [`a_generation_ending`] holds.
+async fn a_walk_beside_the_end_of_a_generation(first: First, generation: Generation) -> bool {
+    a_walk_beside_a_destructor(first, move |value, mut cue| {
+        worker(move || async move {
+            let _ = crate::try_init_executor();
+            a_generation_ending(generation, value, &mut cue).await;
+            cue.ended().await;
+        })
+    })
+    .await
+}
+
+lets_expect! {
+    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_beside_the_end_of_a_generation(first, generation))) as a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts {
+        let first = First::TheDestruction;
+        let generation = Generation::Completes;
+
+        to loads_the_resource_that_its_destructor_creates {
+            be_true
+        }
+        when the_walk_starts_first {
+            let first = First::TheWalk;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_thread_ran_application_code_before_the_walk_started {
+                let first = First::ApplicationCodeThenTheWalk;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+            }
+        }
+        when the_app_panics_during_the_generation {
+            let generation = Generation::PanicsInItsApp;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_future_of_the_generation_is_dropped_before_its_first_poll {
+            let generation = Generation::IsDroppedBeforeItsFirstPoll;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_walk_starts_first {
+                let first = First::TheWalk;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+                when the_thread_ran_application_code_before_the_walk_started {
+                    let first = First::ApplicationCodeThenTheWalk;
+                    to loads_the_resource_that_its_destructor_creates {
+                        be_true
+                    }
+                }
+            }
+        }
+        when the_future_of_the_generation_is_dropped_pending_after_its_first_poll {
+            let generation = Generation::IsDroppedPendingAfterItsFirstPoll;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+    }
+}
+
+/// The payload of the panic that leaves the future of `try_generate` of a
+/// generator without routes whose additional context panics with
+/// [`APP_PANIC`], or `None` when the future completes.
+async fn the_panic_of_a_generation_whose_app_panics() -> Option<String> {
+    let generator = crate::StaticRouteGenerator::new(
+        &leptos_router::RouteList::new(),
+        || (),
+        || std::panic::resume_unwind(Box::new(APP_PANIC)),
+    );
+    let root = crate::tests::temp_site_root("route_walks_generation_panic");
+    let options = generation_options(&root);
+    futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+        generator.try_generate(&options),
+    ))
+    .await
+    .err()
+    .map(|payload| {
+        payload.downcast_ref::<&str>().map_or_else(
+            || String::from("a payload of another type"),
+            |text| (*text).to_owned(),
+        )
+    })
+}
+
+lets_expect! {
+    expect(run(the_panic_of_a_generation_whose_app_panics)) as the_future_of_a_generation_whose_app_panics {
+        to continues_the_panic_with_its_payload {
+            equal(Some(String::from(APP_PANIC)))
+        }
+    }
+}
+
+/// The public function of the adapter that builds the route whose handler
+/// holds the value, and its argument that holds it.
+#[derive(Clone, Copy, Debug)]
+enum BuiltBy {
+    /// `render_app_to_stream`, its app.
+    RenderAppToStream,
+    /// `render_app_to_stream_in_order`, its app.
+    RenderAppToStreamInOrder,
+    /// `render_app_async`, its app.
+    RenderAppAsync,
+    /// `render_app_to_stream_with_context`, its additional context.
+    RenderAppToStreamWithContext,
+    /// `render_app_to_stream_with_context_and_replace_blocks`, its
+    /// additional context.
+    RenderAppToStreamWithContextAndReplaceBlocks,
+    /// `render_app_to_stream_in_order_with_context`, its additional
+    /// context.
+    RenderAppToStreamInOrderWithContext,
+    /// `render_app_async_with_context`, its additional context.
+    RenderAppAsyncWithContext,
+    /// `file_and_error_handler`, its shell.
+    FileAndErrorHandler,
+    /// `file_and_error_handler_with_context`, its additional context.
+    FileAndErrorHandlerWithContext,
+    /// `handle_server_fns_with_context`, its additional context.
+    HandleServerFnsWithContext,
+    /// `LeptosRoutes::leptos_routes`, registered through the registrar,
+    /// with the listing of a static route, its app.
+    LeptosRoutesForAStaticListing(Registrar),
+}
+
+/// The service that ntex builds of an app with the route that `built`
+/// builds with an argument that holds `value`; the route holds the only
+/// copies of the value.
+async fn a_service_of_a_route(built: BuiltBy, value: Creating) -> impl Sized {
+    use leptos_router::Method::Get;
+    let held: Shared = Arc::new(Mutex::new(value));
+    let context = move || {
+        let _held = &held;
+    };
+    let app = {
+        let context = context.clone();
+        move || context()
+    };
+    let route = |built_route| NtexApp::new().route("/held", built_route);
+    let service = match built {
+        BuiltBy::RenderAppToStream => route(crate::render_app_to_stream(app, Get)),
+        BuiltBy::RenderAppToStreamInOrder => route(crate::render_app_to_stream_in_order(app, Get)),
+        BuiltBy::RenderAppAsync => route(crate::render_app_async(app, Get)),
+        BuiltBy::RenderAppToStreamWithContext => route(crate::render_app_to_stream_with_context(
+            context,
+            || (),
+            Get,
+        )),
+        BuiltBy::RenderAppToStreamWithContextAndReplaceBlocks => route(
+            crate::render_app_to_stream_with_context_and_replace_blocks(context, || (), Get, true),
+        ),
+        BuiltBy::RenderAppToStreamInOrderWithContext => route(
+            crate::render_app_to_stream_in_order_with_context(context, || (), Get),
+        ),
+        BuiltBy::RenderAppAsyncWithContext => {
+            route(crate::render_app_async_with_context(context, || (), Get))
+        }
+        BuiltBy::FileAndErrorHandler => route(crate::file_and_error_handler(move |_| app())),
+        BuiltBy::FileAndErrorHandlerWithContext => {
+            route(crate::file_and_error_handler_with_context(context, |_| ()))
+        }
+        BuiltBy::HandleServerFnsWithContext => {
+            route(crate::handle_server_fns_with_context(context))
+        }
+        BuiltBy::LeptosRoutesForAStaticListing(registrar) => registrar.register(
+            NtexApp::new(),
+            vec![crate::NtexRouteListing::new(
+                String::from("/held"),
+                SsrMode::Static(StaticRoute::new()),
+                [Get],
+                Vec::new(),
+            )],
+            app,
+        ),
+    };
+    test::init_service(service).await
+}
+
+/// How the service of the route of [`a_walk_beside_the_end_of_a_service`]
+/// ends.
+#[derive(Clone, Copy, Debug)]
+enum ServiceEnd {
+    /// The service of the app of [`a_service_of_a_route`] is dropped.
+    Dropped,
+    /// The worker of a server of `ntex::web::test::server` whose app has
+    /// the route of `render_app_to_stream` stops gracefully.
+    TheWorkerStops,
+}
+
+/// A server of `ntex::web::test::server` whose app has the route of
+/// `render_app_to_stream`, whose app holds `value`: the app of the worker
+/// that builds it first holds the only copies of the value.
+async fn a_server_of_a_route(value: Creating) -> test::TestServer {
+    let slot = Arc::new(Mutex::new(Some(value)));
+    test::server(move || {
+        let held = Arc::new(Mutex::new(slot.lock().unwrap().take()));
+        async move {
+            NtexApp::new().route(
+                "/held",
+                crate::render_app_to_stream(
+                    move || {
+                        let _held = &held;
+                    },
+                    leptos_router::Method::Get,
+                ),
+            )
+        }
+    })
+    .await
+}
+
+/// [`a_walk_beside_a_destructor`], `first` starting first, of a value that
+/// the handler of a route built as `built` holds, destroyed as `end` says.
+async fn a_walk_beside_the_end_of_a_service(first: First, built: BuiltBy, end: ServiceEnd) -> bool {
+    a_walk_beside_a_destructor(first, move |value, mut cue| {
+        worker(move || async move {
+            let _ = crate::try_init_executor();
+            match end {
+                ServiceEnd::Dropped => {
+                    let service = a_service_of_a_route(built, value).await;
+                    cue.destroy().await;
+                    drop(service);
+                    cue.ended().await;
+                }
+                ServiceEnd::TheWorkerStops => {
+                    let server = a_server_of_a_route(value).await;
+                    cue.destroy().await;
+                    server.stop().await;
+                    cue.ended().await;
+                    drop(server);
+                }
+            }
+        })
+    })
+    .await
+}
+
+lets_expect! {
+    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_beside_the_end_of_a_service(first, built, end))) as a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts {
+        let first = First::TheDestruction;
+        let built = BuiltBy::RenderAppToStream;
+        let end = ServiceEnd::Dropped;
+
+        to loads_the_resource_that_its_destructor_creates {
+            be_true
+        }
+        when the_walk_starts_first {
+            let first = First::TheWalk;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_thread_ran_application_code_before_the_walk_started {
+                let first = First::ApplicationCodeThenTheWalk;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+            }
+        }
+        when the_worker_of_a_server_with_the_route_stops {
+            let end = ServiceEnd::TheWorkerStops;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_renders_in_order {
+            let built = BuiltBy::RenderAppToStreamInOrder;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_renders_async {
+            let built = BuiltBy::RenderAppAsync;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_streams_with_additional_context {
+            let built = BuiltBy::RenderAppToStreamWithContext;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_streams_with_additional_context_and_replaced_blocks {
+            let built = BuiltBy::RenderAppToStreamWithContextAndReplaceBlocks;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_renders_in_order_with_additional_context {
+            let built = BuiltBy::RenderAppToStreamInOrderWithContext;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_renders_async_with_additional_context {
+            let built = BuiltBy::RenderAppAsyncWithContext;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_is_the_file_and_error_handler {
+            let built = BuiltBy::FileAndErrorHandler;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_is_the_file_and_error_handler_with_additional_context {
+            let built = BuiltBy::FileAndErrorHandlerWithContext;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_handles_server_functions_with_additional_context {
+            let built = BuiltBy::HandleServerFnsWithContext;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_route_serves_a_static_listing_of_leptos_routes {
+            let built = BuiltBy::LeptosRoutesForAStaticListing(Registrar::TheApp);
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_routes_are_registered_on_a_service_config {
+                let built = BuiltBy::LeptosRoutesForAStaticListing(Registrar::AServiceConfig);
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+            }
+        }
+    }
+}
+
+/// The argument of `LeptosRoutes::leptos_routes` that holds the value; the
+/// call registers no route that holds it.
+#[derive(Clone, Copy, Debug)]
+enum Argument {
+    /// The app, with no listing.
+    TheAppFn,
+    /// The `prerender_params` of the static route of a listing that is
+    /// excluded.
+    AnExcludedListing,
+}
+
+/// The app that `registrar` builds with `LeptosRoutes::leptos_routes`,
+/// whose `argument` holds `value`; the call holds the only copies of the
+/// value.
+fn a_registration(registrar: Registrar, argument: Argument, value: Creating) -> impl Sized {
+    let held: Shared = Arc::new(Mutex::new(value));
+    let (paths, app_fn): (Vec<crate::NtexRouteListing>, Box<dyn Fn() + Send + Sync>) =
+        match argument {
+            Argument::TheAppFn => (
+                Vec::new(),
+                Box::new(move || {
+                    let _held = &held;
+                }),
+            ),
+            Argument::AnExcludedListing => {
+                let route = StaticRoute::new().prerender_params(move || {
+                    let _held = &held;
+                    async { leptos_router::static_routes::StaticParamsMap(Vec::new()) }
+                });
+                let mut listing = crate::NtexRouteListing::new(
+                    String::from("/held"),
+                    SsrMode::Static(route),
+                    [leptos_router::Method::Get],
+                    Vec::new(),
+                );
+                listing.exclude = true;
+                (vec![listing], Box::new(|| ()))
+            }
+        };
+    let app_fn = Arc::new(app_fn);
+    let app_fn = move || app_fn();
+    registrar.register(NtexApp::new(), paths, app_fn)
+}
+
+/// [`a_walk_beside_a_destructor`], `first` starting first, of a value that
+/// `argument` of a registration on `registrar` holds; the point at which the
+/// value is destroyed is the registration.
+async fn a_walk_beside_the_end_of_a_registration(
+    first: First,
+    registrar: Registrar,
+    argument: Argument,
+) -> bool {
+    a_walk_beside_a_destructor(first, move |value, mut cue| {
+        worker(move || async move {
+            let _ = crate::try_init_executor();
+            cue.destroy().await;
+            let _app = a_registration(registrar, argument, value);
+            cue.ended().await;
+        })
+    })
+    .await
+}
+
+lets_expect! {
+    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_beside_the_end_of_a_registration(first, registrar, argument))) as a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts {
+        let first = First::TheDestruction;
+        let registrar = Registrar::TheApp;
+        let argument = Argument::TheAppFn;
+
+        to loads_the_resource_that_its_destructor_creates {
+            be_true
+        }
+        when the_walk_starts_first {
+            let first = First::TheWalk;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_thread_ran_application_code_before_the_walk_started {
+                let first = First::ApplicationCodeThenTheWalk;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+            }
+        }
+        when the_argument_is_an_excluded_listing {
+            let argument = Argument::AnExcludedListing;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+        }
+        when the_routes_are_registered_on_a_service_config {
+            let registrar = Registrar::AServiceConfig;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_argument_is_an_excluded_listing {
+                let argument = Argument::AnExcludedListing;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+            }
+        }
+    }
+}
+
+/// The value that the middleware of [`HeldByItsMiddleware`] takes as it
+/// builds its service.
+static MIDDLEWARE_VALUE: Mutex<Option<Creating>> = Mutex::new(None);
+
+/// A server function whose middleware holds [`MIDDLEWARE_VALUE`].
+#[server(name = HeldByItsMiddleware, prefix = "/route_walks", endpoint = "held", server = crate::NtexServerFnBackend)]
+#[middleware(HoldsTheValue)]
+async fn held_by_its_middleware() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+/// A server-function middleware whose service takes [`MIDDLEWARE_VALUE`]
+/// and holds it.
+struct HoldsTheValue;
+
+impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse> for HoldsTheValue {
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(
+            inner.ser,
+            Holding {
+                inner,
+                _value: MIDDLEWARE_VALUE.lock().unwrap().take(),
+            },
+        )
+    }
+}
+
+/// The service of [`HoldsTheValue`].
+struct Holding {
+    inner: server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse>,
+    _value: Option<Creating>,
+}
+
+impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerResponse> for Holding {
+    fn run(
+        &mut self,
+        req: crate::NtexRequest,
+        _: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::NtexServerResponse> + Send>> {
+        self.inner.run(req)
+    }
+}
+
+/// What holds the value of [`a_walk_beside_the_end_of_a_holder`].
+#[derive(Clone, Copy, Debug)]
+enum Holder {
+    /// The function of a `PanicResponse` registered with `App::state`,
+    /// destroyed as the service of the app is dropped.
+    APanicResponse,
+    /// The middleware of the server function of the service of
+    /// `get_server_fn_service`, after one run of the service.
+    TheServiceOfAServerFunction,
+    /// As [`Holder::TheServiceOfAServerFunction`], with the service handed
+    /// after its run to another runtime thread, which runs no application
+    /// code through the adapter before it drops the service.
+    TheServiceOfAServerFunctionOnAnotherThread,
+}
+
+/// [`a_walk_beside_a_destructor`], `first` starting first, of a value that
+/// `holder` holds, destroyed as `holder` is dropped.
+async fn a_walk_beside_the_end_of_a_holder(first: First, holder: Holder) -> bool {
+    a_walk_beside_a_destructor(first, move |value, mut cue| {
+        worker(move || async move {
+            let _ = crate::try_init_executor();
+            match holder {
+                Holder::APanicResponse => {
+                    let held: Shared = Arc::new(Mutex::new(value));
+                    let answer = crate::PanicResponse::new(move |_| {
+                        let _held = &held;
+                        ntex::web::HttpResponse::InternalServerError().finish()
+                    });
+                    let service = test::init_service(NtexApp::new().state(answer)).await;
+                    cue.destroy().await;
+                    drop(service);
+                }
+                Holder::TheServiceOfAServerFunction
+                | Holder::TheServiceOfAServerFunctionOnAnotherThread => {
+                    crate::register_explicit::<HeldByItsMiddleware>();
+                    *MIDDLEWARE_VALUE.lock().unwrap() = Some(value);
+                    let mut service = crate::get_server_fn_service(
+                        <HeldByItsMiddleware as server_fn::ServerFn>::PATH,
+                        &ntex::http::Method::POST,
+                    )
+                    .expect("the function is registered");
+                    let req = test::TestRequest::post()
+                        .uri(<HeldByItsMiddleware as server_fn::ServerFn>::PATH)
+                        .to_http_request();
+                    let _ = service
+                        .run(crate::NtexRequest::from((req, ntex::http::Payload::None)))
+                        .await;
+                    if matches!(holder, Holder::TheServiceOfAServerFunctionOnAnotherThread) {
+                        worker(move || async move {
+                            let _ = crate::try_init_executor();
+                            cue.destroy().await;
+                            drop(service);
+                            cue.ended().await;
+                        })
+                        .finished("the thread that drops the service ends")
+                        .await;
+                        return;
+                    }
+                    cue.destroy().await;
+                    drop(service);
+                }
+            }
+            cue.ended().await;
+        })
+    })
+    .await
+}
+
+lets_expect! {
+    expect(run_with(ntex::rt::DefaultRuntime, move || a_walk_beside_the_end_of_a_holder(first, holder))) as a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts {
+        let first = First::TheDestruction;
+        let holder = Holder::APanicResponse;
+
+        to loads_the_resource_that_its_destructor_creates {
+            be_true
+        }
+        when the_walk_starts_first {
+            let first = First::TheWalk;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_thread_ran_application_code_before_the_walk_started {
+                let first = First::ApplicationCodeThenTheWalk;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+            }
+        }
+        when the_holder_is_the_service_of_a_server_function {
+            let holder = Holder::TheServiceOfAServerFunction;
+            to loads_the_resource_that_its_destructor_creates {
+                be_true
+            }
+            when the_walk_starts_first {
+                let first = First::TheWalk;
+                to loads_the_resource_that_its_destructor_creates {
+                    be_true
+                }
+                when the_service_is_dropped_on_a_thread_that_ran_no_application_code {
+                    let holder = Holder::TheServiceOfAServerFunctionOnAnotherThread;
+                    to loads_the_resource_that_its_destructor_creates {
+                        be_true
+                    }
+                }
+            }
         }
     }
 }

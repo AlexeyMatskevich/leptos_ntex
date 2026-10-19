@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    process();\n    OwnerContextFuture::new(work)\n"
-replace = "    OwnerContextFuture::new(work)\n"
+find = "        process();\n        work.await\n"
+replace = "        work.await\n"

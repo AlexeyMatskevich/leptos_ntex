@@ -1,6 +1,7 @@
 //! Configuration knobs for the server-function dispatcher and helpers
 //! that enforce payload limits while collecting request bodies.
 
+use crate::owner::AppHeld;
 use bytes::{Bytes as SfBytes, BytesMut as SfBytesMut};
 use ntex::http::{Payload, header};
 use ntex::web::{HttpRequest, HttpResponse};
@@ -181,13 +182,16 @@ impl Default for LeptosServerFnConfig {
 /// # }
 /// ```
 #[derive(Clone)]
-pub struct PanicResponse(Arc<dyn Fn(&HttpRequest) -> HttpResponse + Send + Sync>);
+pub struct PanicResponse(Arc<AppHeld<Respond>>);
+
+/// The function of a [`PanicResponse`].
+type Respond = Box<dyn Fn(&HttpRequest) -> HttpResponse + Send + Sync>;
 
 impl PanicResponse {
     /// The `PanicResponse` whose response for a request is the one that
     /// `respond` returns for it.
     pub fn new(respond: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static) -> Self {
-        Self(Arc::new(respond))
+        Self(Arc::new(AppHeld::new(Box::new(respond))))
     }
 
     /// Whether `response` is the response with which the adapter answered a

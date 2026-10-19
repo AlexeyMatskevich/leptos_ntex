@@ -222,31 +222,71 @@ impl NtexRouteListing {
 /// functions on different threads run one at a time, so the end of one of
 /// them does not end the suppression for the other.
 ///
-/// A walk of these functions does not overlap the calls and polls that the
-/// adapter makes of the code of a page of a route of
-/// [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes) rendered
-/// as `OutOfOrder`, `PartiallyBlocked`, `InOrder` or `Async` on another thread,
-/// nor the `on_cleanup` hooks that run as the adapter cleans up the root Owner
-/// of such a page there, where that code starts no walk of these functions. The
-/// walk waits until that thread returns from the outermost call, poll or
-/// destruction in which the adapter runs application code, and a call or poll
-/// of that code that starts during the walk waits until the walk ends, so a
-/// resource that such a page creates as it renders loads. For a walk of these
-/// functions that the code of a page of such a route rendered as `Async` calls,
-/// a call or poll of the code of a page of such a route rendered as `Async` on
-/// another thread that starts during that walk waits until the walk ends. A
-/// walk on another thread that waits for the code of the page that calls such a
-/// walk goes on once that code calls the walk, and a resource that this page
-/// creates as it renders after that walk returned loads. Do not call this
-/// function while holding a lock for which application code that the adapter
-/// runs on another thread, in a call, poll or destruction, can wait.
-/// [`try_init_executor`] says when a resource that a task of an executor other
-/// than [`NtexExecutor`](crate::NtexExecutor) creates during a walk of these
-/// functions on another thread does not load.
+/// A walk of these functions does not overlap the following calls, polls and
+/// destructions of application code that the adapter makes on another thread,
+/// where that code starts no walk of these functions:
 ///
-/// What the two paragraphs above say about walks and code on different
-/// threads need not hold for a walk, nor for application code that the
-/// adapter runs, on a thread whose thread-local values are being destroyed.
+/// - the calls and polls of the code of a page of a route of
+///   [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes)
+///   rendered as `OutOfOrder`, `PartiallyBlocked`, `InOrder` or `Async`, and
+///   the `on_cleanup` hooks that run as the adapter cleans up the root Owner
+///   of such a page;
+/// - the polls and the destruction, also before its first poll, of the future
+///   of [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate),
+///   which destroy the values of the application that the generator holds;
+/// - the destruction of the values of the application that the handler of a
+///   route holds, as ntex drops the service of the route, for a route that a
+///   `render_app_*` function, `file_and_error_handler`,
+///   `file_and_error_handler_with_context` or
+///   `handle_server_fns_with_context` returns, or that
+///   `LeptosRoutes::leptos_routes` registers for the listing of a static
+///   route;
+/// - the destruction, as `LeptosRoutes::leptos_routes` returns, on an `App`
+///   or through [`register_leptos_routes`](crate::register_leptos_routes), of
+///   the app that it takes with no listing and of a listing that it takes
+///   excluded;
+/// - the destruction of the function of a
+///   [`PanicResponse`](crate::PanicResponse) registered with `App::state`, as
+///   ntex drops the service of the application;
+/// - the destruction of the middleware of the function of a service that
+///   [`get_server_fn_service`](crate::get_server_fn_service) returned, as the
+///   service is dropped after a run of it;
+/// - the destruction of the payload of a panic of a task spawned through
+///   `leptos::task::spawn_local` that [`NtexExecutor`](crate::NtexExecutor)
+///   runs.
+///
+/// The walk waits until that thread returns from the outermost of them, so a
+/// resource that such code creates loads, and a call or poll of the code of
+/// such a page that starts during the walk waits until the walk ends. For a
+/// walk of these functions that the code of a page of such a route rendered
+/// as `Async` calls, a call or poll of the code of a page of such a route
+/// rendered as `Async` on another thread that starts during that walk waits
+/// until the walk ends. A walk on another thread that waits for the code of
+/// the page that calls such a walk goes on once that code calls the walk, and
+/// a resource that this page creates as it renders after that walk returned
+/// loads. Do not call this function while holding a lock for which
+/// application code that the adapter runs on another thread, in a call, poll
+/// or destruction, can wait. In the same way, do not hold a lock for which the
+/// app of a walk of these functions on another thread can wait while making
+/// the adapter run one of the calls, polls and destructions in the list above,
+/// for example by calling `LeptosRoutes::leptos_routes`, by polling or dropping
+/// the future of `StaticRouteGenerator::try_generate`, or by dropping a service
+/// or a value that the list names: that call, poll or destruction waits until
+/// the walk ends.
+///
+/// The list above does not name these: the destruction of a
+/// [`NtexRouteListing`] or a [`StaticRouteGenerator`] that the application
+/// holds or drops, with the values of the application that it holds; the
+/// destruction of a value of the application in a copy that the application
+/// keeps itself; a walk of `RouteList::generate` of `leptos_router` that the
+/// application calls directly, which is no walk of these functions.
+/// [`try_init_executor`] says when a resource that a task of an executor
+/// other than [`NtexExecutor`](crate::NtexExecutor) creates during a walk of
+/// these functions on another thread does not load.
+///
+/// What this documentation says about walks and code on different threads
+/// need not hold for a walk, nor for application code that the adapter runs,
+/// on a thread whose thread-local values are being destroyed.
 ///
 /// A walk of these functions that the app of a walk of these functions
 /// calls on the same thread runs inside that walk, and its end clears the

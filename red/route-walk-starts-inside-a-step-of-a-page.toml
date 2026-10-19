@@ -6,6 +6,7 @@ fails = [
     "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_page_renders_in_order::to_loads_its_resource_once",
     "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_page_streams_out_of_order::to_loads_its_resource_once",
     "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_page_is_partially_blocked::to_loads_its_resource_once",
+    "tests::route_walks::expect_a_page_inside_a_step_as_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::to_loads_its_resource_once",
 ]
 
 [[edit]]

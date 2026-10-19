@@ -1,0 +1,17 @@
+about = "a PanicResponse holds its function without the gate of the route walks, so the values of the application that the function holds are destroyed with the last PanicResponse while a walk on another thread runs its app, and a resource that such a destructor creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::when_the_walk_starts_first::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "pub struct PanicResponse(Arc<AppHeld<Respond>>);\n"
+replace = "pub struct PanicResponse(Arc<Respond>);\n"
+
+[[edit]]
+file = "src/config.rs"
+find = "        Self(Arc::new(AppHeld::new(Box::new(respond))))\n"
+replace = "        Self(Arc::new(Box::new(respond)))\n"

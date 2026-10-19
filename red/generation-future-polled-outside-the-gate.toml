@@ -1,0 +1,12 @@
+about = "the polls of the future of try_generate run outside the gate of the route walks, so the last copy of a value of the application that the generator holds is destroyed at the end of the generation while a walk on another thread runs its app, and a resource that the destructor creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_app_panics_during_the_generation::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let _app = crate::routes::walk_gate::app_run();\n        let _restore = RestoreOwner::capture();\n        self.get_mut()\n"
+replace = "        let _restore = RestoreOwner::capture();\n        self.get_mut()\n"

@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::entry::{Refusal, terminating};
-use crate::owner::{Bare, Boundary, Stopped, bounded, bounded_body, caught};
+use crate::owner::{AppHeld, Bare, Boundary, Stopped, bounded, bounded_body, caught};
 use crate::server_fn::handlers::settle_form_redirect;
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
@@ -358,7 +358,7 @@ pub fn get_server_fn_service(
         ser,
         Shielded {
             server_fn,
-            chain: None,
+            chain: AppHeld::new(None),
         },
     ))
 }
@@ -377,10 +377,10 @@ pub(crate) fn dispatched(
 
 /// The service of [`get_server_fn_service`]: [`chain`] of `server_fn` and its
 /// middleware, built at the first run that gets that far, inside the
-/// boundary of [`Shielded::run`].
+/// boundary of [`Shielded::run`], and held in an [`AppHeld`].
 struct Shielded {
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
-    chain: Option<BoxedService<NtexRequest, NtexServerResponse>>,
+    chain: AppHeld<Option<BoxedService<NtexRequest, NtexServerResponse>>>,
 }
 
 impl Service<NtexRequest, NtexServerResponse> for Shielded {

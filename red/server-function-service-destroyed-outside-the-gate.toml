@@ -1,0 +1,18 @@
+about = "the service of get_server_fn_service holds the middleware of its function without the gate of the route walks, so the values of the application that the middleware holds are destroyed with the service while a walk on another thread runs its app, and a resource that such a destructor creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::when_the_holder_is_the_service_of_a_server_function::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::when_the_holder_is_the_service_of_a_server_function::when_the_walk_starts_first::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::when_the_holder_is_the_service_of_a_server_function::when_the_walk_starts_first::when_the_service_is_dropped_on_a_thread_that_ran_no_application_code::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "    chain: AppHeld<Option<BoxedService<NtexRequest, NtexServerResponse>>>,\n"
+replace = "    chain: Option<BoxedService<NtexRequest, NtexServerResponse>>,\n"
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "            chain: AppHeld::new(None),\n"
+replace = "            chain: None,\n"

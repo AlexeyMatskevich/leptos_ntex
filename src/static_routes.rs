@@ -913,11 +913,12 @@ impl StaticRouteGenerator {
     /// the file of a static page, such as one whose last segment is `index`, is
     /// listed without being rendered or published; its error does not say what
     /// makes the path invalid.
-    pub async fn try_generate(
+    pub fn try_generate(
         self,
         options: &LeptosOptions,
-    ) -> Result<StaticGenerationReport, StaticGenerationError> {
-        crate::entry::start(async move { (self.0)(options).await }).await
+    ) -> impl std::future::Future<Output = Result<StaticGenerationReport, StaticGenerationError>>
+    {
+        crate::entry::start(async move { (self.0)(options).await })
     }
 }
 

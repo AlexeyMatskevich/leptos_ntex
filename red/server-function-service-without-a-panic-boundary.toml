@@ -14,5 +14,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = "    Some(BoxedService::new(\n        ser,\n        Shielded {\n            server_fn,\n            chain: None,\n        },\n    ))\n"
+find = "    Some(BoxedService::new(\n        ser,\n        Shielded {\n            server_fn,\n            chain: AppHeld::new(None),\n        },\n    ))\n"
 replace = "    let _ = ser;\n    let middleware = server_fn.middleware();\n    Some(chain(server_fn, &middleware))\n"

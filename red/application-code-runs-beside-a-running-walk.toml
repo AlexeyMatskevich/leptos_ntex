@@ -1,0 +1,18 @@
+about = "application code that the adapter runs on a thread whose gate a route walk holds does not wait for that walk to end, so a destruction of a value of the application, or the cleanup of a page, that starts on such a thread while a walk on another thread runs its app overlaps the walk, and a resource that the destructor or an on_cleanup hook creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_the_payload_of_a_panic_of_a_task_as_a_route_walk_starts::when_the_walk_starts_first::when_the_thread_ran_application_code_before_the_walk_started::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_walk_starts_first::when_the_thread_ran_application_code_before_the_walk_started::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_a_static_route_generator_as_its_generation_ends_and_a_route_walk_starts::when_the_future_of_the_generation_is_dropped_before_its_first_poll::when_the_walk_starts_first::when_the_thread_ran_application_code_before_the_walk_started::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_the_handler_of_a_route_as_its_service_is_dropped_and_a_route_walk_starts::when_the_walk_starts_first::when_the_thread_ran_application_code_before_the_walk_started::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::when_the_walk_starts_first::when_the_thread_ran_application_code_before_the_walk_started::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::when_the_walk_starts_first::when_the_thread_ran_application_code_before_the_walk_started::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_application_handler_as_its_holder_is_dropped_and_a_route_walk_starts::when_the_holder_is_the_service_of_a_server_function::when_the_walk_starts_first::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_an_on_cleanup_hook_of_a_page_as_a_route_walk_starts::when_the_walk_starts_first::to_loads_the_resource_that_it_creates_once",
+]
+
+[[edit]]
+file = "src/routes/walk_gate.rs"
+find = "        if state.walkers > 0 {\n            #[cfg(test)]\n            waits::waiting();\n            state = gate.wait_while(state, |state| state.walkers > 0);\n        }\n"
+replace = ""

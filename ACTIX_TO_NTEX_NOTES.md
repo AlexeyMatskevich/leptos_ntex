@@ -441,8 +441,9 @@ islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
   Other `SendWrapper` values still require origin-thread polling and destruction.
 - `leptos_server` 0.8.7 keeps the flag that suppresses the loading of
   resources during a route walk in one static of the process. The rustdoc of
-  `generate_route_list` says which code of the pages of this adapter a walk
-  of the `generate_route_list*` functions does not overlap.
+  `generate_route_list` says which calls, polls and destructions of
+  application code that this adapter makes a walk of the
+  `generate_route_list*` functions does not overlap.
 - The `replace_blocks` argument on
   `render_app_to_stream_with_context_and_replace_blocks` is accepted
   for API parity with `leptos_actix` / `leptos_axum` but is currently

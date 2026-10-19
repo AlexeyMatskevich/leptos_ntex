@@ -1254,9 +1254,46 @@ impl Drop for RestoreOwner {
     }
 }
 
+/// A value of the application that the adapter holds: dropping it destroys
+/// the value as the one step of a [`finish_all`] batch, so under the
+/// [`app_run`](crate::routes::walk_gate::app_run) of the gate of the route
+/// walks.
+pub(crate) struct AppHeld<T>(Option<T>);
+
+impl<T> AppHeld<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(Some(value))
+    }
+}
+
+impl<T> std::ops::Deref for AppHeld<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.as_ref().expect("present until it drops")
+    }
+}
+
+impl<T> std::ops::DerefMut for AppHeld<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.0.as_mut().expect("present until it drops")
+    }
+}
+
+impl<T> Drop for AppHeld<T> {
+    fn drop(&mut self) {
+        let value = self.0.take();
+        finish_all([move || drop(value)]);
+    }
+}
+
 /// A future whose polls and drop end with the Owner that was current
-/// when each of them began. [`crate::entry::start`] runs application work
-/// that does not arrive through a route in it.
+/// when each of them began. Each poll runs under the
+/// [`app_run`](crate::routes::walk_gate::app_run) of the gate of the route
+/// walks, and a panic of a poll continues from it; the drop destroys the
+/// future as the one step of a [`finish_all`] batch.
+/// [`crate::entry::start`] runs application work that does not arrive
+/// through a route in it.
 pub(crate) struct OwnerContextFuture<F> {
     inner: Option<Pin<Box<F>>>,
 }
@@ -1272,6 +1309,7 @@ impl<F> OwnerContextFuture<F> {
 impl<F: Future> Future for OwnerContextFuture<F> {
     type Output = F::Output;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let _app = crate::routes::walk_gate::app_run();
         let _restore = RestoreOwner::capture();
         self.get_mut()
             .inner
@@ -1284,8 +1322,11 @@ impl<F: Future> Future for OwnerContextFuture<F> {
 
 impl<F> Drop for OwnerContextFuture<F> {
     fn drop(&mut self) {
-        let _restore = RestoreOwner::capture();
-        drop(self.inner.take());
+        let inner = self.inner.take();
+        finish_all([move || {
+            let _restore = RestoreOwner::capture();
+            drop(inner);
+        }]);
     }
 }
 

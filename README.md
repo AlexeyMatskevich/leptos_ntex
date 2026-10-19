@@ -726,9 +726,10 @@ into it; the documentation of `NtexServerFnBackend` says why.
 
 `leptos_server` 0.8.7 keeps the flag that suppresses the loading of resources
 during a route walk in one static of the process. The rustdoc of
-`generate_route_list` says which code of the pages of this adapter a walk of
-the `generate_route_list*` functions does not overlap, and which lock not to
-hold while calling them.
+`generate_route_list` says which calls, polls and destructions of application
+code that this adapter makes a walk of the `generate_route_list*` functions
+does not overlap, and which lock not to hold while calling them or while
+making those calls, polls and destructions.
 
 ### Proxy headers
 

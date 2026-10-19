@@ -629,9 +629,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused, and then gave a `3xx` response the status `500` when it carried
   the `serverfnerror` header and `200` otherwise.
 - Add a gate for the route walks of the `generate_route_list*` functions. The
-  rustdoc of `generate_route_list` says which walks and which code of pages
-  these walks do not overlap, which lock not to hold while calling these
-  functions, and what such a walk inside the app of another leaves. The
+  rustdoc of `generate_route_list` says which walks, and which calls, polls
+  and destructions of application code that the adapter makes, these walks do
+  not overlap, which lock not to hold while calling these functions or while
+  making those calls, polls and destructions, and what such a walk inside the
+  app of another leaves. The
   rustdoc of `try_init_executor` says when a resource that a task of an
   executor other than `NtexExecutor` creates during a walk of these functions
   on another thread does not load. `leptos_server` 0.8.7 keeps the flag that
@@ -985,6 +987,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `Cross-Origin-Resource-Policy` replaces the values of the response. When
     0.8.0 merged them, it added each value set beside the values of the
     response.
+- Declare `StaticRouteGenerator::try_generate` as a function that returns
+  `impl Future`; in 0.8.0 it was an `async fn`. The rustdoc of
+  `generate_route_list` names the polls and the destruction of this future,
+  also before its first poll, in its list of the calls, polls and
+  destructions of application code that, as it says, a walk of the
+  `generate_route_list*` functions does not overlap.
 
 ### Removed
 

@@ -1,0 +1,15 @@
+about = "leptos_routes registers its routes outside the gate of the route walks, so it destroys an argument that holds a value of the application, when no route keeps it, while a walk on another thread runs its app, and a resource that the destructor creates never loads"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::when_the_argument_is_an_excluded_listing::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::when_the_routes_are_registered_on_a_service_config::when_the_argument_is_an_excluded_listing::to_loads_the_resource_that_its_destructor_creates",
+    "tests::route_walks::expect_a_value_of_an_argument_of_leptos_routes_as_the_registration_ends_and_a_route_walk_starts::when_the_walk_starts_first::to_loads_the_resource_that_its_destructor_creates",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "    let _app = crate::routes::walk_gate::app_run();\n    register()\n"
+replace = "    register()\n"
