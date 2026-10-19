@@ -1,0 +1,11 @@
+about = "a regeneration stream returns its stream unit before the stream of the application is dropped"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_an_ended_regeneration_stream::to_is_dropped_before_its_stream_unit_returns",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "struct Ending<S> {\n    stream: S,\n    _end: StreamEnd,\n}\n"
+replace = "struct Ending<S> {\n    _end: StreamEnd,\n    stream: S,\n}\n"

@@ -1,0 +1,12 @@
+about = "a static generation whose look at the stored page could not read it takes the page as on disk, so under a policy a failed first publication installs the regeneration subscription"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_first_publication_under_a_policy_that_fails_over_a_page_already_published::when_the_look_at_the_stored_page_fails::to_keeps_no_subscription",
+    "static_routes::work_specs::expect_a_first_publication_under_a_policy_that_fails_over_a_page_already_published::when_the_task_of_the_look_panics::to_keeps_no_subscription",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "                    Err(error) => (false, Some(error)),\n"
+replace = "                    Err(error) => (true, Some(error)),\n"

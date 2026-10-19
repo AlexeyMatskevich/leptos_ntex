@@ -1,0 +1,15 @@
+about = "a thread of a scenario has any panic taken for the panic it expects, so a panic that the scenario does not expect, such as a named step that did not happen, passes as its fate"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_panic_of_the_worker_that_starts_the_generation::when_its_fate_returns_normally::to_is_resumed_whatever_its_payload",
+    "static_routes::work_owner_specs::expect_a_panic_of_the_worker_that_starts_the_generation::when_its_fate_panics::to_is_taken_for_its_fate_only_with_the_payload_of_the_worker",
+    "static_routes::work_owner_specs::expect_a_panic_of_the_worker_that_starts_the_generation::when_its_fate_closes_its_scope_while_running::to_is_resumed_whatever_its_payload",
+    "static_routes::work_owner_specs::expect_a_panic_of_the_worker_that_starts_the_generation::when_its_fate_closes_a_nested_scope::to_is_resumed_whatever_its_payload",
+    "static_routes::work_owner_specs::expect_a_panic_of_the_worker_that_starts_the_generation::when_its_fate_is_that_its_generation_task_panics::to_is_resumed_whatever_its_payload",
+]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "    returned(panic::catch_unwind(AssertUnwindSafe(scenario)), expected).flatten()\n"
+replace = "    let _ = expected;\n    panic::catch_unwind(AssertUnwindSafe(scenario)).ok().flatten()\n"

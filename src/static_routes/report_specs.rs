@@ -379,9 +379,9 @@ async fn unreadable_stored_page() -> Served {
     }
 }
 
-/// What happens at the start of a read of the stored page of [`PAGE`].
+/// What happens at the start of a read of a stored page.
 #[derive(Clone, Copy, Debug)]
-enum AtRead {
+pub(super) enum AtRead {
     Nothing,
     /// The page file is removed.
     TheFileIsRemoved,
@@ -392,7 +392,7 @@ enum AtRead {
 }
 
 impl AtRead {
-    fn hook(self, file: PathBuf) -> Box<dyn FnOnce() -> io::Result<()> + Send> {
+    pub(super) fn hook(self, file: PathBuf) -> Box<dyn FnOnce() -> io::Result<()> + Send> {
         Box::new(move || match self {
             Self::Nothing => Ok(()),
             Self::TheFileIsRemoved => fs::remove_file(&file),

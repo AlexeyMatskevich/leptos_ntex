@@ -736,6 +736,13 @@ lets_expect! {
             to accepts_each_of_the_128_spellings { equal((vec![Ok(())], 128)) }
         }
 
+        when the_word_holds_a_code_point_that_hfs_plus_ignores {
+            let word = "in\u{200C}dex";
+            to refuses_each_of_the_32_spellings {
+                equal((vec![Err(PathRefusal::ReservedName)], 32))
+            }
+        }
+
         when the_word_is_the_suffix_of_a_directory {
             let word = ".html";
             let spot = Spot::DirectorySuffix;
@@ -746,6 +753,13 @@ lets_expect! {
 
             when the_path_ends_with_a_slash_after_it {
                 let spot = Spot::DirectorySuffixBeforeSlash;
+                to refuses_each_of_the_16_spellings {
+                    equal((vec![Err(PathRefusal::ReservedName)], 16))
+                }
+            }
+
+            when the_suffix_holds_a_code_point_that_hfs_plus_ignores {
+                let word = ".ht\u{200C}ml";
                 to refuses_each_of_the_16_spellings {
                     equal((vec![Err(PathRefusal::ReservedName)], 16))
                 }

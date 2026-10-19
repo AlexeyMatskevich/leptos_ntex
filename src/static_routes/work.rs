@@ -1608,13 +1608,16 @@ pub(super) struct WorkSnapshot {
     pub(super) callers: usize,
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl StaticRuntime {
     /// How many works this runtime has registered.
     pub(super) fn works_started(&self) -> usize {
         self.started.load(Ordering::Relaxed)
     }
+}
 
+#[cfg(test)]
+impl StaticRuntime {
     /// The admitted callers that the open works of this runtime hold, for a
     /// specification outside this module.
     pub(crate) fn waiting_callers(&self) -> usize {

@@ -1,0 +1,12 @@
+about = "the reports of a render leave out that the look of its generation at the stored page could not read it"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_render_of_a_page::when_it_is_an_error_render::when_the_look_at_the_stored_page_could_not_read_it::to_reports_the_look",
+    "static_routes::work::specs::expect_a_render_of_a_page::when_it_failed::when_the_look_at_the_stored_page_could_not_read_it::to_reports_both_in_this_order",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "        .chain(unread)\n"
+replace = "        .chain(unread.filter(|_| false))\n"

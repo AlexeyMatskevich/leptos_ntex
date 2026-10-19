@@ -150,6 +150,16 @@ table! {
         /// Awaiting a slot for startup, and the slot the other work held
         /// returned; the task has not looked for it yet.
         AwaitingSlotForStartupGranted,
+        /// Handed the slot it awaits for a refresh, and a request joined it;
+        /// the task has not begun the render.
+        HandedTheSlotAndJoinedByARequest,
+        /// Handed the slot it awaits for startup, a request joined it, and
+        /// the page of startup generation left; the task has not begun the
+        /// render.
+        HandedTheSlotForARequestThatJoined,
+        /// Handed the slot for a request that joined, and that request left
+        /// too; the task has not looked for the slot since.
+        HandedTheSlotAndLeftByTheRequestThatJoined,
         /// The render of a route with regeneration runs for its creator.
         Rendering,
         /// The render of a route without regeneration runs for its creator.
@@ -192,6 +202,9 @@ impl Pool {
             | AwaitingSlotGranted
             | AwaitingSlotForStartup
             | AwaitingSlotForStartupGranted
+            | HandedTheSlotAndJoinedByARequest
+            | HandedTheSlotForARequestThatJoined
+            | HandedTheSlotAndLeftByTheRequestThatJoined
             | Rendering
             | RenderingAbandonable
             | Abandoning => self != Pool::WithoutSlots,
@@ -209,6 +222,9 @@ table! {
         ARequestArrivesWithoutWaitingCapacity,
         /// A request arrives while other works hold every stream unit.
         ARequestArrivesWithoutStreamCapacity,
+        /// A request arrives while other works hold every waiting unit and
+        /// every stream unit.
+        ARequestArrivesWithoutWaitingOrStreamCapacity,
         /// A request arrives on a thread without a request scope.
         ARequestArrivesWithoutAScope,
         /// A page of startup generation arrives on a thread without a request
@@ -250,7 +266,10 @@ fn out_of_turn(standing: Standing, event: Event) -> bool {
         | Resting
         | Offered
         | OfferedByAStartupPage
-        | RefreshDue => Position::Idle,
+        | RefreshDue
+        | HandedTheSlotAndJoinedByARequest
+        | HandedTheSlotForARequestThatJoined
+        | HandedTheSlotAndLeftByTheRequestThatJoined => Position::Idle,
         AwaitingSlotForRefresh
         | AwaitingSlotGranted
         | AwaitingSlotForStartup
@@ -264,6 +283,7 @@ fn out_of_turn(standing: Standing, event: Event) -> bool {
         | Event::AStartupPageArrives
         | Event::ARequestArrivesWithoutWaitingCapacity
         | Event::ARequestArrivesWithoutStreamCapacity
+        | Event::ARequestArrivesWithoutWaitingOrStreamCapacity
         | Event::ARequestArrivesWithoutAScope
         | Event::AStartupPageArrivesWithoutAScope
         | Event::ARequestArrivesWithoutAScopeOrWaitingCapacity
@@ -319,6 +339,9 @@ struct Seen {
     outcome: Outcome,
     /// What the callers of the cell received, in the order they arrived.
     delivered: Vec<Result<(), String>>,
+    /// The callers of the cell whose result channel was dropped without a
+    /// result.
+    lost_channels: usize,
     position: Position,
     /// The admitted callers the work holds; none once it has ended.
     callers: usize,
@@ -360,6 +383,9 @@ struct Bench {
     /// startup generation.
     startup_callers: Vec<(usize, u64)>,
     delivered: Vec<Result<(), String>>,
+    /// The callers of the cell whose result channel was dropped without a
+    /// result.
+    lost_channels: usize,
     /// The callbacks the task renders with.
     task_callbacks: Option<RenderTemplate>,
     /// Render slots held outside the work: by a publication or another work.
@@ -401,6 +427,7 @@ impl Bench {
             callers: Vec::new(),
             startup_callers: Vec::new(),
             delivered: Vec::new(),
+            lost_channels: 0,
             task_callbacks: None,
             slots: Vec::new(),
             units: Vec::new(),
@@ -497,16 +524,29 @@ impl Bench {
     }
 
     /// Takes what the callers received; a caller that received its result
-    /// leaves the cell.
+    /// leaves the cell. A caller whose result channel was dropped without a
+    /// result is counted from the channel, and receives what the caller
+    /// makes of that.
     fn collect(&mut self) {
         let mut waiting = Vec::new();
         for mut caller in std::mem::take(&mut self.callers) {
-            match poll(|cx| Pin::new(&mut caller).poll(cx)) {
-                Poll::Ready(result) => self
-                    .delivered
-                    .push(result.map(|_| ()).map_err(|error| error.to_string())),
-                Poll::Pending => waiting.push(caller),
-            }
+            let result = match poll(|cx| Pin::new(&mut caller.result).poll(cx)) {
+                Poll::Ready(Ok(result)) => result,
+                Poll::Ready(Err(oneshot::Canceled)) => {
+                    self.lost_channels += 1;
+                    // The channel stays dropped, so the caller reads it again.
+                    let Poll::Ready(result) = poll(|cx| Pin::new(&mut caller).poll(cx)) else {
+                        panic!("a dropped result channel is ready");
+                    };
+                    result
+                }
+                Poll::Pending => {
+                    waiting.push(caller);
+                    continue;
+                }
+            };
+            self.delivered
+                .push(result.map(|_| ()).map_err(|error| error.to_string()));
         }
         self.callers = waiting;
     }
@@ -525,7 +565,8 @@ impl Bench {
             | Standing::OfferedByAStartupPage
             | Standing::RefreshDue
             | Standing::AwaitingSlotForRefresh
-            | Standing::AwaitingSlotGranted => {
+            | Standing::AwaitingSlotGranted
+            | Standing::HandedTheSlotAndJoinedByARequest => {
                 bench.start(true);
                 bench.begin();
                 bench.streams = bench.seat().streams_installed().ok().unwrap();
@@ -554,12 +595,22 @@ impl Bench {
                     Standing::RefreshDue => {
                         bench.seat().subscription_fired().ok().unwrap();
                     }
-                    Standing::AwaitingSlotForRefresh | Standing::AwaitingSlotGranted => {
+                    Standing::AwaitingSlotForRefresh
+                    | Standing::AwaitingSlotGranted
+                    | Standing::HandedTheSlotAndJoinedByARequest => {
                         bench.slots.push(bench.policy.render().unwrap());
                         bench.seat().subscription_fired().ok().unwrap();
                         assert!(poll(|cx| bench.seat().poll_begin(cx)).is_pending());
-                        if standing == Standing::AwaitingSlotGranted {
+                        if standing != Standing::AwaitingSlotForRefresh {
                             bench.slots.clear();
+                        }
+                        if standing == Standing::HandedTheSlotAndJoinedByARequest {
+                            let Admission::Joined { caller, unused } = bench.admit(true, false)
+                            else {
+                                panic!("a request joins a work handed the slot it awaits");
+                            };
+                            assert!(unused.is_none(), "the request offers its callbacks");
+                            bench.callers.push(caller);
                         }
                     }
                     _ => {}
@@ -573,7 +624,10 @@ impl Bench {
                 };
                 bench.callers.push(caller);
             }
-            Standing::AwaitingSlotForStartup | Standing::AwaitingSlotForStartupGranted => {
+            Standing::AwaitingSlotForStartup
+            | Standing::AwaitingSlotForStartupGranted
+            | Standing::HandedTheSlotForARequestThatJoined
+            | Standing::HandedTheSlotAndLeftByTheRequestThatJoined => {
                 bench.start_for(Demand::Startup, true);
                 bench.slots.push(bench.policy.render().unwrap());
                 assert!(matches!(
@@ -581,8 +635,22 @@ impl Bench {
                     Poll::Ready(Ok(()))
                 ));
                 assert!(poll(|cx| bench.seat().poll_begin(cx)).is_pending());
-                if standing == Standing::AwaitingSlotForStartupGranted {
+                if standing != Standing::AwaitingSlotForStartup {
                     bench.slots.clear();
+                }
+                if standing != Standing::AwaitingSlotForStartup
+                    && standing != Standing::AwaitingSlotForStartupGranted
+                {
+                    let Admission::Joined { caller, .. } = bench.admit(true, false) else {
+                        panic!("a request joins a work handed the slot it awaits");
+                    };
+                    // The page of startup generation that created the work
+                    // leaves; the request waits alone.
+                    bench.callers.remove(0);
+                    bench.callers.push(caller);
+                    if standing == Standing::HandedTheSlotAndLeftByTheRequestThatJoined {
+                        bench.callers.clear();
+                    }
                 }
             }
             Standing::Rendering => {
@@ -613,6 +681,7 @@ impl Bench {
             bench.slots.extend(bench.policy.render().ok());
         }
         bench.delivered.clear();
+        bench.lost_channels = 0;
         *bench.log.lock().unwrap() = Destroyed::default();
         bench
     }
@@ -674,6 +743,13 @@ impl Bench {
                 self.arrive(Demand::Request, crate::request::executor_scope())
             }
             Event::ARequestArrivesWithoutStreamCapacity => {
+                self.units
+                    .extend(std::iter::from_fn(|| self.policy.subscribe(1).ok()));
+                self.arrive(Demand::Request, crate::request::executor_scope())
+            }
+            Event::ARequestArrivesWithoutWaitingOrStreamCapacity => {
+                self.units
+                    .extend(std::iter::from_fn(|| self.policy.waiter().ok()));
                 self.units
                     .extend(std::iter::from_fn(|| self.policy.subscribe(1).ok()));
                 self.arrive(Demand::Request, crate::request::executor_scope())
@@ -822,6 +898,7 @@ impl Bench {
             was_open,
             outcome,
             delivered: self.delivered.clone(),
+            lost_channels: self.lost_channels,
             position,
             callers,
             waiting,
@@ -918,10 +995,7 @@ fn broken_invariants() -> Vec<String> {
             Some("a caller of an ended work still waits")
         } else if seen.position != Position::Closed && seen.waiting != seen.callers {
             Some("the callers that wait differ in number from the callers the work holds")
-        } else if seen
-            .delivered
-            .contains(&Err("static render was cancelled".to_owned()))
-        {
+        } else if seen.lost_channels > 0 {
             Some("a caller lost its result channel without a result")
         } else if seen.offered && seen.callers == 0 {
             Some("callbacks are offered while nobody waits")
@@ -1558,6 +1632,38 @@ lets_expect! {
                 to holds_the_render_slot { have(slot_held) equal(true) }
             }
         }
+        when handed_the_slot_it_awaits_and_joined_by_a_request {
+            let standing = Standing::HandedTheSlotAndJoinedByARequest;
+            when a_request_arrives {
+                to shares_the_render_of_the_request_that_joined { have(outcome) equal(Outcome::Shared) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_the_offered_callbacks { have(outcome) equal(Outcome::RenderWithOfferedCallbacks) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+        }
+        when handed_the_slot_it_awaits_for_a_request_that_joined {
+            let standing = Standing::HandedTheSlotForARequestThatJoined;
+            when a_request_arrives {
+                to shares_the_render_of_the_request_that_joined { have(outcome) equal(Outcome::Shared) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to renders_with_the_callbacks_of_its_creator { have(outcome) equal(Outcome::RenderWithItsCallbacks) }
+                to holds_the_render_slot { have(slot_held) equal(true) }
+            }
+        }
+        when handed_the_slot_after_the_request_that_joined_left {
+            let standing = Standing::HandedTheSlotAndLeftByTheRequestThatJoined;
+            when the_task_begins_a_render {
+                let event = Event::TheTaskBeginsARender;
+                to begins_nothing { have(outcome) equal(Outcome::Nothing) }
+                to returns_the_slot_handed_to_it { have(slot_held) equal(false) }
+            }
+        }
         when rendering {
             let standing = Standing::Rendering;
             when a_request_arrives {
@@ -1634,6 +1740,10 @@ lets_expect! {
             when a_request_arrives_without_stream_capacity {
                 let event = Event::ARequestArrivesWithoutStreamCapacity;
                 to is_refused_for_stream_capacity { have(outcome) equal(Outcome::Refused("static subscriptions capacity exhausted (limit 2)".to_owned())) }
+            }
+            when a_request_arrives_without_waiting_or_stream_capacity {
+                let event = Event::ARequestArrivesWithoutWaitingOrStreamCapacity;
+                to is_refused_for_waiting_capacity { have(outcome) equal(Outcome::Refused("static waiters capacity exhausted (limit 4)".to_owned())) }
             }
             when a_request_arrives_without_a_scope {
                 let event = Event::ARequestArrivesWithoutAScope;

@@ -2148,7 +2148,9 @@ fn long_route_request(uri: String) -> Option<String> {
 // `http::Uri` accepts at most 65534 bytes. A name this long cannot be stored,
 // so a page that is rendered fails to be published. The route that
 // `RoutePath::canonical` writes for a path that spells it in another way is
-// up to three times as long as the path.
+// up to three times as long as the path. A route longer than 65534 bytes thus
+// differs from the request path it comes from, and that request is refused as
+// the comment above the spelling check of `handle_static_route` says.
 lets_expect::lets_expect! {
     expect(long_route_request(uri)) as the_static_request_for_a_long_route {
         // The route is the path: 7 + 65527 = 65534 bytes.
@@ -2162,7 +2164,7 @@ lets_expect::lets_expect! {
             }))
         }
 
-        when the_route_is_longer_than_the_uri_parser_accepts {
+        when the_path_spells_otherwise_a_route_longer_than_the_uri_parser_accepts {
             // The route writes each `%` as `%25`: 9 + 3 × 21842 = 65535 bytes.
             let uri = format!("/files/xx{}", "%".repeat(21_842));
             to is_refused_without_rendering {

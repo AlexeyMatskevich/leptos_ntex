@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     LeptosRoutes, RequestAccessError,
-    tests::support::runtime::{returned, run_with_deadline_ms, within},
+    tests::support::runtime::{caught, run_with_deadline_ms, within},
 };
 use futures::channel::oneshot;
 use leptos::prelude::*;
@@ -624,7 +624,7 @@ const RENDER_PANIC: &str = "the render of the page panics";
 
 impl Fate {
     /// The panic that this fate makes the System of the worker end with, if
-    /// any; [`returned`] states which panics a leaf takes for it.
+    /// any; [`caught`] states which panics a leaf takes for it.
     fn panic(self) -> Option<&'static str> {
         match self {
             Self::Panics => Some(WORKER_PANIC),
@@ -699,13 +699,14 @@ enum Ending {
     Resumed,
 }
 
-/// How [`returned`] ends the panic of the System of a worker under `fate`,
-/// whose panic it expects, for each of [`PAYLOADS`].
+/// How [`caught`], which runs the System of a worker in [`aftermath`], ends
+/// a panic of that System under `fate`, whose panic it expects, for each of
+/// [`PAYLOADS`].
 fn endings(fate: Fate) -> [(Payload, Ending); 5] {
     PAYLOADS.map(|payload| {
         let thrown = payload.thrown();
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            returned::<()>(Err(thrown), fate.panic())
+            caught::<()>(|| std::panic::resume_unwind(thrown), fate.panic())
         }));
         let ending = match ended {
             Ok(_) => Ending::TakenForItsFate,
@@ -927,17 +928,20 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
     let owner_thread = {
         let site = site.clone();
         std::thread::spawn(move || {
-            let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                worker_system(fate).block_on(owner(
-                    site.clone(),
-                    fate,
-                    standing,
-                    holders,
-                    gate,
-                    channels,
-                ))
-            }));
-            (returned(observed, fate.panic()).flatten(), site.held())
+            let observed = caught(
+                || {
+                    worker_system(fate).block_on(owner(
+                        site.clone(),
+                        fate,
+                        standing,
+                        holders,
+                        gate,
+                        channels,
+                    ))
+                },
+                fate.panic(),
+            );
+            (observed, site.held())
         })
     };
     let (observed, held) = joined(owner_thread);

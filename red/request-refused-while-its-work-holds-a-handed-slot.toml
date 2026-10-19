@@ -1,0 +1,12 @@
+about = "a static work that holds the render slot the queue handed it, before its render begins, refuses a request with the capacity refusal of that slot instead of letting it share the render"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits_and_joined_by_a_request::when_a_request_arrives::to_shares_the_render_of_the_request_that_joined",
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_it_awaits_for_a_request_that_joined::when_a_request_arrives::to_shares_the_render_of_the_request_that_joined",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "    if let (Turn::AwaitingSlot { ticket }, Demand::Request) = (&mut open.turn, demand) {\n"
+replace = "    if demand == Demand::Request && open.render_slot.is_some() && matches!(open.turn, Turn::Idle) {\n        return Joining::Refused {\n            refusal: NotAdmitted::Capacity(policy.unwrap().render().unwrap_err()),\n            unused: callbacks,\n        };\n    }\n    if let (Turn::AwaitingSlot { ticket }, Demand::Request) = (&mut open.turn, demand) {\n"

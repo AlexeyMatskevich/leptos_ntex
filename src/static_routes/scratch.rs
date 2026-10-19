@@ -35,7 +35,7 @@ impl Part {
 /// directory: the SHA-256 digest of `destination` in lowercase
 /// hexadecimal between `.leptos-` and `.tmp`, so its length does not
 /// depend on the destination.
-fn staging_name(destination: &Path) -> PathBuf {
+pub(super) fn staging_name(destination: &Path) -> PathBuf {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(destination.as_os_str().as_encoded_bytes());
     PathBuf::from(format!(".leptos-{digest:x}.tmp"))

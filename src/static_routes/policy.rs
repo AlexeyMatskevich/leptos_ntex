@@ -309,7 +309,7 @@ impl StaticRoutePolicy {
     }
     /// The pools of the units that [`StaticWorkLimits`] bound, each with the
     /// resource that its refusals name.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn work_pools(&self) -> Vec<(&'static str, Arc<PermitPool>)> {
         // Every field is named, so a field added to the policy does not
         // compile until it is listed here; the storage limits are not a work
@@ -470,7 +470,7 @@ impl PermitPool {
             .ok_or_else(|| self.refuse(&mut state))
     }
     /// One unit of this pool, if one is left.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn acquire_one(self: &Arc<Self>) -> Result<Permit, Refusal> {
         self.acquire(1)
     }

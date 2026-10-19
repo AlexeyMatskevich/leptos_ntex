@@ -1,0 +1,11 @@
+about = "a static work whose task finds that nobody wants the render it holds a handed render slot for keeps that slot"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_a_static_work::when_handed_the_slot_after_the_request_that_joined_left::when_the_task_begins_a_render::to_returns_the_slot_handed_to_it",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                (Turn::Idle, _) if !wanted => {\n                    drop(open.render_slot.take());\n"
+replace = "                (Turn::Idle, _) if !wanted => {\n"

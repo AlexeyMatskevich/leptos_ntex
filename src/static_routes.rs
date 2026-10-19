@@ -1454,7 +1454,9 @@ pub(crate) mod test_hooks {
     static READS: LazyLock<Mutex<HashMap<PathBuf, std::collections::VecDeque<PublicationHook>>>> =
         LazyLock::new(Mutex::default);
     /// Removes the hooks of [`on_reads`] that did not run.
+    #[cfg(unix)]
     pub(super) struct ReadsRegistration(PathBuf);
+    #[cfg(unix)]
     impl Drop for ReadsRegistration {
         fn drop(&mut self) {
             let hooks = READS.lock().or_poisoned().remove(&self.0);
@@ -1463,6 +1465,7 @@ pub(crate) mod test_hooks {
     }
     /// Runs `hooks` in order, one at the start of each of the next reads of
     /// the stored page `path`, until the registration is dropped.
+    #[cfg(unix)]
     pub(super) fn on_reads(path: PathBuf, hooks: Vec<PublicationHook>) -> ReadsRegistration {
         READS
             .lock()
@@ -1482,6 +1485,7 @@ pub(crate) mod test_hooks {
         LazyLock::new(Mutex::default);
     static LOCKLESS_VALIDATION: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
         LazyLock::new(Mutex::default);
+    #[cfg(unix)]
     pub(super) fn on_lockless_pin(path: PathBuf, hook: PublicationHook) {
         LOCKLESS_PIN.lock().or_poisoned().insert(path, hook);
     }
@@ -1489,6 +1493,7 @@ pub(crate) mod test_hooks {
         let hook = LOCKLESS_PIN.lock().or_poisoned().remove(path);
         hook.map_or(Ok(()), |hook| hook())
     }
+    #[cfg(unix)]
     pub(super) fn on_lockless_validation(path: PathBuf, hook: PublicationHook) {
         LOCKLESS_VALIDATION.lock().or_poisoned().insert(path, hook);
     }
@@ -1496,7 +1501,9 @@ pub(crate) mod test_hooks {
         let hook = LOCKLESS_VALIDATION.lock().or_poisoned().remove(path);
         hook.map_or(Ok(()), |hook| hook())
     }
+    #[cfg(unix)]
     pub(super) struct LocklessHookRegistration(pub PathBuf);
+    #[cfg(unix)]
     impl Drop for LocklessHookRegistration {
         fn drop(&mut self) {
             LOCKLESS_PIN.lock().or_poisoned().remove(&self.0);
@@ -4112,6 +4119,8 @@ mod work_owner_specs;
 #[path = "static_routes/report_specs.rs"]
 mod report_specs;
 
+#[cfg(test)]
+mod case_rule_specs;
 #[cfg(all(test, unix))]
 mod entry_identity_specs;
 #[cfg(all(test, unix))]

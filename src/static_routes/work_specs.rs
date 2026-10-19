@@ -1,3 +1,4 @@
+use super::report_specs::AtRead;
 use super::*;
 use crate::{LeptosRoutes, tests::support};
 use futures::{
@@ -51,6 +52,9 @@ struct Signals {
     /// Told when a stream is next polled and has no event, so that the
     /// generation that holds it waits for one.
     waiting: Mutex<Option<oneshot::Sender<()>>>,
+    /// Told, when a stream is next dropped, the stream units of this policy
+    /// in use.
+    units_at_drop: Mutex<Option<(StaticRoutePolicy, oneshot::Sender<u64>)>>,
 }
 impl Signals {
     fn subscribe(self: &Arc<Self>) -> Subscription {
@@ -85,6 +89,9 @@ impl Stream for Subscription {
 }
 impl Drop for Subscription {
     fn drop(&mut self) {
+        if let Some((policy, units)) = self.signals.units_at_drop.lock().unwrap().take() {
+            let _ = units.send(policy.units_in_use().1);
+        }
         self.signals.active.fetch_sub(1, Ordering::SeqCst);
         if let Some(sender) = self.signals.dropped.lock().unwrap().take() {
             let _ = sender.send(());
@@ -836,6 +843,15 @@ async fn subscription_eof() -> (bool, bool) {
     receiver.await.unwrap();
     (occupied, live.policy.subscribe(1).is_ok())
 }
+/// The stream units in use while the regeneration stream of a page with
+/// the only stream unit of its policy is dropped, once the stream ended.
+async fn stream_units_while_an_ended_stream_is_dropped() -> u64 {
+    let live = live().await;
+    let (units, told) = oneshot::channel();
+    *live.signals.units_at_drop.lock().unwrap() = Some((live.policy.clone(), units));
+    live.signals.close();
+    told.await.unwrap()
+}
 async fn pending_regeneration() -> (bool, usize, bool) {
     let live = live().await;
     let held = live.policy.render().unwrap();
@@ -918,6 +934,9 @@ lets_expect! {
     expect(run(subscription_eof())) as completed_static_subscription {
         to returns_its_stream_capacity { equal((true, true)) }
     }
+    expect(run(stream_units_while_an_ended_stream_is_dropped())) as an_ended_regeneration_stream {
+        to is_dropped_before_its_stream_unit_returns { equal(1) }
+    }
     expect(run(pending_regeneration())) as static_refresh_waiting_for_capacity {
         to refuses_new_waiters_and_resumes_the_retained_refresh { equal((true, 2, true)) }
     }
@@ -995,6 +1014,36 @@ struct RegenerationKept {
 /// disk. Afterwards an event of the regeneration stream of the page, if one
 /// was installed, publishes it again.
 async fn first_publication_fails(bounded: bool, stored: bool) -> RegenerationKept {
+    publication_fails_first(bounded, stored, AtRead::Nothing)
+        .await
+        .0
+}
+
+/// What became of the regeneration of `/live`, and the lines of the static
+/// runtime.
+#[derive(Debug)]
+struct Looked {
+    subscriptions: usize,
+    reports: Vec<String>,
+}
+
+/// As [`first_publication_fails`], under a policy, with the page that an
+/// earlier process left on disk; the first read of that page meets `look`.
+async fn first_publication_fails_after_a_look(look: AtRead) -> Looked {
+    let (kept, reports) = publication_fails_first(true, true, look).await;
+    Looked {
+        subscriptions: kept.subscriptions,
+        reports,
+    }
+}
+
+/// The run of [`first_publication_fails`], whose first read of the stored
+/// page meets `look`, and the lines of the static runtime afterwards.
+async fn publication_fails_first(
+    bounded: bool,
+    stored: bool,
+    look: AtRead,
+) -> (RegenerationKept, Vec<String>) {
     let root = crate::tests::temp_site_root("static_first_publication_fails");
     let file = root.join("live.html");
     if stored {
@@ -1002,13 +1051,14 @@ async fn first_publication_fails(bounded: bool, stored: bool) -> RegenerationKep
             .await
             .unwrap();
     }
+    let _reads = test_hooks::on_reads(file.clone(), vec![look.hook(file.clone())]);
     let signals = Arc::new(Signals::default());
     let close = CloseSubscriptions(signals.clone());
     let app_fn = {
         let signals = signals.clone();
         move || regenerated_page(signals.clone())
     };
-    let (_, mut generator) = crate::generate_route_list_with_ssg(app_fn);
+    let (routes, mut generator) = crate::generate_route_list_with_ssg(app_fn);
     if bounded {
         let policy = StaticRoutePolicy::open(
             &*root,
@@ -1050,10 +1100,13 @@ async fn first_publication_fails(bounded: bool, stored: bool) -> RegenerationKep
         drop(close);
         receiver.await.unwrap();
     }
-    RegenerationKept {
-        subscriptions,
-        republished,
-    }
+    (
+        RegenerationKept {
+            subscriptions,
+            republished,
+        },
+        routes[0].runtime.reports(),
+    )
 }
 
 lets_expect! {
@@ -1075,6 +1128,30 @@ lets_expect! {
                 let bounded = true;
                 to keeps_no_subscription { equal(RegenerationKept { subscriptions: 0, republished: false }) }
             }
+        }
+    }
+
+    expect(run(first_publication_fails_after_a_look(look))) as a_first_publication_under_a_policy_that_fails_over_a_page_already_published {
+        let look = AtRead::Nothing;
+
+        to keeps_the_regeneration_subscription { have(subscriptions) equal(1) }
+        to reports_the_failure { have(reports) equal(vec!["static generation of /live failed: the first publication fails".to_owned()]) }
+
+        when the_look_at_the_stored_page_fails {
+            let look = AtRead::ItFails;
+            to keeps_no_subscription { have(subscriptions) equal(0) }
+            to reports_the_failure_and_the_look { have(reports) equal(vec![
+                "static generation of /live failed: the first publication fails".to_owned(),
+                "static generation of /live could not read the stored page: the stored page cannot be read; it proceeded as if no page were stored".to_owned(),
+            ]) }
+        }
+        when the_task_of_the_look_panics {
+            let look = AtRead::ItsTaskPanics;
+            to keeps_no_subscription { have(subscriptions) equal(0) }
+            to reports_the_failure_and_the_look { have(reports) equal(vec![
+                "static generation of /live failed: the first publication fails".to_owned(),
+                "static generation of /live could not read the stored page: static page read did not complete: its blocking task panicked or its thread pool stopped; it proceeded as if no page were stored".to_owned(),
+            ]) }
         }
     }
 }

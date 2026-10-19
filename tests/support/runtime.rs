@@ -15,7 +15,8 @@
 //! A step or a run that reaches its limit fails the leaf through [`fail`].
 //!
 //! [`returned`] tells the one panic that a scenario expects of one of its
-//! threads from any other panic of that thread.
+//! threads from any other panic of that thread, and [`caught`] runs a
+//! scenario and tells them apart in its outcome.
 //!
 //! A run and a [`worker`] count the panics that begin on their thread as
 //! `super::panics::under` does: none, unless the leaf declares their number
@@ -275,6 +276,16 @@ pub fn returned<T>(outcome: thread::Result<T>, expected: Option<&'static str>) -
         }
         Err(payload) => panic::resume_unwind(payload),
     }
+}
+
+/// Runs `scenario` on this thread and returns what [`returned`] makes of
+/// its outcome with `expected`: the output of `scenario` when it returned,
+/// `None` when it panicked with `expected`, and any other panic resumed.
+pub fn caught<T>(
+    scenario: impl FnOnce() -> Option<T>,
+    expected: Option<&'static str>,
+) -> Option<T> {
+    returned(panic::catch_unwind(AssertUnwindSafe(scenario)), expected).flatten()
 }
 
 /// The Runner of [`run`] and [`worker`].

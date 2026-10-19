@@ -1,0 +1,12 @@
+about = "a static generation under a policy that cannot read the stored page when it looks at it after a failed first publication takes the page as not stored without a report"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_first_publication_under_a_policy_that_fails_over_a_page_already_published::when_the_look_at_the_stored_page_fails::to_reports_the_failure_and_the_look",
+    "static_routes::work_specs::expect_a_first_publication_under_a_policy_that_fails_over_a_page_already_published::when_the_task_of_the_look_panics::to_reports_the_failure_and_the_look",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "                    Err(error) => (false, Some(error)),\n"
+replace = "                    Err(_) => (false, None),\n"

@@ -1,0 +1,17 @@
+about = "the rule for names compares a reserved name in ASCII case and without the code points that HFS+ ignores in two separate checks, so a reserved name in another case that holds such a code point is accepted"
+spec = "src/path_specs.rs"
+target = "lib"
+fails = [
+    "path::specs::expect_the_ascii_case_of_a_reserved_name::when_the_word_holds_a_code_point_that_hfs_plus_ignores::to_refuses_each_of_the_32_spellings",
+    "path::specs::expect_the_ascii_case_of_a_reserved_name::when_the_word_is_the_suffix_of_a_directory::when_the_suffix_holds_a_code_point_that_hfs_plus_ignores::to_refuses_each_of_the_16_spellings",
+]
+
+[[edit]]
+file = "src/path.rs"
+find = "            if without_ignored(last).eq_ignore_ascii_case(\"index\") {\n"
+replace = "            if last.eq_ignore_ascii_case(\"index\") || without_ignored(last) == \"index\" {\n"
+
+[[edit]]
+file = "src/path.rs"
+find = "                .any(|name| ends_with_html(&without_ignored(name)))\n"
+replace = "                .any(|name| ends_with_html(name) || without_ignored(name).ends_with(\".html\"))\n"

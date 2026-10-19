@@ -1,0 +1,11 @@
+about = "the case rule of a directory is read from a file staged by a publication, which is renamed away while the directory is listed"
+spec = "src/static_routes/case_rule_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::case_rule_specs::expect_the_case_rule_of_a_directory_with_one_entry::when_the_entry_is_staged_by_a_publication::to_is_not_read_from_it",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        && (bytes.ends_with(b\".tmp\") || bytes.windows(5).any(|window| window == b\".tmp.\"))\n"
+replace = "        && bytes.windows(5).any(|window| window == b\".tmp.\")\n"
