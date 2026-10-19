@@ -22,7 +22,7 @@ use syn::{Attribute, Item, Meta, Token, UseTree, Visibility, punctuated::Punctua
 struct Walk {
     /// The public names of the crate root.
     names: BTreeSet<String>,
-    /// What [`walk`] does not read, one line each.
+    /// What [`walk`] does not read or does not apply, one line each.
     outside: Vec<String>,
 }
 
@@ -61,15 +61,15 @@ enum Built {
 /// one level of `cfg_attr`: a `cfg_attr` whose attributes after its
 /// predicate hold none of [`INTERPRETED`] is read as not there.
 ///
-/// It lists in `outside` what it does not read: a public item under another
-/// `cfg`; a public item or a macro with a `cfg_attr` that applies an
-/// attribute of [`INTERPRETED`]; a file with an inner `cfg`, or with an inner
-/// `cfg_attr` that applies an attribute of [`INTERPRETED`], whose items it
-/// reads as if the attribute were not there; a glob, `self` or renamed `pub
-/// use`; a `pub mod` written inline, with `#[path]`, or in a module file; an
-/// exported macro; an item macro with the token `pub`; an item of another
-/// kind, public or not, which includes what `syn` does not parse into a
-/// kind; and a public name of a module file that `src/lib.rs` does not
+/// It lists in `outside` what it does not read or does not apply: a public item
+/// under another `cfg`; a public item or a macro with a `cfg_attr` that applies
+/// an attribute of [`INTERPRETED`]; the inner `cfg` of a file, or an inner
+/// `cfg_attr` of a file that applies an attribute of [`INTERPRETED`] (it reads
+/// the items of that file as if the attribute were not there); a glob, `self`
+/// or renamed `pub use`; a `pub mod` written inline, with `#[path]`, or in a
+/// module file; an exported macro; an item macro with the token `pub`; an item
+/// of another kind, public or not, which includes what `syn` does not parse
+/// into a kind; and a public name of a module file that `src/lib.rs` does not
 /// export, since the surface table names items at the crate root.
 ///
 /// Panics when `read` gives no file for `src/lib.rs` or for a module that it

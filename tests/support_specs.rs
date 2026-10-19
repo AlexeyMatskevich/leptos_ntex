@@ -1064,8 +1064,8 @@ enum Script {
     /// Reads until the client has finished writing and resets the
     /// connection.
     ReadsAndResets,
-    /// Stops reading after the first bytes of the request and resets the
-    /// connection.
+    /// Stops reading after a read that takes at most one byte of the request,
+    /// or finds its end, and resets the connection.
     StopsReading,
     /// Reads until the client has finished writing and holds the connection
     /// without writing until the leaf ends.
@@ -1076,9 +1076,8 @@ enum Script {
 /// never joined, and the sender whose drop, when the leaf ends, lets a peer
 /// that holds its connection end.
 ///
-/// The peer plays no script before the first bytes of the request or the
-/// end of the writing of the client have arrived on the accepted
-/// connection.
+/// The peer plays no script before the first byte of the request or the end of
+/// the writing of the client has arrived on the accepted connection.
 fn scripted(script: Script) -> (SocketAddr, mpsc::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

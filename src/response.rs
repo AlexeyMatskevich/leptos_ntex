@@ -71,16 +71,17 @@ impl ResponseParts {
 ///
 /// # Status
 ///
-/// The status set here replaces the status of a page that the adapter
-/// renders for the request, other than a static page that it serves from
-/// its published file, and of the response of the service of a server
-/// function that a server-function handler sends, other than the answer to
-/// a panic that the rustdoc of
-/// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context)
-/// gives. The shell of
+/// The status set here replaces the status of a page that the adapter renders
+/// for the request, other than a static page that it serves from its published
+/// file and other than the shell of
 /// [`file_and_error_handler`](crate::file_and_error_handler) and of
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-/// answers `404` in place of a `200` set here.
+/// when the status set here is `200`, which that shell answers with `404` in
+/// its place, and of the response of the service of a server function that a
+/// server-function handler sends, other than the answer to a panic that the
+/// rustdoc of
+/// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context)
+/// gives.
 ///
 /// A stored file is a static page that the adapter serves from its
 /// published file, or a file that
@@ -169,10 +170,10 @@ impl ResponseParts {
 ///   `Access-Control-Max-Age`, `Cross-Origin-Opener-Policy`,
 ///   `Cross-Origin-Embedder-Policy` and `Cross-Origin-Resource-Policy`;
 /// - each value set, in the order in which they were set, in place of the
-///   values of the response: `Content-Language`, `Repr-Digest`, `Accept-Ranges`, `Digest`,
-///   `Cache-Control`, `Referrer-Policy`, and the other content fields whose
-///   names begin with `Content-`, `Content-Encoding` and `Content-Digest`
-///   among them;
+///   values of the response: `Content-Language`, `Repr-Digest`,
+///   `Accept-Ranges`, `Digest`, `Cache-Control`, `Referrer-Policy`, and the
+///   other content fields whose names begin with `Content-`, `Content-Encoding`
+///   and `Content-Digest` among them;
 /// - each value set, in the order in which they were set, after the values
 ///   of the response: each other field, such as `Set-Cookie` and `Vary`.
 ///   The rustdoc of [`site_pkg_dir_service`](crate::site_pkg_dir_service)

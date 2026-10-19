@@ -58,13 +58,14 @@ pub use response::NtexServerResponse;
 /// that hold it; the scope exists while one of them holds it:
 ///
 /// - The scope of a page that
-///   [`handle_response_inner`](crate::handle_response_inner) renders, or
-///   that a route built by one of the `render_app_*` functions, such as
-///   [`render_app_to_stream`](crate::render_app_to_stream), renders, or of
-///   the shell that
+///   [`handle_response_inner`](crate::handle_response_inner) renders, or that a
+///   route built by one of the `render_app_*` functions, such as
+///   [`render_app_to_stream`](crate::render_app_to_stream), renders, or of the
+///   shell that a route built by
+///   [`file_and_error_handler`](crate::file_and_error_handler) or
 ///   [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-///   renders: the response while the adapter builds it, and its body while
-///   it is sent.
+///   renders: the response while the adapter builds it, and its body while it
+///   is sent.
 /// - The scope of a dispatch of a server function by the handlers of this
 ///   crate: the response while the adapter builds it, and its body while it
 ///   is sent.
@@ -183,14 +184,14 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// keeps it; [`NtexExecutor`] says when a panic of a task that it spawned in
 /// the scope does.
 ///
-/// In a dispatch of a WebSocket server function by the handlers of this
-/// crate, the tasks spawned through `Server::spawn` are cancelled when the
-/// connection that `try_into_websocket` of [`NtexRequest`] prepared for the
-/// handshake of that dispatch is released: for example when the function or
-/// its middleware answers the handshake over HTTP, when the client leaves
-/// before the answer, and when an upgraded connection stops exchanging
-/// messages. Detecting a transport disconnect can be delayed while input is
-/// paused.
+/// In a dispatch of a WebSocket server function by the handlers of this crate,
+/// the tasks spawned through `Server::spawn` are cancelled when the connection
+/// that `try_into_websocket` of [`NtexRequest`] prepared for the handshake of
+/// that dispatch is released: for example when the service of the function
+/// drops that connection and returns its response without the upgrade, when the
+/// client leaves before the answer, and when an upgraded connection stops
+/// exchanging messages. Detecting a transport disconnect can be delayed while
+/// input is paused.
 pub struct NtexServerFnBackend;
 
 impl<Error, InputStreamError, OutputStreamError> Server<Error, InputStreamError, OutputStreamError>

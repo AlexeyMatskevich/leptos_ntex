@@ -1176,9 +1176,10 @@ const NAMED_REFUSALS: [Entry; 6] = [
 /// revised for it.
 ///
 /// [`Fields::Classes`] sets the status `202`, from which the evaluation of a
-/// file reads no range, so an entry for which [`refuses_a_range`] holds is
-/// not a refusal under it; [`refusals_with_file_fields_of_the_application`],
-/// whose fields set `200`, holds the rule for those entries.
+/// file reads no range, so an entry whose handler runs [`context`] and for
+/// which [`refuses_a_range`] holds is not a refusal under it;
+/// [`refusals_with_file_fields_of_the_application`], whose fields set `200`,
+/// holds the rule for those entries.
 fn refusals_with_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, String)> {
     let refusals = entries
         .iter()
@@ -2010,11 +2011,11 @@ struct ReadOverHttp1 {
     next_answered: bool,
 }
 
-/// What a client of HTTP/1.0 reads of the response to `call` in `form`,
-/// sent with `framing` to the application of `entry` and, in
-/// [`Http10Form::KeepAlive`], followed on the connection by `call`, by
-/// [`read_of`]. A client that does not ask to keep the connection sends
-/// nothing after its request.
+/// What a client of HTTP/1.0 reads of the response to `call` in `form`, sent
+/// with `framing` to the application of `entry` and, when `form` is
+/// [`Http10Form::KeepAlive`], followed on the connection by `call` as it is, by
+/// [`read_of`]. A client that does not ask to keep the connection sends nothing
+/// after its request.
 fn read_over_http_10(
     entry: Entry,
     form: Http10Form,
@@ -2024,9 +2025,9 @@ fn read_over_http_10(
     exchanged(entry, move |peer| read_from(peer, form, call, framing))?
 }
 
-/// Sends `call` in `form` with `framing` over HTTP/1.0 to `peer`, followed
-/// by `call` in [`Http10Form::KeepAlive`], and reads the connection to its
-/// end with [`read_of`].
+/// Sends `call` in `form` with `framing` over HTTP/1.0 to `peer` and, when
+/// `form` is [`Http10Form::KeepAlive`], `call` as it is after it, and reads the
+/// connection to its end with [`read_of`].
 async fn read_from(
     mut peer: MemoryPeer,
     form: Http10Form,

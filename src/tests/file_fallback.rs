@@ -1057,15 +1057,17 @@ lets_expect! {
     }
 }
 
-/// Serves `uri` from a site root whose files are named by the names that the
-/// rule for path components accepts or refuses: the file fallback serves the
-/// site root, and the package service serves its `assets` directory.
+/// The status and the body of the response that [`named_file_response`]
+/// returns.
 #[derive(Debug, PartialEq)]
 struct NamedFileResponse {
     status: StatusCode,
     body: String,
 }
 
+/// Serves `uri` from a site root whose files are named by the names that the
+/// rule for path components accepts or refuses: the file fallback serves the
+/// site root, and the package service serves its `assets` directory.
 async fn named_file_response(uri: &'static str) -> NamedFileResponse {
     let root = temp_site_root("named_file");
     for (name, content) in [

@@ -244,15 +244,15 @@ fn without_an_empty_query(reference: HeaderValue) -> HeaderValue {
     }
 }
 
-/// Returns either `None` or, unchanged, the reference relative to the origin of
-/// the connection, given by `conn_scheme` and `conn_host`, that the `Location`
-/// value `value` names.
+/// Returns, unchanged, the reference that the `Location` value `value` names
+/// against the origin of the connection, given by `conn_scheme` and
+/// `conn_host`, when [`origin_relative`] accepts it; a value that names no
+/// reference, or whose reference `origin_relative` refuses, gives `None`.
 ///
-/// A value that begins with `/` names itself. An absolute URI whose scheme and
-/// authority equal those of the connection, ignoring ASCII case, names its path
-/// and query as [`Uri`] reads them. The reference is returned when
-/// [`origin_relative`] accepts it; a value that names no reference, or whose
-/// reference `origin_relative` refuses, gives `None`.
+/// The first item of the section "Form redirect" of the rustdoc of
+/// [`get_server_fn_service`](crate::get_server_fn_service) gives the reference
+/// that a value names; the path and query of an absolute URI are those that
+/// [`Uri`] reads.
 fn same_origin_location(
     conn_scheme: &str,
     conn_host: &str,
@@ -272,9 +272,11 @@ fn same_origin_location(
     origin_relative(uri.path_and_query()?.as_str())
 }
 
-/// Returns `reference`, unchanged, as a header value when each of its bytes is
-/// printable ASCII other than space (`!` to `~`), its first byte is `/`, and
-/// its second byte, if it has one, is neither `/` nor `\`; otherwise `None`.
+/// Returns `reference`, unchanged, as a header value when its bytes meet the
+/// condition on the bytes of a reference that the first item of the section
+/// "Form redirect" of the rustdoc of
+/// [`get_server_fn_service`](crate::get_server_fn_service) gives; otherwise
+/// `None`.
 ///
 /// Against an `http` base, the `url` crate, a parser of the WHATWG URL
 /// Standard, resolves `//host`, `/\host` and `/<TAB>/host` to another origin.
@@ -400,31 +402,36 @@ where
 /// Variant of [`handle_server_fns`] that injects additional values into the
 /// reactive context before dispatching the server function.
 ///
-/// Headers supplied through [`ResponseOptions`] also reach a rejected
-/// WebSocket handshake or a payload overflow detected after context setup.
-/// Those adapter-generated errors retain their status and handshake version
+/// Headers supplied through [`ResponseOptions`] also reach a rejected WebSocket
+/// handshake or a payload overflow detected after context setup. Those
+/// adapter-generated errors retain their status and handshake version
 /// advertisement; the rustdoc of [`ResponseOptions`] gives which of these
-/// headers they carry. The `101` of a WebSocket upgrade carries them as
-/// `try_into_websocket` of [`NtexRequest`] describes.
-/// Rejections before dispatch (including a declared oversized
-/// `Content-Length`) do not run `additional_context`.
+/// headers they carry. The rustdoc of `try_into_websocket` of [`NtexRequest`]
+/// gives which of them the `101` of a WebSocket upgrade carries. Rejections
+/// before dispatch (including a declared oversized `Content-Length`) do not run
+/// `additional_context`.
 ///
 /// The handler gives no response for a request whose connection switched
 /// protocols, or for a request that ntex flagged as an upgrade and whose
 /// connection ntex reported disconnected before the service of the function
-/// returned. For the other requests:
+/// returned. For the other requests for which the service of the function
+/// returned a response in a dispatch of this handler, it answers by the first
+/// of these that holds:
 ///
 /// - When a server-function middleware of the function runs the service of
 ///   [`get_server_fn_service`](crate::get_server_fn_service) and returns the
 ///   answer to a panic that its documentation gives, the handler answers
 ///   with that response as it is, without the `ResponseOptions` of the
 ///   context.
-/// - Otherwise, when a call of `try_into_websocket` for the request, or a
-///   clone of it, returned an error in a dispatch of this handler, the
-///   handler answers the handshake with the refusal of the requirement that
-///   the handshake missed, whose reason phrase names that requirement, in
-///   place of the response of the service of the function, unless it
-///   detected a payload overflow in that dispatch.
+/// - When it detected a payload overflow in that dispatch, the handler answers
+///   `413` in place of that response.
+/// - When a call of `try_into_websocket` for the request, or a clone of it,
+///   returned an error in that dispatch, the handler answers the handshake with
+///   the refusal of the requirement that the handshake missed, whose reason
+///   phrase names that requirement, in place of that response.
+/// - Otherwise the handler answers with that response, whose status and header
+///   fields the `ResponseOptions` of the context change as the rustdoc of
+///   [`ResponseOptions`] gives.
 ///
 /// The service of the function that the handler runs settles the form redirect
 /// of `server_fn` by the rule that the section "Form redirect" of the rustdoc

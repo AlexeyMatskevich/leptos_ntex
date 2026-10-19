@@ -778,10 +778,10 @@ mod keyed_lists {
     const MARKUP_ITEMS: &str =
         r#"<!--bo-item-"--><b>ada</b>"--><li>item</li><!--bc-item-"--><b>ada</b>"-->"#;
 
-    // An in-order or async route awaits the children of a `<Suspense>` and
-    // renders them in place of the fallback, so the fallback of a pending
-    // `<Suspense>` is a place of the out-of-order and partially blocked
-    // routes only.
+    // The children of the `<Suspense>` of this fixture resolve to a view, which
+    // leptos 0.8.20 awaits in an in-order or async route and renders in place
+    // of the fallback, so the fallback of that `<Suspense>` while it is pending
+    // is a place of the out-of-order and partially blocked routes only.
     lets_expect! {
         expect(run_ntex(keyed_list_page(mode, place, keys))) as keyed_list_markers {
             let mode = Mode::OutOfOrder;

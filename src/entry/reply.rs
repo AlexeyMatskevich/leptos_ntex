@@ -77,13 +77,15 @@ enumerated! {
     }
 }
 
-/// Whether the field `name`, of `class`, that the application set through
-/// `ResponseOptions`, or, for [`Authorship::Switching`], on the response
-/// that it returned to the handshake, joins a response of `authorship`: the
-/// rule that the section "Header fields" of the rustdoc of
-/// [`ResponseOptions`](crate::ResponseOptions) states. [`merge`] and
-/// [`switching_fields`] leave out the fields of [`FieldRule::Protocol`]
-/// before they ask it.
+/// Whether the field `name`, of `class`, that the application set joins a
+/// response of `authorship`. The section "Header fields" of the rustdoc of
+/// [`ResponseOptions`](crate::ResponseOptions) gives the classes of the fields
+/// and the rule for the fields set through `ResponseOptions`; for
+/// [`Authorship::Switching`], which also takes the fields that the application
+/// set on the response that it returned to the handshake, the rustdoc of
+/// `try_into_websocket` of [`NtexRequest`](crate::NtexRequest) gives the rule.
+/// [`merge`] and [`switching_fields`] leave out the fields of
+/// [`FieldRule::Protocol`] before they ask it.
 fn applies(name: &HeaderName, class: FieldClass, authorship: Authorship) -> bool {
     match (class, authorship) {
         (FieldClass::Content, Authorship::Application)

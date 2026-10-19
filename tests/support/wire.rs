@@ -385,7 +385,8 @@ fn outside_of_a_connection(what: &str, bytes: &[u8]) -> ! {
 /// and that timeout.
 pub struct TcpPeer {
     socket: TcpStream,
-    /// Bytes read from the socket that no response has taken yet.
+    /// Bytes read from the socket that neither [`TcpPeer::next`] nor
+    /// [`TcpPeer::read_to_end`] has taken yet.
     unread: Vec<u8>,
     /// The timeout of the reads of the socket.
     read_timeout: Duration,
@@ -595,17 +596,18 @@ fn incomplete(unit_name: &str, bytes: &[u8]) -> ! {
 /// A client over the transport of `ntex::io::testing`: no port and no
 /// kernel; a server drives the other half on the current runtime.
 ///
-/// The server may write to it only as much as its allowance, which starts
-/// at zero; a read of the peer raises it while it reads and sets it back to
-/// zero when it returns.
+/// The server may write to it only as much as its allowance, which starts at
+/// zero; a read of the peer sets it to [`READ_ALLOWANCE`] before each read of
+/// the transport and sets it back to zero when it returns.
 pub struct MemoryPeer {
     client: IoTest,
-    /// Bytes read from the transport that no response has taken yet.
+    /// Bytes read from the transport that neither [`MemoryPeer::next`] nor
+    /// [`MemoryPeer::read_to_end`] has taken yet.
     unread: Vec<u8>,
 }
 
-/// The allowance that a read of a [`MemoryPeer`] gives the server, in
-/// bytes.
+/// The allowance, in bytes, that a read of a [`MemoryPeer`] sets for the server
+/// before each read of the transport.
 const READ_ALLOWANCE: usize = 64 * 1024;
 
 impl MemoryPeer {
@@ -695,10 +697,11 @@ impl MemoryPeer {
     }
 
     /// Reads from the transport, as the named step `unit_name` of
-    /// `super::runtime::within`, until `unit` reads a unit at the start of
-    /// the bytes that no unit has taken yet, and returns that unit, as
-    /// [`TcpPeer`] does. While it reads, the server may write up to
-    /// `READ_ALLOWANCE` bytes; when it returns, the allowance is zero.
+    /// `super::runtime::within`, until `unit` reads a unit at the start of the
+    /// bytes that no unit has taken yet, and returns that unit, as [`TcpPeer`]
+    /// does. Before each read of the transport, it sets the allowance of the
+    /// server to `READ_ALLOWANCE` bytes; when it returns, the allowance is
+    /// zero.
     ///
     /// # Panics
     ///
@@ -734,14 +737,14 @@ impl MemoryPeer {
 
     /// Reads, as the named step `the end of the connection` of
     /// `super::runtime::within`, until the server ends the connection, and
-    /// returns what it carried after the units that the peer read before,
-    /// as [`TcpPeer::read_to_end`] does. The transport of
-    /// `ntex::io::testing` ends when the server closes or drops its half,
-    /// and the client half takes every byte it is given, so the end is
-    /// [`End::Eof`] and `write_stopped_at` is `None`. While it reads, the
-    /// server may write up to `READ_ALLOWANCE` bytes; when it returns, the
-    /// allowance is zero. The bytes it returns do not stay for the next read
-    /// of the peer.
+    /// returns what it carried after the units that the peer read before, as
+    /// [`TcpPeer::read_to_end`] does. The transport of `ntex::io::testing` ends
+    /// when the server closes or drops its half, and the client half takes
+    /// every byte it is given, so the end is [`End::Eof`] and
+    /// `write_stopped_at` is `None`. Before each read of the transport, it sets
+    /// the allowance of the server to `READ_ALLOWANCE` bytes; when it returns,
+    /// the allowance is zero. The bytes it returns do not stay for the next
+    /// read of the peer.
     ///
     /// # Panics
     ///

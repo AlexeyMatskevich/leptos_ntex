@@ -29,13 +29,16 @@ const PROTOCOL: &[(&str, &str)] = &[
     ("sec-websocket-version", "RFC 6455 §11.3.5"),
 ];
 
-/// Response header fields that join a response, with the class and the
-/// merge that the definition of each gives it: a field defined as a list
-/// (`#rule`) keeps each of its values, a field defined as one value keeps
-/// the last.
+/// Response header fields that join a response, each with its class, its merge
+/// and the text that defines the field. Of the merge, that text gives only
+/// whether each value set is kept ([`ReplaceList`] or [`Append`]), as for a
+/// field defined as a list of values and for `Set-Cookie`, or only the last
+/// ([`ReplaceOne`]), as for a field defined as one value.
 ///
-/// The section "Header fields" of the rustdoc of `ResponseOptions` gives
-/// each of these names this class and this merge, by name, by the prefix
+/// The class, and whether the values set go in place of the values of the
+/// response ([`ReplaceList`]) or after them ([`Append`]), are the rule of the
+/// adapter: the section "Header fields" of the rustdoc of `ResponseOptions`
+/// gives each of these names this class and this merge, by name, by the prefix
 /// `Content-` or as "each other field"; that section is revised with this
 /// table.
 const CAPTURED: &[(&str, FieldClass, Merge, &str)] = &[

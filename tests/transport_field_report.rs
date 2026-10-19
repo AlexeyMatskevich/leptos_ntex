@@ -4,13 +4,13 @@
 //! answers a panic of application code with a status.
 //!
 //! Each report is made once per process, so each case runs in a fresh child
-//! process: the parent re-executes this binary with the role
-//! [`process_role`] and the name of the case, and the child sends two
-//! requests and prints the status of each answer. In the cases of a page,
-//! each page sets one field or the status through `ResponseOptions`. In the
-//! cases of a `PanicResponse`, the application code of both requests panics
-//! at one [`Place`], and the `PanicResponse` answers with one status of
-//! [`STATUSES`].
+//! process: the parent re-executes this binary with the role [`process_role`]
+//! and the name of the case, and the child sends two requests and prints the
+//! status of each answer, and in the cases of a `PanicResponse` also its body.
+//! In the cases of a page, each page sets one field or the status through
+//! `ResponseOptions`. In the cases of a `PanicResponse`, the application code
+//! of both requests panics at one [`Place`], and the `PanicResponse` answers
+//! with one status of [`STATUSES`].
 //!
 //! The leaves of a `PanicResponse` read the status and the body of each
 //! answer, and the lines of stderr other than those that end with

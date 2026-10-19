@@ -76,11 +76,11 @@ impl ConnectionScope {
 /// [`Requirement::VersionSupported`] lists them in this order.
 const SUPPORTED_VERSIONS: &[&str] = &["13", "8", "7"];
 
-/// What a WebSocket handshake must satisfy. [`Requirement::first_unmet`]
-/// checks the requirements in the order of [`Requirement::ALL`] with
-/// [`Requirement::holds`], and [`Requirement::refusal`] answers a handshake
-/// that misses one with a reason phrase, [`Requirement::reason`], that
-/// names it.
+/// What a WebSocket handshake must satisfy. [`Requirement::first_unmet`] checks
+/// the requirements in the order of [`Requirement::ALL`] with
+/// [`Requirement::holds`], and [`Requirement::refusal`] is the response that
+/// refuses a handshake that misses one, with a reason phrase,
+/// [`Requirement::reason`], that names it.
 ///
 /// A refused upgrade leaves the requirement in the extensions of its
 /// request.

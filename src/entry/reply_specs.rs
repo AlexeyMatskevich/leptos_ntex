@@ -1589,9 +1589,10 @@ fn delimited_by_the_close() -> HeadFraming {
     }
 }
 
-/// The framing of a head that leaves the framing of a body with a size to
-/// ntex and keeps chunked coding turned off as the application built it: no
-/// chunks, the connection kept, and no framing line of its own.
+/// The framing of a head that leaves to ntex the framing of a body with a size,
+/// or of a streamed body whose status is informational or one without content,
+/// and keeps chunked coding turned off as the application built it: no chunks,
+/// the connection kept, and no framing line of its own.
 fn left_to_ntex_with_chunks_turned_off() -> HeadFraming {
     HeadFraming {
         chunked: false,
