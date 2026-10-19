@@ -3189,6 +3189,47 @@ lets_expect! {
                 }
             }
         }
+        when it_is_the_answer_to_a_panic_whose_body_the_handler_removes_at_its_status {
+            when its_status_is_204 {
+                let output = Output::AnswerToAPanic(204);
+                let finish = Finish::RemovesTheBody(204);
+                to is_followed_by_the_next_response_right_after_its_head {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 204,
+                        content_length: vec![],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: String::new(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+            when its_status_is_205 {
+                let output = Output::AnswerToAPanic(205);
+                let finish = Finish::RemovesTheBody(205);
+                to is_followed_by_the_next_response_right_after_its_head {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 205,
+                        content_length: vec!["0".to_owned()],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: String::new(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+            when its_status_is_304 {
+                let output = Output::AnswerToAPanic(304);
+                let finish = Finish::RemovesTheBody(304);
+                to is_followed_by_the_next_response_right_after_its_head {
+                    equal(Ok(ReadUpToTheNextResponse {
+                        status: 304,
+                        content_length: vec![],
+                        transfer_encoding: vec![],
+                        before_the_next_status_line: String::new(),
+                        next: (200, NEXT_BODY.to_owned()),
+                    }))
+                }
+            }
+        }
         when the_body_is_streamed {
             let output = Output::Streamed;
 

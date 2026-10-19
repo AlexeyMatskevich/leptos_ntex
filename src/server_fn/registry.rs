@@ -213,14 +213,18 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// returns a response of the service, after the service returns it. A
 /// response with the status `204`, `205` or `304` has no content (RFC 9110,
 /// sections 6.4.1, 15.3.6 and 15.4.5). Before a handler returns, with the
-/// status `204` or `304`, a response of the service that is not the answer
-/// to a panic, it is to put `ResponseBody::Other(Body::None)` in place of the
-/// body of that response with `Response::map_body`. Before a handler
-/// returns, with the status `205`, a response of the service that is not the
-/// answer to a panic, it is to put `ResponseBody::Other(Body::Empty)` in
-/// place of the body of that response with `Response::map_body`. The
-/// function `without_content` of the example below does both. A handler is
-/// not to return a response of the service with an informational status,
+/// status `204` or `304`, a response of the service, it is to put
+/// `ResponseBody::Other(Body::None)` in place of the body of that response
+/// with `Response::map_body`. Before a handler returns, with the status
+/// `205`, a response of the service, it is to put
+/// `ResponseBody::Other(Body::Empty)` in place of the body of that response
+/// with `Response::map_body`. The function `without_content` of the example
+/// below does both. A handler returns the answer to a panic, which
+/// [`PanicResponse::is_answer`](crate::PanicResponse::is_answer) tells
+/// apart, with the status that the documentation of `PanicResponse` gives
+/// it, and so with `without_content` when that status is `204`, `205` or
+/// `304`, as the function `no_content` of the example below does. A handler
+/// is not to return a response of the service with an informational status,
 /// which is not the status of a final response (RFC 9110, section 15.2).
 ///
 /// `Response::set_body` of ntex 3.12.3 puts the body that it is given in
@@ -295,7 +299,11 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 ///         .await
 ///         .take();
 ///     if PanicResponse::is_answer(&response) {
-///         return response;
+///         let status = response.status();
+///         return match status.as_u16() {
+///             204 | 205 | 304 => without_content(response, status),
+///             _ => response,
+///         };
 ///     }
 ///     without_content(response, StatusCode::NO_CONTENT)
 /// }
