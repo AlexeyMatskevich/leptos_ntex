@@ -1,0 +1,11 @@
+about = "site_pkg_dir_service installs the executor of the adapter when it builds its route, although its class in the surface table is a route that does not"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_each_name_of_the_surface_that_neither_installs_nor_serves::to_leaves_the_executor_to_the_first_installer",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    let pkg_segment = options.site_pkg_dir.trim_start_matches('/');\n"
+replace = "    crate::entry::process();\n    let pkg_segment = options.site_pkg_dir.trim_start_matches('/');\n"

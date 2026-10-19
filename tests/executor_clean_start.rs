@@ -13,6 +13,12 @@
 //! handler calls it, without a poll of its response. The start
 //! `get_server_fn_service` looks up a path without a server function; the
 //! lookup of a registered one is a start of its own.
+//!
+//! The names of the classes `PlainRoute` and `No` have starts too: the route
+//! of `site_pkg_dir_service` serves a request for a file that is not there,
+//! `RequestRuntime` runs a System that does nothing, and each function of
+//! the class `No` is called once outside a request. The names of
+//! [`NOTHING_TO_START`] have no start.
 
 mod support;
 
@@ -28,6 +34,37 @@ use support::surface::{Runs, SURFACE};
 /// The child's outcomes when the start installed the executor of the
 /// adapter: [`Probe`] is refused and `try_init_executor` succeeds.
 const ADAPTER_EXECUTOR: &str = "(AlreadySet, Installed)";
+
+/// The child's outcomes when the start left the executor to the first
+/// installer: [`Probe`] is installed and `try_init_executor` is refused.
+const FIRST_INSTALLER: &str = "(Installed, AlreadySet)";
+
+/// The names of the class `No` of the surface that this specification does
+/// not start: types, with their methods, and constants.
+const NOTHING_TO_START: &[&str] = &[
+    "DEFAULT_PAYLOAD_LIMIT",
+    "DEFAULT_WS_CHANNEL_BUFFER",
+    "LeptosServerFnConfig",
+    "PanicResponse",
+    "Request",
+    "RequestAccessError",
+    "RequestScope",
+    "PinnedHtmlStream",
+    "ResponseOptions",
+    "ResponseParts",
+    "NtexRouteListing",
+    "NtexExecutor",
+    "NtexRequest",
+    "NtexServerFnBackend",
+    "NtexServerResponse",
+    "StaticGenerationError",
+    "StaticGenerationReport",
+    "StaticPolicyError",
+    "StaticRoutePolicy",
+    "StaticStorageError",
+    "StaticStorageLimits",
+    "StaticWorkLimits",
+];
 
 /// The outcome of an attempt to install an executor.
 #[derive(Debug)]
@@ -183,6 +220,30 @@ fn function_request(route: fn() -> ntex::web::Route<DefaultError>) {
     );
 }
 
+/// A GET of a file that is not there to the route of `site_pkg_dir_service`.
+fn package_request() {
+    let root = support::root::TempRoot::new("executor_clean_start");
+    let options = LeptosOptions::builder()
+        .output_name("executor_clean_start")
+        .site_root(root.path().to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build();
+    on_ntex(async move {
+        let app = test::init_service(
+            App::new().service(adapter::site_pkg_dir_service::<DefaultError>(&options)),
+        )
+        .await;
+        let _ = test::read_body(
+            test::call_service(
+                &app,
+                test::TestRequest::get().uri("/pkg/missing.js").to_request(),
+            )
+            .await,
+        )
+        .await;
+    });
+}
+
 /// What the child performs for the start `name`; `None` for a name that this
 /// specification does not know.
 fn start(name: &str) -> Option<fn()> {
@@ -257,6 +318,28 @@ fn start(name: &str) -> Option<fn()> {
                 test::TestRequest::get().uri("/")
             );
         },
+        "site_pkg_dir_service" => package_request,
+        "RequestRuntime" => || on_ntex(async {}),
+        "extract" => || {
+            drop(futures::executor::block_on(adapter::extract::<
+                ntex::web::HttpRequest,
+            >()))
+        },
+        "extract_with_err" => || {
+            drop(futures::executor::block_on(adapter::extract_with_err::<
+                ntex::web::HttpRequest,
+                DefaultError,
+            >()))
+        },
+        "redirect" => || adapter::redirect("/"),
+        "generate_request_and_parts" => || {
+            let (req, payload) = test::TestRequest::get().to_http_parts();
+            drop(adapter::generate_request_and_parts(req, payload));
+        },
+        "register_explicit" => adapter::register_explicit::<Registered>,
+        "server_fn_paths" => || {
+            let _ = adapter::server_fn_paths().count();
+        },
         "register_leptos_routes" => || {
             serve_one!(
                 |app: App<_, _, DefaultError>| app
@@ -314,11 +397,39 @@ fn starts_without_the_adapter_executor() -> Vec<String> {
         .collect()
 }
 
+/// Each name of the classes `PlainRoute` and `No` of the surface whose start
+/// installs the executor of the adapter, with what it did, and each name of
+/// [`NOTHING_TO_START`] that is not a name of the class `No`.
+fn starts_that_install_the_adapter_executor_against_their_class() -> Vec<String> {
+    let misfiled = NOTHING_TO_START.iter().filter_map(|name| {
+        match SURFACE.iter().find(|(row, _)| row == name) {
+            Some((_, Runs::No)) => None,
+            row => Some(format!(
+                "{name}: listed as having nothing to start, but its row is {row:?}"
+            )),
+        }
+    });
+    let started = SURFACE
+        .iter()
+        .filter(|(name, runs)| {
+            matches!(runs, Runs::PlainRoute | Runs::No) && !NOTHING_TO_START.contains(name)
+        })
+        .map(|(name, _)| *name)
+        .filter_map(|name| match start(name) {
+            None => Some(format!("{name}: no start in this spec")),
+            Some(_) => match after(name) {
+                Ok(observed) if observed == FIRST_INSTALLER => None,
+                observed => Some(format!("{name}: {observed:?}")),
+            },
+        });
+    misfiled.chain(started).collect()
+}
+
 lets_expect! {
     expect(after(name)) as a_fresh_process {
         when nothing_of_the_adapter_runs {
             let name = "nothing";
-            to leaves_the_executor_to_the_first_installer { equal(Ok("(Installed, AlreadySet)".to_owned())) }
+            to leaves_the_executor_to_the_first_installer { equal(Ok(FIRST_INSTALLER.to_owned())) }
         }
 
         when the_route_list_is_generated {
@@ -379,6 +490,10 @@ lets_expect! {
 
     expect(starts_without_the_adapter_executor()) as each_start_of_the_surface {
         to installs_the_executor_of_the_adapter { equal(Vec::<String>::new()) }
+    }
+
+    expect(starts_that_install_the_adapter_executor_against_their_class()) as each_name_of_the_surface_that_neither_installs_nor_serves {
+        to leaves_the_executor_to_the_first_installer { equal(Vec::<String>::new()) }
     }
 }
 

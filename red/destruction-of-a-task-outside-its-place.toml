@@ -1,0 +1,12 @@
+about = "a task that owner::spawn put on the ntex runtime is destroyed without its place as the place of the code that runs, so its destructor runs in the place that is named where the runtime drops it"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_destruction_of_a_task_on_the_runtime::to_runs_in_the_place_of_the_task",
+    "owner::specs::expect_the_destruction_of_a_task_on_the_runtime::when_the_task_has_no_place::to_runs_in_the_life_of_the_current_owner",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let _running = Running::name(self.place.clone());\n        self.task.destroy();\n"
+replace = "        self.task.destroy();\n"

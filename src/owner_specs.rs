@@ -3,7 +3,9 @@
 //! holds, and what a life holds is destroyed in the scope of the life, and the
 //! payload of a caught panic is destroyed under the Owner of the code that
 //! drops it, where a panic of its destructor is reported and does not leave the
-//! drop.
+//! drop, and the shell that [`spawn`] makes for a task on the ntex runtime
+//! destroys the task, when it is dropped before the task ends, in the place
+//! that [`spawn`] was given for the task, as [`Life::here`] says.
 
 use super::*;
 use futures::{Stream, StreamExt};
@@ -490,6 +492,84 @@ impl MessageBody for Waiting {
     }
 }
 
+/// The place that [`spawn`] is given for a task that it puts on the ntex
+/// runtime.
+#[derive(Clone, Copy)]
+enum PlaceOfTheTask {
+    /// A branch of a life.
+    ABranch,
+    /// No place.
+    None,
+}
+
+/// Where [`Life::here`] says that code runs.
+#[derive(Debug, PartialEq)]
+enum Here {
+    /// The life whose branches the fixture made.
+    TheTrunk,
+    /// The branch that is the place of the task.
+    TheBranchOfTheTask,
+    /// The branch whose call of [`Life::enter`] drops the task.
+    TheBranchThatDropsTheTask,
+    /// Another place, or none.
+    Elsewhere,
+}
+
+/// A future that waits for ever and, when it is dropped, records where
+/// [`Life::here`] says that it is, under `owner`, the root Owner of the trunk.
+struct PlaceOfItsDrop {
+    owner: Owner,
+    lives: [std::rc::Weak<LifeInner>; 3],
+    seen: Rc<std::cell::Cell<Option<Here>>>,
+}
+
+impl Future for PlaceOfItsDrop {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        Poll::Pending
+    }
+}
+
+impl Drop for PlaceOfItsDrop {
+    fn drop(&mut self) {
+        let here = self.owner.with(Life::here);
+        let [trunk, task, dropper] = &self.lives;
+        self.seen.set(Some(match here {
+            Some(place) if place.inner.ptr_eq(trunk) => Here::TheTrunk,
+            Some(place) if place.inner.ptr_eq(task) => Here::TheBranchOfTheTask,
+            Some(place) if place.inner.ptr_eq(dropper) => Here::TheBranchThatDropsTheTask,
+            _ => Here::Elsewhere,
+        }));
+    }
+}
+
+/// Where the destructor of a task runs when the shell that [`spawn`] makes
+/// for it on the ntex runtime, with `place`, is dropped before the task ends,
+/// as the runtime drops it: the shell is built here and dropped inside a call
+/// of [`Life::enter`] of another branch of the same trunk.
+fn place_of_a_dropped_task(place: PlaceOfTheTask) -> Option<Here> {
+    let trunk = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let branch_of_the_task = trunk.branch();
+    let branch_that_drops = trunk.branch();
+    let seen = Rc::new(std::cell::Cell::new(None));
+    let task = PlaceOfItsDrop {
+        owner: trunk.owner().clone(),
+        lives: [&trunk, &branch_of_the_task, &branch_that_drops].map(|life| Rc::downgrade(&life.0)),
+        seen: seen.clone(),
+    };
+    let shell = TaskShell {
+        task: Unowned::new(Bare::Ownerless, Box::pin(task)),
+        place: match place {
+            PlaceOfTheTask::ABranch => Some(branch_of_the_task.place()),
+            PlaceOfTheTask::None => None,
+        },
+    };
+    branch_that_drops
+        .enter(|| drop(shell))
+        .expect("the branch runs");
+    seen.take()
+}
+
 lets_expect! {
     expect(woken_by_a_stop(held, polled)) as a_value_that_a_life_holds {
         let held = Held::Future;
@@ -625,6 +705,15 @@ lets_expect! {
                     equal(kept_until_the_stream_is_gone)
                 }
             }
+        }
+    }
+
+    expect(place_of_a_dropped_task(place)) as the_destruction_of_a_task_on_the_runtime {
+        let place = PlaceOfTheTask::ABranch;
+        to runs_in_the_place_of_the_task { equal(Some(Here::TheBranchOfTheTask)) }
+        when the_task_has_no_place {
+            let place = PlaceOfTheTask::None;
+            to runs_in_the_life_of_the_current_owner { equal(Some(Here::TheTrunk)) }
         }
     }
 }

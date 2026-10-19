@@ -56,6 +56,10 @@ pub(crate) struct StaticRuntime {
     /// [`StaticRuntime::emit`] writes them.
     #[cfg(test)]
     reports: Mutex<Vec<String>>,
+    /// The wakers that `until_waiting_callers` left for the next transition
+    /// of a work of this runtime.
+    #[cfg(test)]
+    transitions: Mutex<Vec<std::task::Waker>>,
 }
 
 impl StaticRuntime {

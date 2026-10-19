@@ -1,0 +1,12 @@
+about = "The body that Life::attach makes reports the size None without asking the body of the application, so a panic of the size of that body does not stop the life"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_size_of_the_body_of_a_life::to_is_asked_once_and_then_reported_from_memory",
+    "owner::specs::expect_the_size_of_the_body_of_a_life::when_the_body_panics_while_it_is_asked::to_stops_the_life_and_is_its_cause",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        self.poll_in(|body| body.size())\n"
+replace = "        Ok(BodySize::None)\n"

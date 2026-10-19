@@ -815,6 +815,8 @@ impl StaticWork {
             self.task.wake();
         }
         crate::owner::finish_all(discarded.into_iter().map(|template| move || drop(template)));
+        #[cfg(test)]
+        self.runtime.transitioned();
     }
 
     fn is_closed(&self) -> bool {
@@ -1622,6 +1624,40 @@ impl StaticRuntime {
     /// specification outside this module.
     pub(crate) fn waiting_callers(&self) -> usize {
         self.snapshot().iter().map(|row| row.callers).sum()
+    }
+
+    /// Waits until the open works of this runtime hold at least `callers`
+    /// admitted callers, by [`StaticRuntime::waiting_callers`], read again
+    /// after each transition of a work of this runtime.
+    pub(crate) async fn until_waiting_callers(&self, callers: usize) {
+        std::future::poll_fn(|cx| {
+            // The waker is left before the count is read, so a transition
+            // that ends after the read wakes it.
+            self.transitions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(cx.waker().clone());
+            if self.waiting_callers() >= callers {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    /// Wakes the waits of [`StaticRuntime::until_waiting_callers`] after a
+    /// transition of a work of this runtime.
+    fn transitioned(&self) {
+        let waiting = std::mem::take(
+            &mut *self
+                .transitions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for waker in waiting {
+            waker.wake();
+        }
     }
 
     /// Reads the state of static work for a specification: one row per
