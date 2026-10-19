@@ -1,0 +1,11 @@
+about = "the destruction of the payload of a caught panic fails when the Owner of its thread cannot be read, so as the thread-local values of a thread are destroyed every attempt yields a new payload and the thread never ends"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_payload_of_a_caught_panic_as_its_thread_ends::to_is_destroyed_and_lets_the_thread_end",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    let _restore = std::panic::catch_unwind(RestoreOwner::capture).ok();\n"
+replace = "    let _restore = match std::panic::catch_unwind(RestoreOwner::capture) {\n        Ok(restore) => restore,\n        Err(payload) => return Err(payload),\n    };\n"

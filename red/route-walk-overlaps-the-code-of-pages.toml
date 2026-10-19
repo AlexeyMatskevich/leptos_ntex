@@ -15,5 +15,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "    let _app = crate::routes::walk_gate::app_run();\n"
-replace = ""
+find = "    let _app = crate::routes::walk_gate::app_run();\n    let ran = "
+replace = "    let ran = "

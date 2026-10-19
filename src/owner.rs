@@ -752,9 +752,8 @@ impl Bare {
 /// `ScopedFuture`.
 /// [`Life::enter`], the polls of an [`InLife`] and the destruction of its
 /// value, the calls, polls and destructions of [`caught`], [`bounded`] and
-/// [`bounded_body`], and so [`guarded`], the tasks of [`spawn`], and the
-/// destruction of the payload that a [`Caught`] drops run through it.
-/// `work` runs under the
+/// [`bounded_body`], and so [`guarded`], and the tasks of [`spawn`] run
+/// through it. `work` runs under the
 /// [`app_run`](crate::routes::walk_gate::app_run) of the gate of the route
 /// walks, as do the batches of [`finish`], in one of which `LifeInner::end`
 /// runs the `on_cleanup` hooks of a life.
@@ -794,10 +793,12 @@ fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> Result<R, Caught> {
 /// The payload of a panic of application code that [`run_app`] or [`finish`]
 /// caught.
 ///
-/// Dropping it destroys the payload in [`run_app`] with [`Scope::Caller`].
-/// When that destructor panics, the panic is reported at
-/// [`Boundary::Destructor`] and its payload is destroyed the same way, until
-/// a destructor returns. [`Caught::resume`] takes the payload out instead.
+/// Dropping it destroys the payload as [`destroy_payload`] says. When that
+/// destructor panics, the panic is reported at [`Boundary::Destructor`] and
+/// its payload is destroyed the same way, until a destructor returns: only
+/// a panic of a destructor of a payload yields the next payload, so the
+/// destruction ends unless such destructors keep panicking.
+/// [`Caught::resume`] takes the payload out instead.
 struct Caught(Option<Box<dyn Any + Send>>);
 
 impl Caught {
@@ -830,12 +831,24 @@ impl Drop for Caught {
     fn drop(&mut self) {
         let mut payload = self.0.take();
         while let Some(destroyed) = payload.take() {
-            if let Err(mut next) = run_app(Scope::Caller, || drop(destroyed)) {
+            if let Err(next) = destroy_payload(destroyed) {
                 report_panic(Boundary::Destructor, &*next);
-                payload = next.0.take();
+                payload = Some(next);
             }
         }
     }
+}
+
+/// Destroys `payload` under the [`app_run`](crate::routes::walk_gate::app_run)
+/// of the gate of the route walks, with the Owner that is current; `Err` of
+/// the payload of a panic of its destructor and of nothing else. The Owner
+/// that was current before is current again afterwards when the Owner of
+/// this thread can still be read; as the thread-local values of the thread
+/// are destroyed it may not, and the payload is destroyed all the same.
+fn destroy_payload(payload: Box<dyn Any + Send>) -> Result<(), Box<dyn Any + Send>> {
+    let _app = crate::routes::walk_gate::app_run();
+    let _restore = std::panic::catch_unwind(RestoreOwner::capture).ok();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
 }
 
 /// The future that the handler of a route of the adapter answers with:

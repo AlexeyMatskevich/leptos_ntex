@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "            if let Err(mut next) = run_app(Scope::Caller, || drop(destroyed)) {\n"
-replace = "            if let Err(mut next) =\n                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(destroyed)))\n                    .map_err(Caught::new)\n            {\n"
+find = "    let _app = crate::routes::walk_gate::app_run();\n    let _restore = std::panic::catch_unwind(RestoreOwner::capture).ok();\n"
+replace = "    let _restore = std::panic::catch_unwind(RestoreOwner::capture).ok();\n"

@@ -476,6 +476,75 @@ fn a_dropped_payload(ending: Ending, text: &'static str) -> Dropped {
     }
 }
 
+/// Sends on its channel when it is dropped.
+struct Signal(std::sync::mpsc::Sender<()>);
+
+impl Drop for Signal {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+thread_local! {
+    static ENDED: std::cell::RefCell<Option<Signal>> = const { std::cell::RefCell::new(None) };
+    static HELD: std::cell::RefCell<Option<Caught>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The variable under which the leaf of
+/// [`a_payload_dropped_after_the_owner_of_its_thread`] runs the thread in a
+/// child process of its own: a thread whose destruction does not end goes on
+/// panicking there, and its reports do not reach the output of the leaf.
+const TEARDOWN_ENV: &str = "LEPTOS_NTEX_CAUGHT_TEARDOWN";
+
+/// Whether the payload of a caught panic that a thread-local value holds is
+/// destroyed, and whether its thread then ends, when the thread-local values
+/// of its thread are destroyed in the reverse order of their first use: the
+/// Owner of the thread first, the payload after it. The thread runs in a
+/// child process, which writes the answer on a line of its standard output
+/// and exits after the step deadline at the latest.
+fn a_payload_dropped_after_the_owner_of_its_thread() -> (bool, bool) {
+    use std::io::BufRead as _;
+    if std::env::var_os(TEARDOWN_ENV).is_some() {
+        let (destroyed, destroyed_rx) = std::sync::mpsc::channel();
+        let (ended, ended_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            ENDED.with(|slot| *slot.borrow_mut() = Some(Signal(ended)));
+            HELD.with(|_| ());
+            let _ = Owner::current();
+            let Err(caught) = run_app(Scope::None, move || -> () {
+                std::panic::resume_unwind(Box::new(Signal(destroyed)))
+            }) else {
+                unreachable!("the work panics")
+            };
+            HELD.with(|slot| *slot.borrow_mut() = Some(caught));
+        });
+        let deadline = crate::tests::step_deadline();
+        let answer = (
+            destroyed_rx.recv_timeout(deadline).is_ok(),
+            ended_rx.recv_timeout(deadline).is_ok(),
+        );
+        println!("TEARDOWN {} {}", answer.0, answer.1);
+        std::process::exit(0);
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg(std::thread::current().name().unwrap())
+        .args(["--exact", "--nocapture"])
+        .env(TEARDOWN_ENV, "1")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    output
+        .stdout
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| {
+            let answer = line.strip_prefix("TEARDOWN ")?.split_once(' ')?;
+            Some((answer.0 == "true", answer.1 == "true"))
+        })
+        .unwrap_or((false, false))
+}
+
 /// A body that waits for ever.
 struct Waiting;
 
@@ -647,6 +716,10 @@ lets_expect! {
                 equal(Dropped { markers: vec![Some(7), Some(7)], unwound: false, reports: vec![Boundary::Destructor] })
             }
         }
+    }
+
+    expect(a_payload_dropped_after_the_owner_of_its_thread()) as the_payload_of_a_caught_panic_as_its_thread_ends {
+        to is_destroyed_and_lets_the_thread_end { equal((true, true)) }
     }
 
     expect(sizes_of_an_attached_body(sizing)) as the_size_of_the_body_of_a_life {
