@@ -35,15 +35,17 @@ impl tracing::Subscriber for Recording {
 }
 
 /// The events that the conversion of `segments` emits on this thread.
+///
+/// The recording is read through the shared vector rather than by taking
+/// the vector out of its `Arc`: while another thread registers a callsite,
+/// `tracing_core` briefly holds every registered dispatcher, this one
+/// included.
 fn events_of(segments: Vec<PathSegment>) -> Vec<String> {
     let events = Arc::new(Mutex::new(Vec::new()));
     tracing::subscriber::with_default(Recording(events.clone()), || {
         segments.to_ntex_path();
     });
-    Arc::try_unwrap(events)
-        .expect("the subscriber is dropped with its scope")
-        .into_inner()
-        .unwrap()
+    std::mem::take(&mut *events.lock().unwrap())
 }
 
 lets_expect! {
