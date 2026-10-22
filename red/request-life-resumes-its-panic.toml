@@ -1,4 +1,4 @@
-about = "a life that contains its panics stops on a panic of application code and lets that panic go on unwinding, so the panic leaves the handler of the request instead of its answer becoming 500 or an error of its body, and the panic of a task of Server::spawn that keeps the life reaches the task, which reports it in place of the life"
+about = "a life stops on a panic of application code and lets that panic go on unwinding, so the panic leaves the handler of the request instead of its answer becoming 500 or an error of its body, and the panic of a task of Server::spawn that keeps the life reaches the task, which reports it in place of the life"
 spec = "src/tests/panic_boundary.rs"
 target = "lib"
 fails = [
@@ -21,5 +21,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "            OnPanic::Contain => {\n                self.stop(Boundary::Life, payload);\n                Stopped::Panicked\n            }\n"
-replace = "            OnPanic::Contain => {\n                self.halt();\n                payload.resume()\n            }\n"
+find = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.stop(Boundary::Life, payload);\n        Stopped::Panicked\n    }\n"
+replace = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.halt();\n        payload.resume()\n    }\n"

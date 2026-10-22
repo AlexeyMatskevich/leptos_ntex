@@ -9,10 +9,10 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                        let _ = life.enter(additional_context.clone());\n"
-replace = ""
+find = "                        let context = life.enter(additional_context.clone());\n"
+replace = "                        let context: Result<(), Stopped> = Ok(());\n"
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                            let paths = match life.work(route.into_static_paths()).await {\n"
-replace = "                            let _ = life.enter(additional_context.clone());\n                            let paths = match life.work(route.into_static_paths()).await {\n"
+find = "                            let route_life = life.branch();\n"
+replace = "                            let route_life = life.branch();\n                            let _ = route_life.enter(additional_context.clone());\n"

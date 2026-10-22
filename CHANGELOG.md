@@ -175,8 +175,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the function, for example for a request that is not authenticated, set a
   status through `ResponseOptions` before the function returns.
 - Return a future that is not `Send` from
-  `StaticRouteGenerator::try_generate`. The future holds the reactive scope
-  in which it calls the application, which belongs to the thread that polls
+  `StaticRouteGenerator::try_generate`. The future holds the reactive scopes
+  in which it calls the application, which belong to the thread that polls
   the future. In 0.8.0 the future was `Send`.
   Migration: await the future on the thread that created it instead of
   passing it where `Send` is required.
@@ -483,12 +483,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scope of a request that the documentation of `NtexExecutor` lists, other than
   the dispatch of a server function, while a static route renders a page, or
   while `StaticRouteGenerator::try_generate` calls the `additional_context`
-  callback outside the render of a page, inside the reactive scope of that
-  request, render or call, and run a task that it starts in the scope of a
-  regeneration function of a static page, which the documentation of
-  `NtexExecutor` defines, under the reactive Owner of the render that installed
-  the function, and keep the scope in which it started until the task ends, as
-  in a dispatch of a server function. In 0.8.0 such a task ran under the Owner
+  callback or resolves the paths of a static route outside the render of a
+  page, inside the reactive scope of that request, render, call or route, and
+  run a task that it starts in the scope of a regeneration function of a
+  static page, which the documentation of `NtexExecutor` defines, under the
+  reactive Owner of the render that installed the function, and keep the scope
+  in which it started until the task ends, as in a dispatch of a server
+  function. In 0.8.0 such a task ran under the Owner
   that was current on the thread when it was polled, and `Server::spawn` did not
   keep the Owner that was current where it was called for the task, although the
   rustdoc of `NtexServerFnBackend` said that `Server::spawn` retained the
@@ -642,6 +643,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   walk ran did not load, and a page that awaited such a resource did not end
   its response; a walk that ended while a walk on another thread ran let the
   resources that the app of that walk created afterwards load.
+- Stop the reactive scope of static generation in which application code
+  panics instead of letting the panic leave the call or the poll of that
+  code. The documentation of `NtexExecutor` names these scopes, among them a
+  scope for each static route in the calls of
+  `StaticRouteGenerator::try_generate` into the application, and says what
+  sees their stop, including the render of a page that installed a
+  regeneration function whose call panics. In 0.8.0 a panic in the
+  `additional_context` callback or in the `prerender_params` of a route left
+  the future of `try_generate`, and a panic in the render of a page, in a
+  poll of the stream of a regeneration function, or in a regeneration
+  function, which the task of the static generation of the page called after
+  it had rendered the page, left that task.
 
 ### Changed
 
@@ -921,14 +934,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and what sees its stop, and that of `NtexServerFnBackend` what a stop does to
   its tasks. Such a panic of a task spawned in the reactive scope of the render
   of a page of a static route, in the scope of a regeneration function of a
-  static page that the documentation of `NtexExecutor` defines, or in the
-  reactive scope of the calls of `StaticRouteGenerator::try_generate` into the
-  application, stops that scope as well, and the documentation of `NtexExecutor`
-  says what sees that stop; the stop of the scope of a regeneration function
-  ends the stream of that function, while the other regeneration streams of the
-  page go on. A panic of a task that `leptos::task::spawn_local` or
-  `Server::spawn` started outside the reactive scopes in which the adapter runs
-  application code is reported once and ends the task, and the runtime goes on.
+  static page that the documentation of `NtexExecutor` defines, or in one of
+  the reactive scopes of the calls of `StaticRouteGenerator::try_generate` into
+  the application, stops that scope as well, and the documentation of
+  `NtexExecutor` says what sees that stop. A panic of a task that
+  `leptos::task::spawn_local` or `Server::spawn` started outside the reactive
+  scopes in which the adapter runs application code is reported once and ends
+  the task, and the runtime goes on.
   A panic in the destructor of the future of a task that
   `leptos::task::spawn_local` started outside those scopes, when the task
   destroys that future after it ended, is reported once as well, and the runtime

@@ -804,19 +804,10 @@ fn terminated_regeneration(panic_on_stop: bool) -> Vec<String> {
     let unwound = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let observed = events.clone();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::tests::run_ntex_expecting_panics(
-            usize::from(panic_on_stop),
-            terminated_regeneration_inner(panic_on_stop, unwound.clone(), observed),
-        )
-    }));
-    if let Err(payload) = result {
-        assert_eq!(
-            payload.downcast_ref::<&str>().copied(),
-            Some("regeneration poll probe"),
-            "unrelated panic must fail the scenario"
-        );
-    }
+    crate::tests::run_ntex_expecting_panics(
+        usize::from(panic_on_stop),
+        terminated_regeneration_inner(panic_on_stop, unwound.clone(), observed),
+    );
     assert_eq!(
         unwound.load(std::sync::atomic::Ordering::SeqCst),
         panic_on_stop,
@@ -1121,29 +1112,20 @@ fn regeneration_scope(startup: bool, end: RegenerationEnd) -> Vec<RegenerationSc
     let observed = events.clone();
     let keep_sender = std::sync::Arc::new(std::sync::Mutex::new(None));
     let kept = keep_sender.clone();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let panics = usize::from(end == RegenerationEnd::Panic);
-        crate::tests::run_ntex_expecting_panics(panics, async move {
-            ntex::time::timeout(
-                ntex::time::Millis(2000),
-                regeneration_scope_inner(startup, end, panic_witness, observed, kept),
-            )
-            .await
-            .expect("controlled subscription lifecycle completes");
-        })
-    }));
+    let panics = usize::from(end == RegenerationEnd::Panic);
+    crate::tests::run_ntex_expecting_panics(panics, async move {
+        ntex::time::timeout(
+            ntex::time::Millis(2000),
+            regeneration_scope_inner(startup, end, panic_witness, observed, kept),
+        )
+        .await
+        .expect("controlled subscription lifecycle completes");
+    });
     assert_eq!(
         unwound.load(std::sync::atomic::Ordering::SeqCst),
         end == RegenerationEnd::Panic,
         "the subscription must actually unwind only for the panic scenario"
     );
-    if let Err(payload) = outcome {
-        assert_eq!(
-            payload.downcast_ref::<&str>().copied(),
-            Some("controlled regeneration context panic"),
-            "a timeout or unrelated panic must not satisfy the terminal scenario"
-        );
-    }
     drop(keep_sender);
     events.lock().unwrap().clone()
 }
@@ -2346,58 +2328,49 @@ struct ParamGeneration {
 }
 
 /// Runs `try_generate` over [`StaticParamApp`] with `slug`, reads the page
-/// stored as `file`, then requests `uri`. The run takes a thread of its own,
-/// so that a panic in it is observed as `Err`.
-fn param_generation(
-    slug: &'static str,
-    file: &'static str,
-    uri: &'static str,
-) -> Result<ParamGeneration, &'static str> {
-    std::thread::spawn(move || {
-        run_ntex(async move {
-            let root = temp_site_root("static_param_generation");
-            let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let app_fn = {
-                let count = count.clone();
-                move || {
-                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    view! { <StaticParamApp slug /> }
-                }
-            };
-            let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
-            let options = static_options(&root);
-            let generated = match generator.try_generate(&options).await {
-                Ok(report) => Ok(report.completed),
-                Err(error) => Err(error
-                    .failures()
-                    .iter()
-                    .map(|(path, _)| path.clone())
-                    .collect()),
-            };
-            let stored = std::fs::read_to_string(root.join(file))
-                .ok()
-                .and_then(|body| shown_slug(&body));
-            let app = test::init_service(
-                NtexApp::new()
-                    .state(options)
-                    .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
-            )
-            .await;
-            let before = count.load(std::sync::atomic::Ordering::Relaxed);
-            let response =
-                test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
-            let status = response.status();
-            let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
-            let rendered = count.load(std::sync::atomic::Ordering::Relaxed) - before;
-            ParamGeneration {
-                generated,
-                stored,
-                served: (status, shown_slug(&body), rendered),
+/// stored as `file`, then requests `uri`.
+fn param_generation(slug: &'static str, file: &'static str, uri: &'static str) -> ParamGeneration {
+    run_ntex(async move {
+        let root = temp_site_root("static_param_generation");
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app_fn = {
+            let count = count.clone();
+            move || {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                view! { <StaticParamApp slug /> }
             }
-        })
+        };
+        let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
+        let options = static_options(&root);
+        let generated = match generator.try_generate(&options).await {
+            Ok(report) => Ok(report.completed),
+            Err(error) => Err(error
+                .failures()
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect()),
+        };
+        let stored = std::fs::read_to_string(root.join(file))
+            .ok()
+            .and_then(|body| shown_slug(&body));
+        let app = test::init_service(
+            NtexApp::new()
+                .state(options)
+                .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+        )
+        .await;
+        let before = count.load(std::sync::atomic::Ordering::Relaxed);
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+        let status = response.status();
+        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        let rendered = count.load(std::sync::atomic::Ordering::Relaxed) - before;
+        ParamGeneration {
+            generated,
+            stored,
+            served: (status, shown_slug(&body), rendered),
+        }
     })
-    .join()
-    .map_err(|_| "the run panicked")
 }
 
 lets_expect::lets_expect! {
@@ -2406,22 +2379,22 @@ lets_expect::lets_expect! {
         let file = "t/plain.html";
         let uri = "/t/plain";
         to is_stored_and_served_under_its_name {
-            equal(Ok(ParamGeneration {
+            equal(ParamGeneration {
                 generated: Ok(1),
                 stored: Some("plain".to_owned()),
                 served: (StatusCode::OK, Some("plain".to_owned()), 0),
-            }))
+            })
         }
         when the_value_holds_a_space {
             let slug = "hello world";
             let file = "t/hello world.html";
             let uri = "/t/hello%20world";
             to is_stored_and_served_under_its_name {
-                equal(Ok(ParamGeneration {
+                equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("hello world".to_owned()),
                     served: (StatusCode::OK, Some("hello world".to_owned()), 0),
-                }))
+                })
             }
         }
         when the_value_holds_a_question_mark {
@@ -2429,11 +2402,11 @@ lets_expect::lets_expect! {
             let file = "t/x?y.html";
             let uri = "/t/x%3Fy";
             to is_stored_and_served_under_its_name {
-                equal(Ok(ParamGeneration {
+                equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("x?y".to_owned()),
                     served: (StatusCode::OK, Some("x?y".to_owned()), 0),
-                }))
+                })
             }
         }
         when the_value_holds_a_number_sign {
@@ -2441,11 +2414,11 @@ lets_expect::lets_expect! {
             let file = "t/x#y.html";
             let uri = "/t/x%23y";
             to is_stored_and_served_under_its_name {
-                equal(Ok(ParamGeneration {
+                equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("x#y".to_owned()),
                     served: (StatusCode::OK, Some("x#y".to_owned()), 0),
-                }))
+                })
             }
         }
         when the_value_holds_text_outside_ascii {
@@ -2453,11 +2426,11 @@ lets_expect::lets_expect! {
             let file = "t/été.html";
             let uri = "/t/%C3%A9t%C3%A9";
             to is_stored_and_served_under_its_name {
-                equal(Ok(ParamGeneration {
+                equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("été".to_owned()),
                     served: (StatusCode::OK, Some("été".to_owned()), 0),
-                }))
+                })
             }
         }
         when the_value_is_percent_encoded_text {
@@ -2465,11 +2438,11 @@ lets_expect::lets_expect! {
             let file = "t/aA.html";
             let uri = "/t/aA";
             to is_stored_and_served_under_its_decoded_name {
-                equal(Ok(ParamGeneration {
+                equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("aA".to_owned()),
                     served: (StatusCode::OK, Some("aA".to_owned()), 0),
-                }))
+                })
             }
         }
         when the_value_holds_a_percent_sign_that_encodes_nothing {
@@ -2477,11 +2450,11 @@ lets_expect::lets_expect! {
             let file = "t/50%.html";
             let uri = "/t/50%25";
             to is_stored_and_served_under_its_name {
-                equal(Ok(ParamGeneration {
+                equal(ParamGeneration {
                     generated: Ok(1),
                     stored: Some("50%".to_owned()),
                     served: (StatusCode::OK, Some("50%".to_owned()), 0),
-                }))
+                })
             }
         }
     }

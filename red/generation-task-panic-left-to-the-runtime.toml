@@ -1,8 +1,8 @@
-about = "the task of a static generation is handed to the ntex runtime as it is, so a panic of the render of the page in that task unwinds into the runtime of its worker and ends the System of the worker instead of failing the cache miss that waits for it"
+about = "the task of a static generation is handed to the ntex runtime as it is, so a panic in that task outside the reactive scopes of the application unwinds into the runtime of its worker and ends the System of the worker instead of failing the cache miss that waits for it"
 spec = "src/tests/task_panic_scope.rs"
 target = "lib"
 fails = [
-    "tests::task_panic_scope::expect_a_panic_of_the_view_of_a_static_page_itself::to_answers_the_cache_miss_with_500_and_is_reported_by_the_task",
+    "tests::task_panic_scope::expect_a_panic_of_the_generation_task_of_a_static_page_for_a_cache_miss::to_is_answered_with_the_panic_response_and_reported_once_by_the_task",
 ]
 
 [[edit]]

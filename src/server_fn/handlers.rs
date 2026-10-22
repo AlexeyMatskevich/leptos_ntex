@@ -125,11 +125,7 @@ pub(crate) async fn dispatch_server_fn(
         Ok(request) => request,
         Err(refusal) => return Reply::refused(refusal, None),
     };
-    let life = crate::owner::Life::root(
-        crate::owner::OnPanic::Contain,
-        crate::owner::Tasks::Run,
-        None,
-    );
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
     let built = life
         .work(async move {
             provide_context(request);

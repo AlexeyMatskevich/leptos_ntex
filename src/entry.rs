@@ -35,7 +35,7 @@ use fields::{FieldClass, FieldRule, field_rule, merge};
 pub(crate) use reply::{Reply, forbids_content, switching_fields, terminating};
 
 use crate::files::{Coding, FileRefusal};
-use crate::owner::{Life, OnPanic, OwnerContextFuture, Tasks};
+use crate::owner::{Life, OwnerContextFuture, Tasks};
 use crate::server_fn::NtexExecutor;
 use crate::server_fn::websocket::Requirement;
 use hydration_context::SsrSharedContext;
@@ -43,7 +43,6 @@ use leptos::config::LeptosOptions;
 use ntex::http::{Method, Payload, header};
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::future::Future;
-use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -109,21 +108,16 @@ pub(crate) fn process() {
 pub(crate) fn traverse<T>(work: impl FnOnce() -> T) -> T {
     process();
     crate::routes::walk_gate::exclusive(|| {
-        let walk = Life::root(
-            OnPanic::Resume,
-            Tasks::Park,
-            Some(Arc::new(SsrSharedContext::new())),
-        );
-        match std::panic::catch_unwind(AssertUnwindSafe(|| walk.enter(work))) {
+        let walk = Life::root(Tasks::Park, Some(Arc::new(SsrSharedContext::new())));
+        match walk.attempt(work) {
             Ok(walked) => {
                 walk.end();
-                walked
-                    .unwrap_or_else(|cause| unreachable!("a new life that resumes panics: {cause}"))
+                walked.unwrap_or_else(|cause| unreachable!("a new life is not stopped: {cause}"))
             }
             Err(payload) => {
                 crate::owner::contained([|| drop(leptos_router::RouteList::generate(|| ()))]);
                 walk.end();
-                std::panic::resume_unwind(payload)
+                payload.resume()
             }
         }
     })

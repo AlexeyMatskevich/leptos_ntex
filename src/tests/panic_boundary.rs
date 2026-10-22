@@ -2315,19 +2315,19 @@ lets_expect! {
         when it_begins_in_the_view_of_a_page_of_a_static_route_rendered_for_a_cache_miss {
             let case = PanicCase::StaticMiss(StaticMiss::View);
             to is_an_empty_500_without_a_panic_response {
-                equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 0, response_reports: vec![] })
+                equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 0, response_reports: vec![] })
             }
 
             when the_application_registers_a_panic_response {
                 let answering = Answering::Teapot;
                 to is_that_response_and_the_panic_is_reported_once {
-                    equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 1, response_reports: vec![] })
+                    equal(Answered { own: Answer::Status(418), body: Some(b"teapot".to_vec()), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![] })
                 }
 
                 when the_panic_response_panics {
                     let answering = Answering::Panics;
                     to is_an_empty_500_and_each_panic_is_reported_once {
-                        equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Task], calls: 1, response_reports: vec![Boundary::PanicResponse] })
+                        equal(Answered { own: Answer::Status(500), body: Some(vec![]), function_header: false, bystander: Answer::Status(200), reports: vec![Boundary::Life], calls: 1, response_reports: vec![Boundary::PanicResponse] })
                     }
                 }
             }

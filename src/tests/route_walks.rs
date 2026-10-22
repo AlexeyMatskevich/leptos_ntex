@@ -1117,8 +1117,7 @@ async fn a_walk_beside_a_destructor(
 enum Spawned {
     /// Outside every reactive scope of the adapter.
     InNoScope,
-    /// In a life of the adapter that contains its panics and is alive when
-    /// the task panics.
+    /// In a life of the adapter that is alive when the task panics.
     InALife,
 }
 
@@ -1131,11 +1130,7 @@ impl Spawned {
                 None
             }
             Self::InALife => {
-                let life = crate::owner::Life::root(
-                    crate::owner::OnPanic::Contain,
-                    crate::owner::Tasks::Run,
-                    None,
-                );
+                let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
                 let _ = life.enter(|| leptos::task::spawn_local(task));
                 Some(life)
             }
@@ -1488,8 +1483,8 @@ enum Generation {
     /// completes.
     Completes,
     /// The generator has no routes; the additional context panics, through
-    /// `resume_unwind`, when the generation calls it, and the panic leaves
-    /// the future.
+    /// `resume_unwind`, when the generation calls it, and the future is
+    /// polled until it completes.
     PanicsInItsApp,
     /// The generator has no routes, and the future is dropped before its
     /// first poll.
@@ -1544,8 +1539,7 @@ async fn a_generation_ending(generation: Generation, value: Creating, cue: &mut 
     cue.destroy().await;
     match generation {
         Generation::Completes | Generation::PanicsInItsApp => {
-            let _ =
-                futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(generating)).await;
+            let _ = generating.await;
         }
         Generation::IsDroppedBeforeItsFirstPoll => drop(generating),
         Generation::IsDroppedPendingAfterItsFirstPoll => {
@@ -1625,7 +1619,7 @@ lets_expect! {
     }
 }
 
-/// The payload of the panic that leaves the future of `try_generate` of a
+/// The payload of a panic that leaves the future of `try_generate` of a
 /// generator without routes whose additional context panics with
 /// [`APP_PANIC`], or `None` when the future completes.
 async fn the_panic_of_a_generation_whose_app_panics() -> Option<String> {
@@ -1651,8 +1645,8 @@ async fn the_panic_of_a_generation_whose_app_panics() -> Option<String> {
 
 lets_expect! {
     expect(run(the_panic_of_a_generation_whose_app_panics)) as the_future_of_a_generation_whose_app_panics {
-        to continues_the_panic_with_its_payload {
-            equal(Some(String::from(APP_PANIC)))
+        to completes_without_continuing_the_panic {
+            equal(None)
         }
     }
 }

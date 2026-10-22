@@ -44,11 +44,18 @@ enum Fate {
     /// It opened a second `RequestScope` inside the one of `RequestRuntime`
     /// before the cache miss, and closes the second one.
     ClosesANestedScope,
-    /// The next render of the page panics inside the generation task, and
-    /// nothing else of the worker does: an event of the regeneration stream,
-    /// the release of the render slot or the release of the held render
-    /// starts that render. The worker returns once the generation ended.
+    /// The generation task of the page panics once its next render returned,
+    /// and nothing else of the worker does: an event of the regeneration
+    /// stream, the release of the render slot or the release of the held
+    /// render starts that render. The worker returns once the generation
+    /// ended.
     ItsGenerationTaskPanics,
+    /// The view of the next render of the page panics, and nothing else of
+    /// the worker does: that render starts as under
+    /// [`Fate::ItsGenerationTaskPanics`]. The worker returns once the
+    /// generation reported a failure and the cache miss of the worker, if
+    /// any, was answered.
+    TheNextRenderPanics,
 }
 
 /// Where the generation of the page stands when the fate of its worker
@@ -493,6 +500,15 @@ impl Site {
         }
     }
 
+    /// The diagnostic lines of the static runtime of the listing so far;
+    /// none once nothing holds that runtime.
+    fn reports(&self) -> Vec<String> {
+        self.runtime
+            .upgrade()
+            .map(|runtime| runtime.reports())
+            .unwrap_or_default()
+    }
+
     fn aftermath(&self) -> Aftermath {
         drop(self.held_slot.lock().unwrap().take());
         Aftermath {
@@ -508,11 +524,7 @@ impl Site {
             next_miss: None,
             next_request: None,
             subscriptions_after_the_next_request: 0,
-            reports: self
-                .runtime
-                .upgrade()
-                .map(|runtime| runtime.reports())
-                .unwrap_or_default(),
+            reports: self.reports(),
             reports_when_its_scope_closed: self.witness.seen.lock().unwrap().clone(),
         }
     }
@@ -619,8 +631,12 @@ fn worker_system(fate: Fate) -> ntex::rt::SystemRunner {
 /// The panic of a worker whose fate is [`Fate::Panics`].
 const WORKER_PANIC: &str = "the worker panics";
 
-/// The panic of a render of the page under [`Fate::ItsGenerationTaskPanics`].
+/// The panic of a render of the page under [`Fate::TheNextRenderPanics`].
 const RENDER_PANIC: &str = "the render of the page panics";
+
+/// The panic of the generation task of the page under
+/// [`Fate::ItsGenerationTaskPanics`].
+const GENERATION_TASK_PANIC: &str = "the generation task of the page panics";
 
 impl Fate {
     /// The panic that this fate makes the System of the worker end with, if
@@ -631,7 +647,8 @@ impl Fate {
             Self::ReturnsNormally
             | Self::ClosesItsScopeWhileRunning
             | Self::ClosesANestedScope
-            | Self::ItsGenerationTaskPanics => None,
+            | Self::ItsGenerationTaskPanics
+            | Self::TheNextRenderPanics => None,
         }
     }
 }
@@ -649,7 +666,7 @@ fn joined<T>(thread: std::thread::JoinHandle<T>) -> T {
 enum Payload {
     /// The panic of [`Fate::Panics`].
     TheWorkerPanics,
-    /// The panic of [`Fate::ItsGenerationTaskPanics`].
+    /// The panic of [`Fate::TheNextRenderPanics`].
     TheRenderPanics,
     /// Another `&'static str` message.
     AnotherStaticMessage,
@@ -812,8 +829,16 @@ async fn owner(
             // shows only the panics a specification does not expect.
             std::panic::resume_unwind(Box::new(WORKER_PANIC))
         }
-        Fate::ItsGenerationTaskPanics => {
-            gate.panics.store(true, Ordering::SeqCst);
+        Fate::ItsGenerationTaskPanics | Fate::TheNextRenderPanics => {
+            let _armed = (fate == Fate::ItsGenerationTaskPanics).then(|| {
+                crate::static_routes::test_hooks::panic_once_a_render_returns(
+                    site.root.to_path_buf(),
+                    GENERATION_TASK_PANIC,
+                )
+            });
+            if fate == Fate::TheNextRenderPanics {
+                gate.panics.store(true, Ordering::SeqCst);
+            }
             match standing {
                 Standing::IdleSubscribed | Standing::SubscribedAtStartup => site.streams.fire(),
                 Standing::AwaitingSlotForRefresh => drop(site.held_slot.lock().unwrap().take()),
@@ -824,10 +849,17 @@ async fn owner(
                 }
             }
             let _ = within_deadline(async {
-                until("the generation of the page ends", || {
-                    site.open_works() == Some(0)
-                })
-                .await;
+                if fate == Fate::ItsGenerationTaskPanics {
+                    until("the generation of the page ends", || {
+                        site.open_works() == Some(0)
+                    })
+                    .await;
+                } else {
+                    until("the generation of the page reports a failure", || {
+                        !site.reports().is_empty()
+                    })
+                    .await;
+                }
                 if let Some(first) = first.take() {
                     let _ = first.await;
                 }
@@ -1102,6 +1134,9 @@ const AWAITED_GENERATION_ENDED: &str =
 
 /// The line of a generation whose task panicked.
 const GENERATION_TASK_PANICKED: &str = "static generation of /pages/held ended before it completed";
+
+/// The line of a render of the page whose view panicked.
+const RENDER_FAILED: &str = "static generation of /pages/held failed: application code panicked while rendering /pages/held";
 
 /// The request scopes open on the thread of the worker, besides the one that
 /// owns the generation of the page, when a render of the page is first
@@ -1437,6 +1472,36 @@ lets_expect! {
                 to leaves_no_open_work { have(open_works) equal(Some(0)) }
             }
         }
+        when the_next_render_of_its_page_panics {
+            let fate = Fate::TheNextRenderPanics;
+            when idle_subscribed {
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
+                to reports_the_path_once { have(reports) equal(vec![RENDER_FAILED.to_owned()]) }
+                to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![RENDER_FAILED.to_owned()])) }
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+            }
+            when subscribed_at_startup {
+                let standing = Standing::SubscribedAtStartup;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
+                to reports_the_path_once { have(reports) equal(vec![RENDER_FAILED.to_owned()]) }
+                to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![RENDER_FAILED.to_owned()])) }
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+            }
+            when rendering_for_a_caller {
+                let standing = Standing::RenderingForACaller;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
+                to reports_the_path_once { have(reports) equal(vec![RENDER_FAILED.to_owned()]) }
+                to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![RENDER_FAILED.to_owned()])) }
+                to answers_the_caller_on_another_worker_with_500 { have(joiner) equal(Some(StatusCode::INTERNAL_SERVER_ERROR)) }
+            }
+            when awaiting_a_slot_for_a_refresh {
+                let standing = Standing::AwaitingSlotForRefresh;
+                to keeps_nothing_of_the_application { have(held) equal(NOTHING_HELD) }
+                to reports_the_path_once { have(reports) equal(vec![RENDER_FAILED.to_owned()]) }
+                to reports_it_before_its_scope_closes { have(reports_when_its_scope_closed) equal(Some(vec![RENDER_FAILED.to_owned()])) }
+                to leaves_no_open_work { have(open_works) equal(Some(0)) }
+            }
+        }
     }
 
     expect(endings(fate)) as a_panic_of_the_worker_that_starts_the_generation {
@@ -1466,6 +1531,10 @@ lets_expect! {
         }
         when its_fate_is_that_its_generation_task_panics {
             let fate = Fate::ItsGenerationTaskPanics;
+            to is_resumed_whatever_its_payload { equal(RESUMED_WHATEVER_ITS_PAYLOAD) }
+        }
+        when its_fate_is_that_the_next_render_of_its_page_panics {
+            let fate = Fate::TheNextRenderPanics;
             to is_resumed_whatever_its_payload { equal(RESUMED_WHATEVER_ITS_PAYLOAD) }
         }
     }

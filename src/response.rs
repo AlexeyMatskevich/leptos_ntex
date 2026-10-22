@@ -25,7 +25,7 @@ use leptos::{IntoView, PrefetchLazyFn, WasmSplitManifest};
 use leptos_meta::{Link, ServerMetaContextOutput};
 
 use crate::entry::{Refusal, Reply};
-use crate::owner::{Life, OnPanic, Stopped, StreamBuilder};
+use crate::owner::{Life, Stopped, StreamBuilder};
 use crate::request::Request;
 
 /// A boxed stream of HTML chunks, as used for progressive streaming of SSR
@@ -260,13 +260,7 @@ pub(crate) async fn render_page<IV>(
 where
     IV: IntoView + 'static,
 {
-    let (life, stream) = Life::rendering(
-        OnPanic::Contain,
-        app_fn,
-        additional_context,
-        stream_builder,
-        supports_ooo,
-    );
+    let (life, stream) = Life::rendering(app_fn, additional_context, stream_builder, supports_ooo);
     let sc = life
         .shared_context()
         .expect("build_response gives the root Owner a shared context");

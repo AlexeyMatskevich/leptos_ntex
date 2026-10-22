@@ -37,7 +37,7 @@ use std::{
 };
 
 use crate::entry::{Refusal, Reply};
-use crate::owner::{Life, OnPanic, Stopped};
+use crate::owner::{Life, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::request::Request;
@@ -172,19 +172,21 @@ fn render_stopped(route: &RoutePath, cause: Stopped) -> Failure {
 }
 
 /// The error of the static generation of `path` by `try_generate` when the
-/// life of its calls into the application stopped before that generation
-/// returned to it.
+/// branch of the life of its calls into the application in which that
+/// generation started stopped before that generation returned to it.
 fn generation_stopped(path: &str, cause: Stopped) -> StaticPolicyError {
     StaticPolicyError::Render(format!(
-        "try_generate did not wait for the generation of {path}: {cause} in the reactive scope of its calls into the application"
+        "try_generate did not wait for the generation of {path}: {cause} in a reactive scope of its calls into the application"
     ))
 }
 
 /// The error of each path of a static route whose paths `try_generate` did
-/// not resolve because the life of its calls into the application stopped.
+/// not resolve because the life of its calls into the application stopped
+/// in its call of the `additional_context` callback, or the branch of that
+/// life for the route stopped.
 fn paths_stopped(cause: Stopped) -> StaticPolicyError {
     StaticPolicyError::Render(format!(
-        "the paths of the route were not resolved: {cause} in the reactive scope of the calls of try_generate into the application"
+        "the paths of the route were not resolved: {cause} in a reactive scope of the calls of try_generate into the application"
     ))
 }
 
@@ -566,9 +568,9 @@ impl StaticRuntime {
             } => {
                 // The task and the lives it holds are held on this thread and
                 // end as `WhileOpen` says, under its destructor policy. The
-                // task keeps the life in which it starts, such as the life of
-                // the calls of `try_generate` into the application, and stops
-                // no life when it panics.
+                // task keeps the life in which it starts, such as the branch
+                // of a static route in the calls of `try_generate` into the
+                // application, and stops no life when it panics.
                 let task = WhileOpen::new(seat, |seat| {
                     let started_in = Life::current();
                     async move {
@@ -706,7 +708,6 @@ impl StaticRouteGenerator {
         };
 
         let (life, stream) = Life::rendering(
-            OnPanic::Resume,
             app_fn.clone(),
             additional_context,
             async_stream_builder,
@@ -768,10 +769,10 @@ impl StaticRouteGenerator {
                         .start(Path::new(&*options.site_root))
                         .is_some();
                     Box::pin(async move {
-                        let life = Life::over(owner, OnPanic::Resume);
-                        // The life is new, so it runs the callback. Once the
-                        // life is stopped, each work below returns the cause.
-                        let _ = life.enter(additional_context.clone());
+                        let life = Life::over(owner);
+                        // The life is new, so it runs the callback. When the
+                        // callback panics, no route resolves its paths.
+                        let context = life.enter(additional_context.clone());
                         let mut initial = Vec::new();
                         let mut report = StaticGenerationReport::default();
                         let mut failures = Vec::new();
@@ -781,7 +782,15 @@ impl StaticRouteGenerator {
                             }
                             let regenerate = route.regenerate().to_vec();
                             let template = route.path().to_vec();
-                            let paths = match life.work(route.into_static_paths()).await {
+                            // The paths of the route are resolved, and its
+                            // pages started, in a branch of the life, which a
+                            // panic there stops alone.
+                            let route_life = life.branch();
+                            let resolved = match context {
+                                Ok(()) => route_life.work(route.into_static_paths()).await,
+                                Err(cause) => Err(cause),
+                            };
+                            let paths = match resolved {
                                 Ok(Some(paths)) => paths,
                                 Ok(None) => continue,
                                 Err(cause) => {
@@ -798,8 +807,8 @@ impl StaticRouteGenerator {
                                 let path = path.to_string();
                                 let render = match ArtifactPath::parse(&path) {
                                     Ok(artifact) => {
-                                        // Its generation starts in the life.
-                                        let render = life.work(runtime.render(
+                                        // Its generation starts in the branch.
+                                        let render = route_life.work(runtime.render(
                                             Demand::Startup,
                                             options.clone(),
                                             artifact,
@@ -889,8 +898,9 @@ impl StaticRouteGenerator {
     /// [`RequestScope`](crate::RequestScope) on this thread before calling this
     /// method, in a serving process and in a separate pre-build process alike.
     ///
-    /// The returned future is not `Send`: it holds the reactive scope in which
-    /// it calls the application, which belongs to the thread that polls it.
+    /// The returned future is not `Send`: it holds the reactive scopes in
+    /// which it calls the application, which belong to the thread that polls
+    /// it.
     ///
     /// With an opt-in policy, paths are rendered one at a time. The static
     /// generation of a path waits for a render slot while every slot of the
@@ -912,7 +922,10 @@ impl StaticRouteGenerator {
     /// on stderr, at most once per process. A resolved path that cannot name
     /// the file of a static page, such as one whose last segment is `index`, is
     /// listed without being rendered or published; its error does not say what
-    /// makes the path invalid.
+    /// makes the path invalid. When a panic stops a reactive scope in which
+    /// this method calls the application, the documentation of
+    /// [`NtexExecutor`](crate::NtexExecutor) says which paths and routes it
+    /// lists.
     pub fn try_generate(
         self,
         options: &LeptosOptions,
@@ -1433,6 +1446,36 @@ pub(crate) mod test_hooks {
             }),
         );
         MissRegistration(root)
+    }
+    /// The payloads with which the generation task of a page under each site
+    /// root panics once a render of the page returned to it.
+    static RENDER_RETURNS: LazyLock<Mutex<HashMap<PathBuf, &'static str>>> =
+        LazyLock::new(Mutex::default);
+    pub(crate) struct RenderReturnRegistration(PathBuf);
+    impl Drop for RenderReturnRegistration {
+        fn drop(&mut self) {
+            RENDER_RETURNS.lock().or_poisoned().remove(&self.0);
+        }
+    }
+    /// Makes the generation task of the next page under `root` whose render
+    /// returns panic with `payload`, without the panic hook, while the result
+    /// is held: a panic in the task outside the reactive scopes of the
+    /// application.
+    pub(crate) fn panic_once_a_render_returns(
+        root: PathBuf,
+        payload: &'static str,
+    ) -> RenderReturnRegistration {
+        RENDER_RETURNS
+            .lock()
+            .or_poisoned()
+            .insert(root.clone(), payload);
+        RenderReturnRegistration(root)
+    }
+    pub(super) fn render_returned(root: &Path) {
+        let payload = RENDER_RETURNS.lock().or_poisoned().remove(root);
+        if let Some(payload) = payload {
+            std::panic::resume_unwind(Box::new(payload));
+        }
     }
     pub(super) async fn after_miss(root: &Path) {
         let barrier = MISSES.lock().or_poisoned().get(root).cloned();

@@ -1,0 +1,24 @@
+about = "a life stops on a panic of application code and lets that panic go on unwinding, so a panic in the render of a static page, in the resolution of the paths of a route or in the additional_context callback of try_generate, in a regeneration function or in a poll of its stream leaves its scope: the future of try_generate or the task of the static generation of the page unwinds instead of that scope alone failing"
+spec = "src/tests/task_panic_scope.rs"
+target = "lib"
+fails = [
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_scope_of_static_generation_itself::when_it_is_the_view_of_a_static_page_rendered_for_a_cache_miss::to_answers_the_cache_miss_with_500_and_is_reported_once_by_the_life_of_the_render",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_scope_of_static_generation_itself::when_it_is_the_view_of_a_static_page_rendered_for_try_generate::to_lists_the_path_among_the_failures_generates_the_other_path_of_the_route_and_is_reported_once_by_the_life_of_the_render",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_scope_of_static_generation_itself::when_it_is_the_prerender_params_of_a_route_for_try_generate::to_lists_the_route_among_the_failures_generates_the_other_routes_and_is_reported_once_by_the_life_of_the_calls",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_scope_of_static_generation_itself::when_it_is_the_context_callback_of_try_generate::to_lists_each_path_of_the_listing_of_each_route_among_the_failures_and_is_reported_once_by_the_life_of_the_call",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_static_page_with_regeneration_itself::when_it_is_the_call_of_the_first_regeneration_function::to_installs_no_stream_for_it_and_keeps_the_second_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_static_page_with_regeneration_itself::when_it_is_the_call_of_the_first_regeneration_function::when_a_cache_miss_rendered_the_page::to_installs_no_stream_for_it_and_keeps_the_second_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_static_page_with_regeneration_itself::when_it_is_the_first_poll_of_the_first_stream::to_drops_the_first_stream_and_keeps_the_second_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_static_page_with_regeneration_itself::when_it_is_the_first_poll_of_the_first_stream::when_a_cache_miss_rendered_the_page::to_drops_the_first_stream_and_keeps_the_second_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_static_page_with_regeneration_itself::when_it_is_the_view_of_a_render_that_an_event_of_the_first_stream_started::to_keeps_both_streams_rendering_the_page",
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_static_page_with_regeneration_itself::when_it_is_the_view_of_a_render_that_an_event_of_the_first_stream_started::when_a_cache_miss_rendered_the_page::to_keeps_both_streams_rendering_the_page",
+    "tests::task_panic_scope::expect_a_task_of_the_server_function_backend_that_keeps_a_scope_of_static_generation_whose_application_code_panics::when_the_view_of_a_page_started_it::to_is_cancelled_without_being_polled",
+    "tests::task_panic_scope::expect_a_task_of_the_server_function_backend_that_keeps_a_scope_of_static_generation_whose_application_code_panics::when_the_prerender_params_of_a_route_started_it::to_is_cancelled_without_being_polled",
+    "tests::task_panic_scope::expect_a_task_of_the_server_function_backend_that_keeps_a_scope_of_static_generation_whose_application_code_panics::when_the_context_callback_started_it::to_is_cancelled_without_being_polled",
+    "tests::task_panic_scope::expect_a_task_of_the_server_function_backend_that_keeps_a_scope_of_static_generation_whose_application_code_panics::when_a_regeneration_function_started_it::to_is_cancelled_without_being_polled",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.stop(Boundary::Life, payload);\n        Stopped::Panicked\n    }\n"
+replace = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.halt();\n        payload.resume()\n    }\n"

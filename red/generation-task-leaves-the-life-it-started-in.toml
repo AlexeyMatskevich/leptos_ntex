@@ -1,4 +1,4 @@
-about = "the task of a static generation does not keep the life in which it starts, so the scope of the calls of try_generate into the application ends when the future of try_generate ends, before the generation of a page that it started"
+about = "the task of a static generation does not keep the life in which it starts, so the reactive Owner of the calls of try_generate into the application ends when the future of try_generate ends, before the generation of a page that it started"
 spec = "src/tests/static_routes.rs"
 target = "lib"
 fails = [

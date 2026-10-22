@@ -1,0 +1,11 @@
+about = "try_generate calls the additional_context callback outside the life of its calls into the application, so a panic of the callback leaves the future of try_generate instead of stopping the scope of that call"
+spec = "src/tests/route_walks.rs"
+target = "lib"
+fails = [
+    "tests::route_walks::expect_the_future_of_a_generation_whose_app_panics::to_completes_without_continuing_the_panic",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        let context = life.enter(additional_context.clone());\n"
+replace = "                        let context = Ok::<(), Stopped>(additional_context());\n"

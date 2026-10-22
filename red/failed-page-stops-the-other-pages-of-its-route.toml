@@ -1,0 +1,16 @@
+about = "try_generate stops the branch of a static route in its calls into the application when the generation of one page of the route fails, so it no longer waits for the other pages of the route and lists them among its failures"
+spec = "src/tests/task_panic_scope.rs"
+target = "lib"
+fails = [
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_scope_of_static_generation_itself::when_it_is_the_view_of_a_static_page_rendered_for_try_generate::to_lists_the_path_among_the_failures_generates_the_other_path_of_the_route_and_is_reported_once_by_the_life_of_the_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                            let route_life = life.branch();\n"
+replace = "                            let route_life = std::rc::Rc::new(life.branch());\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                        let path = path.clone();\n                                        futures::future::Either::Left(async move {\n                                            render.await.unwrap_or_else(|cause| {\n                                                Err(generation_stopped(&path, cause).into())\n                                            })\n                                        })\n"
+replace = "                                        let path = path.clone();\n                                        let route_life = route_life.clone();\n                                        futures::future::Either::Left(async move {\n                                            let rendered = render.await.unwrap_or_else(|cause| {\n                                                Err(generation_stopped(&path, cause).into())\n                                            });\n                                            if rendered.is_err() {\n                                                let _ = route_life.enter(|| std::panic::resume_unwind(Box::new(())));\n                                            }\n                                            rendered\n                                        })\n"

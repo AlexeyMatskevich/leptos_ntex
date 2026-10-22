@@ -88,7 +88,7 @@ fn holding(release: LifeRelease, end: StreamEnd) -> Holding {
         let cleanups = cleanups.clone();
         move || cleanups.lock().unwrap().push(name)
     };
-    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let life = Life::root(Tasks::Run, None);
     let life_hook = hook("life");
     life.enter(|| {
         provide_context(Marker(42));
@@ -150,11 +150,11 @@ enum Polled {
     End,
 }
 
-/// Three polls of the body of a response attached to a life that contains
-/// its panics, whose body yields two chunks.
+/// Three polls of the body of a response attached to a life, whose body
+/// yields two chunks.
 fn polls_of_a_body(stop: Stop) -> Vec<Polled> {
     use ntex::http::body::MessageBody as _;
-    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let life = Life::root(Tasks::Run, None);
     let application = Life(life.0.clone());
     let chunks = futures::stream::iter(1..=2).map(move |chunk| {
         if chunk == 2 && matches!(stop, Stop::InTheSecondPoll) {
@@ -223,7 +223,7 @@ impl MessageBody for Counted {
 /// afterwards.
 fn sizes_of_an_attached_body(sizing: Sizing) -> (Result<Vec<BodySize>, Stopped>, usize, bool) {
     use ntex::http::body::MessageBody as _;
-    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let life = Life::root(Tasks::Run, None);
     let observer = Life(life.0.clone());
     if let Sizing::StoppedBefore = sizing {
         let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
@@ -261,7 +261,7 @@ impl std::task::Wake for Wakes {
 /// `polled`, after a panic of a task stops the life that holds it, and
 /// whether the next poll of the value returns the cause.
 fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
-    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let life = Life::root(Tasks::Run, None);
     let wakes = Arc::new(Wakes(std::sync::atomic::AtomicUsize::new(0)));
     let waker = std::task::Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
@@ -301,7 +301,7 @@ fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
 enum Destroyed {
     /// It is dropped while it waits.
     WhileItWaits,
-    /// It panics in its poll, in a life that contains its panics.
+    /// It panics in its poll, in a life.
     ByThePanicOfItsPoll,
     /// A task of the life panicked before the value was polled.
     ByAStopBeforeItsPoll,
@@ -359,10 +359,10 @@ impl Drop for Recorder {
 }
 
 /// The markers that a value of `held`, in a life that provides
-/// `Marker(42)` and contains its panics, read when it was destroyed as
+/// `Marker(42)`, read when it was destroyed as
 /// `destroyed` says: it is polled once, and then dropped.
 fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
-    let life = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let life = Life::root(Tasks::Run, None);
     life.enter(|| provide_context(Marker(42)))
         .expect("the life runs");
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -617,7 +617,7 @@ impl Drop for PlaceOfItsDrop {
 /// as the runtime drops it: the shell is built here and dropped inside a call
 /// of [`Life::enter`] of another branch of the same trunk.
 fn place_of_a_dropped_task(place: PlaceOfTheTask) -> Option<Here> {
-    let trunk = Life::root(OnPanic::Contain, Tasks::Run, None);
+    let trunk = Life::root(Tasks::Run, None);
     let branch_of_the_task = trunk.branch();
     let branch_that_drops = trunk.branch();
     let seen = Rc::new(std::cell::Cell::new(None));

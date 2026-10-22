@@ -5,39 +5,47 @@
 //! The rows are the scopes, [`Scope`], each reached through its entry: a
 //! request answered by a page of an `SsrMode::Async` route, a cache miss of
 //! a page of a static route, a call of `StaticRouteGenerator::try_generate`
-//! that renders that page, and a call of `try_generate` whose
-//! `prerender_params` spawns the task. Each scope spawns the task through
+//! that renders that page and another page of its route, a call of `try_generate` whose
+//! `prerender_params` spawns the task, one whose `prerender_params` spawns
+//! the task that panics once the page of the path that they resolve renders,
+//! with and without a policy bound to the generator, and a call of
+//! `try_generate` whose `additional_context` callback spawns
+//! the task. Each scope spawns the task through
 //! `leptos::task::spawn_local`, which `NtexExecutor` runs, and through
 //! `Server::spawn` of `NtexServerFnBackend`, [`Origin`]. Pruned:
 //! - `try_generate` for the page of an `SsrMode::Async` route: it renders
 //!   only static routes.
-//! - A request in the scope of the calls of `try_generate` into the
-//!   application: that scope exists only while `try_generate` runs.
+//! - A request in a scope of the calls of `try_generate` into the
+//!   application: these scopes exist only while `try_generate` runs.
 //!
-//! A second subject is a panic of the view of the page of a static route
-//! itself, [`Origin::ThePlaceItself`], for a cache miss: the render runs in
-//! the task of the static generation of the page, which the cache miss
-//! waits for. Pruned for that origin:
-//! - The page of a request: `crate::tests::panic_boundary` specifies the
-//!   panics of application code in the scopes of a request.
-//! - The scopes of `try_generate`: the lives of static generation resume
-//!   the panics of their application code, and this file does not specify
-//!   how `try_generate` ends then.
-//!
-//! A run that ends with a panic is observed as [`Ended::TheRunPanicked`].
+//! A second subject is a panic of the application code of each scope of
+//! static generation above itself, [`Origin::ThePlaceItself`]. Pruned for
+//! that origin:
+//! - The page of a request, whose panics `crate::tests::panic_boundary`
+//!   specifies.
+//! - The calls for a route whose page renders,
+//!   [`Scope::RouteOfTryGenerateWhileItsPageRenders`]: the `prerender_params`
+//!   that panic themselves have not resolved the path of a page, as
+//!   [`Scope::CallsOfTryGenerate`] shows.
 //!
 //! A third subject is what such a panic does to the regeneration of a static
 //! page with two regeneration functions, once the render that installs the
-//! regeneration, [`Installer`], has ended: whether the next event of each
-//! stream renders the page again. The rows are the application code that
+//! regeneration, [`Installer`], has ended: whether a request for the page
+//! that comes once the panic happened is served the page on disk, and
+//! whether the next event of each stream renders the page again. The rows are the application code that
 //! spawns the task, [`Spawner`], through each [`Origin`] that spawns a task,
-//! and the moment of the panic, [`Moment`]. A render of the regeneration is
-//! the boundary row: the regeneration does not hold the scope of that
-//! render. Pruned: a task spawned by a regeneration function, by a poll of
-//! its stream or by a render of the regeneration panicking while the page is
-//! published: the functions are called, their streams polled and the renders
-//! of the regeneration started by events of those streams after the page is
-//! published.
+//! and the moment of the panic, [`Moment`], and that application code
+//! panicking itself, [`Origin::ThePlaceItself`], at its own moment. A
+//! render of the regeneration is the boundary row: the regeneration does not
+//! hold the scope of that render. Pruned:
+//! - A task spawned by a regeneration function, by a poll of its stream or
+//!   by a render of the regeneration panicking while the page is published:
+//!   the functions are called, their streams polled and the renders of the
+//!   regeneration started by events of those streams after the page is
+//!   published.
+//! - The render that installs the regeneration panicking itself: that render
+//!   fails, so it installs no regeneration, and the first two subjects give
+//!   what its entry ends with.
 //!
 //! A fourth subject is a panic of a task spawned by a task that the first
 //! regeneration function spawned through `leptos::task::spawn`, directly or
@@ -58,6 +66,29 @@
 //!   function, as the documentation of `NtexServerFnBackend` says.
 //! - A cache miss as the installing render: the scope of the function is the
 //!   same, as the third subject shows.
+//!
+//! A fifth subject is a task of `Server::spawn` that keeps a scope of static
+//! generation when application code of that scope starts it and then panics
+//! itself, before the task is first polled: the view of a page, the
+//! `prerender_params` of a route, the call of the `additional_context`
+//! callback before the paths of the routes are resolved, and a regeneration
+//! function, [`Keeper`], in the scope that each entry of static generation
+//! starts, [`Trigger`], with what that entry ended with. Pruned:
+//! - The `prerender_params` and the call of the callback for a cache miss or
+//!   an event of a regeneration stream: only `try_generate` resolves the
+//!   paths of a route and calls the callback outside the render of a page.
+//! - A regeneration function for an event of a regeneration stream: a render
+//!   that such an event starts calls no regeneration function.
+//!
+//! A sixth subject is a panic of the generation task of a static page for a
+//! cache miss outside the reactive scopes of the application, which a test
+//! hook of the adapter makes once the render of the page returned, in an app
+//! that registers a `PanicResponse`.
+//!
+//! Each run takes a thread of its own, [`ran`]; a run that ends with a panic
+//! is observed as the text of that panic: [`Ended::TheRunPanicked`] in the
+//! first, second, fifth and sixth subjects, and `Err` in the third and
+//! fourth.
 
 use super::*;
 use crate::owner::{Boundary, journal::reports_of};
@@ -76,16 +107,31 @@ enum Scope {
     PageOfARequest,
     /// The page of a static route, for a cache miss.
     StaticPageOfACacheMiss,
-    /// The page of a static route, for `try_generate`.
+    /// The page of a static route, for `try_generate`, which also generates
+    /// the page of another path of the route, whose render does not spawn
+    /// the task.
     StaticPageOfTryGenerate,
     /// The `prerender_params` of a static route, for `try_generate`; the
-    /// app has a static route without parameters before that route and a
-    /// static route with an optional parameter after it.
+    /// app has a static route without parameters before that route and
+    /// another after it.
     CallsOfTryGenerate,
+    /// The call of the `additional_context` callback of `try_generate` that
+    /// comes before the paths of its routes are resolved; the app has a
+    /// static route without parameters and, when the callback panics itself,
+    /// a static route with an optional parameter, whose paths are then not
+    /// resolved.
+    ContextOfTryGenerate,
+    /// The `prerender_params` of a static route, for `try_generate`, which
+    /// resolve one path and spawn the task, which panics once the page of
+    /// that path renders.
+    RouteOfTryGenerateWhileItsPageRenders,
+    /// The same, for a generator bound to a policy, under which
+    /// `try_generate` waits for the render of each path in turn.
+    RouteOfTryGenerateUnderAPolicyWhileItsPageRenders,
 }
 
 /// Where the panic begins.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
     /// A task spawned through `leptos::task::spawn_local`, which
     /// `NtexExecutor` runs.
@@ -97,13 +143,16 @@ enum Origin {
 }
 
 /// How the entry of a row ended.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Ended {
     /// The request was answered with this status.
     Answered(u16),
-    /// `try_generate` returned the failures with this text, sorted; or the
-    /// count of completed paths when it returned no failure.
-    Generated(Result<usize, Vec<(String, String)>>),
+    /// `try_generate` returned this count of completed paths and these
+    /// failures with their text, sorted.
+    Generated {
+        completed: usize,
+        failures: Vec<(String, String)>,
+    },
     /// The entry did not end within the wait of the leaf.
     NotWithinTheWait,
     /// The run ended with a panic with this text.
@@ -141,15 +190,28 @@ async fn yield_once() {
 /// first await, or panics with `payload` here for
 /// [`Origin::ThePlaceItself`]; without the panic hook.
 fn panic_from(origin: Origin, payload: String) {
-    let task = |payload: String| async move {
-        yield_once().await;
-        std::panic::resume_unwind(Box::new(payload))
-    };
+    panic_after(origin, payload, yield_once());
+}
+
+/// Spawns, as `origin` says, a task that panics with `payload` once `after`
+/// is ready, or panics with `payload` here for [`Origin::ThePlaceItself`];
+/// without the panic hook.
+fn panic_after(
+    origin: Origin,
+    payload: String,
+    after: impl std::future::Future<Output = ()> + Send + 'static,
+) {
     match origin {
-        Origin::Executor => leptos::task::spawn_local(task(payload)),
+        Origin::Executor => leptos::task::spawn_local(async move {
+            after.await;
+            std::panic::resume_unwind(Box::new(payload))
+        }),
         Origin::ServerSpawn => {
-            <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(task(payload))
-                .expect("the backend spawns the task");
+            <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(async move {
+                after.await;
+                std::panic::resume_unwind(Box::new(payload))
+            })
+            .expect("the backend spawns the task");
         }
         Origin::ThePlaceItself => std::panic::resume_unwind(Box::new(payload)),
     }
@@ -159,6 +221,12 @@ fn panic_from(origin: Origin, payload: String) {
 /// `<Suspense>`, for a future that nothing completes.
 fn waiting_page(origin: Origin, payload: String) -> AnyView {
     panic_from(origin, payload);
+    pending_page()
+}
+
+/// A view that waits, under `<Suspense>`, for a future that nothing
+/// completes.
+fn pending_page() -> AnyView {
     view! {
         <Suspense fallback=|| "loading">
             {move || Suspend::new(async move {
@@ -186,16 +254,31 @@ fn AsyncPageApp(origin: Origin, payload: String) -> impl IntoView {
     }
 }
 
-/// The app of the rows of the page of a static route: the page `/s`.
+/// The app of the rows of the page of a static route: the route `/:page`,
+/// whose `prerender_params` resolve the page `/s`, whose view spawns the
+/// task, and the page `/t`, whose view renders.
 #[component]
 fn StaticPageApp(origin: Origin, payload: String) -> impl IntoView {
+    let pages = StaticRoute::new().prerender_params(|| async {
+        let mut params = StaticParamsMap::new();
+        params.insert("page", vec!["s".to_owned(), "t".to_owned()]);
+        params
+    });
     view! {
         <Router>
             <Routes fallback=|| "missing">
                 <Route
-                    path=path!("/s")
-                    ssr=SsrMode::Static(StaticRoute::new())
-                    view=move || waiting_page(origin, payload.clone())
+                    path=path!("/:page")
+                    ssr=SsrMode::Static(pages)
+                    view=move || {
+                        let page = leptos_router::hooks::use_params_map()
+                            .with_untracked(|params| params.get("page"));
+                        if page.as_deref() == Some("s") {
+                            waiting_page(origin, payload.clone())
+                        } else {
+                            "t".into_any()
+                        }
+                    }
                 />
             </Routes>
         </Router>
@@ -204,7 +287,7 @@ fn StaticPageApp(origin: Origin, payload: String) -> impl IntoView {
 
 /// The app of [`Scope::CallsOfTryGenerate`]: `/a`, then `/g/:slug`, whose
 /// `prerender_params` spawns the task and then waits for a future that
-/// nothing completes, then `/o/:slug?`.
+/// nothing completes, then `/o`.
 #[component]
 fn ParamsApp(origin: Origin, payload: String) -> impl IntoView {
     let params = StaticRoute::new().prerender_params(move || {
@@ -219,6 +302,79 @@ fn ParamsApp(origin: Origin, payload: String) -> impl IntoView {
             <Routes fallback=|| "missing">
                 <Route path=path!("/a") ssr=SsrMode::Static(StaticRoute::new()) view=|| "a" />
                 <Route path=path!("/g/:slug") ssr=SsrMode::Static(params) view=|| "g" />
+                <Route path=path!("/o") ssr=SsrMode::Static(StaticRoute::new()) view=|| "o" />
+            </Routes>
+        </Router>
+    }
+}
+
+/// The end of the task of [`Scope::RouteOfTryGenerateWhileItsPageRenders`]
+/// that the page tells when it renders, and the end that the task waits on.
+type Rendering = (
+    std::sync::Arc<std::sync::Mutex<Option<futures::channel::oneshot::Sender<()>>>>,
+    std::sync::Arc<std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
+);
+
+/// The app of [`Scope::RouteOfTryGenerateWhileItsPageRenders`]: `/h/:slug`,
+/// whose `prerender_params` resolve the path `/h/x` and spawn the task,
+/// which panics once the page renders; the page then waits for a future that
+/// nothing completes.
+#[component]
+fn RenderingParamsApp(origin: Origin, payload: String, rendering: Rendering) -> impl IntoView {
+    let (tells, waits) = rendering;
+    let params = StaticRoute::new().prerender_params(move || {
+        let payload = payload.clone();
+        let rendered = waits.lock().unwrap().take();
+        async move {
+            if let Some(rendered) = rendered {
+                panic_after(origin, payload, async move {
+                    let _ = rendered.await;
+                });
+            }
+            let mut params = StaticParamsMap::new();
+            params.insert("slug", vec!["x".to_owned()]);
+            params
+        }
+    });
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route
+                    path=path!("/h/:slug")
+                    ssr=SsrMode::Static(params)
+                    view=move || {
+                        let tell = tells.lock().unwrap().take();
+                        if let Some(tell) = tell {
+                            let _ = tell.send(());
+                        }
+                        pending_page()
+                    }
+                />
+            </Routes>
+        </Router>
+    }
+}
+
+/// The app of [`Scope::ContextOfTryGenerate`] for a task: the page `/c`.
+#[component]
+fn ContextApp() -> impl IntoView {
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=path!("/c") ssr=SsrMode::Static(StaticRoute::new()) view=|| "c" />
+            </Routes>
+        </Router>
+    }
+}
+
+/// The app of [`Scope::ContextOfTryGenerate`] for the place itself: the page
+/// `/c` and the route `/o/:slug?`.
+#[component]
+fn ContextAppWithAnOptionalParameter() -> impl IntoView {
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=path!("/c") ssr=SsrMode::Static(StaticRoute::new()) view=|| "c" />
                 <Route path=path!("/o/:slug?") ssr=SsrMode::Static(StaticRoute::new()) view=|| "o" />
             </Routes>
         </Router>
@@ -247,41 +403,56 @@ async fn ended_within(entry: impl std::future::Future<Output = Ended>) -> Ended 
     }
 }
 
-/// What `run` ended with, as [`run_ntex`] runs it; a panic that ends the
-/// run is observed as [`Ended::TheRunPanicked`].
-fn ran(run: impl std::future::Future<Output = Ended> + 'static) -> Ended {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_ntex(run))).unwrap_or_else(
-        |payload| {
-            Ended::TheRunPanicked(
-                payload
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| {
-                        payload
-                            .downcast_ref::<&str>()
-                            .map(|text| (*text).to_owned())
-                    })
-                    .unwrap_or_else(|| "a payload that is not text".to_owned()),
-            )
-        },
-    )
+/// What the future that `run` makes returned, as [`run_ntex`] runs it on a
+/// thread of its own, or the text of the panic that ended the run.
+fn ran<T: Send + 'static, F: std::future::Future<Output = T> + 'static>(
+    run: impl FnOnce() -> F + Send + 'static,
+) -> Result<T, String> {
+    std::thread::spawn(move || run_ntex(run()))
+        .join()
+        .map_err(|payload| {
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| {
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                })
+                .unwrap_or_else(|| "a payload that is not text".to_owned())
+        })
 }
 
 fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
     assert!(
-        !matches!(origin, Origin::ThePlaceItself) || matches!(scope, Scope::StaticPageOfACacheMiss),
+        !matches!(origin, Origin::ThePlaceItself)
+            || !matches!(
+                scope,
+                Scope::PageOfARequest
+                    | Scope::RouteOfTryGenerateWhileItsPageRenders
+                    | Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders
+            ),
         "panic_in_scope is written for the rows of its table, where the place itself panics only \
-         for a cache miss; revisit it for {scope:?} {origin:?}"
+         in a scope of static generation that does not wait for a page; revisit it for {scope:?} \
+         {origin:?}"
     );
     let payload = payload(scope, origin);
     let panicking = payload.clone();
-    let ended = ran(async move {
+    let ended = ran(move || async move {
+        let armed_payload = panicking.clone();
         let root = temp_site_root("task_panic_scope");
         let options = LeptosOptions::builder()
             .output_name("task_panic_scope")
             .site_root(root.to_string_lossy().into_owned())
             .site_pkg_dir("pkg")
             .build();
+        let rendering: Rendering = {
+            let (tell, wait) = futures::channel::oneshot::channel();
+            (
+                std::sync::Arc::new(std::sync::Mutex::new(Some(tell))),
+                std::sync::Arc::new(std::sync::Mutex::new(Some(wait))),
+            )
+        };
         let app_fn = move || match scope {
             Scope::PageOfARequest => {
                 view! { <AsyncPageApp origin payload=panicking.clone() /> }.into_any()
@@ -292,9 +463,59 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
             Scope::CallsOfTryGenerate => {
                 view! { <ParamsApp origin payload=panicking.clone() /> }.into_any()
             }
+            Scope::ContextOfTryGenerate if origin == Origin::ThePlaceItself => {
+                view! { <ContextAppWithAnOptionalParameter /> }.into_any()
+            }
+            Scope::ContextOfTryGenerate => view! { <ContextApp /> }.into_any(),
+            Scope::RouteOfTryGenerateWhileItsPageRenders
+            | Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders => view! {
+                <RenderingParamsApp origin payload=panicking.clone() rendering=rendering.clone() />
+            }
+            .into_any(),
         };
-        let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
-        match scope {
+        // The route walk calls the callback too; it is armed after the walk,
+        // and spawns the task or panics at the first call after that.
+        let armed = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let context = {
+            let armed = armed.clone();
+            move || {
+                let payload = armed.lock().unwrap().take();
+                if let Some(payload) = payload {
+                    panic_from(origin, payload);
+                }
+            }
+        };
+        let (routes, generator) = match scope {
+            Scope::ContextOfTryGenerate => {
+                crate::generate_route_list_with_exclusions_and_ssg_and_context(
+                    app_fn.clone(),
+                    None,
+                    context,
+                )
+            }
+            _ => crate::generate_route_list_with_ssg(app_fn.clone()),
+        };
+        if matches!(scope, Scope::ContextOfTryGenerate) {
+            *armed.lock().unwrap() = Some(armed_payload);
+        }
+        let generator = if matches!(
+            scope,
+            Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders
+        ) {
+            let policy = crate::StaticRoutePolicy::open(
+                &*root,
+                crate::StaticStorageLimits::new(),
+                crate::StaticWorkLimits::new(),
+            )
+            .await
+            .expect("the policy opens");
+            generator
+                .with_static_policy(policy)
+                .expect("the policy binds")
+        } else {
+            generator
+        };
+        let ended = match scope {
             Scope::PageOfARequest | Scope::StaticPageOfACacheMiss => {
                 let app =
                     test::init_service(NtexApp::new().state(options).configure(|cfg| {
@@ -313,37 +534,75 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
                 })
                 .await
             }
-            Scope::StaticPageOfTryGenerate | Scope::CallsOfTryGenerate => {
-                ended_within(async {
-                    Ended::Generated(match generator.try_generate(&options).await {
-                        Ok(report) => Ok(report.completed),
-                        Err(error) => {
-                            let mut failures: Vec<_> = error
-                                .failures()
-                                .iter()
-                                .map(|(path, error)| (path.clone(), error.to_string()))
-                                .collect();
-                            failures.sort();
-                            Err(failures)
-                        }
-                    })
-                })
-                .await
+            Scope::StaticPageOfTryGenerate
+            | Scope::CallsOfTryGenerate
+            | Scope::ContextOfTryGenerate
+            | Scope::RouteOfTryGenerateWhileItsPageRenders
+            | Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders => {
+                ended_within(generation_of(generator, &options)).await
             }
-        }
-    });
+        };
+        // A task that the entry spawned and that panics after it ended does
+        // so before the run ends.
+        support::runtime::settle().await;
+        ended
+    })
+    .unwrap_or_else(Ended::TheRunPanicked);
     Outcome {
         ended,
         reports: reports_of(&payload),
     }
 }
 
-fn failures(rows: &[(&str, &str)]) -> Ended {
-    Ended::Generated(Err(rows
-        .iter()
-        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
-        .collect()))
+/// What `try_generate` of `generator` returned for `options`.
+async fn generation_of(generator: crate::StaticRouteGenerator, options: &LeptosOptions) -> Ended {
+    match generator.try_generate(options).await {
+        Ok(report) => Ended::Generated {
+            completed: report.completed,
+            failures: Vec::new(),
+        },
+        Err(error) => {
+            let mut failures: Vec<_> = error
+                .failures()
+                .iter()
+                .map(|(path, error)| (path.clone(), error.to_string()))
+                .collect();
+            failures.sort();
+            Ended::Generated {
+                completed: error.completed(),
+                failures,
+            }
+        }
+    }
 }
+
+/// What `try_generate` returns with `completed` paths and the failures
+/// `rows`, sorted.
+fn generated(completed: usize, rows: &[(&str, &str)]) -> Ended {
+    Ended::Generated {
+        completed,
+        failures: rows
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .collect(),
+    }
+}
+
+/// The failure of the page `/s` whose render application code stopped.
+const RENDER_OF_S: (&str, &str) = ("/s", "application code panicked while rendering /s");
+
+/// The failure of the route `/g/:slug`, whose paths were not resolved.
+const PATHS_OF_G: (&str, &str) = ("/g/{slug}", NOT_RESOLVED);
+
+/// The failure of the path `/h/x`, whose generation `try_generate` did not
+/// wait for.
+const GENERATION_OF_H: (&str, &str) = (
+    "/h/x",
+    "try_generate did not wait for the generation of /h/x: application code panicked in a reactive scope of its calls into the application",
+);
+
+/// The text of the failure of a route whose paths were not resolved.
+const NOT_RESOLVED: &str = "the paths of the route were not resolved: application code panicked in a reactive scope of the calls of try_generate into the application";
 
 lets_expect! {
     expect(panic_in_scope(scope, origin)) as a_panic_of_a_task_spawned_in_a_reactive_scope {
@@ -369,66 +628,107 @@ lets_expect! {
             }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
-                to answers_500_and_is_reported_once_by_the_task {
-                    equal(Outcome { ended: Ended::Answered(500), reports: vec![Boundary::Task] })
+                to answers_500_and_is_reported_once_by_the_life_of_the_render {
+                    equal(Outcome { ended: Ended::Answered(500), reports: vec![Boundary::Life] })
                 }
             }
         }
 
         when the_scope_is_the_render_of_a_static_page_for_try_generate {
             let scope = Scope::StaticPageOfTryGenerate;
-            to lists_the_path_among_the_failures_and_is_reported_once_by_the_task {
-                equal(Outcome {
-                    ended: failures(&[("/s", "application code panicked while rendering /s")]),
-                    reports: vec![Boundary::Task],
-                })
+            to lists_the_path_among_the_failures_generates_the_other_path_of_the_route_and_is_reported_once_by_the_task {
+                equal(Outcome { ended: generated(1, &[RENDER_OF_S]), reports: vec![Boundary::Task] })
             }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
-                to lists_the_path_among_the_failures_and_is_reported_once_by_the_task {
-                    equal(Outcome {
-                        ended: failures(&[("/s", "application code panicked while rendering /s")]),
-                        reports: vec![Boundary::Task],
-                    })
+                to lists_the_path_among_the_failures_generates_the_other_path_of_the_route_and_is_reported_once_by_the_life_of_the_render {
+                    equal(Outcome { ended: generated(1, &[RENDER_OF_S]), reports: vec![Boundary::Life] })
                 }
             }
         }
 
-        when the_scope_is_the_calls_of_try_generate_into_the_application {
+        when the_scope_is_the_calls_of_try_generate_into_the_application_for_a_route {
             let scope = Scope::CallsOfTryGenerate;
-            to lists_each_path_and_route_not_generated_and_is_reported_once_by_the_task {
-                equal(Outcome {
-                    ended: failures(&[
-                        ("/a", "try_generate did not wait for the generation of /a: application code panicked in the reactive scope of its calls into the application"),
-                        ("/g/{slug}", "the paths of the route were not resolved: application code panicked in the reactive scope of the calls of try_generate into the application"),
-                        ("/o", "the paths of the route were not resolved: application code panicked in the reactive scope of the calls of try_generate into the application"),
-                        ("/o/{slug}", "the paths of the route were not resolved: application code panicked in the reactive scope of the calls of try_generate into the application"),
-                    ]),
-                    reports: vec![Boundary::Task],
-                })
+            to lists_the_route_among_the_failures_generates_the_other_routes_and_is_reported_once_by_the_task {
+                equal(Outcome { ended: generated(2, &[PATHS_OF_G]), reports: vec![Boundary::Task] })
             }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
-                to lists_each_path_and_route_not_generated_and_is_reported_once_by_the_task {
-                    equal(Outcome {
-                        ended: failures(&[
-                            ("/a", "try_generate did not wait for the generation of /a: application code panicked in the reactive scope of its calls into the application"),
-                            ("/g/{slug}", "the paths of the route were not resolved: application code panicked in the reactive scope of the calls of try_generate into the application"),
-                            ("/o", "the paths of the route were not resolved: application code panicked in the reactive scope of the calls of try_generate into the application"),
-                            ("/o/{slug}", "the paths of the route were not resolved: application code panicked in the reactive scope of the calls of try_generate into the application"),
-                        ]),
-                        reports: vec![Boundary::Task],
-                    })
+                to lists_the_route_among_the_failures_generates_the_other_routes_and_is_reported_once_by_the_life_of_the_calls {
+                    equal(Outcome { ended: generated(2, &[PATHS_OF_G]), reports: vec![Boundary::Life] })
+                }
+            }
+        }
+
+        when the_scope_is_the_calls_of_try_generate_into_the_application_for_a_route_whose_page_renders {
+            let scope = Scope::RouteOfTryGenerateWhileItsPageRenders;
+            to lists_the_path_whose_generation_it_did_not_wait_for_and_is_reported_once_by_the_task {
+                equal(Outcome { ended: generated(0, &[GENERATION_OF_H]), reports: vec![Boundary::Task] })
+            }
+            when the_task_was_spawned_through_the_server_function_backend {
+                let origin = Origin::ServerSpawn;
+                to lists_the_path_whose_generation_it_did_not_wait_for_and_is_reported_once_by_the_life_of_the_calls {
+                    equal(Outcome { ended: generated(0, &[GENERATION_OF_H]), reports: vec![Boundary::Life] })
+                }
+            }
+        }
+
+        when the_scope_is_the_calls_of_try_generate_into_the_application_for_a_route_whose_page_renders_under_a_policy {
+            let scope = Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders;
+            to lists_the_path_whose_generation_it_did_not_wait_for_and_is_reported_once_by_the_task {
+                equal(Outcome { ended: generated(0, &[GENERATION_OF_H]), reports: vec![Boundary::Task] })
+            }
+            when the_task_was_spawned_through_the_server_function_backend {
+                let origin = Origin::ServerSpawn;
+                to lists_the_path_whose_generation_it_did_not_wait_for_and_is_reported_once_by_the_life_of_the_calls {
+                    equal(Outcome { ended: generated(0, &[GENERATION_OF_H]), reports: vec![Boundary::Life] })
+                }
+            }
+        }
+
+        when the_scope_is_the_call_of_the_context_callback_of_try_generate {
+            let scope = Scope::ContextOfTryGenerate;
+            to generates_each_path_and_is_reported_once_by_the_task {
+                equal(Outcome { ended: generated(1, &[]), reports: vec![Boundary::Task] })
+            }
+            when the_task_was_spawned_through_the_server_function_backend {
+                let origin = Origin::ServerSpawn;
+                to generates_each_path_and_is_reported_once_by_the_life_of_the_call {
+                    equal(Outcome { ended: generated(1, &[]), reports: vec![Boundary::Life] })
                 }
             }
         }
     }
 
-    expect(panic_in_scope(scope, origin)) as a_panic_of_the_view_of_a_static_page_itself {
-        let scope = Scope::StaticPageOfACacheMiss;
+    expect(panic_in_scope(scope, origin)) as a_panic_of_the_application_code_of_a_scope_of_static_generation_itself {
         let origin = Origin::ThePlaceItself;
-        to answers_the_cache_miss_with_500_and_is_reported_by_the_task {
-            equal(Outcome { ended: Ended::Answered(500), reports: vec![Boundary::Task] })
+
+        when it_is_the_view_of_a_static_page_rendered_for_a_cache_miss {
+            let scope = Scope::StaticPageOfACacheMiss;
+            to answers_the_cache_miss_with_500_and_is_reported_once_by_the_life_of_the_render {
+                equal(Outcome { ended: Ended::Answered(500), reports: vec![Boundary::Life] })
+            }
+        }
+        when it_is_the_view_of_a_static_page_rendered_for_try_generate {
+            let scope = Scope::StaticPageOfTryGenerate;
+            to lists_the_path_among_the_failures_generates_the_other_path_of_the_route_and_is_reported_once_by_the_life_of_the_render {
+                equal(Outcome { ended: generated(1, &[RENDER_OF_S]), reports: vec![Boundary::Life] })
+            }
+        }
+        when it_is_the_prerender_params_of_a_route_for_try_generate {
+            let scope = Scope::CallsOfTryGenerate;
+            to lists_the_route_among_the_failures_generates_the_other_routes_and_is_reported_once_by_the_life_of_the_calls {
+                equal(Outcome { ended: generated(2, &[PATHS_OF_G]), reports: vec![Boundary::Life] })
+            }
+        }
+        when it_is_the_context_callback_of_try_generate {
+            let scope = Scope::ContextOfTryGenerate;
+            to lists_each_path_of_the_listing_of_each_route_among_the_failures_and_is_reported_once_by_the_life_of_the_call {
+                equal(Outcome {
+                    ended: generated(0, &[("/c", NOT_RESOLVED), ("/o", NOT_RESOLVED), ("/o/{slug}", NOT_RESOLVED)]),
+                    reports: vec![Boundary::Life],
+                })
+            }
         }
     }
 }
@@ -500,8 +800,16 @@ enum Event {
 /// What a leaf of the regeneration observes.
 #[derive(Debug, PartialEq, Eq)]
 struct Regenerated {
+    /// What the entry of the installing render ended with: what
+    /// `try_generate` returned, or the status of the answer to the cache
+    /// miss.
+    installed: Ended,
     /// The page is on disk once the installing render has ended.
     published: bool,
+    /// Whether the page on disk is served to a request for it that comes
+    /// once the panic happened, before the events that follow it: the answer,
+    /// and whether the request began a render of the page.
+    served_after_the_panic: Served,
     /// What the event of the first stream that is to start the render of
     /// [`Spawner::ARenderOfTheRegeneration`] did, before the panic; `None`
     /// for the rows of the other spawners, which send no such event.
@@ -514,8 +822,28 @@ struct Regenerated {
     reports: Vec<Boundary>,
 }
 
+/// How a request for the page of the regeneration rows was answered.
+#[derive(Debug, PartialEq, Eq)]
+struct Served {
+    /// The status of the answer, or [`Ended::NotWithinTheWait`] when the
+    /// request and the read of the body of its answer did not end within
+    /// the wait.
+    answered: Ended,
+    /// The request began a render of the page.
+    rendered: bool,
+}
+
+/// The answer that serves the page on disk: the status of the page, which
+/// sets none, and no render.
+const FROM_DISK: Served = Served {
+    answered: Ended::Answered(200),
+    rendered: false,
+};
+
 /// The task of a row: it waits for its gate, says that it panics, and
-/// panics with its payload, without the panic hook.
+/// panics with its payload, without the panic hook. For
+/// [`Origin::ThePlaceItself`] the place that would spawn it says so and
+/// panics in its place.
 struct PanickingTask {
     gate: futures::channel::oneshot::Receiver<()>,
     to_the_fixture: futures::channel::oneshot::Sender<()>,
@@ -525,6 +853,9 @@ struct PanickingTask {
 
 impl PanickingTask {
     fn spawn(self, origin: Origin) {
+        if origin == Origin::ThePlaceItself {
+            self.panic_here()
+        }
         let task = async move {
             if self.gate.await.is_ok() {
                 let _ = self.to_the_fixture.send(());
@@ -538,8 +869,16 @@ impl PanickingTask {
                 <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(task)
                     .expect("the backend spawns the task");
             }
-            Origin::ThePlaceItself => unreachable!("the rows of the regeneration spawn a task"),
+            Origin::ThePlaceItself => unreachable!("the place itself panicked above"),
         }
+    }
+
+    /// Says that the place panics, and panics with the payload here, without
+    /// the panic hook.
+    fn panic_here(self) -> ! {
+        let _ = self.to_the_fixture.send(());
+        let _ = self.to_the_publication.send(());
+        std::panic::resume_unwind(Box::new(self.payload))
     }
 }
 
@@ -567,20 +906,27 @@ struct Probe {
 }
 
 impl Probe {
-    /// Spawns the task when `spawner` is the spawner of the row.
+    /// Spawns the task when `spawner` is the spawner of the row, or panics
+    /// here for [`Origin::ThePlaceItself`].
     fn spawn_from(&self, spawner: Spawner) {
-        if spawner == self.spawner
-            && let Some(task) = self.task.lock().unwrap().take()
-        {
+        // Taken before it spawns: a place that panics does not hold the lock.
+        let task = if spawner == self.spawner {
+            self.task.lock().unwrap().take()
+        } else {
+            None
+        };
+        if let Some(task) = task {
             task.spawn(self.origin);
         }
     }
 
-    /// One render of the page; the first spawns the task for
-    /// [`Spawner::TheRender`], the second for
+    /// One render of the page, which says that it began; the first spawns
+    /// the task for [`Spawner::TheRender`], the second for
     /// [`Spawner::ARenderOfTheRegeneration`].
     fn render(&self) {
         use std::sync::atomic::Ordering;
+        let started_by = std::mem::take(&mut *self.yielded.lock().unwrap());
+        let _ = self.renders.unbounded_send(started_by);
         match self.renders_so_far.fetch_add(1, Ordering::SeqCst) {
             0 => {
                 self.spawn_from(Spawner::TheRender);
@@ -591,8 +937,6 @@ impl Probe {
             1 => self.spawn_from(Spawner::ARenderOfTheRegeneration),
             _ => {}
         }
-        let started_by = std::mem::take(&mut *self.yielded.lock().unwrap());
-        let _ = self.renders.unbounded_send(started_by);
     }
 
     /// Spawns the first task of the chain when `from` is where the chain
@@ -608,7 +952,8 @@ impl Probe {
 
     /// The stream of the function `index`, which takes it once; the first
     /// function spawns the task for [`Spawner::TheFirstFunction`], and then
-    /// the first task of the chain for [`FirstTask::TheCall`].
+    /// the first task of the chain for [`FirstTask::TheCall`]. A function
+    /// that panics leaves its stream with the probe, where nothing polls it.
     fn function(self: &std::sync::Arc<Self>, index: usize) -> EventStream {
         if index == 0 {
             self.spawn_from(Spawner::TheFirstFunction);
@@ -768,26 +1113,28 @@ async fn rendered_by(
 }
 
 /// Installs the regeneration of `/regen/1` by `installer`, makes the task
-/// of the row panic at `moment`, and then sends an event to each stream
-/// that was polled and is not dropped, the first stream first, and waits for
-/// the render that it starts.
+/// of the row panic at `moment`, requests the page, and then sends an event
+/// to each stream that was polled and is not dropped, the first stream
+/// first, and waits for the render that it starts; `Err` is the text of a
+/// panic that ended the run, as [`ran`] says.
 fn regenerated_after(
     spawner: Spawner,
     moment: Moment,
     origin: Origin,
     installer: Installer,
-) -> Regenerated {
+) -> Result<Regenerated, String> {
     use futures::channel::{mpsc, oneshot};
     assert!(
-        !matches!(origin, Origin::ThePlaceItself)
-            && (moment == Moment::OnceTheStreamsRun || spawner == Spawner::TheRender),
-        "regenerated_after is written for the rows of its table, where a task panics and only \
-         the task of the installing render panics while the page is published; revisit it for \
-         {spawner:?} {moment:?} {origin:?}"
+        (moment == Moment::OnceTheStreamsRun || spawner == Spawner::TheRender)
+            && !(origin == Origin::ThePlaceItself
+                && (moment != Moment::OnceTheStreamsRun || spawner == Spawner::TheRender)),
+        "regenerated_after is written for the rows of its table, where only the task of the \
+         installing render panics while the page is published and the place itself panics \
+         only after the installing render; revisit it for {spawner:?} {moment:?} {origin:?}"
     );
     let payload = format!("task panic scope: {spawner:?} {moment:?} {origin:?} {installer:?}");
     let panicking = payload.clone();
-    let (published, boundary, first, second) = run_ntex(async move {
+    let observed = ran(move || async move {
         let root = temp_site_root("task_panic_scope_regeneration");
         let options = LeptosOptions::builder()
             .output_name("task_panic_scope")
@@ -844,30 +1191,35 @@ fn regenerated_after(
                 }),
             )
         });
-        let installed = async {
+        let app = test::init_service(
+            NtexApp::new()
+                .state(options.clone())
+                .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
+        )
+        .await;
+        let installed = ended_within(async {
             match installer {
-                Installer::Startup => {
-                    let _ = generator.try_generate(&options).await;
-                }
+                Installer::Startup => generation_of(generator, &options).await,
                 Installer::CacheMiss => {
-                    let app = test::init_service(NtexApp::new().state(options.clone()).configure(
-                        |cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone()),
-                    ))
-                    .await;
-                    let _ = test::call_service(
+                    let response = test::call_service(
                         &app,
                         test::TestRequest::with_uri("/regen/1").to_request(),
                     )
                     .await;
+                    Ended::Answered(response.status().as_u16())
                 }
             }
-        };
-        happens_within(installed).await;
+        })
+        .await;
         let published = root.join("regen/1.html").is_file();
-        let mut running = Vec::new();
-        for polled in polled {
-            running.push(happens_within(polled).await);
-        }
+        // The streams that the page installs are first polled together, so
+        // the first stream was polled, or dropped unpolled, by the time the
+        // second one was polled, unless it was not installed.
+        let [mut first_polled, second_polled] = <[_; 2]>::try_from(polled)
+            .unwrap_or_else(|_| unreachable!("the probe makes two streams"));
+        let second_running = happens_within(second_polled).await;
+        let first_running = !matches!(first_polled.try_recv(), Ok(None));
+        let running = vec![first_running, second_running];
         let boundary = if spawner == Spawner::ARenderOfTheRegeneration {
             let _ = events[0].unbounded_send(Event::TheBoundary);
             Some(if rendered_by(&mut renders, Event::TheBoundary).await {
@@ -883,6 +1235,27 @@ fn regenerated_after(
         }
         happens_within(panicked).await;
         support::runtime::settle().await;
+        // No event follows the panic yet, so a render that begins during the
+        // request is the request's own.
+        let renders_before = probe
+            .renders_so_far
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let answered = ended_within(async {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri("/regen/1").to_request())
+                    .await;
+            let status = response.status().as_u16();
+            let _ = test::read_body(response).await;
+            Ended::Answered(status)
+        })
+        .await;
+        let served_after_the_panic = Served {
+            answered,
+            rendered: probe
+                .renders_so_far
+                .load(std::sync::atomic::Ordering::SeqCst)
+                != renders_before,
+        };
         let mut next = Vec::new();
         let after_the_panic = [Event::OfTheFirstStream, Event::OfTheSecondStream];
         for (((events, mut dropped), running), event) in
@@ -900,20 +1273,20 @@ fn regenerated_after(
         }
         drop(routes);
         let mut next = next.into_iter();
-        (
+        Regenerated {
+            installed,
             published,
+            served_after_the_panic,
             boundary,
-            next.next().unwrap(),
-            next.next().unwrap(),
-        )
+            first: next.next().unwrap(),
+            second: next.next().unwrap(),
+            reports: Vec::new(),
+        }
     });
-    Regenerated {
-        published,
-        boundary,
-        first,
-        second,
+    observed.map(|observed| Regenerated {
         reports: reports_of(&payload),
-    }
+        ..observed
+    })
 }
 
 lets_expect! {
@@ -921,33 +1294,42 @@ lets_expect! {
         let moment = Moment::OnceTheStreamsRun;
         let origin = Origin::Executor;
         let installer = Installer::Startup;
-        let both_streams_render_the_page = Regenerated {
+        let installed = generated(1, &[]);
+        let reports = vec![Boundary::Task];
+        let both_streams_render_the_page = Ok::<_, String>(Regenerated {
+            installed: installed.clone(),
             published: true,
+            served_after_the_panic: FROM_DISK,
             boundary: None,
             first: NextEvent::RendersThePage,
             second: NextEvent::RendersThePage,
-            reports: vec![Boundary::Task],
-        };
-        let only_the_second_stream_renders_the_page = Regenerated {
+            reports: reports.clone(),
+        });
+        let only_the_second_stream_renders_the_page = Ok::<_, String>(Regenerated {
+            installed: installed.clone(),
             published: true,
+            served_after_the_panic: FROM_DISK,
             boundary: None,
             first: NextEvent::StreamDropped,
             second: NextEvent::RendersThePage,
-            reports: vec![Boundary::Task],
-        };
+            reports: reports.clone(),
+        });
 
         when the_render_that_installs_the_regeneration_spawned_it {
             let spawner = Spawner::TheRender;
             to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
+                let reports = vec![Boundary::Life];
                 to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
             }
             when a_cache_miss_rendered_the_page {
                 let installer = Installer::CacheMiss;
+                let installed = Ended::Answered(200);
                 to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
                 when the_task_was_spawned_through_the_server_function_backend {
                     let origin = Origin::ServerSpawn;
+                    let reports = vec![Boundary::Life];
                     to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
                 }
             }
@@ -956,13 +1338,16 @@ lets_expect! {
                 to installs_both_streams_and_keeps_them_rendering_the_page { equal(both_streams_render_the_page) }
                 when the_task_was_spawned_through_the_server_function_backend {
                     let origin = Origin::ServerSpawn;
+                    let reports = vec![Boundary::Life];
                     to installs_both_streams_and_keeps_them_rendering_the_page { equal(both_streams_render_the_page) }
                 }
                 when a_cache_miss_rendered_the_page {
                     let installer = Installer::CacheMiss;
+                    let installed = Ended::Answered(200);
                     to installs_both_streams_and_keeps_them_rendering_the_page { equal(both_streams_render_the_page) }
                     when the_task_was_spawned_through_the_server_function_backend {
                         let origin = Origin::ServerSpawn;
+                        let reports = vec![Boundary::Life];
                         to installs_both_streams_and_keeps_them_rendering_the_page { equal(both_streams_render_the_page) }
                     }
                 }
@@ -974,13 +1359,16 @@ lets_expect! {
             to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
+                let reports = vec![Boundary::Life];
                 to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
             }
             when a_cache_miss_rendered_the_page {
                 let installer = Installer::CacheMiss;
+                let installed = Ended::Answered(200);
                 to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
                 when the_task_was_spawned_through_the_server_function_backend {
                     let origin = Origin::ServerSpawn;
+                    let reports = vec![Boundary::Life];
                     to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
                 }
             }
@@ -991,13 +1379,16 @@ lets_expect! {
             to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
+                let reports = vec![Boundary::Life];
                 to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
             }
             when a_cache_miss_rendered_the_page {
                 let installer = Installer::CacheMiss;
+                let installed = Ended::Answered(200);
                 to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
                 when the_task_was_spawned_through_the_server_function_backend {
                     let origin = Origin::ServerSpawn;
+                    let reports = vec![Boundary::Life];
                     to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
                 }
             }
@@ -1005,25 +1396,94 @@ lets_expect! {
 
         when a_render_that_an_event_of_the_first_stream_started_spawned_it {
             let spawner = Spawner::ARenderOfTheRegeneration;
-            let both_streams_render_the_page = Regenerated {
+            let both_streams_render_the_page = Ok::<_, String>(Regenerated {
+                installed: installed.clone(),
                 published: true,
+                served_after_the_panic: FROM_DISK,
                 boundary: Some(NextEvent::RendersThePage),
                 first: NextEvent::RendersThePage,
                 second: NextEvent::RendersThePage,
-                reports: vec![Boundary::Task],
-            };
+                reports: reports.clone(),
+            });
             to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
             when the_task_was_spawned_through_the_server_function_backend {
                 let origin = Origin::ServerSpawn;
+                let reports = vec![Boundary::Life];
                 to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
             }
             when a_cache_miss_rendered_the_page {
                 let installer = Installer::CacheMiss;
+                let installed = Ended::Answered(200);
                 to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
                 when the_task_was_spawned_through_the_server_function_backend {
                     let origin = Origin::ServerSpawn;
+                    let reports = vec![Boundary::Life];
                     to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page) }
                 }
+            }
+        }
+    }
+
+    expect(regenerated_after(spawner, moment, origin, installer)) as a_panic_of_the_application_code_of_a_static_page_with_regeneration_itself {
+        let moment = Moment::OnceTheStreamsRun;
+        let origin = Origin::ThePlaceItself;
+        let installer = Installer::Startup;
+        let installed = generated(1, &[]);
+        let only_the_second_stream_renders_the_page = Ok::<_, String>(Regenerated {
+            installed: installed.clone(),
+            published: true,
+            served_after_the_panic: FROM_DISK,
+            boundary: None,
+            first: NextEvent::StreamDropped,
+            second: NextEvent::RendersThePage,
+            reports: vec![Boundary::Life],
+        });
+
+        when it_is_the_call_of_the_first_regeneration_function {
+            let spawner = Spawner::TheFirstFunction;
+            let the_second_stream_alone_runs_and_renders_the_page = Ok::<_, String>(Regenerated {
+                installed: installed.clone(),
+                published: true,
+                served_after_the_panic: FROM_DISK,
+                boundary: None,
+                first: NextEvent::StreamNotInstalled,
+                second: NextEvent::RendersThePage,
+                reports: vec![Boundary::Life],
+            });
+            to installs_no_stream_for_it_and_keeps_the_second_rendering_the_page { equal(the_second_stream_alone_runs_and_renders_the_page) }
+            when a_cache_miss_rendered_the_page {
+                let installer = Installer::CacheMiss;
+                let installed = Ended::Answered(200);
+                to installs_no_stream_for_it_and_keeps_the_second_rendering_the_page { equal(the_second_stream_alone_runs_and_renders_the_page) }
+            }
+        }
+
+        when it_is_the_first_poll_of_the_first_stream {
+            let spawner = Spawner::TheFirstStream;
+            to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+            when a_cache_miss_rendered_the_page {
+                let installer = Installer::CacheMiss;
+                let installed = Ended::Answered(200);
+                to drops_the_first_stream_and_keeps_the_second_rendering_the_page { equal(only_the_second_stream_renders_the_page) }
+            }
+        }
+
+        when it_is_the_view_of_a_render_that_an_event_of_the_first_stream_started {
+            let spawner = Spawner::ARenderOfTheRegeneration;
+            let both_streams_render_the_page_again = Ok::<_, String>(Regenerated {
+                installed: installed.clone(),
+                published: true,
+                served_after_the_panic: FROM_DISK,
+                boundary: Some(NextEvent::RendersThePage),
+                first: NextEvent::RendersThePage,
+                second: NextEvent::RendersThePage,
+                reports: vec![Boundary::Life],
+            });
+            to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page_again) }
+            when a_cache_miss_rendered_the_page {
+                let installer = Installer::CacheMiss;
+                let installed = Ended::Answered(200);
+                to keeps_both_streams_rendering_the_page { equal(both_streams_render_the_page_again) }
             }
         }
     }
@@ -1160,6 +1620,8 @@ impl Chain {
 /// What a leaf of a nested task observes.
 #[derive(Debug, PartialEq, Eq)]
 struct AfterTheNestedPanic {
+    /// What `try_generate`, which installed the regeneration, returned.
+    installed: Ended,
     /// The task that the installing render spawned through `Server::spawn`.
     waiting: WaitingTaskFate,
     /// The next event of the stream of the first regeneration function.
@@ -1175,18 +1637,19 @@ struct AfterTheNestedPanic {
 /// the first function to `first_scope`; makes the chain spawn the task that
 /// panics; then lets the waiting task end, and sends an event to each stream
 /// that is not dropped, the first stream first, and waits for the render that
-/// it starts.
+/// it starts; `Err` is the text of a panic that ended the run, as [`ran`]
+/// says.
 fn after_a_nested_panic(
     depth: Depth,
     last: Last,
     first_scope: FirstScope,
     first_task: FirstTask,
-) -> AfterTheNestedPanic {
+) -> Result<AfterTheNestedPanic, String> {
     use futures::channel::{mpsc, oneshot};
     let payload =
         format!("task panic scope: nested {depth:?} {last:?} {first_scope:?} {first_task:?}");
     let panicking = payload.clone();
-    let (waiting, first, second) = run_ntex(async move {
+    let observed = ran(move || async move {
         let root = temp_site_root("task_panic_scope_nested");
         let options = LeptosOptions::builder()
             .output_name("task_panic_scope")
@@ -1247,7 +1710,7 @@ fn after_a_nested_panic(
         probe
             .renders_so_far
             .store(0, std::sync::atomic::Ordering::SeqCst);
-        happens_within(generator.try_generate(&options)).await;
+        let installed = ended_within(generation_of(generator, &options)).await;
         let mut running = Vec::new();
         for polled in polled {
             running.push(happens_within(polled).await);
@@ -1294,14 +1757,20 @@ fn after_a_nested_panic(
         }
         drop(routes);
         let mut next = next.into_iter();
-        (waiting, next.next().unwrap(), next.next().unwrap())
+        (
+            installed,
+            waiting,
+            next.next().unwrap(),
+            next.next().unwrap(),
+        )
     });
-    AfterTheNestedPanic {
+    observed.map(|(installed, waiting, first, second)| AfterTheNestedPanic {
+        installed,
         waiting,
         first,
         second,
         reports: reports_of(&payload),
-    }
+    })
 }
 
 lets_expect! {
@@ -1309,12 +1778,14 @@ lets_expect! {
         let depth = Depth::One;
         let last = Last::SpawnLocal;
         let first_task = FirstTask::TheCall;
-        let ends_only_the_scope_of_the_first_function = AfterTheNestedPanic {
+        let reports = vec![Boundary::Task];
+        let ends_only_the_scope_of_the_first_function = Ok::<_, String>(AfterTheNestedPanic {
+            installed: generated(1, &[]),
             waiting: WaitingTaskFate::RanToItsEnd,
             first: NextEvent::StreamDropped,
             second: NextEvent::RendersThePage,
-            reports: vec![Boundary::Task],
-        };
+            reports: reports.clone(),
+        });
 
         when the_scope_of_the_first_function_runs {
             let first_scope = FirstScope::Runs;
@@ -1329,6 +1800,7 @@ lets_expect! {
             }
             when it_was_spawned_through_the_server_function_backend {
                 let last = Last::ServerSpawn;
+                let reports = vec![Boundary::Life];
                 to drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
             }
             when one_more_task_lies_between {
@@ -1340,6 +1812,7 @@ lets_expect! {
                 }
                 when it_was_spawned_through_the_server_function_backend {
                     let last = Last::ServerSpawn;
+                    let reports = vec![Boundary::Life];
                     to drops_the_first_stream_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
                 }
             }
@@ -1393,6 +1866,293 @@ lets_expect! {
                     to stops_nothing_and_keeps_the_render_task_and_the_second_stream { equal(ends_only_the_scope_of_the_first_function) }
                 }
             }
+        }
+    }
+}
+
+/// The application code of a scope of static generation that starts the
+/// task of the fifth subject and then panics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeper {
+    /// The view of the page `/k/x`.
+    TheViewOfAPage,
+    /// The `prerender_params` of the route `/k/:slug`.
+    ThePrerenderParamsOfARoute,
+    /// The call of the `additional_context` callback before the paths of the
+    /// routes are resolved.
+    TheContextCallback,
+    /// The regeneration function of the route `/k/:slug`.
+    ARegenerationFunction,
+}
+
+/// What starts the scope of the keeper of the fifth subject.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    /// `try_generate`, which renders the page `/k/x`.
+    TryGenerate,
+    /// A request for the page `/k/x`, which is not on disk.
+    CacheMiss,
+    /// An event of the regeneration stream of the page `/k/x`, once
+    /// `try_generate` rendered the page.
+    ARegenerationEvent,
+}
+
+/// What the entry of the fifth subject ended with, what became of its task
+/// once the entry ended and the task was told to finish, and the boundaries
+/// that reported the panic of its keeper.
+#[derive(Debug, PartialEq, Eq)]
+struct Kept {
+    /// What `try_generate` returned, or the status of the answer to the cache
+    /// miss, when the entry, the message to the task and the drop of its
+    /// future ended within the wait.
+    ended: Ended,
+    /// The future of the task was polled.
+    polled: bool,
+    /// The future of the task ran to its end.
+    ran_to_its_end: bool,
+    reports: Vec<Boundary>,
+}
+
+/// Runs the entry of `trigger` over the static route `/k/:slug`, whose
+/// `prerender_params` resolve `/k/x` and which declares one regeneration
+/// function, whose stream yields an event for each message of the fixture,
+/// where `keeper` starts a task of `Server::spawn` that says when it is
+/// polled and waits to be told to finish, and then panics; then tells the
+/// task to finish and waits until its future is dropped.
+fn kept_by(keeper: Keeper, trigger: Trigger) -> Kept {
+    use futures::channel::{mpsc, oneshot};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    assert!(
+        trigger == Trigger::TryGenerate
+            || keeper == Keeper::TheViewOfAPage
+            || (keeper == Keeper::ARegenerationFunction && trigger == Trigger::CacheMiss),
+        "kept_by is written for the rows of its table, where only try_generate resolves the \
+         paths of a route and calls the context callback outside the render of a page, and an \
+         event of a regeneration stream calls no regeneration function; revisit it for \
+         {keeper:?} {trigger:?}"
+    );
+    let payload = format!("task panic scope: kept by {keeper:?} {trigger:?}");
+    let panicking = payload.clone();
+    let polled = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let (observed_polled, observed_finished) = (polled.clone(), finished.clone());
+    let ended = ran(move || async move {
+        let root = temp_site_root("task_panic_scope_kept");
+        let options = LeptosOptions::builder()
+            .output_name("task_panic_scope")
+            .site_root(root.to_string_lossy().into_owned())
+            .site_pkg_dir("pkg")
+            .build();
+        let (finish, finishing) = oneshot::channel::<()>();
+        let (kept, destroyed) = oneshot::channel::<()>();
+        let keeping = async move {
+            polled.store(true, Ordering::SeqCst);
+            let _kept = kept;
+            if finishing.await.is_ok() {
+                finished.store(true, Ordering::SeqCst);
+            }
+        };
+        // Armed after the route walk, which renders no page but calls the
+        // callback, and for an event once `try_generate` rendered the page.
+        let armed = Arc::new(Mutex::new(None::<(String, _)>));
+        let (regenerate, messages) = mpsc::unbounded::<()>();
+        let messages = Arc::new(Mutex::new(Some(messages)));
+        let keep_and_panic = {
+            let armed = armed.clone();
+            move |here: Keeper| {
+                if here != keeper {
+                    return;
+                }
+                let taken = armed.lock().unwrap().take();
+                if let Some((payload, keeping)) = taken {
+                    <crate::NtexServerFnBackend as Server<ServerFnError>>::spawn(keeping)
+                        .expect("the backend spawns the task");
+                    std::panic::resume_unwind(Box::new(payload))
+                }
+            }
+        };
+        let app_fn = {
+            let keep_and_panic = keep_and_panic.clone();
+            move || {
+                let (params_keeper, function_keeper, view_keeper) = (
+                    keep_and_panic.clone(),
+                    keep_and_panic.clone(),
+                    keep_and_panic.clone(),
+                );
+                let messages = messages.clone();
+                let route = StaticRoute::new()
+                    .prerender_params(move || {
+                        params_keeper(Keeper::ThePrerenderParamsOfARoute);
+                        async {
+                            let mut params = StaticParamsMap::new();
+                            params.insert("slug", vec!["x".to_owned()]);
+                            params
+                        }
+                    })
+                    .regenerate(move |_| {
+                        function_keeper(Keeper::ARegenerationFunction);
+                        messages
+                            .lock()
+                            .unwrap()
+                            .take()
+                            .expect("the page installs its regeneration once")
+                    });
+                view! {
+                    <Router>
+                        <Routes fallback=|| "missing">
+                            <Route
+                                path=path!("/k/:slug")
+                                ssr=SsrMode::Static(route)
+                                view=move || {
+                                    view_keeper(Keeper::TheViewOfAPage);
+                                    "k"
+                                }
+                            />
+                        </Routes>
+                    </Router>
+                }
+            }
+        };
+        let context = move || keep_and_panic(Keeper::TheContextCallback);
+        let (routes, generator) = crate::generate_route_list_with_exclusions_and_ssg_and_context(
+            app_fn.clone(),
+            None,
+            context,
+        );
+        let mut arming = Some((panicking, keeping));
+        if trigger != Trigger::ARegenerationEvent {
+            *armed.lock().unwrap() = arming.take();
+        }
+        ended_within(async {
+            let ended = match trigger {
+                Trigger::TryGenerate | Trigger::ARegenerationEvent => {
+                    generation_of(generator, &options).await
+                }
+                Trigger::CacheMiss => {
+                    drop(generator);
+                    let app = test::init_service(NtexApp::new().state(options.clone()).configure(
+                        |cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone()),
+                    ))
+                    .await;
+                    let response =
+                        test::call_service(&app, test::TestRequest::with_uri("/k/x").to_request())
+                            .await;
+                    Ended::Answered(response.status().as_u16())
+                }
+            };
+            if let Some(arming) = arming.take() {
+                *armed.lock().unwrap() = Some(arming);
+                let _ = regenerate.unbounded_send(());
+            }
+            // The task may already be gone, with its receiver.
+            let _ = finish.send(());
+            let _ = destroyed.await;
+            ended
+        })
+        .await
+    })
+    .unwrap_or_else(Ended::TheRunPanicked);
+    Kept {
+        ended,
+        polled: observed_polled.load(std::sync::atomic::Ordering::SeqCst),
+        ran_to_its_end: observed_finished.load(std::sync::atomic::Ordering::SeqCst),
+        reports: reports_of(&payload),
+    }
+}
+
+lets_expect! {
+    expect(kept_by(keeper, trigger)) as a_task_of_the_server_function_backend_that_keeps_a_scope_of_static_generation_whose_application_code_panics {
+        let trigger = Trigger::TryGenerate;
+        let ended = generated(1, &[]);
+        let cancelled_without_being_polled = Kept { ended: ended.clone(), polled: false, ran_to_its_end: false, reports: vec![Boundary::Life] };
+
+        when the_view_of_a_page_started_it {
+            let keeper = Keeper::TheViewOfAPage;
+            let ended = generated(0, &[("/k/x", "application code panicked while rendering /k/x")]);
+            to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
+            when a_cache_miss_rendered_the_page {
+                let trigger = Trigger::CacheMiss;
+                let ended = Ended::Answered(500);
+                to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
+            }
+            when an_event_of_the_regeneration_stream_rendered_the_page_again {
+                let trigger = Trigger::ARegenerationEvent;
+                let ended = generated(1, &[]);
+                to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
+            }
+        }
+        when the_prerender_params_of_a_route_started_it {
+            let keeper = Keeper::ThePrerenderParamsOfARoute;
+            let ended = generated(0, &[("/k/{slug}", NOT_RESOLVED)]);
+            to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
+        }
+        when the_context_callback_started_it {
+            let keeper = Keeper::TheContextCallback;
+            let ended = generated(0, &[("/k/{slug}", NOT_RESOLVED)]);
+            to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
+        }
+        when a_regeneration_function_started_it {
+            let keeper = Keeper::ARegenerationFunction;
+            to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
+            when a_cache_miss_rendered_the_page {
+                let trigger = Trigger::CacheMiss;
+                let ended = Ended::Answered(200);
+                to is_cancelled_without_being_polled { equal(cancelled_without_being_polled) }
+            }
+        }
+    }
+}
+
+/// The payload of the panic of the generation task of the sixth subject.
+const GENERATION_TASK_PANIC: &str = "task panic scope: the generation task of a page panics";
+
+/// How a cache miss of the page `/c` ended, in an app whose `PanicResponse`
+/// answers `418`, when the generation task of the page panics once its
+/// render returned, and the boundaries that reported that panic.
+fn generation_task_panic() -> Outcome {
+    let ended = ran(|| async {
+        let root = temp_site_root("task_panic_scope_generation_task");
+        let options = LeptosOptions::builder()
+            .output_name("task_panic_scope")
+            .site_root(root.to_string_lossy().into_owned())
+            .site_pkg_dir("pkg")
+            .build();
+        let app_fn = || view! { <ContextApp /> };
+        let routes = crate::generate_route_list(app_fn);
+        let app = test::init_service(
+            NtexApp::new()
+                .state(options)
+                .state(crate::PanicResponse::new(|_| {
+                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
+                }))
+                .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn)),
+        )
+        .await;
+        let _armed = crate::static_routes::test_hooks::panic_once_a_render_returns(
+            root.to_path_buf(),
+            GENERATION_TASK_PANIC,
+        );
+        ended_within(async {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri("/c").to_request()).await;
+            Ended::Answered(response.status().as_u16())
+        })
+        .await
+    })
+    .unwrap_or_else(Ended::TheRunPanicked);
+    Outcome {
+        ended,
+        reports: reports_of(GENERATION_TASK_PANIC),
+    }
+}
+
+lets_expect! {
+    expect(generation_task_panic()) as a_panic_of_the_generation_task_of_a_static_page_for_a_cache_miss {
+        to is_answered_with_the_panic_response_and_reported_once_by_the_task {
+            equal(Outcome { ended: Ended::Answered(418), reports: vec![Boundary::Task] })
         }
     }
 }

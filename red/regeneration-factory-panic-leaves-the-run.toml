@@ -1,0 +1,21 @@
+about = "a life lets a panic of application code go on unwinding, and a task on the ntex runtime lets the panic of its poll go on unwinding, so a panic in the call of a regeneration function leaves the task of the static generation of the page and the runtime, and ends the run instead of stopping the scope of that function"
+spec = "tests/static_factory_lifetime.rs"
+target = "static_factory_lifetime"
+fails = [
+    "expect_regeneration_factory_lifetime::when_first_factory_panics::to_drops_the_stream_of_the_other_factory_before_cleanup_and_generates_the_page",
+    "expect_regeneration_factory_lifetime::when_later_factory_panics::to_preserves_the_created_stream_until_its_drop_and_generates_the_page",
+    "expect_regeneration_factory_lifetime::when_both_factories_panic::to_drops_no_stream_before_cleanup_and_generates_the_page",
+    "expect_regeneration_factory_lifetime::when_generation_is_on_demand::when_first_factory_panics::to_drops_the_stream_of_the_other_factory_before_cleanup_and_answers_the_cache_miss_with_200",
+    "expect_regeneration_factory_lifetime::when_generation_is_on_demand::when_later_factory_panics::to_preserves_the_created_stream_until_its_drop_and_answers_the_cache_miss_with_200",
+    "expect_regeneration_factory_lifetime::when_generation_is_on_demand::when_both_factories_panic::to_drops_no_stream_before_cleanup_and_answers_the_cache_miss_with_200",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.stop(Boundary::Life, payload);\n        Stopped::Panicked\n    }\n"
+replace = "    fn panicked(&self, payload: Caught) -> Stopped {\n        self.halt();\n        payload.resume()\n    }\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Err(payload) => {\n                match this.place.as_ref().and_then(|place| place.inner.upgrade()) {\n                    Some(life) => life.stop(Boundary::Task, payload),\n                    None => report_panic(Boundary::Task, &*payload),\n                }\n                this.task.destroy();\n                Poll::Ready(())\n            }\n"
+replace = "            Err(payload) => payload.resume(),\n"

@@ -47,18 +47,6 @@ impl std::fmt::Display for Stopped {
 
 impl Error for Stopped {}
 
-/// What a [`Life`] does with a panic of application code in a call of
-/// [`Life::enter`] or in a poll of an [`InLife`] of it. Either way the life
-/// stops.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OnPanic {
-    /// The panic is reported once, at [`Boundary::Life`], and the call or
-    /// the poll returns [`Stopped::Panicked`].
-    Contain,
-    /// The panic continues to unwind from the call or the poll.
-    Resume,
-}
-
 /// What [`spawn`] does with the tasks that it is given for a [`Life`]; the
 /// rule is in [`spawn`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,8 +60,8 @@ pub(crate) enum Tasks {
 /// Where the adapter stopped a panic. The one report of the panic names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Boundary {
-    /// A call or a poll of application code inside a [`Life`] that
-    /// contains its panics.
+    /// A call of application code in [`Life::enter`] or a poll of an
+    /// [`InLife`].
     Life,
     /// A poll of a task that [`spawn`] spawned on the ntex runtime.
     Task,
@@ -122,8 +110,10 @@ impl Boundary {
 /// The tasks that [`spawn`] is given for the life go as its [`Tasks`] says.
 ///
 /// A panic in [`Life::enter`] or in a poll of an [`InLife`] stops the life,
-/// which then goes on as its [`OnPanic`] says; a panic of a task that
-/// [`spawn`] started for the life stops it as [`spawn`] says.
+/// is reported once, at [`Boundary::Life`], and makes the call or the poll
+/// return [`Stopped::Panicked`]; a panic in [`Life::attempt`] stops the life
+/// and is handed to its caller. A panic of a task that [`spawn`] started for
+/// the life stops it as [`spawn`] says.
 /// After that, [`Life::enter`] does not run its work, and a poll of an
 /// [`InLife`] of the life destroys its value instead of polling it; each
 /// returns [`Stopped`]. Stopping a life wakes the tasks that last polled
@@ -131,7 +121,7 @@ impl Boundary {
 ///
 /// A life that [`Life::branch`] makes is a branch of the life that it was made
 /// from, its trunk: a `Life` that runs application code under the root Owner of
-/// its trunk, with the [`OnPanic`] and the [`Tasks`] of its trunk, and is
+/// its trunk, with the [`Tasks`] of its trunk, and is
 /// stopped on its own. It holds its trunk, so the trunk ends after it, and it
 /// ends no Owner itself. What the paragraph above says of a life holds for a
 /// branch: a panic in its [`Life::enter`], in a poll of its [`InLife`]s or in a
@@ -146,8 +136,6 @@ struct LifeInner {
     id: u64,
     /// The root Owner, `Some` until `end`; `None` for a branch.
     owner: Option<Owner>,
-    /// What a panic of application code in the life does.
-    on_panic: OnPanic,
     /// What the life does with the tasks that [`spawn`] is given for it.
     tasks: Tasks,
     /// The tasks that the life keeps, with [`Tasks::Park`].
@@ -255,7 +243,6 @@ impl Life {
     /// future that it returns, not when it is called; the caller polls that
     /// future in [`Life::work`].
     pub(crate) fn rendering<IV: IntoView + 'static>(
-        on_panic: OnPanic,
         app_fn: impl FnOnce() -> IV + Send + 'static,
         additional_context: impl FnOnce() + Send + 'static,
         stream_builder: StreamBuilder<IV>,
@@ -265,31 +252,27 @@ impl Life {
             let _restore = RestoreOwner::capture();
             build_response(app_fn, additional_context, stream_builder, supports_ooo)
         };
-        (Life::install(owner, on_panic, Tasks::Run), stream)
+        (Life::install(owner, Tasks::Run), stream)
     }
 
     /// A life over a new root Owner with the shared context `shared`.
-    pub(crate) fn root(
-        on_panic: OnPanic,
-        tasks: Tasks,
-        shared: Option<Arc<dyn SharedContext + Send + Sync>>,
-    ) -> Life {
+    pub(crate) fn root(tasks: Tasks, shared: Option<Arc<dyn SharedContext + Send + Sync>>) -> Life {
         let owner = {
             let _restore = RestoreOwner::capture();
             Owner::new_root(shared)
         };
-        Life::install(owner, on_panic, tasks)
+        Life::install(owner, tasks)
     }
 
     /// A life over `owner`, which the caller created and no other life
     /// holds. `owner` keeps its parent and its shared context.
-    pub(crate) fn over(owner: Owner, on_panic: OnPanic) -> Life {
-        Life::install(owner, on_panic, Tasks::Run)
+    pub(crate) fn over(owner: Owner) -> Life {
+        Life::install(owner, Tasks::Run)
     }
 
     /// Registers a life over `owner` in `LIVES` and provides its key on
     /// `owner`.
-    fn install(owner: Owner, on_panic: OnPanic, tasks: Tasks) -> Life {
+    fn install(owner: Owner, tasks: Tasks) -> Life {
         let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
         {
             let _restore = RestoreOwner::capture();
@@ -299,7 +282,6 @@ impl Life {
         let inner = Rc::new(LifeInner {
             id,
             owner: Some(owner),
-            on_panic,
             tasks,
             parked: RefCell::default(),
             stopped: Cell::new(None),
@@ -318,7 +300,6 @@ impl Life {
         Life(Rc::new(LifeInner {
             id: trunk.0.id,
             owner: None,
-            on_panic: trunk.0.on_panic,
             tasks: trunk.0.tasks,
             parked: RefCell::default(),
             stopped: Cell::new(None),
@@ -393,14 +374,34 @@ impl Life {
     /// # Errors
     ///
     /// The cause when the life is stopped; `work` does not run then. When
-    /// `work` panics in a life that contains its panics,
-    /// [`Stopped::Panicked`].
+    /// `work` panics, [`Stopped::Panicked`], after the panic was reported
+    /// once, at [`Boundary::Life`].
     pub(crate) fn enter<R>(&self, work: impl FnOnce() -> R) -> Result<R, Stopped> {
+        self.attempt(work)
+            .unwrap_or_else(|payload| Err(self.0.panicked(payload)))
+    }
+
+    /// Runs `work` under the root Owner of the life, as [`Life::enter`]
+    /// does, but hands a panic of `work` to the caller without a report: the
+    /// life is stopped, and the result is the payload of the panic.
+    ///
+    /// # Errors
+    ///
+    /// `Ok` of the cause when the life is stopped; `work` does not run then.
+    /// `Err` of the payload when `work` panics.
+    pub(crate) fn attempt<R>(
+        &self,
+        work: impl FnOnce() -> R,
+    ) -> Result<Result<R, Stopped>, Caught> {
         if let Some(cause) = self.0.stopped.get() {
-            return Err(cause);
+            return Ok(Err(cause));
         }
         let _running = self.running();
-        run_app(Scope::In(self.owner(), None), work).map_err(|payload| self.0.panicked(payload))
+        run_app(Scope::In(self.owner(), None), work)
+            .map(Ok)
+            .inspect_err(|_| {
+                self.0.halt();
+            })
     }
 
     /// Drops this handle of the life after destroying the tasks that it
@@ -445,8 +446,7 @@ impl Life {
     /// size once, here, under the same Owner, and reports that size from then
     /// on: the HTTP/1 dispatcher of ntex 3.12.3 asks for it after the handler
     /// returned the response. `Err` when the life is stopped already; a panic
-    /// of that call goes as a panic in a poll of the body does, as the
-    /// [`OnPanic`] of the life says.
+    /// of that call goes as a panic in a poll of the body does.
     pub(crate) fn attach(self, response: HttpResponse) -> Result<HttpResponse, Stopped> {
         let (response, body) = response.into_parts();
         let mut body = self.in_life(Box::pin(body), None, None);
@@ -502,18 +502,11 @@ impl LifeInner {
     }
 
     /// Stops the life for the panic of `payload` in a call or a poll of
-    /// application code in it, and goes on as [`OnPanic`] says.
+    /// application code in it, and makes the one report of that panic, at
+    /// [`Boundary::Life`].
     fn panicked(&self, payload: Caught) -> Stopped {
-        match self.on_panic {
-            OnPanic::Contain => {
-                self.stop(Boundary::Life, payload);
-                Stopped::Panicked
-            }
-            OnPanic::Resume => {
-                self.halt();
-                payload.resume()
-            }
-        }
+        self.stop(Boundary::Life, payload);
+        Stopped::Panicked
     }
 
     /// The cleanup of the life. The tasks that it keeps are destroyed
@@ -585,8 +578,8 @@ impl<T: ?Sized> InLife<T> {
         Some(cause)
     }
 
-    /// Polls the value under its scope; on a panic, stops the life as its
-    /// [`OnPanic`] says and destroys the value.
+    /// Polls the value under its scope; on a panic, stops the life as
+    /// `LifeInner::panicked` says and destroys the value.
     fn poll_in<R>(&mut self, poll: impl FnOnce(Pin<&mut T>) -> R) -> Result<R, Stopped> {
         let _running = self.life.running();
         let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());
@@ -654,8 +647,8 @@ impl<S: futures::Stream + ?Sized> futures::Stream for InLife<S> {
 
 impl<B: MessageBody + Unpin + ?Sized> InLife<B> {
     /// The size of the body, from a call of its `size` under its scope; the
-    /// cause when the life is stopped. A panic of the call goes as the
-    /// [`OnPanic`] of the life says.
+    /// cause when the life is stopped. A panic of the call goes as a panic
+    /// of a poll does.
     fn measure(&mut self) -> Result<BodySize, Stopped> {
         if let Some(cause) = self.stopped() {
             return Err(cause);
@@ -799,7 +792,7 @@ fn run_app<R>(scope: Scope<'_>, work: impl FnOnce() -> R) -> Result<R, Caught> {
 /// a panic of a destructor of a payload yields the next payload, so the
 /// destruction ends unless such destructors keep panicking.
 /// [`Caught::resume`] takes the payload out instead.
-struct Caught(Option<Box<dyn Any + Send>>);
+pub(crate) struct Caught(Option<Box<dyn Any + Send>>);
 
 impl Caught {
     fn new(payload: Box<dyn Any + Send>) -> Self {
@@ -808,7 +801,7 @@ impl Caught {
 
     /// Resumes the panic with the payload, which this value then no longer
     /// destroys.
-    fn resume(mut self) -> ! {
+    pub(crate) fn resume(mut self) -> ! {
         let payload = self
             .0
             .take()
@@ -855,7 +848,7 @@ fn destroy_payload(payload: Box<dyn Any + Send>) -> Result<(), Box<dyn Any + Sen
 /// [`bounded`], at [`Boundary::Handler`] and without a current Owner, of a
 /// future that calls `handler` at its first poll and then polls the future
 /// that `handler` makes. Application code that the handler runs in a
-/// [`Life`] that contains its panics stops that life instead.
+/// [`Life`] stops that life instead, as the documentation of [`Life`] says.
 pub(crate) fn guarded<F: Future>(
     handler: impl FnOnce() -> F,
 ) -> Bounded<impl Future<Output = F::Output>> {
@@ -1054,8 +1047,7 @@ pub(crate) struct Refused;
 ///   polled there. Each poll of `task` and its destruction run in `place`,
 ///   as [`Life::here`] says. A panic of a poll ends the task and is reported
 ///   once, at [`Boundary::Task`]; while the life of `place` exists, the
-///   panic also stops it, whatever its [`OnPanic`]. The task holds that life
-///   weakly.
+///   panic also stops it. The task holds that life weakly.
 ///
 /// # Errors
 ///

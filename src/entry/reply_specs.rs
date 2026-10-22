@@ -138,11 +138,7 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     let caller = Owner::new();
     caller.set();
     provide_context(Marker(7));
-    let life = crate::owner::Life::root(
-        crate::owner::OnPanic::Contain,
-        crate::owner::Tasks::Run,
-        None,
-    );
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
     let cleaned = Arc::new(AtomicUsize::new(0));
     let cleanup_count = cleaned.clone();
     life.enter(|| {
@@ -1228,11 +1224,7 @@ struct Finished {
 /// provides `Marker(42)` and whose HTML a [`Producer`] yields, after the
 /// application set the status `status`, when it is set.
 async fn finished_page(status: Option<u16>) -> Finished {
-    let life = crate::owner::Life::root(
-        crate::owner::OnPanic::Contain,
-        crate::owner::Tasks::Run,
-        None,
-    );
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
     life.enter(|| provide_context(Marker(42)))
         .expect("the life runs");
     let polls = Rc::new(Cell::new(0));
@@ -2398,11 +2390,7 @@ async fn waiting_body(
         let _ = receiver.await;
     }
     *connection.borrow_mut() = req.io().cloned();
-    let life = crate::owner::Life::root(
-        crate::owner::OnPanic::Contain,
-        crate::owner::Tasks::Run,
-        None,
-    );
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
     life.enter(|| {
         on_cleanup(move || {
             let _ = cleaned.send(());

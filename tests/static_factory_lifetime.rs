@@ -1,4 +1,7 @@
 //! Generation scope must outlive every stream created before a factory fails.
+//!
+//! Each run takes a thread of its own, [`observe`]; a run that ends with a
+//! panic is observed as the text of that panic.
 use futures::{Stream, channel::oneshot};
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{
@@ -27,6 +30,7 @@ enum FactoryOutcome {
     Returns,
     FirstPanics,
     LaterPanics,
+    BothPanic,
 }
 #[derive(Default)]
 struct Events {
@@ -72,11 +76,16 @@ fn factory(events: Arc<Events>, outcome: FactoryOutcome, first: bool) -> Subscri
             }
         });
     }
-    if (first && outcome == FactoryOutcome::FirstPanics)
-        || (!first && outcome == FactoryOutcome::LaterPanics)
-    {
+    let panics = match outcome {
+        FactoryOutcome::Returns => false,
+        FactoryOutcome::FirstPanics => first,
+        FactoryOutcome::LaterPanics => !first,
+        FactoryOutcome::BothPanic => true,
+    };
+    if panics {
         let _witness = PanicWitness(events);
-        panic!("controlled regeneration factory panic");
+        // Without the panic hook, so that the run prints nothing for it.
+        std::panic::resume_unwind(Box::new("controlled regeneration factory panic"));
     }
     Subscription {
         value: StoredValue::new(7),
@@ -111,7 +120,44 @@ impl Drop for Root {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn observe(startup: bool, outcome: FactoryOutcome) -> (Vec<Option<usize>>, usize, usize) {
+/// What the render that installed the regeneration ended with for the
+/// caller that waited for it.
+#[derive(Debug, PartialEq)]
+enum Installed {
+    /// `try_generate` returned the count of completed paths, or the paths of
+    /// its failures.
+    Generated(Result<usize, Vec<String>>),
+    /// The cache miss was answered with this status.
+    Answered(u16),
+}
+
+/// What a run observed: the values that the streams held when they were
+/// dropped, the cleanups of the render, the factories that unwound, and
+/// what the render that installed the regeneration ended with.
+type Observed = (Vec<Option<usize>>, usize, usize, Installed);
+
+/// What a run of the regeneration of the page observed, as the run goes on
+/// a thread of its own, or the text of what ended the run instead: a panic,
+/// a run that made no progress within its wait, or a render that ended
+/// without its cleanup.
+fn observe(startup: bool, outcome: FactoryOutcome) -> Result<Observed, String> {
+    std::thread::spawn(move || run(startup, outcome))
+        .join()
+        .unwrap_or_else(|payload| {
+            Err(payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| {
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                })
+                .unwrap_or_else(|| "a payload that is not text".to_owned()))
+        })
+}
+
+/// The run of [`observe`], on the thread that calls it.
+fn run(startup: bool, outcome: FactoryOutcome) -> Result<Observed, String> {
     let root = Root::new();
     let events = Arc::new(Events::default());
     let observed = events.clone();
@@ -121,88 +167,82 @@ fn observe(startup: bool, outcome: FactoryOutcome) -> (Vec<Option<usize>>, usize
         .output_name("factory_lifetime")
         .site_root(root.0.to_string_lossy().into_owned())
         .build();
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ntex::rt::System::build()
-            .testing()
-            .build(RequestRuntime::new(ntex::rt::DefaultRuntime))
-            .block_on(async move {
-                ntex::time::timeout(ntex::time::Millis(5000), async move {
-                    let app_fn = move || shell(events.clone(), outcome);
-                    let (routes, generator) =
-                        generate_route_list_with_exclusions_and_ssg_and_context(
-                            app_fn.clone(),
-                            None,
-                            || {},
-                        );
-                    if startup {
-                        let generated = generator.try_generate(&options).await;
-                        match outcome {
-                            FactoryOutcome::Returns => {
-                                generated.expect("static generation");
-                            }
-                            FactoryOutcome::FirstPanics | FactoryOutcome::LaterPanics => {
-                                // When generation returns, the panicking factory has failed the nested page.
-                                let error =
-                                    generated.expect_err("a panicking factory fails its page");
-                                let failed: Vec<&str> = error
-                                    .failures()
-                                    .iter()
-                                    .map(|(path, _)| path.as_str())
-                                    .collect();
-                                assert_eq!(failed, ["/parent/child"]);
-                            }
-                        }
-                    } else {
-                        drop(generator);
-                        let app = test::init_service(
-                            App::new().state(options).leptos_routes(routes, app_fn),
-                        )
-                        .await;
-                        let response = test::call_service(
-                            &app,
-                            test::TestRequest::with_uri("/parent/child").to_request(),
-                        )
-                        .await;
-                        let _ = test::read_body(response).await;
-                    }
-                    complete.await.expect("generation owner completes cleanup");
-                })
-                .await
-                .expect("factory scenario must make progress");
-            });
-    }));
-    if let Err(payload) = run {
-        assert_eq!(
-            payload.downcast_ref::<&str>().copied(),
-            Some("controlled regeneration factory panic"),
-            "timeout or unrelated panic is not the expected failure"
-        );
-    }
+    let installed = ntex::rt::System::build()
+        .testing()
+        .build(RequestRuntime::new(ntex::rt::DefaultRuntime))
+        .block_on(async move {
+            ntex::time::timeout(ntex::time::Millis(5000), async move {
+                let app_fn = move || shell(events.clone(), outcome);
+                let (routes, generator) = generate_route_list_with_exclusions_and_ssg_and_context(
+                    app_fn.clone(),
+                    None,
+                    || {},
+                );
+                let installed = if startup {
+                    Installed::Generated(match generator.try_generate(&options).await {
+                        Ok(report) => Ok(report.completed),
+                        Err(error) => Err(error
+                            .failures()
+                            .iter()
+                            .map(|(path, _)| path.clone())
+                            .collect()),
+                    })
+                } else {
+                    drop(generator);
+                    let app =
+                        test::init_service(App::new().state(options).leptos_routes(routes, app_fn))
+                            .await;
+                    let response = test::call_service(
+                        &app,
+                        test::TestRequest::with_uri("/parent/child").to_request(),
+                    )
+                    .await;
+                    let status = response.status().as_u16();
+                    let _ = test::read_body(response).await;
+                    Installed::Answered(status)
+                };
+                complete
+                    .await
+                    .map(|()| installed)
+                    .map_err(|_| "the render ended without its cleanup".to_owned())
+            })
+            .await
+            .unwrap_or_else(|_| Err("the run made no progress within 5 s".to_owned()))
+        })?;
     let drops = observed.drops.lock().unwrap().clone();
-    (
+    Ok((
         drops,
         observed.cleanups.load(Ordering::SeqCst),
         observed.unwound.load(Ordering::SeqCst),
-    )
+        installed,
+    ))
 }
 lets_expect! {
     expect(observe(startup,outcome)) as regeneration_factory_lifetime {
         let startup=true; let outcome=FactoryOutcome::Returns;
-        to drops_both_streams_before_cleanup { equal((vec![Some(7),Some(7)],1,0)) }
+        let installed=Installed::Generated(Ok(1));
+        to drops_both_streams_before_cleanup_and_generates_the_page { equal(Ok((vec![Some(7),Some(7)],1,0,installed))) }
         when first_factory_panics { let outcome=FactoryOutcome::FirstPanics;
-            to cleans_without_creating_a_stream { equal((vec![],1,1)) }
+            to drops_the_stream_of_the_other_factory_before_cleanup_and_generates_the_page { equal(Ok((vec![Some(7)],1,1,installed))) }
         }
         when later_factory_panics { let outcome=FactoryOutcome::LaterPanics;
-            to preserves_the_created_stream_until_its_drop { equal((vec![Some(7)],1,1)) }
+            to preserves_the_created_stream_until_its_drop_and_generates_the_page { equal(Ok((vec![Some(7)],1,1,installed))) }
+        }
+        when both_factories_panic { let outcome=FactoryOutcome::BothPanic;
+            to drops_no_stream_before_cleanup_and_generates_the_page { equal(Ok((vec![],1,2,installed))) }
         }
         when generation_is_on_demand {
             let startup=false;
-            to drops_both_streams_before_cleanup { equal((vec![Some(7),Some(7)],1,0)) }
+            let installed=Installed::Answered(200);
+            to drops_both_streams_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok((vec![Some(7),Some(7)],1,0,installed))) }
             when first_factory_panics { let outcome=FactoryOutcome::FirstPanics;
-                to cleans_without_creating_a_stream { equal((vec![],1,1)) }
+                to drops_the_stream_of_the_other_factory_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok((vec![Some(7)],1,1,installed))) }
             }
             when later_factory_panics { let outcome=FactoryOutcome::LaterPanics;
-                to preserves_the_created_stream_until_its_drop { equal((vec![Some(7)],1,1)) }
+                to preserves_the_created_stream_until_its_drop_and_answers_the_cache_miss_with_200 { equal(Ok((vec![Some(7)],1,1,installed))) }
+            }
+            when both_factories_panic { let outcome=FactoryOutcome::BothPanic;
+                to drops_no_stream_before_cleanup_and_answers_the_cache_miss_with_200 { equal(Ok((vec![],1,2,installed))) }
             }
         }
     }

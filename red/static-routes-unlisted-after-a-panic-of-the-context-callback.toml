@@ -1,0 +1,11 @@
+about = "try_generate skips each static route when its call of the additional_context callback panicked, so it returns no failure for the routes whose paths it did not resolve"
+spec = "src/tests/task_panic_scope.rs"
+target = "lib"
+fails = [
+    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_scope_of_static_generation_itself::when_it_is_the_context_callback_of_try_generate::to_lists_each_path_of_the_listing_of_each_route_among_the_failures_and_is_reported_once_by_the_life_of_the_call",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                                Err(cause) => Err(cause),\n"
+replace = "                                Err(_) => Ok(None),\n"

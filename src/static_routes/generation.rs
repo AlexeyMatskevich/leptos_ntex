@@ -106,6 +106,10 @@ impl Generation {
             let Some(rendered) = self.render().await? else {
                 continue;
             };
+            #[cfg(test)]
+            super::test_hooks::render_returned(std::path::Path::new(
+                &*self.template.options.site_root,
+            ));
             let rendered = self.publish(rendered, for_startup).await?;
             self.seat.deliver(rendered)?;
         }

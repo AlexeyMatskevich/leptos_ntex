@@ -1,4 +1,4 @@
-about = "a life that resumes the panics of application code reports each of them first, so the adapter reports a panic of the app in the route walk before it reaches the caller of generate_route_list"
+about = "a life reports a panic that Life::attempt hands to its caller, so the adapter reports a panic of the app in the route walk before it reaches the caller of generate_route_list"
 spec = "src/tests/executor.rs"
 target = "lib"
 fails = [
@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "            OnPanic::Resume => {\n                self.halt();\n"
-replace = "            OnPanic::Resume => {\n                report_panic(Boundary::Life, &*payload);\n                self.halt();\n"
+find = "            .inspect_err(|_| {\n                self.0.halt();\n            })\n"
+replace = "            .inspect_err(|payload| {\n                report_panic(Boundary::Life, &**payload);\n                self.0.halt();\n            })\n"

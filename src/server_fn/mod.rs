@@ -48,11 +48,13 @@ pub use response::NtexServerResponse;
 /// A panic of the task ends the task and is reported once. When the task was
 /// spawned in one of the reactive scopes of a request listed below, in the
 /// reactive scope of the render of a page of a static route, in the scope of
-/// a regeneration function of a static page defined below, or in the
-/// reactive scope of the calls of
+/// a regeneration function of a static page defined below, or in one of the
+/// reactive scopes of the calls of
 /// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
-/// into the application outside the render of a page, the panic also stops
-/// that scope while the scope exists.
+/// into the application outside the render of a page defined below, the
+/// panic also stops that scope while the scope exists. A panic of
+/// application code that the adapter calls or polls in one of these scopes
+/// stops that scope as well, and is reported once.
 ///
 /// The reactive scopes of a request are the following, each with the values
 /// that hold it; the scope exists while one of them holds it:
@@ -99,21 +101,35 @@ pub use response::NtexServerResponse;
 /// a regeneration function, which the call of the function and the polls of
 /// its stream run in, and which exists while its stream, or a task of the
 /// `Server::spawn` of [`NtexServerFnBackend`] that keeps the scope, holds it.
-/// A stop of that scope drops the stream, so its events no longer render the
-/// page again, and the other regeneration streams of the page go on. A stop
+/// A stop of that scope drops the stream, or leaves the function without one
+/// when it stops in the call of the function, so its events no longer render
+/// the page again, and the other regeneration streams of the page go on. A stop
 /// of the scope of the render or of another regeneration function does not
-/// stop it. The polls of a task that this executor starts in the scope of a
-/// regeneration function run in that scope as well while they run under the
-/// Owner of the render, as the polls of the future of `leptos::task::spawn`
-/// do; a panic of a task spawned there after the scope ended stops neither
-/// the scope of the render nor that of another regeneration function.
+/// stop it. Without a [`StaticRoutePolicy`](crate::StaticRoutePolicy), when
+/// the render that installed the regeneration functions of a page published
+/// the page, a stop of the scope of one of these functions, or of each of
+/// them, in the call of the function leaves what that render hands to
+/// `try_generate`, or to the cache miss for which it rendered the page, as it
+/// is when each function returns its stream: `try_generate` counts the path
+/// of the page among its completed paths. The polls of a task that this
+/// executor starts in the scope of a regeneration function run in that scope
+/// as well while they run under the Owner of the render, as the polls of the
+/// future of `leptos::task::spawn` do; a panic of a task spawned there after
+/// the scope ended stops neither the scope of the render nor that of another
+/// regeneration function.
 ///
-/// While `try_generate` runs, a stop of
-/// the scope of its calls into the application makes it list each static
-/// route whose paths it has not resolved yet, and each path whose generation
-/// it has not waited for, among its failures, as
+/// The calls of `try_generate` into the application outside the render of a
+/// page run under one reactive Owner, in a scope for its call of the
+/// `additional_context` callback and in a scope for each static route, in
+/// which the paths of the route are resolved and the generation of each of
+/// them starts. When the scope of the call of the callback stops during that
+/// call, `try_generate` resolves the paths of no route and lists each static
+/// route among its failures; a stop of that scope after the call stops no
+/// route. While `try_generate` runs, a stop of the scope of a route makes it
+/// list the route, when it has not resolved its paths yet, and each path of
+/// the route whose generation it has not waited for, among its failures, as
 /// [`StaticGenerationError::failures`](crate::StaticGenerationError::failures)
-/// says.
+/// says; the other routes go on.
 pub struct NtexExecutor;
 
 // `any_spawner` takes no answer from an executor, so a task that
@@ -158,8 +174,9 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// scopes of a request that [`NtexExecutor`] lists, while a static route
 /// renders a page, or while
 /// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
-/// calls the `additional_context` callback outside the render of a page runs
-/// inside the reactive scope of that request, render or call. A task that it
+/// calls the `additional_context` callback or resolves the paths of a static
+/// route outside the render of a page runs inside the reactive scope of that
+/// request, render, call or route. A task that it
 /// starts in the scope of a regeneration function of a static page that
 /// [`NtexExecutor`] defines runs under the reactive Owner of the render that
 /// installed the function, inside the scope of the function. The task keeps
@@ -182,7 +199,11 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// run. A panic in a call or a poll of application code that the adapter
 /// makes in that scope stops it, including the poll of another task that
 /// keeps it; [`NtexExecutor`] says when a panic of a task that it spawned in
-/// the scope does.
+/// the scope does. A task whose future was not polled yet when a panic of
+/// application code stops the reactive scope of the render of a page of a
+/// static route, a scope of the calls of `try_generate` into the application
+/// or the scope of a regeneration function, which [`NtexExecutor`] defines,
+/// while the task keeps that scope, does not run.
 ///
 /// In a dispatch of a WebSocket server function by the handlers of this crate,
 /// the tasks spawned through `Server::spawn` are cancelled when the connection
