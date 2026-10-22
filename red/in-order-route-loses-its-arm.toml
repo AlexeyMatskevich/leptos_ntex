@@ -1,4 +1,4 @@
-about = "both route registrations lose their arm for in-order mode, so an in-order route takes the catch-all arm"
+about = "the route of a listing loses its arm for in-order mode, so an in-order route of either registration takes the catch-all arm"
 spec = "src/tests/rendering.rs"
 target = "lib"
 fails = [
@@ -10,10 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "                        self.route(\n                            path,\n                            match mode {\n                                SsrMode::OutOfOrder => render_app_to_stream_with_context(\n                                    additional_context_and_method.clone(),\n                                    app_fn.clone(),\n                                    method,\n                                ),\n                                SsrMode::PartiallyBlocked => {\n                                    render_app_to_stream_with_context_and_replace_blocks(\n                                        additional_context_and_method.clone(),\n                                        app_fn.clone(),\n                                        method,\n                                        true,\n                                    )\n                                }\n                                SsrMode::InOrder => render_app_to_stream_in_order_with_context(\n                                    additional_context_and_method.clone(),\n                                    app_fn.clone(),\n                                    method,\n                                ),\n"
-replace = "                        self.route(\n                            path,\n                            match mode {\n                                SsrMode::OutOfOrder => render_app_to_stream_with_context(\n                                    additional_context_and_method.clone(),\n                                    app_fn.clone(),\n                                    method,\n                                ),\n                                SsrMode::PartiallyBlocked => {\n                                    render_app_to_stream_with_context_and_replace_blocks(\n                                        additional_context_and_method.clone(),\n                                        app_fn.clone(),\n                                        method,\n                                        true,\n                                    )\n                                }\n"
-
-[[edit]]
-file = "src/leptos_routes.rs"
-find = "                                SsrMode::InOrder => render_app_to_stream_in_order_with_context(\n                                    additional_context_and_method.clone(),\n                                    app_fn.clone(),\n                                    method,\n                                ),\n"
+find = "        SsrMode::InOrder => render_app_to_stream_in_order_with_context(\n            additional_context_and_method,\n            app_fn,\n            method,\n        ),\n"
 replace = ""

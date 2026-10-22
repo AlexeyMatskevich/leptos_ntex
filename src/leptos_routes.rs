@@ -3,8 +3,8 @@
 //! convenience wrapper.
 
 use leptos::{IntoView, context::provide_context};
-use leptos_router::SsrMode;
-use ntex::web::{App, ErrorRenderer, ServiceConfig};
+use leptos_router::{Method, SsrMode};
+use ntex::web::{App, ErrorRenderer, Route, ServiceConfig};
 use std::collections::HashSet;
 
 use crate::render::{
@@ -76,7 +76,7 @@ where
     }
 
     fn leptos_routes_with_context<IV>(
-        mut self,
+        self,
         paths: Vec<NtexRouteListing>,
         additional_context: impl Fn() + 'static + Clone + Send,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
@@ -84,93 +84,7 @@ where
     where
         IV: IntoView + 'static,
     {
-        registration(move || {
-            let excluded = paths
-                .iter()
-                .filter(|p| p.exclude)
-                .map(|p| p.path.as_str())
-                .collect::<HashSet<_>>();
-
-            for (path, method) in server_fn_paths() {
-                if !excluded.contains(path)
-                    && let Some(server_fn) = lookup_server_fn(path, &method)
-                {
-                    let additional_context = additional_context.clone();
-                    self = self.route(
-                        path,
-                        handle_specific_server_fn_with_context(server_fn, additional_context),
-                    );
-                }
-            }
-
-            for listing in paths.iter().filter(|p| !p.exclude) {
-                let path = listing.path();
-                let mode = listing.mode();
-                let is_static = matches!(mode, SsrMode::Static(_));
-
-                // HEAD is routed through the GET handlers (`handle_static_route`
-                // and `handle_response`), both of which register themselves for
-                // GET + HEAD. ntex's h1 writer then strips the body at the
-                // wire, giving RFC 9110 §9.3.2-compliant headers/status with
-                // no body. Listings that only register POST/PUT/etc. will
-                // fall through to the app default (404 by default) on HEAD instead of returning a bogus 200.
-
-                for method in listing.methods() {
-                    let additional_context = additional_context.clone();
-                    let additional_context_and_method = move || {
-                        provide_context(method);
-                        additional_context();
-                    };
-                    self = if is_static {
-                        self.route(
-                            path,
-                            handle_static_route(
-                                method,
-                                additional_context_and_method.clone(),
-                                app_fn.clone(),
-                                listing.regenerate.clone(),
-                                listing.runtime.clone(),
-                            ),
-                        )
-                    } else {
-                        self.route(
-                            path,
-                            match mode {
-                                SsrMode::OutOfOrder => render_app_to_stream_with_context(
-                                    additional_context_and_method.clone(),
-                                    app_fn.clone(),
-                                    method,
-                                ),
-                                SsrMode::PartiallyBlocked => {
-                                    render_app_to_stream_with_context_and_replace_blocks(
-                                        additional_context_and_method.clone(),
-                                        app_fn.clone(),
-                                        method,
-                                        true,
-                                    )
-                                }
-                                SsrMode::InOrder => render_app_to_stream_in_order_with_context(
-                                    additional_context_and_method.clone(),
-                                    app_fn.clone(),
-                                    method,
-                                ),
-                                SsrMode::Async => render_app_async_with_context(
-                                    additional_context_and_method.clone(),
-                                    app_fn.clone(),
-                                    method,
-                                ),
-                                // Static modes are handled above. This catch-all
-                                // also returns a typed 500 if a future dependency
-                                // adds a mode this integration cannot render.
-                                ref mode => unsupported_ssr_mode_route(method, mode),
-                            },
-                        )
-                    };
-                }
-            }
-
-            self
-        })
+        self.configure(move |cfg| mount(cfg, paths, additional_context, app_fn))
     }
 }
 
@@ -198,91 +112,108 @@ where
     where
         IV: IntoView + 'static,
     {
-        registration(move || {
-            let mut router = self;
+        mount(self, paths, additional_context, app_fn);
+        self
+    }
+}
 
-            let excluded = paths
-                .iter()
-                .filter(|p| p.exclude)
-                .map(|p| p.path.as_str())
-                .collect::<HashSet<_>>();
+/// Registers on `cfg` the routes of a call of
+/// [`LeptosRoutes::leptos_routes_with_context`] on either receiver, under
+/// [`registration`].
+fn mount<IV, Err>(
+    cfg: &mut ServiceConfig<Err>,
+    paths: Vec<NtexRouteListing>,
+    additional_context: impl Fn() + 'static + Clone + Send,
+    app_fn: impl Fn() -> IV + Clone + Send + 'static,
+) where
+    Err: ErrorRenderer,
+    IV: IntoView + 'static,
+{
+    registration(move || {
+        let excluded = paths
+            .iter()
+            .filter(|p| p.exclude)
+            .map(|p| p.path.as_str())
+            .collect::<HashSet<_>>();
 
-            for (path, method) in server_fn_paths() {
-                if !excluded.contains(path)
-                    && let Some(server_fn) = lookup_server_fn(path, &method)
-                {
-                    let additional_context = additional_context.clone();
-                    router = router.route(
-                        path,
-                        handle_specific_server_fn_with_context(server_fn, additional_context),
-                    );
-                }
+        for (path, method) in server_fn_paths() {
+            if !excluded.contains(path)
+                && let Some(server_fn) = lookup_server_fn(path, &method)
+            {
+                let additional_context = additional_context.clone();
+                cfg.route(
+                    path,
+                    handle_specific_server_fn_with_context(server_fn, additional_context),
+                );
             }
+        }
 
-            for listing in paths.iter().filter(|p| !p.exclude) {
-                let path = listing.path();
-                let mode = listing.mode();
-                let is_static = matches!(mode, SsrMode::Static(_));
+        for listing in paths.iter().filter(|p| !p.exclude) {
+            // HEAD is routed through the GET handlers (`handle_static_route`
+            // and `handle_response`), both of which register themselves for
+            // GET + HEAD. ntex's h1 writer then strips the body at the
+            // wire, giving RFC 9110 §9.3.2-compliant headers/status with
+            // no body. Listings that only register POST/PUT/etc. will
+            // fall through to the app default (404 by default) on HEAD instead of returning a bogus 200.
 
-                // HEAD is handled by the GET route registrations below (see
-                // the `App` impl for details).
-
-                for method in listing.methods() {
-                    let additional_context = additional_context.clone();
-                    let additional_context_and_method = move || {
-                        provide_context(method);
-                        additional_context();
-                    };
-                    if is_static {
-                        router = router.route(
-                            path,
-                            handle_static_route(
-                                method,
-                                additional_context_and_method.clone(),
-                                app_fn.clone(),
-                                listing.regenerate.clone(),
-                                listing.runtime.clone(),
-                            ),
-                        );
-                    } else {
-                        router = router.route(
-                            path,
-                            match mode {
-                                SsrMode::OutOfOrder => render_app_to_stream_with_context(
-                                    additional_context_and_method.clone(),
-                                    app_fn.clone(),
-                                    method,
-                                ),
-                                SsrMode::PartiallyBlocked => {
-                                    render_app_to_stream_with_context_and_replace_blocks(
-                                        additional_context_and_method.clone(),
-                                        app_fn.clone(),
-                                        method,
-                                        true,
-                                    )
-                                }
-                                SsrMode::InOrder => render_app_to_stream_in_order_with_context(
-                                    additional_context_and_method.clone(),
-                                    app_fn.clone(),
-                                    method,
-                                ),
-                                SsrMode::Async => render_app_async_with_context(
-                                    additional_context_and_method.clone(),
-                                    app_fn.clone(),
-                                    method,
-                                ),
-                                // Static modes are handled above. This catch-all
-                                // also returns a typed 500 if a future dependency
-                                // adds a mode this integration cannot render.
-                                ref mode => unsupported_ssr_mode_route(method, mode),
-                            },
-                        );
-                    }
-                }
+            for method in listing.methods() {
+                cfg.route(
+                    listing.path(),
+                    listing_route(listing, method, additional_context.clone(), app_fn.clone()),
+                );
             }
+        }
+    });
+}
 
-            router
-        })
+/// The route of `listing` for `method`, built by the handler of the
+/// [`SsrMode`] of the listing.
+fn listing_route<IV, Err>(
+    listing: &NtexRouteListing,
+    method: Method,
+    additional_context: impl Fn() + 'static + Clone + Send,
+    app_fn: impl Fn() -> IV + Clone + Send + 'static,
+) -> Route<Err>
+where
+    Err: ErrorRenderer,
+    IV: IntoView + 'static,
+{
+    let mode = listing.mode();
+    let additional_context_and_method = move || {
+        provide_context(method);
+        additional_context();
+    };
+    if matches!(mode, SsrMode::Static(_)) {
+        return handle_static_route(
+            method,
+            additional_context_and_method,
+            app_fn,
+            listing.regenerate.clone(),
+            listing.runtime.clone(),
+        );
+    }
+    match mode {
+        SsrMode::OutOfOrder => {
+            render_app_to_stream_with_context(additional_context_and_method, app_fn, method)
+        }
+        SsrMode::PartiallyBlocked => render_app_to_stream_with_context_and_replace_blocks(
+            additional_context_and_method,
+            app_fn,
+            method,
+            true,
+        ),
+        SsrMode::InOrder => render_app_to_stream_in_order_with_context(
+            additional_context_and_method,
+            app_fn,
+            method,
+        ),
+        SsrMode::Async => {
+            render_app_async_with_context(additional_context_and_method, app_fn, method)
+        }
+        // Static modes are handled above. This catch-all
+        // also returns a typed 500 if a future dependency
+        // adds a mode this integration cannot render.
+        ref mode => unsupported_ssr_mode_route(method, mode),
     }
 }
 

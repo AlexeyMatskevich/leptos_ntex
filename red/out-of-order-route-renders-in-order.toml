@@ -1,9 +1,12 @@
-about = "routes in out-of-order mode that are registered on an App render with the in-order builder"
+about = "routes in out-of-order mode render with the in-order builder"
 spec = "src/tests/rendering.rs"
 target = "lib"
-fails = ["tests::rendering::expect_pending_resource_ssr::to_retains_fallback_and_resolved_content"]
+fails = [
+    "tests::rendering::expect_pending_resource_ssr::to_retains_fallback_and_resolved_content",
+    "tests::rendering::expect_pending_resource_ssr_via_service_config::to_retains_fallback_and_resolved_content",
+]
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "                        self.route(\n                            path,\n                            match mode {\n                                SsrMode::OutOfOrder => render_app_to_stream_with_context(\n"
-replace = "                        self.route(\n                            path,\n                            match mode {\n                                SsrMode::OutOfOrder => render_app_to_stream_in_order_with_context(\n"
+find = "            render_app_to_stream_with_context(additional_context_and_method, app_fn, method)\n"
+replace = "            render_app_to_stream_in_order_with_context(additional_context_and_method, app_fn, method)\n"
