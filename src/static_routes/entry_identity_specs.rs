@@ -297,20 +297,22 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
             };
             let publications = Arc::new(AtomicUsize::new(0));
             let first_publication = publications.clone();
-            let _first_publication = test_hooks::on_publication(
-                root.join(format!("{first_name}.html")),
-                Box::new(move || {
+            let _first_publication = crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::MetadataCommitted,
+                crate::checkpoint::Key::Path(root.join(format!("{first_name}.html"))),
+                crate::checkpoint::BlockingAction::Run(Box::new(move || {
                     first_publication.fetch_add(1, Ordering::SeqCst);
                     Ok(())
-                }),
+                })),
             );
             let second_publication = publications.clone();
-            let _second_publication = test_hooks::on_publication(
-                root.join(format!("{second_name}.html")),
-                Box::new(move || {
+            let _second_publication = crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::MetadataCommitted,
+                crate::checkpoint::Key::Path(root.join(format!("{second_name}.html"))),
+                crate::checkpoint::BlockingAction::Run(Box::new(move || {
                     second_publication.fetch_add(1, Ordering::SeqCst);
                     Ok(())
-                }),
+                })),
             );
             let (release, released) = oneshot::channel();
             let mut release = Release(Some(release));

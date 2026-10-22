@@ -1,0 +1,12 @@
+about = "a pass of a checkpoint takes the action armed last at its step instead of the one armed first"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = [
+    "checkpoint::specs::expect_two_actions_armed_at_one_step::to_run_in_the_order_they_were_armed",
+    "checkpoint::specs::expect_two_actions_armed_at_one_step::when_the_step_is_an_async_step::to_run_in_the_order_they_were_armed",
+]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "            (queue.pop_front()?.1, false)\n"
+replace = "            (queue.pop_back()?.1, false)\n"

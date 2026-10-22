@@ -1,0 +1,9 @@
+about = "a conditional pass of a blocking step takes the action armed there also when its condition does not hold"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = ["checkpoint::specs::expect_a_blocking_step_passed_on_a_condition::when_the_condition_does_not_hold::to_leaves_the_action_to_a_later_pass"]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "    if condition {\n        blocking(step, key)\n"
+replace = "    if condition || true {\n        blocking(step, key)\n"

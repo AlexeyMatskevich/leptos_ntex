@@ -1,0 +1,12 @@
+about = "a pass of a blocking step takes the running action armed there and drops it without running it"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = [
+    "checkpoint::specs::expect_a_blocking_step::when_its_action_runs::to_runs_it_once_in_place_of_the_pause_and_returns_what_it_returns",
+    "checkpoint::specs::expect_two_actions_armed_at_one_step::to_run_in_the_order_they_were_armed",
+]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "Some(Action::Blocking(BlockingAction::Run(run))) => run(),"
+replace = "Some(Action::Blocking(BlockingAction::Run(run))) => {\n            drop(run);\n            Ok(())\n        }"

@@ -1,0 +1,9 @@
+about = "a pass of an async step drops the holding action armed there instead of waiting at its gate"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = ["checkpoint::specs::expect_an_async_step_whose_action_holds::to_is_ready_only_after_its_gate_opens"]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "Some(Action::Async(Armable::Hold(pass))) => pass.through().await,"
+replace = "Some(Action::Async(Armable::Hold(pass))) => drop(pass),"

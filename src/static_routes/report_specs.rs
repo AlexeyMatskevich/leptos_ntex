@@ -161,14 +161,15 @@ impl Page {
 }
 
 /// Ready once the next publication of `file` has written its metadata.
-fn published(file: PathBuf) -> (oneshot::Receiver<()>, test_hooks::HookRegistration) {
+fn published(file: PathBuf) -> (oneshot::Receiver<()>, crate::checkpoint::Armed) {
     let (published, receiver) = oneshot::channel();
-    let registration = test_hooks::on_publication(
-        file,
-        Box::new(move || {
+    let registration = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::MetadataCommitted,
+        crate::checkpoint::Key::Path(file),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
             let _ = published.send(());
             Ok(())
-        }),
+        })),
     );
     (receiver, registration)
 }
@@ -254,6 +255,7 @@ async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
     let root = crate::tests::temp_site_root("static_reports_failed");
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
+    let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     let file = root.join("pages/live.html");
     let (release, released) = std::sync::mpsc::channel::<()>();
     let (entered, entering) = oneshot::channel();
@@ -273,7 +275,11 @@ async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
     match waiting {
         Waiting::Nobody => {
             assert_eq!(miss(&app).await, StatusCode::OK, "the page is published");
-            let _failure = test_hooks::on_digest(file.clone(), Box::new(fail));
+            let _failure = crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::DigestStarting,
+                crate::checkpoint::Key::Path(file.clone()),
+                crate::checkpoint::BlockingAction::Run(Box::new(fail)),
+            );
             page.streams.fire();
             entering.await.unwrap();
             // The next event regenerates the page once the failed generation
@@ -285,7 +291,11 @@ async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
             published.await.unwrap();
         }
         Waiting::Callers(callers) => {
-            let _failure = test_hooks::on_digest(file, Box::new(fail));
+            let _failure = crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::DigestStarting,
+                crate::checkpoint::Key::Path(file),
+                crate::checkpoint::BlockingAction::Run(Box::new(fail)),
+            );
             let misses = futures::future::join_all((0..callers).map(|_| miss(&app)));
             let release_once_they_wait = async {
                 entering.await.unwrap();
@@ -300,7 +310,7 @@ async fn failed_generation(waiting: Waiting, failure: Failure) -> Vec<String> {
             );
         }
     }
-    runtime.reports()
+    reports.notes()
 }
 
 /// The page is published; an event of its regeneration stream renders it
@@ -310,6 +320,7 @@ async fn error_render_of_a_published_page() -> Vec<String> {
     let root = crate::tests::temp_site_root("static_reports_kept");
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
+    let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     assert_eq!(miss(&app).await, StatusCode::OK, "the page is published");
     page.missing.store(true, Ordering::SeqCst);
     let rendered = page.rendered();
@@ -319,7 +330,7 @@ async fn error_render_of_a_published_page() -> Vec<String> {
     let (published, _registration) = published(root.join("pages/live.html"));
     page.streams.fire();
     published.await.unwrap();
-    runtime.reports()
+    reports.notes()
 }
 
 /// What happens between the cache misses refused for the render slot.
@@ -338,6 +349,7 @@ async fn refused_misses(between: Between) -> Vec<String> {
     let page = Page::default();
     let limits = StaticWorkLimits::new().with_renders(1).with_waiters(4);
     let (runtime, policy, app) = site(&page, &root, Some(limits)).await;
+    let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     let policy = policy.unwrap();
     let mut held = policy.render().unwrap();
     assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
@@ -348,7 +360,7 @@ async fn refused_misses(between: Between) -> Vec<String> {
     assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(miss(&app).await, StatusCode::SERVICE_UNAVAILABLE);
     drop(held);
-    runtime.reports()
+    reports.notes()
 }
 
 /// A request for a page whose stored file could not be read.
@@ -368,14 +380,17 @@ async fn unreadable_stored_page() -> Served {
     fs::write(&file, "stored").unwrap();
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
-    let _registration = test_hooks::LocklessHookRegistration(file.clone());
-    test_hooks::on_lockless_pin(
-        file,
-        Box::new(|| Err(io::Error::other("the stored page cannot be read"))),
+    let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
+    let _pin = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::LocklessHtmlPinned,
+        crate::checkpoint::Key::Path(file),
+        crate::checkpoint::BlockingAction::Run(Box::new(|| {
+            Err(io::Error::other("the stored page cannot be read"))
+        })),
     );
     Served {
         status: miss(&app).await,
-        reports: runtime.reports(),
+        reports: reports.notes(),
     }
 }
 
@@ -392,7 +407,22 @@ pub(super) enum AtRead {
 }
 
 impl AtRead {
-    pub(super) fn hook(self, file: PathBuf) -> Box<dyn FnOnce() -> io::Result<()> + Send> {
+    /// Arms `looks` in order at the starts of the next reads of the stored
+    /// page `file`, one for each read.
+    pub(super) fn at_reads(file: &Path, looks: &[Self]) -> Vec<crate::checkpoint::Armed> {
+        looks
+            .iter()
+            .map(|look| {
+                crate::checkpoint::arm_blocking(
+                    crate::checkpoint::BlockingStep::ReadStarting,
+                    crate::checkpoint::Key::path(file),
+                    crate::checkpoint::BlockingAction::Run(look.action(file.to_path_buf())),
+                )
+            })
+            .collect()
+    }
+
+    fn action(self, file: PathBuf) -> Box<dyn FnOnce() -> io::Result<()> + Send> {
         Box::new(move || match self {
             Self::Nothing => Ok(()),
             Self::TheFileIsRemoved => fs::remove_file(&file),
@@ -419,13 +449,11 @@ async fn requested(stored: bool, first: AtRead, reopened: AtRead) -> Served {
     }
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
-    let _reads = test_hooks::on_reads(
-        file.clone(),
-        vec![first.hook(file.clone()), reopened.hook(file)],
-    );
+    let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
+    let _reads = AtRead::at_reads(&file, &[first, reopened]);
     Served {
         status: miss(&app).await,
-        reports: runtime.reports(),
+        reports: reports.notes(),
     }
 }
 
@@ -440,9 +468,10 @@ async fn staging_name_taken(part: scratch::Part) -> Served {
     fs::create_dir_all(root.join("pages").join(name)).unwrap();
     let page = Page::default();
     let (runtime, _, app) = site(&page, &root, None).await;
+    let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     Served {
         status: miss(&app).await,
-        reports: runtime.reports(),
+        reports: reports.notes(),
     }
 }
 
@@ -465,13 +494,15 @@ fn docs() -> impl IntoView {
 async fn never_admitted() -> Vec<String> {
     let root = crate::tests::temp_site_root("static_reports_never_admitted");
     let (routes, generator) = crate::generate_route_list_with_ssg(docs);
+    let reports =
+        crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
     let failed = generator
         .try_generate(&options(&root))
         .await
         .err()
         .map(|error| error.failures().len());
     assert_eq!(failed, Some(1), "one path fails");
-    routes[0].runtime.reports()
+    reports.notes()
 }
 
 /// A cache miss of [`PAGE`], served by an app function that renders it
@@ -482,6 +513,7 @@ async fn regeneration_without_route_parameters() -> Served {
     let page = Page::default();
     let routes = crate::generate_route_list(move || page.view());
     let runtime = routes[0].runtime.clone();
+    let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     let app = test::init_service(
         App::new()
             .state(options(&root))
@@ -490,7 +522,7 @@ async fn regeneration_without_route_parameters() -> Served {
     .await;
     Served {
         status: miss(&app).await,
-        reports: runtime.reports(),
+        reports: reports.notes(),
     }
 }
 
@@ -518,11 +550,13 @@ async fn error_render_at_startup(stored: bool, look: AtRead) -> Vec<String> {
             .unwrap();
     }
     let file = root.join("pages/live.html");
-    let _reads = test_hooks::on_reads(file.clone(), vec![look.hook(file)]);
+    let _reads = AtRead::at_reads(&file, &[look]);
     let (routes, generator) = crate::generate_route_list_with_ssg(missing_page);
+    let reports =
+        crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
     let generated = generator.try_generate(&options(&root)).await;
     assert!(generated.is_ok(), "an error render does not fail the path");
-    routes[0].runtime.reports()
+    reports.notes()
 }
 
 lets_expect! {

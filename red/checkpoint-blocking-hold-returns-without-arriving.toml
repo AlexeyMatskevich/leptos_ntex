@@ -1,0 +1,9 @@
+about = "a pass of a blocking step drops the holding action armed there instead of waiting at its gate"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = ["checkpoint::specs::expect_a_blocking_step_whose_action_holds::to_arrives_at_its_gate_and_returns_once_it_opens"]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "            pass.through_blocking();\n"
+replace = "            drop(pass);\n"

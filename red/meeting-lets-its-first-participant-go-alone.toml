@@ -1,0 +1,12 @@
+about = "a meeting of a checkpoint lets each participant go as it arrives instead of waiting for the number it was armed with"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = [
+    "checkpoint::specs::expect_an_async_step_whose_action_meets::when_it_meets_two::to_lets_them_go_once_the_last_arrives",
+    "checkpoint::specs::expect_an_async_step_whose_action_meets::when_it_meets_three::to_lets_them_go_once_the_last_arrives",
+]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "        state.arrived >= self.count\n"
+replace = "        state.arrived >= 1\n"

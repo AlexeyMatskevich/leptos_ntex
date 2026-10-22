@@ -52,4 +52,6 @@ pub use static_routes::{
 };
 
 #[cfg(test)]
+pub(crate) mod checkpoint;
+#[cfg(test)]
 mod tests;

@@ -1150,11 +1150,12 @@ fn closing_reports(destructor: Destructor) -> Closing {
     }) else {
         panic!("the first caller of another page starts a work");
     };
-    let before = bench.runtime.reports().len();
+    let reports =
+        crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &bench.runtime);
     let scope = bench.scope.take();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(scope)));
     let closing = Closing {
-        lines: bench.runtime.reports().split_off(before),
+        lines: reports.notes(),
         unreported_scopes: bench.runtime.registry().ended.len(),
     };
     drop((caller, seat));

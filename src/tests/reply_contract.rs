@@ -1568,9 +1568,11 @@ where
     on_stand(entry, move || async move {
         let site = site(entry).await;
         let root = site.root.clone();
-        let _misses = crate::static_routes::test_hooks::two_misses(std::path::PathBuf::from(
-            &*site.options.site_root,
-        ));
+        let _misses = crate::checkpoint::arm_async(
+            crate::checkpoint::AsyncStep::CacheMissed,
+            crate::checkpoint::Key::path(std::path::Path::new(&*site.options.site_root)),
+            crate::checkpoint::AsyncAction::Meet(2),
+        );
         let peers = MemoryPeer::serve_each(application!(entry, site)).await;
         let outcome = exchange(peers).await;
         drop(root);

@@ -736,21 +736,23 @@ async fn canceled_publication() -> (bool, bool) {
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
     let mut resume = ResumeOnDrop(Some(resume_tx));
     let keep_root = root.clone();
-    let _digest = test_hooks::on_digest(
-        path.clone(),
-        Box::new(move || {
+    let _digest = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::DigestStarting,
+        crate::checkpoint::Key::Path(path.clone()),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
             let _root = keep_root;
             let _ = started_tx.send(());
             resume_rx.recv().map_err(io::Error::other)
-        }),
+        })),
     );
     let (committed_tx, committed_rx) = oneshot::channel();
-    let _published = test_hooks::on_publication(
-        path.clone(),
-        Box::new(move || {
+    let _published = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::MetadataCommitted,
+        crate::checkpoint::Key::Path(path.clone()),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
             let _ = committed_tx.send(());
             Ok(())
-        }),
+        })),
     );
     let mut pending = Box::pin(write_static_route_managed(
         &options,
@@ -770,7 +772,7 @@ async fn canceled_publication() -> (bool, bool) {
     committed_rx.await.unwrap();
     let read_root = root.to_path_buf();
     let valid = ntex::rt::spawn_blocking(move || {
-        // The first HTML inode does not exist at the metadata hook yet. Wait
+        // The first HTML inode does not exist at the metadata checkpoint yet. Wait
         // for that publication lock before asking the reader to canonicalize it.
         let root = crate::fs_boundary::SiteRoot::open(&read_root).unwrap();
         let (dir, _) = root.parent(&path, false).unwrap();
@@ -898,12 +900,13 @@ async fn pending_regeneration() -> (bool, usize, bool) {
     drop(new_waiter);
     let (published_tx, published_rx) = oneshot::channel();
     let path = live.root.join("pages/live.html");
-    let _hook = test_hooks::on_publication(
-        path.clone(),
-        Box::new(move || {
+    let _publication = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::MetadataCommitted,
+        crate::checkpoint::Key::Path(path.clone()),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
             let _ = published_tx.send(());
             Ok(())
-        }),
+        })),
     );
     drop(held);
     published_rx.await.unwrap();
@@ -952,9 +955,12 @@ async fn default_failed_publication() -> (StatusCode, usize, usize) {
         move || shell(renders.clone(), signals.clone(), true, false)
     };
     let routes = crate::generate_route_list(app_fn.clone());
-    let _failure = test_hooks::on_digest(
-        root.join("pages/live.html"),
-        Box::new(|| Err(io::Error::other("controlled initial publication failure"))),
+    let _failure = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::DigestStarting,
+        crate::checkpoint::Key::Path(root.join("pages/live.html")),
+        crate::checkpoint::BlockingAction::Run(Box::new(|| {
+            Err(io::Error::other("controlled initial publication failure"))
+        })),
     );
     let app = test::init_service(
         App::new()
@@ -1051,7 +1057,7 @@ async fn publication_fails_first(
             .await
             .unwrap();
     }
-    let _reads = test_hooks::on_reads(file.clone(), vec![look.hook(file.clone())]);
+    let _reads = AtRead::at_reads(&file, &[look]);
     let signals = Arc::new(Signals::default());
     let close = CloseSubscriptions(signals.clone());
     let app_fn = {
@@ -1059,6 +1065,8 @@ async fn publication_fails_first(
         move || regenerated_page(signals.clone())
     };
     let (routes, mut generator) = crate::generate_route_list_with_ssg(app_fn);
+    let reports =
+        crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
     if bounded {
         let policy = StaticRoutePolicy::open(
             &*root,
@@ -1071,21 +1079,25 @@ async fn publication_fails_first(
         .unwrap();
         generator = generator.with_static_policy(policy).unwrap();
     }
-    let _failure = test_hooks::on_digest(
-        file.clone(),
-        Box::new(|| Err(io::Error::other("the first publication fails"))),
+    let _failure = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::DigestStarting,
+        crate::checkpoint::Key::Path(file.clone()),
+        crate::checkpoint::BlockingAction::Run(Box::new(|| {
+            Err(io::Error::other("the first publication fails"))
+        })),
     );
     let generated = generator.try_generate(&options(&root)).await;
     assert!(generated.is_err(), "the first publication fails");
     let subscriptions = signals.created.load(Ordering::SeqCst);
     let republished = if subscriptions > 0 {
         let (published, publishing) = oneshot::channel();
-        let _published = test_hooks::on_publication(
-            file,
-            Box::new(move || {
+        let _published = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::MetadataCommitted,
+            crate::checkpoint::Key::Path(file),
+            crate::checkpoint::BlockingAction::Run(Box::new(move || {
                 let _ = published.send(());
                 Ok(())
-            }),
+            })),
         );
         for stream in signals.senders.lock().unwrap().iter() {
             stream.unbounded_send(()).unwrap();
@@ -1105,7 +1117,7 @@ async fn publication_fails_first(
             subscriptions,
             republished,
         },
-        routes[0].runtime.reports(),
+        reports.notes(),
     )
 }
 
@@ -1186,12 +1198,13 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
     );
     let (published_tx, published_rx) = oneshot::channel();
     let path = live.root.join("pages/live.html");
-    let _publication = test_hooks::on_publication(
-        path.clone(),
-        Box::new(move || {
+    let _publication = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::MetadataCommitted,
+        crate::checkpoint::Key::Path(path.clone()),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
             let _ = published_tx.send(());
             Ok(())
-        }),
+        })),
     );
     drop(held);
     live.signals.senders.lock().unwrap()[0]
@@ -1232,12 +1245,13 @@ lets_expect! {
 async fn cancelled_miss() -> usize {
     let live = live().await;
     let (published_tx, published_rx) = oneshot::channel();
-    let _publication = test_hooks::on_publication(
-        live.root.join("pages/live.html"),
-        Box::new(move || {
+    let _publication = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::MetadataCommitted,
+        crate::checkpoint::Key::Path(live.root.join("pages/live.html")),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
             let _ = published_tx.send(());
             Ok(())
-        }),
+        })),
     );
     let cancelled = Arc::new(AtomicUsize::new(0));
     let cancelled_app = {
@@ -1339,12 +1353,13 @@ async fn unresolved_root_child(joiner: RootSpelling) {
     };
     println!("{UNRESOLVED_ROOT_EVENT}{answer}");
     let (published_tx, published_rx) = oneshot::channel();
-    let _publication = test_hooks::on_publication(
-        live.root.join("pages/live.html"),
-        Box::new(move || {
+    let _publication = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::MetadataCommitted,
+        crate::checkpoint::Key::Path(live.root.join("pages/live.html")),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
             let _ = published_tx.send(());
             Ok(())
-        }),
+        })),
     );
     drop(held);
     published_rx.await.unwrap();

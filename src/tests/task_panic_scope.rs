@@ -1182,13 +1182,14 @@ fn regenerated_after(
         let mut gate = Some(gate);
         let _publication = (moment == Moment::WhileThePageIsPublished).then(|| {
             let gate = gate.take().expect("the gate is opened once");
-            crate::static_routes::test_hooks::on_publication(
-                root.join("regen/1.html"),
-                Box::new(move || {
+            crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::MetadataCommitted,
+                crate::checkpoint::Key::Path(root.join("regen/1.html")),
+                crate::checkpoint::BlockingAction::Run(Box::new(move || {
                     let _ = gate.send(());
                     let _ = panicked_in_the_publication.recv_timeout(crate::tests::step_deadline());
                     Ok(())
-                }),
+                })),
             )
         });
         let app = test::init_service(
@@ -2131,9 +2132,15 @@ fn generation_task_panic() -> Outcome {
                 .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn)),
         )
         .await;
-        let _armed = crate::static_routes::test_hooks::panic_once_a_render_returns(
-            root.to_path_buf(),
-            GENERATION_TASK_PANIC,
+        // Unwinds without the panic hook, while the result of the render is
+        // held: a panic in the task outside the reactive scopes of the
+        // application.
+        let _armed = crate::checkpoint::arm_async(
+            crate::checkpoint::AsyncStep::RenderReturned,
+            crate::checkpoint::Key::path(&root),
+            crate::checkpoint::AsyncAction::Run(Box::new(|| {
+                std::panic::resume_unwind(Box::new(GENERATION_TASK_PANIC))
+            })),
         );
         ended_within(async {
             let response =

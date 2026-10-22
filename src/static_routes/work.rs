@@ -624,10 +624,11 @@ impl StaticRuntime {
     /// Writes `report` as a warning through [`crate::diag::report`].
     pub(super) fn emit(&self, report: &Report) {
         #[cfg(test)]
-        self.reports
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(report.to_string());
+        crate::checkpoint::noted(
+            crate::checkpoint::Observed::Reported,
+            crate::checkpoint::Key::address(self),
+            || report.to_string(),
+        );
         crate::diag::report(crate::diag::Level::Warn, || report.to_string());
     }
 }

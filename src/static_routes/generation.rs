@@ -107,9 +107,13 @@ impl Generation {
                 continue;
             };
             #[cfg(test)]
-            super::test_hooks::render_returned(std::path::Path::new(
-                &*self.template.options.site_root,
-            ));
+            crate::checkpoint::suspended(
+                crate::checkpoint::AsyncStep::RenderReturned,
+                crate::checkpoint::Key::path(std::path::Path::new(
+                    &*self.template.options.site_root,
+                )),
+            )
+            .await;
             let rendered = self.publish(rendered, for_startup).await?;
             self.seat.deliver(rendered)?;
         }

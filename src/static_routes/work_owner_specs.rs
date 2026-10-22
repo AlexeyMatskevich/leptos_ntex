@@ -352,6 +352,8 @@ struct Site {
     generator: Arc<Mutex<Option<StaticRouteGenerator>>>,
     /// The static runtime of `routes`, observed without being held.
     runtime: Weak<StaticRuntime>,
+    /// The diagnostic lines of that runtime.
+    reports: Arc<crate::checkpoint::Watch>,
     streams: Arc<Streams>,
     app_fn: Arc<dyn Fn() -> AnyView + Send + Sync>,
     /// The copies of the application callbacks that [`Held::callbacks`]
@@ -370,6 +372,7 @@ struct Site {
 /// with the scope.
 struct ScopeWitness {
     runtime: Weak<StaticRuntime>,
+    reports: Arc<crate::checkpoint::Watch>,
     seen: Mutex<Option<Vec<String>>>,
 }
 
@@ -378,7 +381,7 @@ impl crate::request::ScopeBound for ScopeWitness {
         let reports = self
             .runtime
             .upgrade()
-            .map(|runtime| runtime.reports())
+            .map(|_| self.reports.notes())
             .unwrap_or_default();
         *self.seen.lock().unwrap() = Some(reports);
     }
@@ -424,8 +427,13 @@ impl Site {
         );
         policy.configure_routes(&routes).unwrap();
         let runtime = Arc::downgrade(&routes[0].runtime);
+        let reports = Arc::new(crate::checkpoint::watch_of(
+            crate::checkpoint::Observed::Reported,
+            &routes[0].runtime,
+        ));
         let witness = Arc::new(ScopeWitness {
             runtime: runtime.clone(),
+            reports: reports.clone(),
             seen: Mutex::default(),
         });
         Self {
@@ -435,6 +443,7 @@ impl Site {
             routes: Arc::new(Mutex::new(Some(routes))),
             generator: Arc::new(Mutex::new(Some(generator))),
             runtime,
+            reports,
             streams,
             app_fn,
             callback_copies,
@@ -505,7 +514,7 @@ impl Site {
     fn reports(&self) -> Vec<String> {
         self.runtime
             .upgrade()
-            .map(|runtime| runtime.reports())
+            .map(|_| self.reports.notes())
             .unwrap_or_default()
     }
 
@@ -831,9 +840,15 @@ async fn owner(
         }
         Fate::ItsGenerationTaskPanics | Fate::TheNextRenderPanics => {
             let _armed = (fate == Fate::ItsGenerationTaskPanics).then(|| {
-                crate::static_routes::test_hooks::panic_once_a_render_returns(
-                    site.root.to_path_buf(),
-                    GENERATION_TASK_PANIC,
+                crate::checkpoint::arm_async(
+                    crate::checkpoint::AsyncStep::RenderReturned,
+                    crate::checkpoint::Key::path(&site.root),
+                    // Unwinds without the panic hook, while the result of the
+                    // render is held: a panic in the task outside the
+                    // reactive scopes of the application.
+                    crate::checkpoint::AsyncAction::Run(Box::new(|| {
+                        std::panic::resume_unwind(Box::new(GENERATION_TASK_PANIC))
+                    })),
                 )
             });
             if fate == Fate::TheNextRenderPanics {
@@ -1118,7 +1133,7 @@ fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
     Unowned {
         answers,
         started: runtime.works_started(),
-        reports: runtime.reports(),
+        reports: site.reports(),
     }
 }
 

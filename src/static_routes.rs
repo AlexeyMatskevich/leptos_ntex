@@ -20,6 +20,8 @@ pub use policy::{
     StaticPolicyError, StaticRoutePolicy, StaticStorageError, StaticStorageLimits, StaticWorkLimits,
 };
 
+#[cfg(test)]
+use crate::checkpoint::{AsyncStep, BlockingStep, Key, Observed};
 use futures::StreamExt;
 use futures::future::LocalBoxFuture;
 use leptos::{IntoView, config::LeptosOptions, reactive::owner::Owner};
@@ -52,10 +54,6 @@ pub(crate) struct StaticRuntime {
     /// The works this runtime has registered.
     #[cfg(test)]
     started: std::sync::atomic::AtomicUsize,
-    /// The diagnostic lines this runtime has emitted, in order, as
-    /// [`StaticRuntime::emit`] writes them.
-    #[cfg(test)]
-    reports: Mutex<Vec<String>>,
     /// The wakers that `until_waiting_callers` left for the next transition
     /// of a work of this runtime.
     #[cfg(test)]
@@ -71,12 +69,6 @@ impl StaticRuntime {
         static SHARED: std::sync::LazyLock<Arc<StaticRuntime>> =
             std::sync::LazyLock::new(Arc::default);
         SHARED.clone()
-    }
-
-    /// The diagnostic lines this runtime has emitted, in order.
-    #[cfg(test)]
-    pub(super) fn reports(&self) -> Vec<String> {
-        self.reports.lock().or_poisoned().clone()
     }
 }
 
@@ -1119,27 +1111,6 @@ mod verified {
     use super::*;
     use std::collections::HashMap;
 
-    #[cfg(test)]
-    static DIGESTS: std::sync::LazyLock<Mutex<HashMap<PathBuf, u64>>> =
-        std::sync::LazyLock::new(Mutex::default);
-    #[cfg(test)]
-    pub(super) fn record_digest(canonical: &Path) {
-        *DIGESTS
-            .lock()
-            .or_poisoned()
-            .entry(canonical.to_path_buf())
-            .or_default() += 1;
-    }
-    #[cfg(test)]
-    pub(super) fn digests(canonical: &Path) -> u64 {
-        DIGESTS
-            .lock()
-            .or_poisoned()
-            .get(canonical)
-            .copied()
-            .unwrap_or(0)
-    }
-
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(super) struct Identity {
         device: u64,
@@ -1218,7 +1189,7 @@ fn read_paired_static_file(
     file_path: &Path,
 ) -> io::Result<(ntex_files::NamedFile, Option<ResponseParts>)> {
     #[cfg(test)]
-    test_hooks::before_read(file_path)?;
+    crate::checkpoint::blocking(BlockingStep::ReadStarting, Key::path(file_path))?;
     let root = crate::fs_boundary::SiteRoot::open(root)?;
     let canonical = root.canonical_file(file_path)?;
     let (dir, name) = root.parent(&canonical, false)?;
@@ -1228,16 +1199,18 @@ fn read_paired_static_file(
         Err(error) => return Err(error),
     };
     let lockless = lock.is_none();
-    let pin_snapshot = |lockless: bool| -> io::Result<(fs::File, Option<fs::File>)> {
+    // The argument says whether the snapshot is pinned without the lock;
+    // only the checkpoint of test builds reads it.
+    let pin_snapshot = |_lockless: bool| -> io::Result<(fs::File, Option<fs::File>)> {
         // Open HTML first: absence of metadata then identifies a pinned legacy
         // generation, since publishers always commit metadata before HTML.
         let file = crate::fs_boundary::open_regular(&dir, &name)?;
         #[cfg(test)]
-        if lockless {
-            test_hooks::after_lockless_pin(file_path)?;
-        }
-        #[cfg(not(test))]
-        let _ = lockless;
+        crate::checkpoint::blocking_when(
+            _lockless,
+            BlockingStep::LocklessHtmlPinned,
+            Key::path(file_path),
+        )?;
         let metadata = open_static_metadata(&dir, &name)?;
         Ok((file, metadata))
     };
@@ -1249,13 +1222,14 @@ fn read_paired_static_file(
         .as_ref()
         .is_ok_and(|(_, metadata)| metadata.is_none());
     #[cfg(test)]
-    if legacy {
-        test_hooks::after_legacy_classification(file_path)?;
-    }
+    crate::checkpoint::blocking_when(legacy, BlockingStep::LegacyClassified, Key::path(file_path))?;
     let mut snapshot = pinned.and_then(|pinned| parse_static_snapshot(&canonical, pinned));
     if lockless && !legacy {
         #[cfg(test)]
-        test_hooks::after_lockless_validation(file_path)?;
+        crate::checkpoint::blocking(
+            BlockingStep::LocklessSnapshotValidated,
+            Key::path(file_path),
+        )?;
         // Even a failed snapshot can overlap the first publisher. Recheck and
         // reopen both formats under its lock before returning that failure.
         match publication_lock(&dir, false) {
@@ -1291,7 +1265,7 @@ fn parse_static_snapshot(
     let (version, digest, status, headers): StoredResponse =
         serde_json::from_reader(std::io::BufReader::new(metadata))?;
     #[cfg(test)]
-    verified::record_digest(canonical);
+    crate::checkpoint::observed(Observed::DigestVerified, Key::path(canonical));
     if version != 1 || digest != body_digest(&mut file)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1358,7 +1332,7 @@ async fn write_static_route_managed(
             storage::coordinate(&root_path, policy.as_ref().map(StaticRoutePolicy::storage))?;
         let root = coordination.site_root()?;
         #[cfg(test)]
-        test_hooks::before_digest(&file_path)?;
+        crate::checkpoint::blocking(BlockingStep::DigestStarting, Key::path(&file_path))?;
         let digest = format!("{:x}", sha2::Sha256::digest(html.as_bytes()));
         let headers = snapshot
             .headers
@@ -1393,7 +1367,7 @@ async fn write_static_route_managed(
         #[cfg(unix)]
         crate::fs_boundary::sync_dir(&dir.open_dir(METADATA_DIRECTORY)?)?;
         #[cfg(test)]
-        test_hooks::after_metadata(&file_path)?;
+        crate::checkpoint::blocking(BlockingStep::MetadataCommitted, Key::path(&file_path))?;
         staged_html.publish()?;
         #[cfg(unix)]
         crate::fs_boundary::sync_dir(dir)?;
@@ -1415,221 +1389,6 @@ pub(crate) async fn blocking<T: Send + 'static>(
             "{step} did not complete: its blocking task panicked or its thread pool stopped"
         ))
     })
-}
-
-#[cfg(test)]
-pub(crate) mod test_hooks {
-    use super::*;
-    use std::{
-        collections::HashMap,
-        sync::{LazyLock, atomic::AtomicUsize},
-        task::{Poll, Waker},
-    };
-    struct MissBarrier {
-        arrived: AtomicUsize,
-        waiters: Mutex<Vec<Waker>>,
-    }
-    static MISSES: LazyLock<Mutex<HashMap<PathBuf, Arc<MissBarrier>>>> =
-        LazyLock::new(Mutex::default);
-    pub(crate) struct MissRegistration(PathBuf);
-    impl Drop for MissRegistration {
-        fn drop(&mut self) {
-            MISSES.lock().or_poisoned().remove(&self.0);
-        }
-    }
-    pub(crate) fn two_misses(root: PathBuf) -> MissRegistration {
-        MISSES.lock().or_poisoned().insert(
-            root.clone(),
-            Arc::new(MissBarrier {
-                arrived: AtomicUsize::new(0),
-                waiters: Mutex::new(Vec::new()),
-            }),
-        );
-        MissRegistration(root)
-    }
-    /// The payloads with which the generation task of a page under each site
-    /// root panics once a render of the page returned to it.
-    static RENDER_RETURNS: LazyLock<Mutex<HashMap<PathBuf, &'static str>>> =
-        LazyLock::new(Mutex::default);
-    pub(crate) struct RenderReturnRegistration(PathBuf);
-    impl Drop for RenderReturnRegistration {
-        fn drop(&mut self) {
-            RENDER_RETURNS.lock().or_poisoned().remove(&self.0);
-        }
-    }
-    /// Makes the generation task of the next page under `root` whose render
-    /// returns panic with `payload`, without the panic hook, while the result
-    /// is held: a panic in the task outside the reactive scopes of the
-    /// application.
-    pub(crate) fn panic_once_a_render_returns(
-        root: PathBuf,
-        payload: &'static str,
-    ) -> RenderReturnRegistration {
-        RENDER_RETURNS
-            .lock()
-            .or_poisoned()
-            .insert(root.clone(), payload);
-        RenderReturnRegistration(root)
-    }
-    pub(super) fn render_returned(root: &Path) {
-        let payload = RENDER_RETURNS.lock().or_poisoned().remove(root);
-        if let Some(payload) = payload {
-            std::panic::resume_unwind(Box::new(payload));
-        }
-    }
-    pub(super) async fn after_miss(root: &Path) {
-        let barrier = MISSES.lock().or_poisoned().get(root).cloned();
-        if let Some(barrier) = barrier {
-            if barrier.arrived.fetch_add(1, Ordering::SeqCst) + 1 >= 2 {
-                let waiters = std::mem::take(&mut *barrier.waiters.lock().or_poisoned());
-                for waiter in waiters {
-                    waiter.wake();
-                }
-            }
-            futures::future::poll_fn(|cx| {
-                let mut waiters = barrier.waiters.lock().or_poisoned();
-                if barrier.arrived.load(Ordering::SeqCst) >= 2 {
-                    Poll::Ready(())
-                } else {
-                    waiters.push(cx.waker().clone());
-                    Poll::Pending
-                }
-            })
-            .await;
-        }
-    }
-    type PublicationHook = Box<dyn FnOnce() -> io::Result<()> + Send>;
-    static READS: LazyLock<Mutex<HashMap<PathBuf, std::collections::VecDeque<PublicationHook>>>> =
-        LazyLock::new(Mutex::default);
-    /// Removes the hooks of [`on_reads`] that did not run.
-    #[cfg(unix)]
-    pub(super) struct ReadsRegistration(PathBuf);
-    #[cfg(unix)]
-    impl Drop for ReadsRegistration {
-        fn drop(&mut self) {
-            let hooks = READS.lock().or_poisoned().remove(&self.0);
-            drop(hooks);
-        }
-    }
-    /// Runs `hooks` in order, one at the start of each of the next reads of
-    /// the stored page `path`, until the registration is dropped.
-    #[cfg(unix)]
-    pub(super) fn on_reads(path: PathBuf, hooks: Vec<PublicationHook>) -> ReadsRegistration {
-        READS
-            .lock()
-            .or_poisoned()
-            .insert(path.clone(), hooks.into());
-        ReadsRegistration(path)
-    }
-    pub(super) fn before_read(path: &Path) -> io::Result<()> {
-        let hook = READS
-            .lock()
-            .or_poisoned()
-            .get_mut(path)
-            .and_then(std::collections::VecDeque::pop_front);
-        hook.map_or(Ok(()), |hook| hook())
-    }
-    static LOCKLESS_PIN: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
-        LazyLock::new(Mutex::default);
-    static LOCKLESS_VALIDATION: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
-        LazyLock::new(Mutex::default);
-    #[cfg(unix)]
-    pub(super) fn on_lockless_pin(path: PathBuf, hook: PublicationHook) {
-        LOCKLESS_PIN.lock().or_poisoned().insert(path, hook);
-    }
-    pub(super) fn after_lockless_pin(path: &Path) -> io::Result<()> {
-        let hook = LOCKLESS_PIN.lock().or_poisoned().remove(path);
-        hook.map_or(Ok(()), |hook| hook())
-    }
-    #[cfg(unix)]
-    pub(super) fn on_lockless_validation(path: PathBuf, hook: PublicationHook) {
-        LOCKLESS_VALIDATION.lock().or_poisoned().insert(path, hook);
-    }
-    pub(super) fn after_lockless_validation(path: &Path) -> io::Result<()> {
-        let hook = LOCKLESS_VALIDATION.lock().or_poisoned().remove(path);
-        hook.map_or(Ok(()), |hook| hook())
-    }
-    #[cfg(unix)]
-    pub(super) struct LocklessHookRegistration(pub PathBuf);
-    #[cfg(unix)]
-    impl Drop for LocklessHookRegistration {
-        fn drop(&mut self) {
-            LOCKLESS_PIN.lock().or_poisoned().remove(&self.0);
-            LOCKLESS_VALIDATION.lock().or_poisoned().remove(&self.0);
-            PUBLICATION.lock().or_poisoned().remove(&self.0);
-        }
-    }
-    static DIGEST: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
-        LazyLock::new(Mutex::default);
-    pub(super) struct DigestRegistration(PathBuf);
-    impl Drop for DigestRegistration {
-        fn drop(&mut self) {
-            DIGEST.lock().or_poisoned().remove(&self.0);
-        }
-    }
-    pub(super) fn on_digest(path: PathBuf, hook: PublicationHook) -> DigestRegistration {
-        DIGEST.lock().or_poisoned().insert(path.clone(), hook);
-        DigestRegistration(path)
-    }
-    pub(super) fn before_digest(path: &Path) -> io::Result<()> {
-        let hook = DIGEST.lock().or_poisoned().remove(path);
-        if let Some(hook) = hook {
-            hook()?;
-        }
-        Ok(())
-    }
-    static PUBLICATION: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
-        LazyLock::new(Mutex::default);
-    static LEGACY_READ: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
-        LazyLock::new(Mutex::default);
-    #[must_use]
-    pub(crate) struct HookRegistration {
-        path: PathBuf,
-        hooks: &'static Mutex<HashMap<PathBuf, PublicationHook>>,
-    }
-    impl Drop for HookRegistration {
-        fn drop(&mut self) {
-            let hook = self.hooks.lock().or_poisoned().remove(&self.path);
-            drop(hook);
-        }
-    }
-    fn register(
-        hooks: &'static Mutex<HashMap<PathBuf, PublicationHook>>,
-        path: PathBuf,
-        hook: PublicationHook,
-    ) -> HookRegistration {
-        hooks.lock().or_poisoned().insert(path.clone(), hook);
-        HookRegistration { path, hooks }
-    }
-    pub(super) fn on_legacy_read(path: PathBuf, hook: PublicationHook) -> HookRegistration {
-        register(&LEGACY_READ, path, hook)
-    }
-    pub(super) fn after_legacy_classification(path: &Path) -> io::Result<()> {
-        let hook = LEGACY_READ.lock().or_poisoned().remove(path);
-        if let Some(hook) = hook {
-            hook()?;
-        }
-        Ok(())
-    }
-    pub(crate) fn on_publication(path: PathBuf, hook: PublicationHook) -> HookRegistration {
-        register(&PUBLICATION, path, hook)
-    }
-    static REOPEN: LazyLock<Mutex<HashMap<PathBuf, PublicationHook>>> =
-        LazyLock::new(Mutex::default);
-    pub(crate) fn on_reopen(path: PathBuf, hook: PublicationHook) -> HookRegistration {
-        register(&REOPEN, path, hook)
-    }
-    pub(super) fn before_reopen(path: &Path) -> io::Result<()> {
-        let hook = REOPEN.lock().or_poisoned().remove(path);
-        hook.map_or(Ok(()), |hook| hook())
-    }
-    pub(super) fn after_metadata(path: &Path) -> io::Result<()> {
-        let hook = PUBLICATION.lock().or_poisoned().remove(path);
-        if let Some(hook) = hook {
-            hook()?;
-        }
-        Ok(())
-    }
 }
 
 pub(crate) fn handle_static_route<IV, Err>(
@@ -1672,7 +1431,7 @@ where
                 open_static_response(&runtime, &page, root.clone(), file_path.clone()).await;
             if !matches!(stored, Stored::Page(..)) {
                 #[cfg(test)]
-                test_hooks::after_miss(&root).await;
+                crate::checkpoint::suspended(AsyncStep::CacheMissed, Key::path(&root)).await;
                 let rendered = runtime
                     .render(
                         Demand::Request,
@@ -1707,7 +1466,11 @@ where
                     StaticOutcome::Inline(page) => return Reply::inline(page),
                     StaticOutcome::Published => {
                         #[cfg(test)]
-                        test_hooks::before_reopen(&root).expect("reopen hook failed");
+                        crate::checkpoint::suspended(
+                            AsyncStep::ArtifactReopening,
+                            Key::path(&root),
+                        )
+                        .await;
                         stored = open_static_response(&runtime, &page, root, file_path).await;
                     }
                 }
@@ -2250,13 +2013,14 @@ mod tests {
         let mut lock_blocked = false;
         let mut incomplete_rejected = false;
         if interrupt {
-            let _publication = test_hooks::on_publication(
-                path.clone(),
-                Box::new(|| {
+            let _publication = crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::MetadataCommitted,
+                crate::checkpoint::Key::Path(path.clone()),
+                crate::checkpoint::BlockingAction::Run(Box::new(|| {
                     Err(io::Error::other(
                         "controlled interruption after metadata publication",
                     ))
-                }),
+                })),
             );
             let response = ResponseOptions::default();
             response.set_status(StatusCode::ACCEPTED);
@@ -2271,12 +2035,13 @@ mod tests {
         } else {
             let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
             let (release_tx, release_rx) = std::sync::mpsc::channel();
-            let _publication = test_hooks::on_publication(
-                path.clone(),
-                Box::new(move || {
+            let _publication = crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::MetadataCommitted,
+                crate::checkpoint::Key::Path(path.clone()),
+                crate::checkpoint::BlockingAction::Run(Box::new(move || {
                     let _ = entered_tx.send(());
                     release_rx.recv().map_err(io::Error::other)
-                }),
+                })),
             );
             let options = options.clone();
             let writer = ntex::rt::spawn(async move {
@@ -2288,10 +2053,10 @@ mod tests {
             {
                 futures::future::Either::Left((Ok(()), writer)) => writer,
                 futures::future::Either::Left((Err(error), _)) => {
-                    panic!("publication hook ended: {error}")
+                    panic!("publication checkpoint ended: {error}")
                 }
                 futures::future::Either::Right((result, _)) => {
-                    panic!("writer ended before publication hook: {result:?}")
+                    panic!("writer ended before the publication checkpoint: {result:?}")
                 }
             };
             let site = crate::fs_boundary::SiteRoot::open(&root).unwrap();
@@ -2346,12 +2111,13 @@ mod tests {
         fs::write(&path, "legacy-body").unwrap();
         let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let _legacy = test_hooks::on_legacy_read(
-            path.clone(),
-            Box::new(move || {
+        let _legacy = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::LegacyClassified,
+            crate::checkpoint::Key::Path(path.clone()),
+            crate::checkpoint::BlockingAction::Run(Box::new(move || {
                 let _ = entered_tx.send(());
                 release_rx.recv().map_err(io::Error::other)
-            }),
+            })),
         );
         let reading_root = root.clone();
         let reader = ntex::rt::spawn_blocking(move || {
@@ -2362,9 +2128,11 @@ mod tests {
         });
         let reader = match futures::future::select(Box::pin(entered_rx), Box::pin(reader)).await {
             futures::future::Either::Left((Ok(()), reader)) => reader,
-            futures::future::Either::Left((Err(error), _)) => panic!("legacy hook ended: {error}"),
+            futures::future::Either::Left((Err(error), _)) => {
+                panic!("legacy checkpoint ended: {error}")
+            }
             futures::future::Either::Right((result, _)) => {
-                panic!("reader ended before legacy hook: {result:?}")
+                panic!("reader ended before the legacy checkpoint: {result:?}")
             }
         };
         let response = ResponseOptions::default();
@@ -2399,15 +2167,6 @@ mod lockless_read_tests {
         expected_body: String,
     }
 
-    struct ReleaseWriter(Option<std::sync::mpsc::Sender<()>>);
-    impl Drop for ReleaseWriter {
-        fn drop(&mut self) {
-            if let Some(sender) = self.0.take() {
-                let _ = sender.send(());
-            }
-        }
-    }
-
     async fn first_writer_during_read(changed_body: bool) -> Result<Observation, String> {
         let new_body = if changed_body {
             "new-body"
@@ -2433,46 +2192,40 @@ mod lockless_read_tests {
 
         let (pinned_tx, pinned_rx) = futures::channel::oneshot::channel();
         let (continue_read_tx, continue_read_rx) = std::sync::mpsc::channel();
-        test_hooks::on_lockless_pin(
-            path.clone(),
-            Box::new(move || {
+        let _pin = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::LocklessHtmlPinned,
+            crate::checkpoint::Key::Path(path.clone()),
+            crate::checkpoint::BlockingAction::Run(Box::new(move || {
                 pinned_tx
                     .send(())
                     .map_err(|_| io::Error::other("pin receiver ended"))?;
                 continue_read_rx
                     .recv_timeout(Duration::from_secs(5))
                     .map_err(io::Error::other)
-            }),
+            })),
         );
         let (validated_tx, validated_rx) = futures::channel::oneshot::channel();
-        test_hooks::on_lockless_validation(
-            path.clone(),
-            Box::new(move || {
+        let _validation = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::LocklessSnapshotValidated,
+            crate::checkpoint::Key::Path(path.clone()),
+            crate::checkpoint::BlockingAction::Run(Box::new(move || {
                 validated_tx
                     .send(())
                     .map_err(|_| io::Error::other("validation receiver ended"))
-            }),
+            })),
         );
-        let (metadata_tx, metadata_rx) = futures::channel::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let release = ReleaseWriter(Some(release_tx));
-        let _publication = test_hooks::on_publication(
-            path.clone(),
-            Box::new(move || {
-                metadata_tx
-                    .send(())
-                    .map_err(|_| io::Error::other("metadata receiver ended"))?;
-                release_rx
-                    .recv_timeout(Duration::from_secs(5))
-                    .map_err(io::Error::other)
-            }),
+        // Dropping the gate on a way out releases the writer.
+        let (mut metadata, held_after_metadata) = crate::tests::support::gate::gate();
+        let _publication = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::MetadataCommitted,
+            crate::checkpoint::Key::Path(path.clone()),
+            crate::checkpoint::BlockingAction::Hold(held_after_metadata),
         );
         let reader = ntex::rt::spawn_blocking({
             let root = root.clone();
             let path = path.clone();
             move || read_paired_static_file(&root, &path)
         });
-        let _hooks = test_hooks::LocklessHookRegistration(path.clone());
         let reader = match futures::future::select(Box::pin(pinned_rx), Box::pin(reader)).await {
             futures::future::Either::Left((Ok(()), reader)) => reader,
             futures::future::Either::Left((Err(error), _)) => {
@@ -2495,11 +2248,9 @@ mod lockless_read_tests {
             response.set_status(StatusCode::ACCEPTED);
             write_static_route(&options, Some(response), &route, new_body.into()).await
         });
-        let writer = match futures::future::select(Box::pin(metadata_rx), Box::pin(writer)).await {
-            futures::future::Either::Left((Ok(()), writer)) => writer,
-            futures::future::Either::Left((Err(error), _)) => {
-                return Err(format!("metadata notification ended: {error}"));
-            }
+        let committed = Box::pin(metadata.reached("the writer commits its metadata"));
+        let writer = match futures::future::select(committed, Box::pin(writer)).await {
+            futures::future::Either::Left(((), writer)) => writer,
             futures::future::Either::Right((result, _)) => {
                 return Err(match result {
                     Ok(Err(error)) => format!("writer ended before metadata notification: {error}"),
@@ -2536,7 +2287,7 @@ mod lockless_read_tests {
                 });
             }
         };
-        drop(release);
+        metadata.open();
         writer.await.unwrap().unwrap();
         let (mut file, parts) = reader
             .await
@@ -2628,8 +2379,12 @@ mod verified_snapshot_specs {
             .unwrap();
         let path = root.join("page.html");
         let canonical = path.canonicalize().unwrap();
+        let digests = crate::checkpoint::watch(
+            crate::checkpoint::Observed::DigestVerified,
+            crate::checkpoint::Key::path(&canonical),
+        );
         read_paired_static_file(&root, &path).unwrap();
-        let first = verified::digests(&canonical);
+        let first = digests.passes();
         match change {
             Change::None => {}
             Change::RewriteInPlace => fs::write(&path, "SAME-LENGTH-BODY").unwrap(),
@@ -2644,7 +2399,7 @@ mod verified_snapshot_specs {
         let second = read_paired_static_file(&root, &path)
             .map(|(_, parts)| parts.and_then(|parts| parts.status))
             .map_err(|error| error.kind());
-        (first, verified::digests(&canonical) - first, second)
+        (first, digests.passes() - first, second)
     }
     lets_expect! {
         expect(run_ntex(repeated_reads(change))) as the_repeated_static_read {
@@ -2669,14 +2424,6 @@ mod digest_specs {
     use lets_expect::*;
     use std::io::Read;
 
-    struct ReleaseDigest(Option<std::sync::mpsc::Sender<()>>);
-    impl Drop for ReleaseDigest {
-        fn drop(&mut self) {
-            if let Some(sender) = self.0.take() {
-                let _ = sender.send(());
-            }
-        }
-    }
     type Snapshot = (String, Option<StatusCode>, Option<String>);
 
     async fn read_during_digest(another_route: bool) -> Option<Snapshot> {
@@ -2709,17 +2456,12 @@ mod digest_specs {
             "/a".to_owned()
         };
         let reader_path = static_path(&options, &reader_route).unwrap();
-        let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let release = ReleaseDigest(Some(release_tx));
-        let _registration = test_hooks::on_digest(
-            root.join("a.html"),
-            Box::new(move || {
-                entered_tx
-                    .send(())
-                    .map_err(|_| io::Error::other("digest observer ended"))?;
-                release_rx.recv().map_err(io::Error::other)
-            }),
+        // Dropping the gate on a way out releases the writer.
+        let (mut digest, held_at_digest) = crate::tests::support::gate::gate();
+        let _registration = crate::checkpoint::arm_blocking(
+            crate::checkpoint::BlockingStep::DigestStarting,
+            crate::checkpoint::Key::Path(root.join("a.html")),
+            crate::checkpoint::BlockingAction::Hold(held_at_digest),
         );
         let writer_root = root.clone();
         let writer = ntex::rt::spawn(async move {
@@ -2728,10 +2470,7 @@ mod digest_specs {
             response.set_status(StatusCode::ACCEPTED);
             write_static_route(&options, Some(response), "/a", "new-body".into()).await
         });
-        ntex::time::timeout(ntex::time::Millis(5000), entered_rx)
-            .await
-            .expect("writer must reach the digest step")
-            .expect("writer must notify the digest observer");
+        digest.reached("the writer reaches the digest step").await;
         let reader_root = root.clone();
         let observed = ntex::rt::spawn_blocking(move || -> io::Result<Option<Snapshot>> {
             let site = crate::fs_boundary::SiteRoot::open(&reader_root)?;
@@ -2742,7 +2481,7 @@ mod digest_specs {
                 Err(fs4::TryLockError::WouldBlock) => return Ok(None),
                 Err(error) => return Err(io::Error::other(error)),
             }
-            // The writer stays at the channel barrier until this real read
+            // The writer stays at its gate until this real read
             // finishes; checking availability alone would not prove the pair.
             let (mut file, parts) = read_paired_static_file(&reader_root, &reader_path)?;
             let mut body = String::new();
@@ -2758,7 +2497,7 @@ mod digest_specs {
         .await
         .expect("reader blocking task must complete")
         .expect("reader I/O must succeed");
-        drop(release);
+        digest.open();
         writer
             .await
             .expect("writer task must complete")
@@ -2789,80 +2528,6 @@ mod digest_specs {
                 let another_route = true;
                 to reads_the_complete_previous_representation { read_previous_static_representation }
             }
-        }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod hook_cleanup_specs {
-    use super::*;
-    use crate::tests::{run_ntex, temp_site_root};
-    use lets_expect::*;
-    use std::os::unix::fs::PermissionsExt;
-    #[derive(Debug, PartialEq)]
-    struct Retention {
-        operation_failed: bool,
-        receiver_pending: bool,
-        root_retained: bool,
-        cleared_root_removed: bool,
-    }
-    struct RestorePermissions(PathBuf);
-    impl Drop for RestorePermissions {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
-        }
-    }
-    async fn failed_before_hook(writer: bool) -> Retention {
-        let root = temp_site_root("hook_failure_retention");
-        let path = root.join("page.html");
-        let root_path = root.to_path_buf();
-        let (sender, mut receiver) = futures::channel::oneshot::channel::<()>();
-        let retained = root.clone();
-        let hook: Box<dyn FnOnce() -> io::Result<()> + Send> = Box::new(move || {
-            drop(sender);
-            drop(retained);
-            Ok(())
-        });
-        let registration = if writer {
-            test_hooks::on_publication(path.clone(), hook)
-        } else {
-            test_hooks::on_legacy_read(path.clone(), hook)
-        };
-        let operation_failed = if writer {
-            let restore = RestorePermissions(root_path.clone());
-            fs::set_permissions(&root_path, fs::Permissions::from_mode(0o555)).unwrap();
-            let options = LeptosOptions::builder()
-                .output_name("hooks")
-                .site_root(root_path.to_string_lossy().into_owned())
-                .build();
-            let result = write_static_route(&options, None, "/page", "public body".into()).await;
-            drop(restore);
-            result.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
-        } else {
-            read_paired_static_file(&root_path, &path)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        };
-        drop(registration);
-        let receiver_pending = matches!(receiver.try_recv(), Ok(None));
-        drop(root);
-        let root_retained = root_path.exists();
-        if writer {
-            test_hooks::after_metadata(&path).unwrap();
-        } else {
-            test_hooks::after_legacy_classification(&path).unwrap();
-        }
-        Retention {
-            operation_failed,
-            receiver_pending,
-            root_retained,
-            cleared_root_removed: !root_path.exists(),
-        }
-    }
-    lets_expect! {
-        expect(run_ntex(failed_before_hook(writer))) as the_unreached_hook_resources {
-            let writer = true;
-            to releases_unused_resources_after_the_writer_has_failed { equal(Retention { operation_failed: true, receiver_pending: false, root_retained: false, cleared_root_removed: true }) }
-            when the_reader_fails_before_legacy_classification { let writer = false; to releases_unused_resources_after_the_reader_has_failed { equal(Retention { operation_failed: true, receiver_pending: false, root_retained: false, cleared_root_removed: true }) } }
         }
     }
 }
@@ -2923,65 +2588,6 @@ mod metadata_directory_specs {
             to reads_the_published_snapshot { equal(Ok(("first-body".into(), Some(StatusCode::CREATED), 1))) }
             when the_url_uses_percent_encoding { let alias = Alias::Encoded; to reads_the_same_snapshot { equal(Ok(("first-body".into(), Some(StatusCode::CREATED), 1))) } }
             when another_long_filename_is_published { let alias = Alias::DifferentName; to keeps_the_snapshots_distinct { equal(Ok(("second-body".into(), Some(StatusCode::ACCEPTED), 2))) } }
-        }
-    }
-}
-
-#[cfg(test)]
-mod unused_hook_scope_specs {
-    use super::*;
-    use crate::tests::temp_site_root;
-    use lets_expect::*;
-    #[derive(Clone, Copy)]
-    enum Stage {
-        Publication,
-        Legacy,
-        Reopen,
-    }
-    fn released_on_exit(stage: Stage, unwind: bool) -> (bool, bool) {
-        let root = temp_site_root("unused_hook_scope");
-        let path = root.to_path_buf();
-        let callback_root = root.clone();
-        let hook: Box<dyn FnOnce() -> io::Result<()> + Send> = Box::new(move || {
-            drop(callback_root);
-            Ok(())
-        });
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _registration = match stage {
-                Stage::Publication => test_hooks::on_publication(path.clone(), hook),
-                Stage::Legacy => test_hooks::on_legacy_read(path.clone(), hook),
-                Stage::Reopen => test_hooks::on_reopen(path.clone(), hook),
-            };
-            if unwind {
-                panic!("controlled fixture unwind before callback");
-            }
-        }));
-        drop(root);
-        let released = !path.exists();
-        // Ensure a failed mutation cannot leave resources in the process registry.
-        match stage {
-            Stage::Publication => test_hooks::after_metadata(&path).unwrap(),
-            Stage::Legacy => test_hooks::after_legacy_classification(&path).unwrap(),
-            Stage::Reopen => test_hooks::before_reopen(&path).unwrap(),
-        }
-        (outcome.is_err(), released)
-    }
-    lets_expect! {
-        expect(released_on_exit(stage, unwind)) as unused_static_hook_scope {
-            let stage = Stage::Publication;
-            let unwind = false;
-            to releases_callback_captures { equal((false, true)) }
-            when the_scope_unwinds { let unwind = true; to releases_callback_captures { equal((true, true)) } }
-            when the_hook_precedes_a_legacy_read {
-                let stage = Stage::Legacy;
-                to releases_callback_captures { equal((false, true)) }
-                when the_scope_unwinds { let unwind = true; to releases_callback_captures { equal((true, true)) } }
-            }
-            when the_hook_precedes_regenerated_file_reopen {
-                let stage = Stage::Reopen;
-                to releases_callback_captures { equal((false, true)) }
-                when the_scope_unwinds { let unwind = true; to releases_callback_captures { equal((true, true)) } }
-            }
         }
     }
 }
@@ -3223,9 +2829,10 @@ mod publication_process_specs {
         let paused = std::env::var_os(CHILD_PAUSE).is_some();
         let path = Path::new(&root).join(format!("{segment}.html"));
         let _registration = paused.then(|| {
-            test_hooks::on_publication(
-                path.clone(),
-                Box::new(|| {
+            crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::MetadataCommitted,
+                crate::checkpoint::Key::Path(path.clone()),
+                crate::checkpoint::BlockingAction::Run(Box::new(|| {
                     emit("metadata");
                     let mut line = String::new();
                     let read = std::io::stdin().read_line(&mut line)?;
@@ -3235,14 +2842,15 @@ mod publication_process_specs {
                         ));
                     }
                     Ok(())
-                }),
+                })),
             )
         });
         let probe_root = root.clone();
         let _digest = (!paused).then(|| {
-            test_hooks::on_digest(
-                path,
-                Box::new(move || {
+            crate::checkpoint::arm_blocking(
+                crate::checkpoint::BlockingStep::DigestStarting,
+                crate::checkpoint::Key::Path(path),
+                crate::checkpoint::BlockingAction::Run(Box::new(move || {
                     let lock = fs::File::open(Path::new(&probe_root).join(PUBLICATION_LOCK))?;
                     let blocked = matches!(
                         fs4::FileExt::try_lock(&lock),
@@ -3255,7 +2863,7 @@ mod publication_process_specs {
                         "blocked=false"
                     });
                     Ok(())
-                }),
+                })),
             )
         });
         let options = LeptosOptions::builder()
@@ -3500,7 +3108,7 @@ mod publication_process_specs {
         killed.event("metadata");
         let next = Worker::start(&root, &segment, false);
         next.event("ready");
-        // Its digest hook reports before it waits for the scratch lock.
+        // Its digest checkpoint reports before it waits for the scratch lock.
         next.next_event();
         killed.process.kill().map_err(|error| error.to_string())?;
         killed.process.wait().map_err(|error| error.to_string())?;

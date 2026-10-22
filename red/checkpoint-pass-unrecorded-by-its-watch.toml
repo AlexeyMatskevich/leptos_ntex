@@ -1,0 +1,9 @@
+about = "a pass of an observed place finds the watches of its place and key and records nothing in them"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = ["checkpoint::specs::expect_an_observed_place::when_it_is_watched_before_the_passes::to_counts_each_pass_and_keeps_its_line"]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "        lock(&passes).push(note.clone());\n"
+replace = "        let _ = (&passes, &note);\n"

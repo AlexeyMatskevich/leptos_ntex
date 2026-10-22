@@ -215,7 +215,7 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
     } else {
         format!("{}.html", request.uri.trim_start_matches('/'))
     });
-    let mut _reopen_hook = None;
+    let mut _reopen = None;
     match request.artifact {
         ArtifactState::Paired => {}
         ArtifactState::ChangedBody => std::fs::write(&file, "inconsistent-old-body").unwrap(),
@@ -231,9 +231,12 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
         ArtifactState::RemovedBeforeReopen => {
             let path = root.to_path_buf();
             let owned = root.clone();
-            _reopen_hook = Some(crate::static_routes::test_hooks::on_reopen(
-                path,
-                Box::new(move || std::fs::remove_dir_all(&owned)),
+            _reopen = Some(crate::checkpoint::arm_async(
+                crate::checkpoint::AsyncStep::ArtifactReopening,
+                crate::checkpoint::Key::Path(path),
+                crate::checkpoint::AsyncAction::Run(Box::new(move || {
+                    std::fs::remove_dir_all(&owned).expect("the site root is removed");
+                })),
             ));
         }
     }
@@ -586,7 +589,11 @@ async fn concurrent_regeneration(delete_after_first: bool) -> RegenerationObserv
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
-    let barrier = crate::static_routes::test_hooks::two_misses(root.to_path_buf());
+    let barrier = crate::checkpoint::arm_async(
+        crate::checkpoint::AsyncStep::CacheMissed,
+        crate::checkpoint::Key::path(&root),
+        crate::checkpoint::AsyncAction::Meet(2),
+    );
     let (first, second) = futures::join!(
         test::call_service(&app, test::TestRequest::with_uri("/regen").to_request()),
         test::call_service(&app, test::TestRequest::with_uri("/regen").to_request())
@@ -599,7 +606,11 @@ async fn concurrent_regeneration(delete_after_first: bool) -> RegenerationObserv
     ];
     if delete_after_first {
         std::fs::remove_file(root.join("regen.html")).unwrap();
-        let barrier = crate::static_routes::test_hooks::two_misses(root.to_path_buf());
+        let barrier = crate::checkpoint::arm_async(
+            crate::checkpoint::AsyncStep::CacheMissed,
+            crate::checkpoint::Key::path(&root),
+            crate::checkpoint::AsyncAction::Meet(2),
+        );
         let (first, second) = futures::join!(
             test::call_service(&app, test::TestRequest::with_uri("/regen").to_request()),
             test::call_service(&app, test::TestRequest::with_uri("/regen").to_request())

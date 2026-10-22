@@ -1,0 +1,15 @@
+about = "the guard of a checkpoint action leaves the action in the registry when it drops, so an unreached action keeps what it holds and a later pass runs it"
+spec = "src/checkpoint_specs.rs"
+target = "lib"
+fails = [
+    "checkpoint::specs::expect_an_unreached_checkpoint::to_releases_its_action_when_the_guard_drops",
+    "checkpoint::specs::expect_an_unreached_checkpoint::when_the_guard_drops_during_an_unwind::to_releases_its_action_when_the_guard_drops",
+    "checkpoint::specs::expect_an_unreached_checkpoint::when_it_is_armed_at_an_async_step::to_releases_its_action_when_the_guard_drops",
+    "checkpoint::specs::expect_an_unreached_checkpoint::when_it_is_armed_at_an_async_step::when_the_guard_drops_during_an_unwind::to_releases_its_action_when_the_guard_drops",
+    "checkpoint::specs::expect_a_meeting_disarmed_while_a_pass_waits::to_lets_the_pass_go",
+]
+
+[[edit]]
+file = "src/checkpoint.rs"
+find = "                let index = queue.iter().position(|(id, _)| *id == self.id)?;\n                queue.remove(index)\n"
+replace = "                let index = queue.iter().position(|(id, _)| *id == self.id)?;\n                let _ = (queue, index);\n                None::<(u64, Action)>\n"
