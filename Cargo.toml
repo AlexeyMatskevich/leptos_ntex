@@ -96,6 +96,13 @@ url = "2.5.8"
 [target.'cfg(any())'.dev-dependencies]
 ntex = { version = "~3.12.3", features = ["tokio"] }
 
+# On macOS the compact unwind table of the test binary reaches only the
+# first 16 MiB of its DWARF unwind section; optimised dependencies keep that
+# section under the limit, so a panic in a spec does not take a linear FDE
+# search per frame. See the spec in src/tests/unwind_tables.rs.
+[profile.test.package."*"]
+opt-level = 1
+
 [[example]]
 name = "auth_extractor"
 path = "examples/auth_extractor.rs"

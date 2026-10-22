@@ -734,6 +734,8 @@ mod static_routes;
 mod task_ownership;
 mod task_panic_scope;
 mod unit_specs;
+#[cfg(target_os = "macos")]
+mod unwind_tables;
 mod websocket;
 
 mod head_containment;
