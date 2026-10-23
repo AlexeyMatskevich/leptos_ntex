@@ -1,0 +1,9 @@
+about = "a path that does not resolve loses the kind of its error, so the read of a page that is not stored fails with a kind other than NotFound"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = ["static_routes::publication_specs::expect_the_read_of_a_stored_page::when_no_page_is_stored::to_fails_as_not_found"]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            Err(error) => return Err(error),\n"
+replace = "            Err(error) => return Err(io::Error::other(error)),\n"

@@ -1,0 +1,12 @@
+about = "a path that resolves outside the site root is refused with NotFound in place of PermissionDenied, so a publication or a read through an escaping symlink fails with NotFound"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_a_page_behind_a_symlink_that_leaves_the_root::to_refuses_the_publication_as_denied",
+    "static_routes::publication_specs::unix::expect_a_page_behind_a_symlink_that_leaves_the_root::to_refuses_the_read_as_denied",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "io::ErrorKind::PermissionDenied, \"file escapes site_root\""
+replace = "io::ErrorKind::NotFound, \"file escapes site_root\""

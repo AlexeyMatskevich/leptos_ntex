@@ -1,0 +1,14 @@
+about = "the admission of a publication takes a directory refused with PermissionDenied for a missing one, and the missing directories of a page are created through the ambient path before the path is checked against the site root, so a publication through an escaping symlink creates directories outside the root"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = ["static_routes::publication_specs::unix::expect_a_page_behind_a_symlink_that_leaves_the_root::to_creates_no_directory_outside_the_root"]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "                Err(error) if error.kind() == io::ErrorKind::NotFound => {\n                    missing_parents = add(missing_parents, 1)?;\n"
+replace = "                Err(error)\n                    if matches!(\n                        error.kind(),\n                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied\n                    ) =>\n                {\n                    missing_parents = add(missing_parents, 1)?;\n"
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let relative = self.relative(parent, create)?;\n"
+replace = "        if create {\n            fs::create_dir_all(parent)?;\n        }\n        let relative = self.relative(parent, create)?;\n"

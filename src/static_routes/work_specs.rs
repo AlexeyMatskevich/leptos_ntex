@@ -1053,7 +1053,7 @@ async fn publication_fails_first(
     let root = crate::tests::temp_site_root("static_first_publication_fails");
     let file = root.join("live.html");
     if stored {
-        write_static_route(&options(&root), None, "/live", "stored".to_owned())
+        publish(&options(&root), None, "/live", "stored".to_owned())
             .await
             .unwrap();
     }

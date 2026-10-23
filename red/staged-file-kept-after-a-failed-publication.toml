@@ -1,0 +1,9 @@
+about = "a staged file that was not published is kept when it is dropped, so a publication whose HTML rename fails leaves its staged HTML beside the page"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = ["static_routes::publication_specs::expect_the_publication_of_a_static_page::when_a_directory_has_the_name_of_the_page::to_leaves_no_staged_file"]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "            let _ = self.dir.remove_file(staging);\n"
+replace = "            let _ = staging;\n"

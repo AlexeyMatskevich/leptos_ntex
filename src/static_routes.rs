@@ -12,6 +12,11 @@ mod scratch;
 mod storage;
 mod work;
 
+#[cfg(test)]
+mod publication_fixture;
+#[cfg(test)]
+mod publication_specs;
+
 use generation::Generation;
 use work::{Admission, Demand, Entry, NotAdmitted, Report, WhileOpen};
 
@@ -30,6 +35,8 @@ use leptos_router::{RouteList, static_routes::RegenerationFn};
 use ntex::http::{StatusCode, header};
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
+#[cfg(test)]
+use publication_fixture::{is_stray_entry, publish, static_path};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 use std::{
@@ -982,39 +989,6 @@ fn error_status(response: &ResponseOptions) -> Option<StatusCode> {
     status.filter(|status| status.is_client_error() || status.is_server_error())
 }
 
-/// The file under `options.site_root` that the page of `path` is stored in,
-/// as [`ArtifactPath::parse`] names it; for specifications.
-#[cfg(test)]
-fn static_path(options: &LeptosOptions, path: &str) -> Option<PathBuf> {
-    let artifact = ArtifactPath::parse(path).ok()?;
-    Some(Path::new(&*options.site_root).join(artifact.file().as_path()))
-}
-
-#[cfg(test)]
-fn validate_static_parent(root: &Path, file_path: &Path) -> io::Result<()> {
-    fs::create_dir_all(root)?;
-    crate::fs_boundary::SiteRoot::open(root)?.parent(file_path, true)?;
-    Ok(())
-}
-
-#[cfg(test)]
-fn validate_static_file(root: &Path, file_path: &Path) -> Option<PathBuf> {
-    let root = crate::fs_boundary::SiteRoot::open(root).ok()?;
-    root.open_file(file_path).ok()?;
-    root.canonical_file(file_path).ok()
-}
-
-#[cfg(test)]
-fn write_file_atomic(file_path: &Path, contents: &[u8]) -> io::Result<()> {
-    let parent = file_path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing parent"))?;
-    let root = crate::fs_boundary::SiteRoot::open(parent)?;
-    let (dir, name) = root.parent(file_path, false)?;
-    let scratch = scratch::ScratchLock::acquire(dir, &name)?;
-    scratch.stage(scratch::Part::Html, contents)?.publish()
-}
-
 const METADATA_DIRECTORY: &str = ".leptos-static-metadata";
 const PUBLICATION_LOCK: &str = ".leptos-static-publish.lock";
 
@@ -1291,25 +1265,6 @@ fn parse_static_snapshot(
     Ok((file, Some(parts)))
 }
 
-#[cfg(test)]
-async fn write_static_route(
-    options: &LeptosOptions,
-    response_options: Option<ResponseOptions>,
-    path: &str,
-    html: String,
-) -> io::Result<()> {
-    let artifact = ArtifactPath::parse(path)
-        .map_err(|refusal| io::Error::other(format!("{path:?} is refused: {refusal:?}")))?;
-    write_static_route_managed(options, response_options, artifact, html, None, None)
-        .await
-        .map_err(|error| match error {
-            StaticPolicyError::Storage(StaticStorageError::Io(error)) => {
-                io::Error::new(error.kind(), error.to_string())
-            }
-            other => io::Error::other(other),
-        })
-}
-
 async fn write_static_route_managed(
     options: &LeptosOptions,
     response_options: Option<ResponseOptions>,
@@ -1560,13 +1515,6 @@ mod tests {
     use leptos::prelude::Owner;
     use lets_expect::lets_expect;
 
-    /// Whether `name` is a hidden entry of static publication other than its
-    /// lock files and metadata directory, such as a staged file.
-    fn is_stray_entry(name: &std::ffi::OsStr) -> bool {
-        let name = name.to_string_lossy();
-        name.starts_with(".leptos-") && !name.ends_with(".lock") && name != METADATA_DIRECTORY
-    }
-
     async fn cancelled_initial_render(survivor: bool) -> (usize, usize, bool) {
         use crate::tests::temp_site_root;
         use leptos::prelude::{Suspend, on_cleanup};
@@ -1702,7 +1650,7 @@ mod tests {
         response.set_status(StatusCode::CREATED);
         response.append_header(header::SET_COOKIE, header::HeaderValue::from_static("a=1"));
         response.append_header(header::SET_COOKIE, header::HeaderValue::from_static("b=2"));
-        write_static_route(
+        publish(
             &options,
             Some(response),
             &format!("/{segment}"),
@@ -1777,7 +1725,7 @@ mod tests {
             parts.append_header(header::SET_COOKIE, header::HeaderValue::from_static("b=2"));
             parts
         });
-        write_static_route(&options, response, "/page", "published-body".into())
+        publish(&options, response, "/page", "published-body".into())
             .await
             .unwrap();
         let (mut file, parts) = read_paired_static_file(&root, &root.join("page.html")).unwrap();
@@ -1815,134 +1763,10 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
-    struct AtomicObservation {
-        result: Result<(), io::ErrorKind>,
-        body: Option<String>,
-        directory: bool,
-        leftovers: usize,
-    }
-    fn atomic_publication(directory: bool) -> AtomicObservation {
-        let root = temp_site_root("atomic_contract");
-        let target = root.join("page.html");
-        if directory {
-            fs::create_dir(&target).unwrap();
-        } else {
-            fs::write(&target, "previous body").unwrap();
-        }
-        let result = write_file_atomic(&target, b"new complete body").map_err(|err| err.kind());
-        let body = fs::read_to_string(&target).ok();
-        let leftovers = fs::read_dir(&root)
-            .unwrap()
-            .map(Result::unwrap)
-            .filter(|entry| is_stray_entry(&entry.file_name()))
-            .count();
-        AtomicObservation {
-            result,
-            body,
-            directory: target.is_dir(),
-            leftovers,
-        }
-    }
-    lets_expect! {
-        expect(atomic_publication(directory)) as atomic_replacement {
-            let directory = false;
-            to replaces_the_whole_body { have(result) be_ok, have(body) equal(Some("new complete body".to_owned())) }
-            to removes_the_temporary_file { have(leftovers) equal(0_usize) }
-            when the_destination_is_a_directory {
-                let directory = true;
-                to preserves_the_directory_on_failure { have(result) be_err, have(directory) be_true, have(leftovers) equal(0_usize) }
-            }
-        }
-    }
-
-    fn parent_validation(no_parent: bool) -> Result<(), io::ErrorKind> {
-        let root = temp_site_root("parent_validation");
-        let path = if no_parent {
-            PathBuf::from("/")
-        } else {
-            root.join("nested/new/page.html")
-        };
-        validate_static_parent(&root, &path).map_err(|err| err.kind())
-    }
-    lets_expect! {
-        expect(parent_validation(no_parent)) as the_static_parent_validation {
-            let no_parent = false;
-            to creates_parents_inside_the_root { be_ok }
-            when the_path_has_no_parent {
-                let no_parent = true;
-                to returns_invalid_input { be_err_and equal(io::ErrorKind::InvalidInput) }
-            }
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    enum MissingPart {
-        None,
-        File,
-        Root,
-        Directory,
-    }
-    fn validated_file(kind: MissingPart) -> bool {
-        let parent = temp_site_root("file_validation");
-        let root = parent.join("site");
-        let file = root.join("page.html");
-        if !matches!(kind, MissingPart::Root) {
-            fs::create_dir(&root).unwrap();
-        }
-        match kind {
-            MissingPart::None => fs::write(&file, "hello").unwrap(),
-            MissingPart::Directory => fs::create_dir(&file).unwrap(),
-            _ => {}
-        }
-        validate_static_file(&root, &file).is_some()
-    }
-    lets_expect! {
-        expect(validated_file(kind)) as the_openable_static_file {
-            let kind = MissingPart::None;
-            to accepts_a_regular_file_inside_root { be_true }
-            when the_file_is_missing { let kind = MissingPart::File; to is_a_miss { be_false } }
-            when the_root_is_missing { let kind = MissingPart::Root; to is_a_miss { be_false } }
-            when the_target_is_a_directory { let kind = MissingPart::Directory; to is_a_miss { be_false } }
-        }
-    }
-
     #[cfg(unix)]
     mod unix {
         use super::*;
         use std::io::Read;
-
-        #[derive(Debug)]
-        struct EscapeObservation {
-            error: io::ErrorKind,
-            created_outside: bool,
-            opened_outside: bool,
-        }
-        fn escaped_parent() -> EscapeObservation {
-            let parent = temp_site_root("parent_escape_contract");
-            let root = parent.join("site");
-            let outside = parent.join("outside");
-            fs::create_dir(&root).unwrap();
-            fs::create_dir(&outside).unwrap();
-            fs::write(outside.join("secret.html"), "SECRET").unwrap();
-            std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
-            let error = validate_static_parent(&root, &root.join("escape/new/deep/page.html"))
-                .unwrap_err()
-                .kind();
-            EscapeObservation {
-                error,
-                created_outside: outside.join("new").exists(),
-                opened_outside: validate_static_file(&root, &root.join("escape/secret.html"))
-                    .is_some(),
-            }
-        }
-        lets_expect! {
-            expect(escaped_parent()) as the_external_symlink_boundary {
-                to returns_a_permission_error { have(error) equal(io::ErrorKind::PermissionDenied) }
-                to performs_no_outside_directory_creation { have(created_outside) be_false }
-                to does_not_open_the_outside_file { have(opened_outside) be_false }
-            }
-        }
 
         async fn alias_pair(nested: bool) -> (String, Option<StatusCode>) {
             let parent = temp_site_root("paired_alias_contract");
@@ -1965,12 +1789,12 @@ mod tests {
             let first_path = if nested { "/nested/page" } else { "/page" };
             let response = ResponseOptions::default();
             response.set_status(StatusCode::CREATED);
-            write_static_route(&first, Some(response), first_path, "epoch-one".into())
+            publish(&first, Some(response), first_path, "epoch-one".into())
                 .await
                 .unwrap();
             let response = ResponseOptions::default();
             response.set_status(StatusCode::ACCEPTED);
-            write_static_route(&second, Some(response), "/page", "epoch-two".into())
+            publish(&second, Some(response), "/page", "epoch-two".into())
                 .await
                 .unwrap();
             let (mut file, parts) =
@@ -2006,7 +1830,7 @@ mod tests {
             .build();
         let response = ResponseOptions::default();
         response.set_status(StatusCode::CREATED);
-        write_static_route(&options, Some(response), "/page", "old-body".into())
+        publish(&options, Some(response), "/page", "old-body".into())
             .await
             .unwrap();
         let path = root.join("page.html");
@@ -2024,8 +1848,7 @@ mod tests {
             );
             let response = ResponseOptions::default();
             response.set_status(StatusCode::ACCEPTED);
-            let result =
-                write_static_route(&options, Some(response), "/page", "new-body".into()).await;
+            let result = publish(&options, Some(response), "/page", "new-body".into()).await;
             assert!(
                 result.is_err(),
                 "the injected publication interruption must be reached"
@@ -2047,7 +1870,7 @@ mod tests {
             let writer = ntex::rt::spawn(async move {
                 let response = ResponseOptions::default();
                 response.set_status(StatusCode::ACCEPTED);
-                write_static_route(&options, Some(response), "/page", "new-body".into()).await
+                publish(&options, Some(response), "/page", "new-body".into()).await
             });
             let writer = match futures::future::select(Box::pin(entered_rx), Box::pin(writer)).await
             {
@@ -2073,7 +1896,7 @@ mod tests {
         if interrupt {
             let response = ResponseOptions::default();
             response.set_status(StatusCode::ACCEPTED);
-            write_static_route(&options, Some(response), "/page", "new-body".into())
+            publish(&options, Some(response), "/page", "new-body".into())
                 .await
                 .unwrap();
         }
@@ -2137,7 +1960,7 @@ mod tests {
         };
         let response = ResponseOptions::default();
         response.set_status(StatusCode::CREATED);
-        write_static_route(&options, Some(response), "/page", "new-body".into())
+        publish(&options, Some(response), "/page", "new-body".into())
             .await
             .unwrap();
         release_tx.send(()).unwrap();
@@ -2184,7 +2007,7 @@ mod lockless_read_tests {
             .build();
         let response = ResponseOptions::default();
         response.set_status(StatusCode::CREATED);
-        write_static_route(&options, Some(response), &route, "same-body".into())
+        publish(&options, Some(response), &route, "same-body".into())
             .await
             .unwrap();
         let old_inode = fs::metadata(&path).unwrap().ino();
@@ -2246,7 +2069,7 @@ mod lockless_read_tests {
             let _root = writer_root;
             let response = ResponseOptions::default();
             response.set_status(StatusCode::ACCEPTED);
-            write_static_route(&options, Some(response), &route, new_body.into()).await
+            publish(&options, Some(response), &route, new_body.into()).await
         });
         let committed = Box::pin(metadata.reached("the writer commits its metadata"));
         let writer = match futures::future::select(committed, Box::pin(writer)).await {
@@ -2374,7 +2197,7 @@ mod verified_snapshot_specs {
             .build();
         let response = ResponseOptions::default();
         response.set_status(StatusCode::CREATED);
-        write_static_route(&options, Some(response), "/page", "same-length-body".into())
+        publish(&options, Some(response), "/page", "same-length-body".into())
             .await
             .unwrap();
         let path = root.join("page.html");
@@ -2391,7 +2214,7 @@ mod verified_snapshot_specs {
             Change::Republish => {
                 let response = ResponseOptions::default();
                 response.set_status(StatusCode::ACCEPTED);
-                write_static_route(&options, Some(response), "/page", "another-body".into())
+                publish(&options, Some(response), "/page", "another-body".into())
                     .await
                     .unwrap();
             }
@@ -2438,7 +2261,7 @@ mod digest_specs {
             header::HeaderName::from_static("x-generation"),
             header::HeaderValue::from_static("old"),
         );
-        write_static_route(&options, Some(old.clone()), "/a", "old-body".into())
+        publish(&options, Some(old.clone()), "/a", "old-body".into())
             .await
             .unwrap();
         let reader_route = if another_route {
@@ -2448,7 +2271,7 @@ mod digest_specs {
                 .find(|name| lock_name(name) == writer_bucket)
                 .expect("fixture must find a different route sharing the scratch bucket");
             let route = format!("/{}", name.file_stem().unwrap().to_string_lossy());
-            write_static_route(&options, Some(old), &route, "old-body".into())
+            publish(&options, Some(old), &route, "old-body".into())
                 .await
                 .unwrap();
             route
@@ -2468,7 +2291,7 @@ mod digest_specs {
             let _root = writer_root;
             let response = ResponseOptions::default();
             response.set_status(StatusCode::ACCEPTED);
-            write_static_route(&options, Some(response), "/a", "new-body".into()).await
+            publish(&options, Some(response), "/a", "new-body".into()).await
         });
         digest.reached("the writer reaches the digest step").await;
         let reader_root = root.clone();
@@ -2557,7 +2380,7 @@ mod metadata_directory_specs {
         let first = format!("/{segment}");
         let response = ResponseOptions::default();
         response.set_status(StatusCode::CREATED);
-        write_static_route(&options, Some(response), &first, "first-body".into())
+        publish(&options, Some(response), &first, "first-body".into())
             .await
             .map_err(|error| error.to_string())?;
         let read_path = match alias {
@@ -2567,7 +2390,7 @@ mod metadata_directory_specs {
                 let second = format!("/Q{}", "a".repeat(249));
                 let response = ResponseOptions::default();
                 response.set_status(StatusCode::ACCEPTED);
-                write_static_route(&options, Some(response), &second, "second-body".into())
+                publish(&options, Some(response), &second, "second-body".into())
                     .await
                     .map_err(|error| error.to_string())?;
                 static_path(&options, &second).unwrap()
@@ -2668,14 +2491,18 @@ mod publication_namespace_specs {
         file.read_to_string(&mut body)?;
         Ok((body, parts.and_then(|parts| parts.status)))
     }
-    async fn publish(options: &LeptosOptions, segment: &str, first: bool) -> io::Result<()> {
+    async fn publish(
+        options: &LeptosOptions,
+        segment: &str,
+        first: bool,
+    ) -> Result<(), StaticPolicyError> {
         let response = ResponseOptions::default();
         response.set_status(if first {
             StatusCode::CREATED
         } else {
             StatusCode::ACCEPTED
         });
-        write_static_route(
+        super::publication_fixture::publish(
             options,
             Some(response),
             &format!("/{segment}"),
@@ -2878,14 +2705,15 @@ mod publication_process_specs {
             } else {
                 StatusCode::ACCEPTED
             });
-            write_static_route(
+            publish(
                 &options,
                 Some(response),
                 &format!("/{segment}"),
                 if paused { "first-body" } else { "second-body" }.into(),
             )
             .await
-        })?;
+        })
+        .map_err(io::Error::other)?;
         emit("done");
         Ok(())
     }
@@ -2988,10 +2816,8 @@ mod publication_process_specs {
                 .site_root(root.to_string_lossy().into_owned())
                 .build();
             let route = format!("/{first}");
-            run_ntex(
-                async move { write_static_route(&options, None, &route, "old-body".into()).await },
-            )
-            .map_err(|error| error.to_string())?;
+            run_ntex(async move { publish(&options, None, &route, "old-body".into()).await })
+                .map_err(|error| error.to_string())?;
         }
         let mut first_worker = Worker::start(&root, &first, true);
         first_worker.event("ready");
@@ -3097,10 +2923,8 @@ mod publication_process_specs {
                 .site_root(root.to_string_lossy().into_owned())
                 .build();
             let route = format!("/{segment}");
-            run_ntex(
-                async move { write_static_route(&options, None, &route, "old-body".into()).await },
-            )
-            .map_err(|error| error.to_string())?;
+            run_ntex(async move { publish(&options, None, &route, "old-body".into()).await })
+                .map_err(|error| error.to_string())?;
         }
         let mut killed = Worker::start(&root, &segment, true);
         killed.event("ready");

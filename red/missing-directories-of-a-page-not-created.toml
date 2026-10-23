@@ -1,0 +1,9 @@
+about = "a publication opens the directory of its page without creating the directories that are missing, so a page whose directories are missing is not published"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = ["static_routes::publication_specs::expect_the_publication_of_a_static_page::when_the_directories_of_the_page_are_missing::to_creates_them_inside_the_root_and_stores_the_page"]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                let (dir, name) = root.parent(&file_path, true)?;\n"
+replace = "                let (dir, name) = root.parent(&file_path, false)?;\n"

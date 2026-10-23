@@ -545,7 +545,7 @@ fn missing_page() -> impl IntoView {
 async fn error_render_at_startup(stored: bool, look: AtRead) -> Vec<String> {
     let root = crate::tests::temp_site_root("static_reports_startup_error");
     if stored {
-        write_static_route(&options(&root), None, PAGE, "stored".to_owned())
+        publish(&options(&root), None, PAGE, "stored".to_owned())
             .await
             .unwrap();
     }

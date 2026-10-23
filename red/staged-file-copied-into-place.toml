@@ -1,0 +1,13 @@
+about = "a staged file is copied over its destination in place of renamed, so a publication that succeeds leaves its staged files beside the page"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::expect_the_publication_of_a_static_page::to_leaves_no_staged_file",
+    "static_routes::publication_specs::expect_the_publication_of_a_static_page::when_the_directories_of_the_page_are_missing::to_leaves_no_staged_file",
+    "static_routes::publication_specs::expect_the_publication_of_a_static_page::when_an_earlier_page_is_stored::to_leaves_no_staged_file",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "            && let Err(error) = self.dir.rename(&staging, self.dir, &self.destination)\n"
+replace = "            && let Err(error) = self.dir.copy(&staging, self.dir, &self.destination).map(drop)\n"
