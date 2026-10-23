@@ -1,0 +1,16 @@
+about = "a continuation or last fragment that arrives while no fragmented message is open is taken and dropped"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_message_assembly::when_the_frame_continues_a_message_that_is_not_open::to_refuses_it_as_a_protocol_violation",
+    "server_fn::websocket::specs::expect_message_assembly::when_the_frame_ends_a_message_that_is_not_open::to_refuses_it_as_a_protocol_violation",
+    "server_fn::websocket::specs::expect_message_assembly::when_the_frame_continues_a_message_that_is_not_open::when_the_frame_exceeds_the_limit::to_refuses_it_as_a_protocol_violation",
+    "server_fn::websocket::specs::expect_message_assembly::when_the_frame_ends_a_message_that_is_not_open::when_the_frame_exceeds_the_limit::to_refuses_it_as_a_protocol_violation",
+    "server_fn::websocket::specs::expect_message_assembly::when_a_fragmented_message_was_delivered::when_the_frame_continues_a_message_that_is_not_open::to_refuses_it_as_a_protocol_violation",
+    "server_fn::websocket::specs::expect_message_assembly::when_a_fragmented_message_was_delivered::when_the_frame_ends_a_message_that_is_not_open::to_refuses_it_as_a_protocol_violation",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "return Err(FrameError::Protocol(\"fragment not started\"));"
+replace = "return Ok(None);"

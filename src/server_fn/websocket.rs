@@ -22,7 +22,6 @@ use server_fn::{
     middleware::{BoxedService, Service},
 };
 use std::{
-    cell::Cell,
     collections::HashSet,
     future::Future,
     pin::Pin,
@@ -715,14 +714,12 @@ impl FrameError {
 /// Validate fields that ntex's decoded Frame no longer represents.
 pub(crate) struct CheckedCodec {
     codec: ws::Codec,
-    fragmented: Cell<bool>,
 }
 
 impl CheckedCodec {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             codec: ws::Codec::new().max_size(limit.max(125)),
-            fragmented: Cell::new(false),
         }
     }
 }
@@ -745,9 +742,6 @@ impl Decoder for CheckedCodec {
         }
         if opcode >= 8 && (!finished || short_len > 125) {
             return Err(Protocol("invalid control frame"));
-        }
-        if matches!(opcode, 1 | 2) && self.fragmented.get() {
-            return Err(Protocol("data frame interrupts a fragmented message"));
         }
         let header_len = match short_len {
             126 => 4,
@@ -800,16 +794,7 @@ impl Decoder for CheckedCodec {
                 }
             }
         }
-        let frame = self.codec.decode(bytes).map_err(FrameError::Ntex)?;
-        if frame.is_some() {
-            if matches!(opcode, 1 | 2) && !finished {
-                self.fragmented.set(true);
-            }
-            if opcode == 0 && finished {
-                self.fragmented.set(false);
-            }
-        }
-        Ok(frame)
+        self.codec.decode(bytes).map_err(FrameError::Ntex)
     }
 }
 
@@ -832,12 +817,27 @@ impl Assembly {
         if bytes.len() > limit {
             return Err(FrameError::TooBig);
         }
+        if self.0.is_some() {
+            return Err(FrameError::Protocol(
+                "data frame interrupts a fragmented message",
+            ));
+        }
         if text && std::str::from_utf8(&bytes).is_err() {
             return Err(FrameError::InvalidText);
         }
         Ok(Some(retained(&bytes)))
     }
 
+    /// Adds `frame` to the message that is being assembled and returns the
+    /// message that it completes, if any; a control frame leaves the
+    /// assembly as it is.
+    ///
+    /// A complete text or binary frame larger than `limit` is refused with
+    /// [`FrameError::TooBig`], whether a fragmented message is open or not.
+    /// Otherwise, while a fragmented message is open, a complete text or
+    /// binary frame and the first fragment of another message are refused
+    /// with [`FrameError::Protocol`]; while none is, so are a continuation
+    /// and a last fragment.
     fn accept(&mut self, frame: Frame, limit: usize) -> Result<Option<Bytes>, FrameError> {
         match frame {
             Frame::Continuation(Item::FirstText(ref b) | Item::FirstBinary(ref b)) => {

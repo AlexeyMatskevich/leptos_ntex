@@ -1,0 +1,25 @@
+about = "a complete text or binary frame that arrives while a fragmented message is open is delivered as a message of its own"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_fragment_transition_contract::when_data_interrupts_the_fragment::to_close_protocol_error",
+    "tests::protocol_contract::expect_a_fragmented_message_interrupted_by_a_data_frame::to_close_protocol_error",
+    "tests::protocol_contract::expect_a_fragmented_message_interrupted_by_a_data_frame::when_the_frame_is_text::to_close_protocol_error",
+    "tests::protocol_contract::expect_a_fragmented_message_interrupted_by_a_data_frame::when_the_limit_exceeds_125_bytes::to_close_protocol_error",
+    "tests::protocol_contract::expect_a_fragmented_message_interrupted_by_a_data_frame::when_the_limit_exceeds_125_bytes::when_the_frame_is_text::to_close_protocol_error",
+    "tests::protocol_contract::expect_a_fragmented_message_interrupted_by_a_data_frame::when_the_message_is_text::to_close_protocol_error",
+    "tests::protocol_contract::expect_a_fragmented_message_interrupted_by_a_data_frame::when_the_message_is_text::when_the_frame_is_text::to_close_protocol_error",
+    "tests::protocol_contract::expect_a_fragmented_message_interrupted_by_a_data_frame::when_the_message_is_text::when_the_limit_exceeds_125_bytes::to_close_protocol_error",
+    "tests::protocol_contract::expect_a_fragmented_message_interrupted_by_a_data_frame::when_the_message_is_text::when_the_limit_exceeds_125_bytes::when_the_frame_is_text::to_close_protocol_error",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        if self.0.is_some() {
+            return Err(FrameError::Protocol(
+                "data frame interrupts a fragmented message",
+            ));
+        }
+"""
+replace = ""

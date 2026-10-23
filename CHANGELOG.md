@@ -363,6 +363,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server-function WebSocket in a buffer of its own length. 0.8.0 delivered
   it in the buffer that had collected its fragments, at the capacity to
   which that buffer had grown.
+- Close a server-function WebSocket connection with close code `1009`
+  when the frame after the first fragment of a fragmented message is larger
+  than `LeptosServerFnConfig::payload_limit` and is a complete text or
+  binary frame, or the first fragment of another message larger than 125
+  bytes. 0.8.0 closed the connection with `1002` in these cases: it refused
+  a text or binary frame inside a fragmented message from the header of the
+  frame, before any check of its size. A first fragment of another message
+  that is larger than `payload_limit` and at most 125 bytes long still
+  closes the connection with `1002`.
 - Refuse the WebSocket upgrade of a request whose connection this crate has
   taken for a WebSocket upgrade, and a second upgrade in one dispatch of the
   handlers of this crate. `NtexRequest::try_into_websocket` now returns the

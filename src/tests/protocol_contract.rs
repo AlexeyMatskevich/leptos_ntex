@@ -884,6 +884,20 @@ async fn echo_upgrade(req: web::HttpRequest, payload: web::types::Payload) -> we
 
 async fn frame_exchange(frames: Vec<u8>) -> FrameObservation {
     let server = test::server(async || App::new().route("/ws", web::get().to(echo_upgrade))).await;
+    exchange_with(server, frames).await
+}
+
+async fn frame_exchange_under(frames: Vec<u8>, limit: usize) -> FrameObservation {
+    let server = test::server(move || async move {
+        App::new()
+            .state(LeptosServerFnConfig::new().with_payload_limit(limit))
+            .route("/ws", web::get().to(echo_upgrade))
+    })
+    .await;
+    exchange_with(server, frames).await
+}
+
+async fn exchange_with(server: test::TestServer, frames: Vec<u8>) -> FrameObservation {
     let connection = server.ws_at("/ws").await.unwrap();
     let (io, codec, _) = connection.into_inner();
     io.encode_slice(&frames).unwrap();
@@ -907,6 +921,14 @@ fn joined(first: Vec<u8>, second: Vec<u8>) -> Vec<u8> {
 }
 fn close(code: u16) -> FrameObservation {
     FrameObservation::Close(Some(code))
+}
+/// A fragmented message that opens with the frame `opening` of three
+/// bytes, followed by the frame `interrupting` of `length` bytes.
+fn interrupted(opening: u8, interrupting: u8, length: usize) -> Vec<u8> {
+    joined(
+        client_frame(opening, b"hel"),
+        client_frame(interrupting, &vec![b'x'; length]),
+    )
 }
 
 lets_expect! {
@@ -935,6 +957,99 @@ lets_expect! {
         to echo_reassembled_binary { equal(FrameObservation::Binary("hello".as_bytes().to_vec())) }
         when data_interrupts_the_fragment { let bytes = joined(frame(0x02, "hel".as_bytes()), frame(0x82, "lo".as_bytes())); to close_protocol_error { equal(close(1002)) } }
         when final_has_no_opening_fragment { let bytes = frame(0x80, "lo".as_bytes()); to close_protocol_error { equal(close(1002)) } }
+    }
+    expect(run_ntex(frame_exchange_under(interrupted(opening, interrupting, length), limit))) as a_fragmented_message_interrupted_by_a_data_frame {
+        let limit = 16;
+        let opening = 0x02;
+        let interrupting = 0x82;
+        let length = 2;
+        to close_protocol_error { equal(close(1002)) }
+        when the_frame_exceeds_the_limit { let length = 64; to close_message_too_big { equal(close(1009)) } }
+        when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
+        when the_frame_is_text {
+            let interrupting = 0x81;
+            to close_protocol_error { equal(close(1002)) }
+            when the_frame_exceeds_the_limit { let length = 64; to close_message_too_big { equal(close(1009)) } }
+            when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
+        }
+        when the_frame_opens_another_message {
+            let interrupting = 0x02;
+            to close_protocol_error { equal(close(1002)) }
+            when the_frame_exceeds_the_limit { let length = 64; to close_protocol_error { equal(close(1002)) } }
+            when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
+        }
+        when the_frame_opens_another_text_message {
+            let interrupting = 0x01;
+            to close_protocol_error { equal(close(1002)) }
+            when the_frame_exceeds_the_limit { let length = 64; to close_protocol_error { equal(close(1002)) } }
+            when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
+        }
+        when the_limit_exceeds_125_bytes {
+            let limit = 256;
+            let length = 200;
+            to close_protocol_error { equal(close(1002)) }
+            when the_frame_exceeds_the_limit { let length = 300; to close_message_too_big { equal(close(1009)) } }
+            when the_frame_is_text {
+                let interrupting = 0x81;
+                to close_protocol_error { equal(close(1002)) }
+                when the_frame_exceeds_the_limit { let length = 300; to close_message_too_big { equal(close(1009)) } }
+            }
+            when the_frame_opens_another_message {
+                let interrupting = 0x02;
+                to close_protocol_error { equal(close(1002)) }
+                when the_frame_exceeds_the_limit { let length = 300; to close_message_too_big { equal(close(1009)) } }
+            }
+            when the_frame_opens_another_text_message {
+                let interrupting = 0x01;
+                to close_protocol_error { equal(close(1002)) }
+                when the_frame_exceeds_the_limit { let length = 300; to close_message_too_big { equal(close(1009)) } }
+            }
+        }
+        when the_message_is_text {
+            let opening = 0x01;
+            to close_protocol_error { equal(close(1002)) }
+            when the_frame_exceeds_the_limit { let length = 64; to close_message_too_big { equal(close(1009)) } }
+            when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
+            when the_frame_is_text {
+                let interrupting = 0x81;
+                to close_protocol_error { equal(close(1002)) }
+                when the_frame_exceeds_the_limit { let length = 64; to close_message_too_big { equal(close(1009)) } }
+                when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
+            }
+            when the_frame_opens_another_message {
+                let interrupting = 0x02;
+                to close_protocol_error { equal(close(1002)) }
+                when the_frame_exceeds_the_limit { let length = 64; to close_protocol_error { equal(close(1002)) } }
+                when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
+            }
+            when the_frame_opens_another_text_message {
+                let interrupting = 0x01;
+                to close_protocol_error { equal(close(1002)) }
+                when the_frame_exceeds_the_limit { let length = 64; to close_protocol_error { equal(close(1002)) } }
+                when the_frame_exceeds_125_bytes { let length = 200; to close_message_too_big { equal(close(1009)) } }
+            }
+            when the_limit_exceeds_125_bytes {
+                let limit = 256;
+                let length = 200;
+                to close_protocol_error { equal(close(1002)) }
+                when the_frame_exceeds_the_limit { let length = 300; to close_message_too_big { equal(close(1009)) } }
+                when the_frame_is_text {
+                    let interrupting = 0x81;
+                    to close_protocol_error { equal(close(1002)) }
+                    when the_frame_exceeds_the_limit { let length = 300; to close_message_too_big { equal(close(1009)) } }
+                }
+                when the_frame_opens_another_message {
+                    let interrupting = 0x02;
+                    to close_protocol_error { equal(close(1002)) }
+                    when the_frame_exceeds_the_limit { let length = 300; to close_message_too_big { equal(close(1009)) } }
+                }
+                when the_frame_opens_another_text_message {
+                    let interrupting = 0x01;
+                    to close_protocol_error { equal(close(1002)) }
+                    when the_frame_exceeds_the_limit { let length = 300; to close_message_too_big { equal(close(1009)) } }
+                }
+            }
+        }
     }
 }
 

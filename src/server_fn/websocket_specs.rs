@@ -632,6 +632,240 @@ lets_expect! {
     }
 }
 
+/// What `Assembly::accept` did with one frame.
+#[derive(Debug, PartialEq)]
+enum Accepted {
+    /// It returned `Ok(None)`.
+    Kept,
+    /// It returned `Ok(Some(message))`, with the bytes of the message.
+    Delivered(Vec<u8>),
+    /// It returned `Err`, of this variant.
+    Refused(FrameFault),
+}
+
+/// The variant of a `FrameError`, without its description.
+#[derive(Debug, PartialEq)]
+enum FrameFault {
+    Protocol,
+    InvalidText,
+    TooBig,
+    Codec,
+}
+
+/// What one assembly with `limit` does with each frame of `frames`, in
+/// order, up to and including the first frame that it refuses.
+fn accepted(frames: Vec<Frame>, limit: usize) -> Vec<Accepted> {
+    let mut assembly = Assembly::default();
+    let mut outcomes = Vec::new();
+    for frame in frames {
+        let outcome = match assembly.accept(frame, limit) {
+            Ok(None) => Accepted::Kept,
+            Ok(Some(message)) => Accepted::Delivered(message.to_vec()),
+            Err(FrameError::Protocol(_)) => Accepted::Refused(FrameFault::Protocol),
+            Err(FrameError::InvalidText) => Accepted::Refused(FrameFault::InvalidText),
+            Err(FrameError::TooBig) => Accepted::Refused(FrameFault::TooBig),
+            Err(FrameError::Ntex(_)) => Accepted::Refused(FrameFault::Codec),
+        };
+        let refused = matches!(outcome, Accepted::Refused(_));
+        outcomes.push(outcome);
+        if refused {
+            break;
+        }
+    }
+    outcomes
+}
+
+fn followed_by(mut before: Vec<Frame>, next: Frame) -> Vec<Frame> {
+    before.push(next);
+    before
+}
+fn text_frame(payload: &[u8]) -> Frame {
+    Frame::Text(NBytes::copy_from_slice(payload))
+}
+fn binary_frame(payload: &[u8]) -> Frame {
+    Frame::Binary(NBytes::copy_from_slice(payload))
+}
+fn first_text(payload: &[u8]) -> Frame {
+    Frame::Continuation(Item::FirstText(NBytes::copy_from_slice(payload)))
+}
+fn first_binary(payload: &[u8]) -> Frame {
+    Frame::Continuation(Item::FirstBinary(NBytes::copy_from_slice(payload)))
+}
+fn continuation(payload: &[u8]) -> Frame {
+    Frame::Continuation(Item::Continue(NBytes::copy_from_slice(payload)))
+}
+fn last_fragment(payload: &[u8]) -> Frame {
+    Frame::Continuation(Item::Last(NBytes::copy_from_slice(payload)))
+}
+fn ping_frame() -> Frame {
+    Frame::Ping(NBytes::from_static(b"p"))
+}
+fn pong_frame() -> Frame {
+    Frame::Pong(NBytes::from_static(b"p"))
+}
+fn close_frame() -> Frame {
+    Frame::Close(None)
+}
+
+lets_expect! {
+    expect(accepted(frames, 4)) as message_assembly {
+        let before = Vec::<Frame>::new();
+        let next = binary_frame(b"ab");
+        let frames = followed_by(before, next);
+        to delivers_the_frame { equal(vec![Accepted::Delivered(b"ab".to_vec())]) }
+        when the_frame_is_text {
+            let next = text_frame(b"ab");
+            to delivers_the_frame { equal(vec![Accepted::Delivered(b"ab".to_vec())]) }
+        }
+        when the_frame_opens_a_fragmented_message {
+            let next = first_binary(b"ab");
+            to keeps_the_fragment { equal(vec![Accepted::Kept]) }
+        }
+        when the_frame_opens_a_fragmented_text_message {
+            let next = first_text(b"ab");
+            to keeps_the_fragment { equal(vec![Accepted::Kept]) }
+        }
+        when the_frame_continues_a_message_that_is_not_open {
+            let next = continuation(b"ab");
+            to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Refused(FrameFault::Protocol)]) }
+            when the_frame_exceeds_the_limit {
+                let next = continuation(b"abcde");
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Refused(FrameFault::Protocol)]) }
+            }
+        }
+        when the_frame_ends_a_message_that_is_not_open {
+            let next = last_fragment(b"ab");
+            to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Refused(FrameFault::Protocol)]) }
+            when the_frame_exceeds_the_limit {
+                let next = last_fragment(b"abcde");
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Refused(FrameFault::Protocol)]) }
+            }
+        }
+        when the_frame_is_a_ping {
+            let next = ping_frame();
+            to delivers_nothing { equal(vec![Accepted::Kept]) }
+            when the_ping_exceeds_the_limit {
+                let next = Frame::Ping(NBytes::from_static(b"abcde"));
+                to delivers_nothing { equal(vec![Accepted::Kept]) }
+            }
+        }
+        when the_frame_is_a_pong {
+            let next = pong_frame();
+            to delivers_nothing { equal(vec![Accepted::Kept]) }
+        }
+        when the_frame_is_a_close {
+            let next = close_frame();
+            to delivers_nothing { equal(vec![Accepted::Kept]) }
+        }
+        when a_fragmented_message_is_open {
+            let before = vec![first_binary(b"ab")];
+            let next = continuation(b"cd");
+            to keeps_the_continuation { equal(vec![Accepted::Kept, Accepted::Kept]) }
+            when the_frame_ends_the_message {
+                let next = last_fragment(b"cd");
+                to delivers_the_message { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec())]) }
+            }
+            when a_complete_data_frame_interrupts_the_message {
+                let next = binary_frame(b"cd");
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                when the_frame_is_text {
+                    let next = text_frame(b"cd");
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                }
+                when the_frame_is_invalid_text {
+                    let next = text_frame(&[0xff]);
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                }
+                when the_frame_exceeds_the_limit {
+                    let next = binary_frame(b"cdefg");
+                    to refuses_it_as_too_big { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::TooBig)]) }
+                }
+            }
+            when another_fragmented_message_opens_inside_it {
+                let next = first_binary(b"cd");
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                when the_other_message_is_text {
+                    let next = first_text(b"cd");
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                }
+                when the_fragment_exceeds_the_limit {
+                    let next = first_binary(b"cdefg");
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                }
+            }
+            when a_ping_arrives_between_its_fragments {
+                let before = vec![first_binary(b"ab"), ping_frame()];
+                let next = last_fragment(b"cd");
+                to delivers_the_message { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Delivered(b"abcd".to_vec())]) }
+            }
+            when a_pong_arrives_between_its_fragments {
+                let before = vec![first_binary(b"ab"), pong_frame()];
+                let next = last_fragment(b"cd");
+                to delivers_the_message { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Delivered(b"abcd".to_vec())]) }
+            }
+            when a_close_arrives_between_its_fragments {
+                let before = vec![first_binary(b"ab"), close_frame()];
+                let next = last_fragment(b"cd");
+                to delivers_the_message { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Delivered(b"abcd".to_vec())]) }
+            }
+            when the_message_is_text {
+                let before = vec![first_text(b"ab")];
+                to keeps_the_continuation { equal(vec![Accepted::Kept, Accepted::Kept]) }
+                when the_frame_ends_the_message {
+                    let next = last_fragment(b"cd");
+                    to delivers_the_message { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec())]) }
+                }
+                when a_complete_data_frame_interrupts_the_message {
+                    let next = binary_frame(b"cd");
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    when the_frame_is_text {
+                        let next = text_frame(b"cd");
+                        to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    }
+                }
+                when another_fragmented_message_opens_inside_it {
+                    let next = first_binary(b"cd");
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    when the_other_message_is_text {
+                        let next = first_text(b"cd");
+                        to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                    }
+                }
+            }
+            when a_continuation_was_kept {
+                let before = vec![first_binary(b"ab"), continuation(b"c")];
+                let next = last_fragment(b"d");
+                to delivers_the_message { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Delivered(b"abcd".to_vec())]) }
+                when a_complete_data_frame_interrupts_the_message {
+                    let next = binary_frame(b"d");
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                }
+                when another_fragmented_message_opens_inside_it {
+                    let next = first_binary(b"d");
+                    to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Kept, Accepted::Refused(FrameFault::Protocol)]) }
+                }
+            }
+        }
+        when a_fragmented_message_was_delivered {
+            let before = vec![first_binary(b"ab"), last_fragment(b"cd")];
+            let next = binary_frame(b"ef");
+            to delivers_the_frame { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec()), Accepted::Delivered(b"ef".to_vec())]) }
+            when the_frame_opens_a_fragmented_message {
+                let next = first_binary(b"ef");
+                to keeps_the_fragment { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec()), Accepted::Kept]) }
+            }
+            when the_frame_continues_a_message_that_is_not_open {
+                let next = continuation(b"ef");
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec()), Accepted::Refused(FrameFault::Protocol)]) }
+            }
+            when the_frame_ends_a_message_that_is_not_open {
+                let next = last_fragment(b"ef");
+                to refuses_it_as_a_protocol_violation { equal(vec![Accepted::Kept, Accepted::Delivered(b"abcd".to_vec()), Accepted::Refused(FrameFault::Protocol)]) }
+            }
+        }
+    }
+}
+
 struct RecordingCodec {
     inner: CheckedCodec,
     capacities: std::cell::RefCell<Vec<usize>>,

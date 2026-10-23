@@ -1,0 +1,18 @@
+about = "a control frame given to the assembly drops the fragmented message that is open"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_message_assembly::when_a_fragmented_message_is_open::when_a_ping_arrives_between_its_fragments::to_delivers_the_message",
+    "server_fn::websocket::specs::expect_message_assembly::when_a_fragmented_message_is_open::when_a_pong_arrives_between_its_fragments::to_delivers_the_message",
+    "server_fn::websocket::specs::expect_message_assembly::when_a_fragmented_message_is_open::when_a_close_arrives_between_its_fragments::to_delivers_the_message",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            _ => return Ok(None),\n"
+replace = """
+            _ => {
+                self.0 = None;
+                return Ok(None);
+            }
+"""

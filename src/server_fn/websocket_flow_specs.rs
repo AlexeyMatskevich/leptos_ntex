@@ -10,7 +10,7 @@ use lets_expect::*;
 use ntex::io::{Io, testing::IoTest};
 use server_fn::error::ServerFnError;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     task::Waker,
