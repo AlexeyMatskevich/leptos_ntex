@@ -1,7 +1,9 @@
 //! Messages through a connection over the transport of
 //! `ntex::io::testing`: the task that [`serve`] spawns, the exchange
-//! that [`pump`] runs, and the reads of [`poll_frame`], with the stand in
-//! the places of the client and of the server function.
+//! that [`pump`] runs, the reads of [`poll_frame`] and the closing that
+//! [`close`] does, with the stand in the places of the client and of the
+//! server function; and what [`hand_over`] gives the input of the
+//! function once an exchange ended.
 
 use super::*;
 use crate::tests::support::{runtime, wire::MemoryPeer, ws as client};
@@ -38,10 +40,25 @@ struct Flow {
 /// current runtime.
 fn flow(config: &LeptosServerFnConfig) -> Flow {
     let (client, server) = IoTest::create();
+    flow_over(client, server, config, None)
+}
+
+/// [`flow`] over the halves `client` and `server` of a transport, whose
+/// connection waits for at most `closing_wait` while it closes, when
+/// given.
+fn flow_over(
+    client: IoTest,
+    server: IoTest,
+    config: &LeptosServerFnConfig,
+    closing_wait: Option<ntex::time::Millis>,
+) -> Flow {
     let io = Io::new(server, ntex::SharedCfg::default());
     let server_half = io.get_ref();
     let (cancel, ended) = oneshot::channel();
-    let (connection, (input, output)) = Connection::new::<ServerFnError>(config, Some(cancel));
+    let (mut connection, (input, output)) = Connection::new::<ServerFnError>(config, Some(cancel));
+    if let Some(closing_wait) = closing_wait {
+        connection.closing_wait = closing_wait;
+    }
     serve(io.boxed(), connection);
     Flow {
         peer: MemoryPeer::over(client),
@@ -846,14 +863,15 @@ fn the_end_of_an_exchange(departure: Departure) -> End {
             limit,
             input,
             output: from_output,
-            terminal_error,
             ..
         } = connection;
+        let codec = CheckedCodec::new(limit);
         runtime::within(
             "the end of the exchange",
-            pump(&io, limit, terminal_error, input, from_output),
+            pump(&io, &codec, limit, input, from_output),
         )
         .await
+        .0
     })
 }
 
@@ -880,6 +898,1602 @@ lets_expect! {
         when the_output_of_the_function_ends {
             let departure = Departure::TheOutputEnds;
             to ends_with_the_output { match_pattern!(End::OutputFinished) }
+        }
+    }
+}
+
+/// A closing wait that no step of the specifications that set it reaches:
+/// ten minutes.
+const A_LONG_CLOSING_WAIT: ntex::time::Millis = ntex::time::Millis(600_000);
+
+/// The payload limit of the connections of [`a_closing`].
+const CLOSING_LIMIT: usize = 64;
+
+/// The bytes that a client may take from the server half while the
+/// runtime settles in [`a_closing`].
+const CLOSING_ALLOWANCE: usize = 64 * 1024;
+
+/// How the exchange of a connection ends.
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    /// The client writes a Close frame with code 1000 and the description
+    /// `bye`.
+    TheClientCloses,
+    /// The function drops its output.
+    TheOutputEnds,
+    /// The client writes the first fragment of a binary message, and the
+    /// function drops its output once the server half has taken the bytes
+    /// of that fragment from the transport.
+    AFragmentThenTheOutputEnds,
+    /// The client writes a binary frame with the RSV1 bit set.
+    AFrameWithReservedBits,
+    /// The client writes a text frame whose payload is the byte `0xff`.
+    InvalidText,
+    /// The client writes a binary frame of [`CLOSING_LIMIT`] + 1 bytes.
+    AMessageOverTheLimit,
+}
+
+impl Ending {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::TheClientCloses => {
+                client::client_frame(0x88, &[&1000_u16.to_be_bytes()[..], b"bye"].concat())
+            }
+            Self::TheOutputEnds => Vec::new(),
+            Self::AFragmentThenTheOutputEnds => client::client_frame(0x02, b"a"),
+            Self::AFrameWithReservedBits => client::client_frame(0xc2, b"x"),
+            Self::InvalidText => client::client_frame(0x81, &[0xff]),
+            Self::AMessageOverTheLimit => {
+                client::client_frame(FINAL_BINARY, &[0; CLOSING_LIMIT + 1])
+            }
+        }
+    }
+}
+
+/// What happens once the client has read the Close frame of the server.
+#[derive(Clone, Copy, Debug)]
+enum Then {
+    /// Nothing.
+    TheClientStaysSilent,
+    /// The client writes a Close frame with code 1000.
+    TheClientAnswersWithAClose,
+    /// The client writes a Ping frame.
+    TheClientSendsAPing,
+    /// The client writes a binary frame with the RSV1 bit set and then a
+    /// Close frame with code 1000.
+    TheClientSendsAnInvalidFrameThenAClose,
+    /// The client writes the last fragment of a binary message and then a
+    /// Close frame with code 1000.
+    TheClientEndsAMessageThenCloses,
+    /// The client writes the first fragment of a binary message and then a
+    /// Close frame with code 1000.
+    TheClientStartsAMessageThenCloses,
+    /// A timeout is flagged on the server half of the transport with
+    /// `IoRef::notify_timeout`.
+    ATimeoutIsFlagged,
+    /// The client half of the transport is dropped.
+    TheStreamOfTheClientEnds,
+}
+
+impl Then {
+    fn bytes(self) -> Vec<u8> {
+        let close = client::client_frame(0x88, &1000_u16.to_be_bytes());
+        match self {
+            Self::TheClientAnswersWithAClose => close,
+            Self::TheClientSendsAPing => client::client_frame(0x89, b"ping"),
+            Self::TheClientSendsAnInvalidFrameThenAClose => {
+                [client::client_frame(0xc2, b"x"), close].concat()
+            }
+            Self::TheClientEndsAMessageThenCloses => {
+                [client::client_frame(0x80, b"b"), close].concat()
+            }
+            Self::TheClientStartsAMessageThenCloses => {
+                [client::client_frame(0x02, b"c"), close].concat()
+            }
+            Self::TheClientStaysSilent
+            | Self::ATimeoutIsFlagged
+            | Self::TheStreamOfTheClientEnds => Vec::new(),
+        }
+    }
+}
+
+/// What a connection did while it closed.
+#[derive(Debug)]
+struct Closing {
+    /// The Close frame of the server: the first frame that the client read
+    /// once the exchange ended.
+    goodbye: client::Frame,
+    /// The bytes that the server half wrote after it, once `then`
+    /// happened and the runtime settled.
+    written_after: Vec<u8>,
+    /// The number of bytes that the client wrote that the server half had
+    /// not taken from the transport then.
+    untaken: usize,
+    /// Whether `IoRef::is_closed` held for the server half then: it was
+    /// closing or closed.
+    closing: bool,
+    /// Whether the server half had been dropped then, as it is once ntex
+    /// terminated the transport.
+    released: bool,
+}
+
+/// The Close frame of a server with `code` and `description`.
+fn close_frame(code: u16, description: &str) -> client::Frame {
+    client::Frame {
+        fin: true,
+        opcode: ws::OpCode::Close,
+        payload: [&code.to_be_bytes()[..], description.as_bytes()].concat(),
+    }
+}
+
+/// The Close frame of a server without a code.
+fn close_frame_without_a_code() -> client::Frame {
+    client::Frame {
+        fin: true,
+        opcode: ws::OpCode::Close,
+        payload: Vec::new(),
+    }
+}
+
+/// Ends the exchange of a connection with [`CLOSING_LIMIT`] as
+/// `payload_limit` and [`A_LONG_CLOSING_WAIT`] as its closing wait, whose
+/// function keeps its input without reading it, as `ending` tells; reads
+/// the Close frame of the server as the client; lets `then` happen; lets
+/// the client take up to [`CLOSING_ALLOWANCE`] bytes while the runtime
+/// settles; and returns what the connection did.
+fn a_closing(ending: Ending, then: Then) -> Closing {
+    runtime::run(move || async move {
+        let (client, server) = IoTest::create();
+        let watch = client.clone();
+        let Flow {
+            peer,
+            io,
+            input: _input,
+            output,
+            ended: _ended,
+        } = flow_over(
+            client,
+            server,
+            &LeptosServerFnConfig::new().with_payload_limit(CLOSING_LIMIT),
+            Some(A_LONG_CLOSING_WAIT),
+        );
+        let mut peer = Some(peer);
+        let mut output = Some(output);
+        if let Ending::TheOutputEnds = ending {
+            drop(output.take());
+        }
+        let goodbye = {
+            let peer = peer.as_mut().expect("the client half is held");
+            peer.send(&ending.bytes());
+            if let Ending::AFragmentThenTheOutputEnds = ending {
+                reached("the server taking every byte of the client", || {
+                    peer.untaken() == 0
+                })
+                .await;
+                drop(output.take());
+            }
+            peer.frames(1).await.remove(0)
+        };
+        match then {
+            Then::ATimeoutIsFlagged => io.notify_timeout(),
+            Then::TheStreamOfTheClientEnds => drop(peer.take()),
+            then => peer
+                .as_ref()
+                .expect("the client half is held")
+                .send(&then.bytes()),
+        }
+        watch.remote_buffer_cap(CLOSING_ALLOWANCE);
+        runtime::settle().await;
+        Closing {
+            goodbye,
+            written_after: watch.read_any().to_vec(),
+            untaken: watch.remote_buffer(|bytes| bytes.len()),
+            closing: io.is_closed(),
+            released: watch.is_server_dropped(),
+        }
+    })
+}
+
+lets_expect! {
+    expect(a_closing(ending, then)) as connection_closing {
+        let then = Then::TheClientStaysSilent;
+        when the_client_closed_first {
+            let ending = Ending::TheClientCloses;
+            to echoes_the_code_and_the_description { have(goodbye) equal(close_frame(1000, "bye")) }
+            to closes_the_transport { have(closing) be_true }
+            to releases_the_transport { have(released) be_true }
+            to writes_nothing_after_the_close { have(written_after) equal(Vec::<u8>::new()) }
+        }
+        when the_output_of_the_function_finished {
+            let ending = Ending::TheOutputEnds;
+            to sends_a_close_without_a_code { have(goodbye) equal(close_frame_without_a_code()) }
+            to keeps_the_transport_open_while_the_client_is_silent { have(closing) be_false }
+            when the_client_answers_with_a_close {
+                let then = Then::TheClientAnswersWithAClose;
+                to closes_the_transport { have(closing) be_true }
+                to releases_the_transport { have(released) be_true }
+            }
+            when the_client_sends_a_ping {
+                let then = Then::TheClientSendsAPing;
+                to keeps_the_transport_open { have(closing) be_false }
+                to does_not_answer_it { have(written_after) equal(Vec::<u8>::new()) }
+            }
+            when the_client_sends_an_invalid_frame_then_a_close {
+                let then = Then::TheClientSendsAnInvalidFrameThenAClose;
+                to takes_the_bytes_of_the_client { have(untaken) equal(0) }
+                to writes_nothing_after_the_close { have(written_after) equal(Vec::<u8>::new()) }
+                to keeps_the_transport_open { have(closing) be_false }
+            }
+            when a_timeout_is_flagged_on_the_transport {
+                let then = Then::ATimeoutIsFlagged;
+                to keeps_the_transport_open { have(closing) be_false }
+            }
+            when the_stream_of_the_client_ends {
+                let then = Then::TheStreamOfTheClientEnds;
+                to releases_the_transport { have(released) be_true }
+            }
+        }
+        when the_output_of_the_function_finished_while_a_message_of_the_client_was_open {
+            let ending = Ending::AFragmentThenTheOutputEnds;
+            to sends_a_close_without_a_code { have(goodbye) equal(close_frame_without_a_code()) }
+            when the_client_ends_that_message_then_closes {
+                let then = Then::TheClientEndsAMessageThenCloses;
+                to closes_the_transport { have(closing) be_true }
+                to releases_the_transport { have(released) be_true }
+            }
+            when the_client_starts_another_message_then_closes {
+                let then = Then::TheClientStartsAMessageThenCloses;
+                to keeps_the_transport_open { have(closing) be_false }
+                to writes_nothing_after_the_close { have(written_after) equal(Vec::<u8>::new()) }
+            }
+        }
+        when the_client_broke_the_protocol {
+            let then = Then::TheClientAnswersWithAClose;
+            when with_reserved_bits {
+                let ending = Ending::AFrameWithReservedBits;
+                to closes_with_1002 { have(goodbye) equal(close_frame(1002, "reserved frame bits without an extension")) }
+                to takes_the_bytes_of_the_client { have(untaken) equal(0) }
+                to writes_nothing_after_the_close { have(written_after) equal(Vec::<u8>::new()) }
+                to keeps_the_transport_open_after_the_close_of_the_client { have(closing) be_false }
+                when the_stream_of_the_client_ends {
+                    let then = Then::TheStreamOfTheClientEnds;
+                    to releases_the_transport { have(released) be_true }
+                }
+                when a_timeout_is_flagged_on_the_transport {
+                    let then = Then::ATimeoutIsFlagged;
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+            }
+            when with_invalid_text {
+                let ending = Ending::InvalidText;
+                to closes_with_1007 { have(goodbye) equal(close_frame(1007, "text frame payload is not valid UTF-8")) }
+                to takes_the_bytes_of_the_client { have(untaken) equal(0) }
+                to writes_nothing_after_the_close { have(written_after) equal(Vec::<u8>::new()) }
+                to keeps_the_transport_open_after_the_close_of_the_client { have(closing) be_false }
+                when the_stream_of_the_client_ends {
+                    let then = Then::TheStreamOfTheClientEnds;
+                    to releases_the_transport { have(released) be_true }
+                }
+                when a_timeout_is_flagged_on_the_transport {
+                    let then = Then::ATimeoutIsFlagged;
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+            }
+            when with_a_message_over_the_limit {
+                let ending = Ending::AMessageOverTheLimit;
+                to closes_with_1009 { have(goodbye) equal(close_frame(1009, "message exceeds limit of 64 bytes")) }
+                to takes_the_bytes_of_the_client { have(untaken) equal(0) }
+                to writes_nothing_after_the_close { have(written_after) equal(Vec::<u8>::new()) }
+                to keeps_the_transport_open_after_the_close_of_the_client { have(closing) be_false }
+                when the_stream_of_the_client_ends {
+                    let then = Then::TheStreamOfTheClientEnds;
+                    to releases_the_transport { have(released) be_true }
+                }
+                when a_timeout_is_flagged_on_the_transport {
+                    let then = Then::ATimeoutIsFlagged;
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+            }
+        }
+    }
+}
+
+/// How long [`the_close_for_the_client`] lets the client read up to the
+/// end of the connection after the Close frame of the server: above the
+/// short closing wait of its table and below [`A_LONG_CLOSING_WAIT`].
+const END_CEILING: ntex::time::Millis = ntex::time::Millis(5_000);
+
+/// What the client of a connection read once its exchange ended.
+#[derive(Debug)]
+struct ClientEnd {
+    /// The Close frame of the server.
+    goodbye: client::Frame,
+    /// The bytes that followed it up to the end of the connection, when
+    /// the client read that end within [`END_CEILING`]; `None` otherwise.
+    after_the_close: Option<Vec<u8>>,
+}
+
+/// Ends the exchange of a connection with `closing_wait` as its closing
+/// wait, whose function keeps its input without reading it, as `ending`
+/// tells, and reads as the client the Close frame of the server and then,
+/// for at most [`END_CEILING`], up to the end of the connection; the
+/// client writes nothing after `ending`.
+fn the_close_for_the_client(ending: Ending, closing_wait: ntex::time::Millis) -> ClientEnd {
+    runtime::run(move || async move {
+        let (client, server) = IoTest::create();
+        let Flow {
+            mut peer,
+            input: _input,
+            output,
+            ended: _ended,
+            ..
+        } = flow_over(
+            client,
+            server,
+            &LeptosServerFnConfig::new(),
+            Some(closing_wait),
+        );
+        let mut output = Some(output);
+        if let Ending::TheOutputEnds = ending {
+            drop(output.take());
+        }
+        peer.send(&ending.bytes());
+        let goodbye = peer.frames(1).await.remove(0);
+        let ended = ntex::time::timeout(END_CEILING, peer.read_to_end()).await;
+        ClientEnd {
+            goodbye,
+            after_the_close: ended.ok().map(|ended| ended.after_head),
+        }
+    })
+}
+
+lets_expect! {
+    expect(the_close_for_the_client(ending, closing_wait)) as the_end_of_a_connection_for_its_client {
+        when the_client_closed_first {
+            let ending = Ending::TheClientCloses;
+            let closing_wait = A_LONG_CLOSING_WAIT;
+            to receives_the_echo_of_its_close { have(goodbye) equal(close_frame(1000, "bye")) }
+            to sees_the_connection_end_after_the_echo_before_the_closing_wait {
+                have(after_the_close) equal(Some(Vec::<u8>::new()))
+            }
+        }
+        when the_output_of_the_function_finished_and_the_client_stays_silent {
+            let ending = Ending::TheOutputEnds;
+            let closing_wait = ntex::time::Millis(100);
+            to receives_a_close_without_a_code { have(goodbye) equal(close_frame_without_a_code()) }
+            to sees_the_connection_end_after_the_closing_wait {
+                have(after_the_close) equal(Some(Vec::<u8>::new()))
+            }
+        }
+        when the_client_broke_the_protocol_and_stays_silent {
+            let ending = Ending::AFrameWithReservedBits;
+            let closing_wait = ntex::time::Millis(100);
+            to receives_a_close_with_1002 {
+                have(goodbye) equal(close_frame(1002, "reserved frame bits without an extension"))
+            }
+            to sees_the_connection_end_after_the_closing_wait {
+                have(after_the_close) equal(Some(Vec::<u8>::new()))
+            }
+        }
+    }
+}
+
+/// The bytes of the Close frame without a code that a server writes.
+const CLOSE_WITHOUT_A_CODE: [u8; 2] = [0x88, 0x00];
+
+/// A payload limit above 125 bytes for [`a_close`].
+const A_LIMIT_ABOVE_125_BYTES: usize = 256;
+
+/// What happens on a transport while [`close`] runs over its server half.
+#[derive(Clone, Copy, Debug)]
+enum Event {
+    /// Nothing.
+    Nothing,
+    /// The client writes a Close frame with code 1000.
+    AClose,
+    /// The client writes a Ping frame.
+    APing,
+    /// The client writes a Pong frame.
+    APong,
+    /// The client writes a text frame.
+    AText,
+    /// The client writes a binary frame.
+    ABinary,
+    /// The client writes a text message in three fragments: a first one, a
+    /// continuation and a last one.
+    AFragmentedText,
+    /// The client writes a binary message in two fragments: a first one and
+    /// a last one.
+    AFragmentedBinary,
+    /// The client writes a text frame whose payload is the byte `0xff`,
+    /// which is not UTF-8.
+    ATextThatIsNotUtf8,
+    /// The client writes a binary frame of `payload_limit` + 1 bytes.
+    ABinaryOverTheLimit,
+    /// The client writes the first fragment of a binary message of
+    /// `payload_limit` + 1 bytes.
+    AFirstFragmentOverTheLimit,
+    /// The client writes a binary message in two fragments of
+    /// `payload_limit` / 2 + 1 bytes each: a first one and a last one.
+    AFragmentedMessageOverTheLimit,
+    /// The client writes a text message in two fragments whose payload, the
+    /// byte `0xff` and then `a`, is not UTF-8.
+    AFragmentedTextThatIsNotUtf8,
+    /// The client writes the first fragment of a text message and then a
+    /// complete text frame.
+    AFragmentThenACompleteText,
+    /// The client writes a binary frame of 126 bytes.
+    ABinaryLongerThan125Bytes,
+    /// The client writes the first fragment of a text message and then the
+    /// first fragment of another one.
+    AFragmentThenAnotherFirstFragment,
+    /// The client writes a Ping frame of 126 bytes.
+    APingLongerThan125Bytes,
+    /// The client writes a Ping frame without the FIN bit.
+    AFragmentedPing,
+    /// The client writes a binary frame with the RSV1 bit set and then a
+    /// Close frame with code 1000.
+    AnInvalidFrameThenAClose,
+    /// The client writes a Close frame with code 1000 whose reason is the
+    /// byte `0xff`, which is not UTF-8, and then a Close frame with code
+    /// 1000.
+    ACloseWithAReasonThatIsNotUtf8ThenAClose,
+    /// The client writes a continuation frame, while it has started no
+    /// fragmented message, and then a Close frame with code 1000.
+    ALoneContinuationThenAClose,
+    /// A timeout is flagged on the server half with
+    /// `IoRef::notify_timeout`.
+    ATimeoutFlagged,
+    /// The client half of the transport is dropped.
+    TheEndOfTheStream,
+    /// Reading the server half fails.
+    AReadError,
+    /// Writing the server half fails, from before [`close`] runs, so that
+    /// the write of its Close frame fails.
+    AWriteError,
+}
+
+impl Event {
+    /// The bytes that the client writes for this event to a connection with
+    /// `limit` as `payload_limit`.
+    fn bytes(self, limit: usize) -> Vec<u8> {
+        let close = client::client_frame(0x88, &1000_u16.to_be_bytes());
+        match self {
+            Self::AClose => close,
+            Self::APing => client::client_frame(0x89, b"ping"),
+            Self::APong => client::client_frame(0x8a, b"pong"),
+            Self::AText => client::client_frame(0x81, b"text"),
+            Self::ABinary => client::client_frame(FINAL_BINARY, b"binary"),
+            Self::AFragmentedText => [
+                client::client_frame(0x01, b"a"),
+                client::client_frame(0x00, b"b"),
+                client::client_frame(0x80, b"c"),
+            ]
+            .concat(),
+            Self::AFragmentedBinary => [
+                client::client_frame(0x02, b"a"),
+                client::client_frame(0x80, b"b"),
+            ]
+            .concat(),
+            Self::ATextThatIsNotUtf8 => client::client_frame(0x81, &[0xff]),
+            Self::ABinaryOverTheLimit => client::client_frame(FINAL_BINARY, &vec![0; limit + 1]),
+            Self::AFirstFragmentOverTheLimit => client::client_frame(0x02, &vec![0; limit + 1]),
+            Self::AFragmentedMessageOverTheLimit => [
+                client::client_frame(0x02, &vec![0; limit / 2 + 1]),
+                client::client_frame(0x80, &vec![0; limit / 2 + 1]),
+            ]
+            .concat(),
+            Self::AFragmentedTextThatIsNotUtf8 => [
+                client::client_frame(0x01, &[0xff]),
+                client::client_frame(0x80, b"a"),
+            ]
+            .concat(),
+            Self::AFragmentThenACompleteText => [
+                client::client_frame(0x01, b"a"),
+                client::client_frame(0x81, b"text"),
+            ]
+            .concat(),
+            Self::ABinaryLongerThan125Bytes => client::client_frame(FINAL_BINARY, &[0; 126]),
+            Self::AFragmentThenAnotherFirstFragment => [
+                client::client_frame(0x01, b"a"),
+                client::client_frame(0x01, b"b"),
+            ]
+            .concat(),
+            Self::APingLongerThan125Bytes => client::client_frame(0x89, &[0; 126]),
+            Self::AFragmentedPing => client::client_frame(0x09, b"ping"),
+            Self::AnInvalidFrameThenAClose => [client::client_frame(0xc2, b"x"), close].concat(),
+            Self::ACloseWithAReasonThatIsNotUtf8ThenAClose => {
+                [client::client_frame(0x88, &[0x03, 0xe8, 0xff]), close].concat()
+            }
+            Self::ALoneContinuationThenAClose => [client::client_frame(0x00, b"x"), close].concat(),
+            Self::Nothing
+            | Self::ATimeoutFlagged
+            | Self::TheEndOfTheStream
+            | Self::AReadError
+            | Self::AWriteError => Vec::new(),
+        }
+    }
+}
+
+/// What stops the transport before [`close`] runs over its server half.
+#[derive(Clone, Copy, Debug)]
+enum Before {
+    /// Nothing: the transport has not stopped.
+    Nothing,
+    /// The client half of the transport is dropped.
+    TheEndOfTheStream,
+    /// Reading the server half fails.
+    AReadError,
+    /// Writing the server half fails at a write of a byte.
+    AWriteError,
+}
+
+/// What the client writes once the runtime settled after the event of
+/// [`a_close`].
+#[derive(Clone, Copy, Debug)]
+enum Next {
+    /// Nothing.
+    Nothing,
+    /// A Close frame with code 1000.
+    AClose,
+}
+
+/// What [`close`] did over the server half of a transport.
+#[derive(Debug)]
+struct Closed {
+    /// Whether its future had returned.
+    returned: bool,
+    /// The bytes that the server half wrote to the client.
+    written: Vec<u8>,
+    /// Whether `IoRef::is_closed` held for the server half: it was closing
+    /// or closed.
+    closing: bool,
+}
+
+/// Lets `before` happen to a transport of `ntex::io::testing` and, unless
+/// it is [`Before::Nothing`], waits until the server half stops; runs
+/// [`close`] with `goodbye`, `wait`, [`A_LONG_CLOSING_WAIT`] and the codec
+/// of a connection with `limit` as `payload_limit` over the server half, in
+/// a task of its own that keeps the server half once `close` returned; lets
+/// the runtime settle; lets `event` happen; lets the runtime settle again;
+/// unless `next` is [`Next::Nothing`], has the client write what it names
+/// and lets the runtime settle once more; and returns what `close` did by
+/// then.
+fn a_close(
+    before: Before,
+    limit: usize,
+    goodbye: Goodbye,
+    wait: Wait,
+    event: Event,
+    next: Next,
+) -> Closed {
+    runtime::run(move || async move {
+        let (client, server) = IoTest::create();
+        client.remote_buffer_cap(CLOSING_ALLOWANCE);
+        // Each half of `ntex::io::testing` that is dropped ends the stream
+        // of the other, so the client half is kept until the end, unless
+        // `event` drops it.
+        let watch = client.clone();
+        let mut client = Some(client);
+        if let Event::AWriteError = event {
+            watch.write_error(std::io::Error::other("the write fails"));
+        }
+        let io = Io::new(server, ntex::SharedCfg::default());
+        let server_half = io.get_ref();
+        match before {
+            Before::Nothing => {}
+            Before::TheEndOfTheStream => drop(client.take()),
+            Before::AReadError => watch.read_error(std::io::Error::other("the read fails")),
+            Before::AWriteError => {
+                watch.write_error(std::io::Error::other("the write fails"));
+                server_half
+                    .encode_slice(b"x")
+                    .expect("the transport is open");
+            }
+        }
+        if !matches!(before, Before::Nothing) {
+            reached("the transport stopping", || server_half.is_closed()).await;
+        }
+        let returned = Rc::new(Cell::new(false));
+        let kept = Rc::new(RefCell::new(None));
+        ntex::rt::spawn({
+            let returned = returned.clone();
+            let kept = kept.clone();
+            async move {
+                let io = io.boxed();
+                let codec = CheckedCodec::new(limit);
+                close(&io, &codec, (goodbye, wait), A_LONG_CLOSING_WAIT).await;
+                returned.set(true);
+                *kept.borrow_mut() = Some(io);
+            }
+        });
+        runtime::settle().await;
+        match event {
+            Event::ATimeoutFlagged => server_half.notify_timeout(),
+            Event::TheEndOfTheStream => drop(client.take()),
+            Event::AReadError => watch.read_error(std::io::Error::other("the read fails")),
+            event => watch.write(event.bytes(limit)),
+        }
+        runtime::settle().await;
+        if let Next::AClose = next {
+            watch.write(client::client_frame(0x88, &1000_u16.to_be_bytes()));
+            runtime::settle().await;
+        }
+        Closed {
+            returned: returned.get(),
+            written: watch.read_any().to_vec(),
+            closing: server_half.is_closed(),
+        }
+    })
+}
+
+// The rows of `Goodbye::Silent` and of `Wait::Nothing` have no event that
+// happens while `close` runs: in them `close` has returned before it, as
+// their leaves `returns_at_once` show. The frames of the client have rows
+// under `Wait::PeerClose` alone: under `Wait::PeerEnd` the connection
+// reads the bytes of the client with `Drain`, which decodes no frame.
+lets_expect! {
+    expect(a_close(before, limit, goodbye, wait, event, next)) as connection_close {
+        let before = Before::Nothing;
+        let limit = CLOSING_LIMIT;
+        let event = Event::Nothing;
+        let next = Next::Nothing;
+        when saying_nothing {
+            let goodbye = Goodbye::Silent;
+            when waiting_for_nothing {
+                let wait = Wait::Nothing;
+                to returns_at_once { have(returned) be_true }
+                to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                to leaves_the_transport_open { have(closing) be_false }
+            }
+            when waiting_for_the_close_of_the_client {
+                let wait = Wait::PeerClose;
+                to returns_at_once { have(returned) be_true }
+                to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                to leaves_the_transport_open { have(closing) be_false }
+            }
+            when waiting_for_the_end_of_the_client {
+                let wait = Wait::PeerEnd;
+                to returns_at_once { have(returned) be_true }
+                to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                to leaves_the_transport_open { have(closing) be_false }
+            }
+        }
+        when sending_a_close {
+            let goodbye = Goodbye::Close(None);
+            when waiting_for_nothing {
+                let wait = Wait::Nothing;
+                to writes_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                to returns_at_once { have(returned) be_true }
+                to closes_the_transport { have(closing) be_true }
+                when with_a_code_and_a_description {
+                    let goodbye = Goodbye::Close(Some(CloseReason {
+                        code: CloseCode::Normal,
+                        description: Some("bye".to_owned()),
+                    }));
+                    to writes_the_close_with_them {
+                        have(written) equal(vec![0x88, 0x05, 0x03, 0xe8, b'b', b'y', b'e'])
+                    }
+                }
+                when writing_the_transport_fails {
+                    let event = Event::AWriteError;
+                    to returns { have(returned) be_true }
+                    to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    to closes_the_transport { have(closing) be_true }
+                }
+                when the_transport_stopped_before_the_close {
+                    let goodbye = Goodbye::Close(Some(CloseReason {
+                        code: CloseCode::Normal,
+                        description: Some("bye".to_owned()),
+                    }));
+                    when the_stream_of_the_client_ended {
+                        let before = Before::TheEndOfTheStream;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                    when reading_the_transport_failed {
+                        let before = Before::AReadError;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                    when writing_the_transport_failed {
+                        let before = Before::AWriteError;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                }
+            }
+            when waiting_for_the_close_of_the_client {
+                let wait = Wait::PeerClose;
+                to writes_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                to waits_while_the_client_is_silent { have(returned) be_false }
+                to keeps_the_transport_open { have(closing) be_false }
+                when the_client_answers_with_a_close {
+                    let event = Event::AClose;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to returns { have(returned) be_true }
+                    to closes_the_transport { have(closing) be_true }
+                }
+                when the_client_sends_a_ping {
+                    let event = Event::APing;
+                    to waits { have(returned) be_false }
+                    to does_not_answer_it { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    when the_client_closes_next {
+                        let next = Next::AClose;
+                        to returns { have(returned) be_true }
+                        to closes_the_transport { have(closing) be_true }
+                        to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    }
+                }
+                when the_client_sends_a_pong {
+                    let event = Event::APong;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                    when the_client_closes_next {
+                        let next = Next::AClose;
+                        to returns { have(returned) be_true }
+                        to closes_the_transport { have(closing) be_true }
+                        to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    }
+                }
+                when the_client_sends_a_text_frame {
+                    let event = Event::AText;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                    when the_client_closes_next {
+                        let next = Next::AClose;
+                        to returns { have(returned) be_true }
+                        to closes_the_transport { have(closing) be_true }
+                        to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    }
+                }
+                when the_client_sends_a_binary_frame {
+                    let event = Event::ABinary;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                    when the_client_closes_next {
+                        let next = Next::AClose;
+                        to returns { have(returned) be_true }
+                        to closes_the_transport { have(closing) be_true }
+                        to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    }
+                }
+                when the_client_sends_a_fragmented_text_message {
+                    let event = Event::AFragmentedText;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                    when the_client_closes_next {
+                        let next = Next::AClose;
+                        to returns { have(returned) be_true }
+                        to closes_the_transport { have(closing) be_true }
+                        to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    }
+                }
+                when the_client_sends_a_fragmented_binary_message {
+                    let event = Event::AFragmentedBinary;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                    when the_client_closes_next {
+                        let next = Next::AClose;
+                        to returns { have(returned) be_true }
+                        to closes_the_transport { have(closing) be_true }
+                        to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    }
+                }
+                when the_client_fails_a_check_that_the_wait_leaves_out {
+                    when with_a_text_frame_that_is_not_utf_8 {
+                        let event = Event::ATextThatIsNotUtf8;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to returns { have(returned) be_true }
+                            to closes_the_transport { have(closing) be_true }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_binary_frame_over_a_limit_below_125_bytes {
+                        let event = Event::ABinaryOverTheLimit;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to returns { have(returned) be_true }
+                            to closes_the_transport { have(closing) be_true }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_first_fragment_over_the_limit {
+                        let event = Event::AFirstFragmentOverTheLimit;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to returns { have(returned) be_true }
+                            to closes_the_transport { have(closing) be_true }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_fragmented_message_over_the_limit {
+                        let event = Event::AFragmentedMessageOverTheLimit;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to returns { have(returned) be_true }
+                            to closes_the_transport { have(closing) be_true }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_fragmented_message_over_a_limit_above_125_bytes {
+                        let limit = A_LIMIT_ABOVE_125_BYTES;
+                        let event = Event::AFragmentedMessageOverTheLimit;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to returns { have(returned) be_true }
+                            to closes_the_transport { have(closing) be_true }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_fragmented_text_message_that_is_not_utf_8 {
+                        let event = Event::AFragmentedTextThatIsNotUtf8;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to returns { have(returned) be_true }
+                            to closes_the_transport { have(closing) be_true }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_complete_text_frame_inside_a_fragmented_message {
+                        let event = Event::AFragmentThenACompleteText;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to returns { have(returned) be_true }
+                            to closes_the_transport { have(closing) be_true }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                }
+                when the_client_fails_a_check_that_the_wait_applies {
+                    when with_a_binary_frame_longer_than_125_bytes_and_the_limit {
+                        let event = Event::ABinaryLongerThan125Bytes;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_binary_frame_over_a_limit_above_125_bytes {
+                        let limit = A_LIMIT_ABOVE_125_BYTES;
+                        let event = Event::ABinaryOverTheLimit;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_first_fragment_inside_a_fragmented_message {
+                        let event = Event::AFragmentThenAnotherFirstFragment;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_control_frame_longer_than_125_bytes {
+                        let event = Event::APingLongerThan125Bytes;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                    when with_a_fragmented_control_frame {
+                        let event = Event::AFragmentedPing;
+                        to waits { have(returned) be_false }
+                        when the_client_closes_next {
+                            let next = Next::AClose;
+                            to waits { have(returned) be_false }
+                            to keeps_the_transport_open { have(closing) be_false }
+                            to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                        }
+                    }
+                }
+                when the_client_sends_an_invalid_frame_then_a_close {
+                    let event = Event::AnInvalidFrameThenAClose;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+                when the_client_sends_a_close_whose_reason_is_not_utf_8_then_a_close {
+                    let event = Event::ACloseWithAReasonThatIsNotUtf8ThenAClose;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+                when the_client_sends_a_lone_continuation_then_a_close {
+                    let event = Event::ALoneContinuationThenAClose;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+                when a_timeout_is_flagged_on_the_transport {
+                    let event = Event::ATimeoutFlagged;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                    when the_client_closes_next {
+                        let next = Next::AClose;
+                        to returns { have(returned) be_true }
+                        to closes_the_transport { have(closing) be_true }
+                        to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    }
+                }
+                when the_stream_of_the_client_ends {
+                    let event = Event::TheEndOfTheStream;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to returns { have(returned) be_true }
+                    to closes_the_transport { have(closing) be_true }
+                }
+                when reading_the_transport_fails {
+                    let event = Event::AReadError;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to returns { have(returned) be_true }
+                    to closes_the_transport { have(closing) be_true }
+                }
+                when writing_the_transport_fails {
+                    let event = Event::AWriteError;
+                    to returns { have(returned) be_true }
+                    to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    to closes_the_transport { have(closing) be_true }
+                }
+                when the_transport_stopped_before_the_close {
+                    when the_stream_of_the_client_ended {
+                        let before = Before::TheEndOfTheStream;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                    when reading_the_transport_failed {
+                        let before = Before::AReadError;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                    when writing_the_transport_failed {
+                        let before = Before::AWriteError;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                }
+            }
+            when waiting_for_the_end_of_the_client {
+                let wait = Wait::PeerEnd;
+                to writes_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                to waits_while_the_client_is_silent { have(returned) be_false }
+                to keeps_the_transport_open { have(closing) be_false }
+                when the_client_answers_with_a_close {
+                    let event = Event::AClose;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+                when the_client_sends_a_ping {
+                    let event = Event::APing;
+                    to waits { have(returned) be_false }
+                    to does_not_answer_it { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                }
+                when the_client_sends_an_invalid_frame_then_a_close {
+                    let event = Event::AnInvalidFrameThenAClose;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+                when a_timeout_is_flagged_on_the_transport {
+                    let event = Event::ATimeoutFlagged;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to waits { have(returned) be_false }
+                    to keeps_the_transport_open { have(closing) be_false }
+                }
+                when the_stream_of_the_client_ends {
+                    let event = Event::TheEndOfTheStream;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to returns { have(returned) be_true }
+                    to closes_the_transport { have(closing) be_true }
+                }
+                when reading_the_transport_fails {
+                    let event = Event::AReadError;
+                    to writes_nothing_after_the_close { have(written) equal(CLOSE_WITHOUT_A_CODE.to_vec()) }
+                    to returns { have(returned) be_true }
+                    to closes_the_transport { have(closing) be_true }
+                }
+                when writing_the_transport_fails {
+                    let event = Event::AWriteError;
+                    to returns { have(returned) be_true }
+                    to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    to closes_the_transport { have(closing) be_true }
+                }
+                when the_transport_stopped_before_the_close {
+                    let goodbye = Goodbye::Close(Some(CloseReason {
+                        code: CloseCode::Protocol,
+                        description: Some("reserved frame bits without an extension".to_owned()),
+                    }));
+                    when the_stream_of_the_client_ended {
+                        let before = Before::TheEndOfTheStream;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                    when reading_the_transport_failed {
+                        let before = Before::AReadError;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                    when writing_the_transport_failed {
+                        let before = Before::AWriteError;
+                        to returns { have(returned) be_true }
+                        to writes_nothing { have(written) equal(Vec::<u8>::new()) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Over a connection with 1 as `ws_channel_buffer` whose client does not
+/// read: gives the output a message of 16 KiB, which the transport cannot
+/// write; once the transport presses back on writes, has the client send a
+/// message that carries 0 and waits until the server half took its bytes;
+/// drops the output; lets the client read that message; and returns what
+/// the input gives up to its end. The connection takes the frame of the
+/// client in the pass in which it finds the output ended.
+fn a_message_taken_as_the_output_ends() -> Vec<Seen> {
+    runtime::run(|| async {
+        let Flow {
+            mut peer,
+            io,
+            mut input,
+            mut output,
+            ended: _ended,
+        } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(1));
+        output
+            .try_send(Bytes::from(vec![0; 16 * 1024]))
+            .expect("the output has room");
+        reached("the transport pressing back on writes", || {
+            io.is_wr_backpressure()
+        })
+        .await;
+        peer.send(&message(0));
+        reached("the server taking every byte of the client", || {
+            peer.untaken() == 0
+        })
+        .await;
+        drop(output);
+        let _ = peer.frames(1).await;
+        let mut delivered = Vec::new();
+        while let Some(message) = runtime::within("the next item of the input", input.next()).await
+        {
+            delivered.push(seen(&message));
+        }
+        delivered
+    })
+}
+
+lets_expect! {
+    expect(a_message_taken_as_the_output_ends()) as a_message_taken_as_the_output_ends {
+        to reaches_the_input { equal(vec![Seen::Message(0)]) }
+    }
+}
+
+/// What the client sends while the transport presses back on writes, in
+/// [`an_output_ended_while_writes_are_pressed_back`].
+#[derive(Clone, Copy, Debug)]
+enum Pressed {
+    /// Nothing.
+    Nothing,
+    /// A message that carries 0.
+    AMessage,
+    /// A Close frame with code 1000.
+    AClose,
+    /// A binary frame with the RSV1 bit set, which `CheckedCodec` refuses.
+    AFrameThatTheCodecRefuses,
+    /// A binary frame of [`CLOSING_LIMIT`] + 1 bytes, which `Assembly`
+    /// refuses.
+    AMessageOverTheLimit,
+}
+
+impl Pressed {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::Nothing => Vec::new(),
+            Self::AMessage => message(0),
+            Self::AClose => client::client_frame(0x88, &1000_u16.to_be_bytes()),
+            Self::AFrameThatTheCodecRefuses => client::client_frame(0xc2, b"x"),
+            Self::AMessageOverTheLimit => {
+                client::client_frame(FINAL_BINARY, &[0; CLOSING_LIMIT + 1])
+            }
+        }
+    }
+}
+
+/// What the client does once the function dropped the output, in
+/// [`an_output_ended_while_writes_are_pressed_back`].
+#[derive(Clone, Copy, Debug)]
+enum Released {
+    /// It lets the transport write to it.
+    TakesWrites,
+    /// It drops its half, so the stream of the client ends.
+    EndsItsStream,
+    /// Nothing: the transport keeps pressing back on writes.
+    TakesNoWrites,
+}
+
+/// What [`pump`] returned in [`an_output_ended_while_writes_are_pressed_back`].
+#[derive(Debug)]
+struct Found {
+    /// The end of the exchange, or `None` when [`pump`] had not returned
+    /// once the runtime settled.
+    end: Option<End>,
+    /// Whether `IoRef::is_closed` held for the server half when [`pump`]
+    /// returned: it was stopping or stopped.
+    stopped: bool,
+}
+
+/// Runs [`pump`], in a task of its own, over the server half of a
+/// [`transport`] and the channels of a connection with 1 as
+/// `ws_channel_buffer` and [`CLOSING_LIMIT`] as `payload_limit`, whose
+/// input nobody reads. Gives the output a message of 16 KiB, which the
+/// transport cannot write; once the transport presses back on writes, has
+/// the client send what `pressed` names and waits until the server half
+/// took its bytes; drops the output; lets the client do what `released`
+/// names; and returns what [`pump`] returned. While the transport presses
+/// back on writes, no pass reads a frame, so the output ended before the
+/// first pass that reads the bytes of the client.
+fn an_output_ended_while_writes_are_pressed_back(pressed: Pressed, released: Released) -> Found {
+    runtime::run(move || async move {
+        let (client, io) = transport();
+        let server_half = io.get_ref();
+        let (connection, (_input, mut output)) = Connection::new::<ServerFnError>(
+            &LeptosServerFnConfig::new()
+                .with_ws_channel_buffer(1)
+                .with_payload_limit(CLOSING_LIMIT),
+            None,
+        );
+        let Connection {
+            limit,
+            input,
+            output: from_output,
+            ..
+        } = connection;
+        let found = Rc::new(RefCell::new(None));
+        ntex::rt::spawn({
+            let found = found.clone();
+            async move {
+                let codec = CheckedCodec::new(limit);
+                let (end, _) = pump(&io, &codec, limit, input, from_output).await;
+                *found.borrow_mut() = Some((end, io.is_closed()));
+            }
+        });
+        output
+            .try_send(Bytes::from(vec![0; 16 * 1024]))
+            .expect("the output has room");
+        reached("the transport pressing back on writes", || {
+            server_half.is_wr_backpressure()
+        })
+        .await;
+        client.write(pressed.bytes());
+        reached("the server taking every byte of the client", || {
+            client.remote_buffer(|bytes| bytes.len()) == 0
+        })
+        .await;
+        drop(output);
+        match released {
+            Released::TakesWrites => client.remote_buffer_cap(1 << 20),
+            Released::EndsItsStream => drop(client),
+            Released::TakesNoWrites => {
+                runtime::settle().await;
+                return Found {
+                    end: found.borrow_mut().take().map(|(end, _)| end),
+                    stopped: false,
+                };
+            }
+        }
+        reached("the end of the exchange", || found.borrow().is_some()).await;
+        let (end, stopped) = found.borrow_mut().take().expect("the exchange ended");
+        Found {
+            end: Some(end),
+            stopped,
+        }
+    })
+}
+
+// The rows are what the client sent and did once the output ended before
+// the first pass that reads its bytes. Apart from them, `pump` returns only
+// at a failed encoding of an output message, and it encodes binary
+// messages, for which the encoder of ntex 3.12.3 returns no error.
+lets_expect! {
+    expect(an_output_ended_while_writes_are_pressed_back(pressed, released)) as the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back {
+        let released = Released::TakesWrites;
+        when the_client_sent_nothing {
+            let pressed = Pressed::Nothing;
+            to ends_with_the_output { have(end) match_pattern!(Some(End::OutputFinished)) }
+        }
+        when the_client_sent_a_message {
+            let pressed = Pressed::AMessage;
+            to ends_with_the_output { have(end) match_pattern!(Some(End::OutputFinished)) }
+        }
+        when the_client_sent_a_close {
+            let pressed = Pressed::AClose;
+            to ends_with_the_close_of_the_client {
+                have(end) match_pattern!(Some(End::PeerClosed(Some(CloseReason { code: CloseCode::Normal, description: None }))))
+            }
+        }
+        when the_client_sent_a_frame_that_the_codec_refuses {
+            let pressed = Pressed::AFrameThatTheCodecRefuses;
+            to ends_with_the_refusal {
+                have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+            }
+        }
+        when the_client_sent_a_message_over_the_limit {
+            let pressed = Pressed::AMessageOverTheLimit;
+            to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+        }
+        when the_stream_of_the_client_ends {
+            let released = Released::EndsItsStream;
+            when the_client_sent_nothing {
+                let pressed = Pressed::Nothing;
+                to ends_without_a_close_frame { have(end) match_pattern!(Some(End::Gone)) }
+                to finds_the_transport_stopped { have(stopped) be_true }
+            }
+            when the_client_sent_a_message {
+                let pressed = Pressed::AMessage;
+                to ends_without_a_close_frame { have(end) match_pattern!(Some(End::Gone)) }
+                to finds_the_transport_stopped { have(stopped) be_true }
+            }
+            when the_client_sent_a_close {
+                let pressed = Pressed::AClose;
+                to ends_with_the_close_of_the_client {
+                    have(end) match_pattern!(Some(End::PeerClosed(Some(CloseReason { code: CloseCode::Normal, description: None }))))
+                }
+                to finds_the_transport_stopped { have(stopped) be_true }
+            }
+            when the_client_sent_a_frame_that_the_codec_refuses {
+                let pressed = Pressed::AFrameThatTheCodecRefuses;
+                to ends_with_the_refusal {
+                    have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                }
+                to finds_the_transport_stopped { have(stopped) be_true }
+            }
+            when the_client_sent_a_message_over_the_limit {
+                let pressed = Pressed::AMessageOverTheLimit;
+                to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+                to finds_the_transport_stopped { have(stopped) be_true }
+            }
+        }
+        when the_client_takes_no_writes {
+            let released = Released::TakesNoWrites;
+            when the_client_sent_nothing {
+                let pressed = Pressed::Nothing;
+                to does_not_end { have(end) match_pattern!(None) }
+            }
+            when the_client_sent_a_message {
+                let pressed = Pressed::AMessage;
+                to does_not_end { have(end) match_pattern!(None) }
+            }
+            when the_client_sent_a_close {
+                let pressed = Pressed::AClose;
+                to does_not_end { have(end) match_pattern!(None) }
+            }
+            when the_client_sent_a_frame_that_the_codec_refuses {
+                let pressed = Pressed::AFrameThatTheCodecRefuses;
+                to does_not_end { have(end) match_pattern!(None) }
+            }
+            when the_client_sent_a_message_over_the_limit {
+                let pressed = Pressed::AMessageOverTheLimit;
+                to does_not_end { have(end) match_pattern!(None) }
+            }
+        }
+    }
+}
+
+/// The message that a full input of [`handed_over`] holds.
+const QUEUED: &[u8] = b"queued";
+
+/// The message that the exchange holds in [`handed_over`].
+const HELD: &[u8] = b"held";
+
+/// The input of a function as an exchange leaves it.
+#[derive(Clone, Copy, Debug)]
+enum Left {
+    /// With room for two messages.
+    WithRoom,
+    /// With room for one message.
+    WithRoomForOne,
+    /// Holding [`QUEUED`], with room for no other message.
+    Full,
+    /// Whose receiver the function dropped.
+    WithoutItsReceiver,
+    /// `None`: the exchange found its receiver dropped.
+    Gone,
+}
+
+/// What the receiver of an input gave once [`hand_over`] returned.
+#[derive(Debug, PartialEq, Eq)]
+struct Received {
+    /// Its messages.
+    messages: Vec<Result<Bytes, Bytes>>,
+    /// Whether it ended after them.
+    ended: bool,
+}
+
+/// What a receiver gives that ended after `messages`.
+fn ended_after(messages: Vec<Result<Bytes, Bytes>>) -> Option<Received> {
+    Some(Received {
+        messages,
+        ended: true,
+    })
+}
+
+/// The terminal error of a function in [`handed_over`]: the bytes of its
+/// description.
+fn the_description(description: String) -> Bytes {
+    Bytes::from(description)
+}
+
+/// Hands over to the input that `left` describes, after `end`, `held` as
+/// the message that the exchange held, with [`CLOSING_LIMIT`] and
+/// [`the_description`]; returns what the receiver of the input gives then
+/// without waiting, or `None` when the input has no receiver.
+fn handed_over(end: &End, held: Option<&'static [u8]>, left: Left) -> Option<Received> {
+    let (mut sender, receiver) = match left {
+        Left::WithRoom => mpsc::channel(1),
+        _ => mpsc::channel(0),
+    };
+    if let Left::Full = left {
+        sender
+            .try_send(Ok(Bytes::from_static(QUEUED)))
+            .expect("the input has room for one message");
+    }
+    let receiver = match left {
+        Left::WithoutItsReceiver | Left::Gone => None,
+        _ => Some(receiver),
+    };
+    let input = match left {
+        Left::Gone => None,
+        _ => Some(sender),
+    };
+    let remainder = Remainder {
+        input,
+        held: held.map(Bytes::from_static),
+    };
+    hand_over(remainder, end, CLOSING_LIMIT, the_description);
+    let mut receiver = receiver?;
+    let mut messages = Vec::new();
+    loop {
+        match receiver.try_recv() {
+            Ok(message) => messages.push(message),
+            Err(mpsc::TryRecvError::Closed) => return ended_after(messages),
+            Err(mpsc::TryRecvError::Empty) => {
+                return Some(Received {
+                    messages,
+                    ended: false,
+                });
+            }
+        }
+    }
+}
+
+// The variants of `End` are the rows: `End` has no other (see its
+// definition in `websocket.rs`).
+lets_expect! {
+    expect(handed_over(&end, held, left)) as the_input_that_an_exchange_leaves {
+        let held: Option<&'static [u8]> = None;
+        let left = Left::WithRoom;
+        when the_peer_is_gone {
+            let end = End::Gone;
+            to ends_without_a_message { equal(ended_after(vec![])) }
+            when the_input_has_room_for_one_message {
+                let left = Left::WithRoomForOne;
+                to ends_without_a_message { equal(ended_after(vec![])) }
+            }
+            when the_input_is_full {
+                let left = Left::Full;
+                to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+            }
+            when the_function_dropped_the_receiver {
+                let left = Left::WithoutItsReceiver;
+                to not_panic
+            }
+            when the_exchange_found_the_receiver_dropped {
+                let left = Left::Gone;
+                to not_panic
+            }
+            when a_message_is_held {
+                let held = Some(HELD);
+                to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                when the_input_has_room_for_one_message {
+                    let left = Left::WithRoomForOne;
+                    to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                }
+                when the_input_is_full {
+                    let left = Left::Full;
+                    to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                }
+                when the_function_dropped_the_receiver {
+                    let left = Left::WithoutItsReceiver;
+                    to not_panic
+                }
+                when the_exchange_found_the_receiver_dropped {
+                    let left = Left::Gone;
+                    to not_panic
+                }
+            }
+        }
+        when the_peer_closed {
+            let end = End::PeerClosed(None);
+            to ends_without_a_message { equal(ended_after(vec![])) }
+            when the_input_has_room_for_one_message {
+                let left = Left::WithRoomForOne;
+                to ends_without_a_message { equal(ended_after(vec![])) }
+            }
+            when the_input_is_full {
+                let left = Left::Full;
+                to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+            }
+            when the_function_dropped_the_receiver {
+                let left = Left::WithoutItsReceiver;
+                to not_panic
+            }
+            when the_exchange_found_the_receiver_dropped {
+                let left = Left::Gone;
+                to not_panic
+            }
+            when a_message_is_held {
+                let held = Some(HELD);
+                to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                when the_input_has_room_for_one_message {
+                    let left = Left::WithRoomForOne;
+                    to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                }
+                when the_input_is_full {
+                    let left = Left::Full;
+                    to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                }
+                when the_function_dropped_the_receiver {
+                    let left = Left::WithoutItsReceiver;
+                    to not_panic
+                }
+                when the_exchange_found_the_receiver_dropped {
+                    let left = Left::Gone;
+                    to not_panic
+                }
+            }
+        }
+        when the_output_finished {
+            let end = End::OutputFinished;
+            to ends_without_a_message { equal(ended_after(vec![])) }
+            when the_input_has_room_for_one_message {
+                let left = Left::WithRoomForOne;
+                to ends_without_a_message { equal(ended_after(vec![])) }
+            }
+            when the_input_is_full {
+                let left = Left::Full;
+                to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+            }
+            when the_function_dropped_the_receiver {
+                let left = Left::WithoutItsReceiver;
+                to not_panic
+            }
+            when the_exchange_found_the_receiver_dropped {
+                let left = Left::Gone;
+                to not_panic
+            }
+            when a_message_is_held {
+                let held = Some(HELD);
+                to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                when the_input_has_room_for_one_message {
+                    let left = Left::WithRoomForOne;
+                    to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                }
+                when the_input_is_full {
+                    let left = Left::Full;
+                    to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                }
+                when the_function_dropped_the_receiver {
+                    let left = Left::WithoutItsReceiver;
+                    to not_panic
+                }
+                when the_exchange_found_the_receiver_dropped {
+                    let left = Left::Gone;
+                    to not_panic
+                }
+            }
+        }
+        when the_task_refused_a_frame {
+            let end = End::Violation(FrameError::Protocol("invalid close code"));
+            to ends_after_the_terminal_error {
+                equal(ended_after(vec![Err(Bytes::from_static(b"invalid close code"))]))
+            }
+            // The failure gives the terminal error its description, and the
+            // input takes the error whatever the failure, so the failures
+            // other than the default one are not crossed with the input and
+            // the held message.
+            when by_a_frame_that_ntex_refuses {
+                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::BadOpCode));
+                to ends_after_the_terminal_error {
+                    equal(ended_after(vec![Err(Bytes::from_static(b"Bad web socket op code"))]))
+                }
+            }
+            when by_invalid_text {
+                let end = End::Violation(FrameError::InvalidText);
+                to ends_after_the_terminal_error {
+                    equal(ended_after(vec![Err(Bytes::from_static(b"text frame payload is not valid UTF-8"))]))
+                }
+            }
+            when by_a_message_over_the_limit {
+                let end = End::Violation(FrameError::TooBig);
+                to ends_after_the_terminal_error {
+                    equal(ended_after(vec![Err(Bytes::from_static(b"message exceeds limit of 64 bytes"))]))
+                }
+            }
+            when by_a_frame_over_the_frame_limit_of_ntex {
+                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::Overflow));
+                to ends_after_the_terminal_error {
+                    equal(ended_after(vec![Err(Bytes::from_static(b"message exceeds limit of 64 bytes"))]))
+                }
+            }
+            when the_input_has_room_for_one_message {
+                let left = Left::WithRoomForOne;
+                to ends_after_the_terminal_error {
+                    equal(ended_after(vec![Err(Bytes::from_static(b"invalid close code"))]))
+                }
+            }
+            when the_input_is_full {
+                let left = Left::Full;
+                to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+            }
+            when the_function_dropped_the_receiver {
+                let left = Left::WithoutItsReceiver;
+                to not_panic
+            }
+            when the_exchange_found_the_receiver_dropped {
+                let left = Left::Gone;
+                to not_panic
+            }
+            when a_message_is_held {
+                let held = Some(HELD);
+                to ends_after_the_held_message_and_the_terminal_error {
+                    equal(ended_after(vec![
+                        Ok(Bytes::from_static(HELD)),
+                        Err(Bytes::from_static(b"invalid close code")),
+                    ]))
+                }
+                when the_input_has_room_for_one_message {
+                    let left = Left::WithRoomForOne;
+                    to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                }
+                when the_input_is_full {
+                    let left = Left::Full;
+                    to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                }
+                when the_function_dropped_the_receiver {
+                    let left = Left::WithoutItsReceiver;
+                    to not_panic
+                }
+                when the_exchange_found_the_receiver_dropped {
+                    let left = Left::Gone;
+                    to not_panic
+                }
+            }
         }
     }
 }

@@ -1,0 +1,24 @@
+about = "the closing wait of a connection that waits for a Close frame of the peer answers a frame that the codec refuses with a second Close frame, with a code, after its own"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_close_whose_reason_is_not_utf_8_then_a_close::to_writes_nothing_after_the_close",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_lone_continuation_then_a_close::to_writes_nothing_after_the_close",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_an_invalid_frame_then_a_close::to_writes_nothing_after_the_close",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_finished::when_the_client_sends_an_invalid_frame_then_a_close::to_writes_nothing_after_the_close",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                Recv::Invalid(_) => Heard::Garbled,
+"""
+replace = """
+                Recv::Invalid(_) => {
+                    let _ = io.encode(
+                        Message::Close(Some(CloseCode::Protocol.into())),
+                        &codec.codec,
+                    );
+                    Heard::Garbled
+                }
+"""

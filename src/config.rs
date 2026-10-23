@@ -60,10 +60,11 @@ pub struct LeptosServerFnConfig {
     /// receive no response bytes or an incomplete original response. HTTP/2
     /// retains ntex's native stream-error handling.
     ///
-    /// The same limit also bounds each server-function WebSocket message
-    /// (a single frame, or a reassembled fragmented message): exceeding it
-    /// closes the connection with close code `1009` (`Message Too Big`,
-    /// RFC 6455 §7.4.1).
+    /// The same limit also bounds each message that the exchange of a
+    /// server-function WebSocket connection takes from the client (a single
+    /// frame, or a reassembled fragmented message); the rustdoc of
+    /// `NtexRequest::try_into_websocket` states the close code of a frame
+    /// that the exchange refuses.
     pub payload_limit: usize,
     /// Buffer size for the WebSocket mpsc channels used by streaming
     /// server functions. Larger values allow bursts at the cost of
@@ -73,8 +74,9 @@ pub struct LeptosServerFnConfig {
     /// one reservation per sender (including application-created clones).
     /// Fragment assembly, the incoming message that the connection holds for
     /// the incoming channel, the current output message and ntex/socket
-    /// buffers use additional memory. `payload_limit` bounds incoming
-    /// messages only.
+    /// buffers use additional memory. The rustdoc of
+    /// [`payload_limit`](Self::payload_limit) gives the messages that it
+    /// bounds.
     ///
     /// A value larger than the largest buffer that a futures channel accepts,
     /// `(usize::MAX >> 2) - 1`, is taken as that largest buffer.

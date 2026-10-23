@@ -1187,3 +1187,85 @@ lets_expect! {
         }
     }
 }
+
+/// The limit of the messages of a connection in [`connection_farewell`].
+const FAREWELL_LIMIT: usize = 64;
+
+/// A Close frame with `code` and `description`.
+fn closing_with(code: CloseCode, description: &str) -> Goodbye {
+    Goodbye::Close(Some(CloseReason {
+        code,
+        description: Some(description.to_owned()),
+    }))
+}
+
+// The variants of `End` are the table: `End` has no other (see its
+// definition in `websocket.rs`), and `farewell` matches it without a
+// wildcard arm.
+lets_expect! {
+    expect(end.farewell(FAREWELL_LIMIT)) as connection_farewell {
+        let end = End::Gone;
+        to says_nothing_and_waits_for_nothing { equal((Goodbye::Silent, Wait::Nothing)) }
+        when the_client_closed_first {
+            when without_a_reason {
+                let end = End::PeerClosed(None);
+                to answers_with_a_close_without_a_code_and_waits_for_nothing {
+                    equal((Goodbye::Close(None), Wait::Nothing))
+                }
+            }
+            when with_a_code_and_a_description {
+                let end = End::PeerClosed(Some(CloseReason {
+                    code: CloseCode::Normal,
+                    description: Some("bye".to_owned()),
+                }));
+                to echoes_them_and_waits_for_nothing {
+                    equal((closing_with(CloseCode::Normal, "bye"), Wait::Nothing))
+                }
+            }
+        }
+        when the_output_of_the_function_finished {
+            let end = End::OutputFinished;
+            to sends_a_close_without_a_code_and_waits_for_the_close_of_the_client {
+                equal((Goodbye::Close(None), Wait::PeerClose))
+            }
+        }
+        when the_client_broke_the_protocol {
+            when by_a_frame_that_the_crate_refuses {
+                let end = End::Violation(FrameError::Protocol("invalid close code"));
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "invalid close code"), Wait::PeerEnd))
+                }
+            }
+            when by_a_frame_that_ntex_refuses {
+                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::BadOpCode));
+                to closes_with_1002_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Protocol, "Bad web socket op code"), Wait::PeerEnd))
+                }
+            }
+            when by_invalid_text {
+                let end = End::Violation(FrameError::InvalidText);
+                to closes_with_1007_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Invalid, "text frame payload is not valid UTF-8"), Wait::PeerEnd))
+                }
+            }
+            when by_a_message_over_the_limit {
+                let end = End::Violation(FrameError::TooBig);
+                to closes_with_1009_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Size, "message exceeds limit of 64 bytes"), Wait::PeerEnd))
+                }
+            }
+            when by_a_frame_over_the_frame_limit_of_ntex {
+                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::Overflow));
+                to closes_with_1009_and_waits_for_the_end_of_the_client {
+                    equal((closing_with(CloseCode::Size, "message exceeds limit of 64 bytes"), Wait::PeerEnd))
+                }
+            }
+        }
+    }
+}
+
+lets_expect! {
+    expect(Connection::new::<ServerFnError>(&LeptosServerFnConfig::new(), None).0.closing_wait) as the_closing_wait_of_a_connection {
+        to is_one_second_by_default { equal(ntex::time::Millis(1_000)) }
+    }
+}

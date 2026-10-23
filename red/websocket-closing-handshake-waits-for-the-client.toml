@@ -1,0 +1,16 @@
+about = "after it answers the Close frame of the peer, the connection reads the bytes of the peer until the transport stops or the closing wait passes before it closes the transport"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_client_closed_first::when_with_a_code_and_a_description::to_echoes_them_and_waits_for_nothing",
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_client_closed_first::when_without_a_reason::to_answers_with_a_close_without_a_code_and_waits_for_nothing",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Self::PeerClosed(reason) => (Goodbye::Close(reason.clone()), Wait::Nothing),
+"""
+replace = """
+            Self::PeerClosed(reason) => (Goodbye::Close(reason.clone()), Wait::PeerEnd),
+"""

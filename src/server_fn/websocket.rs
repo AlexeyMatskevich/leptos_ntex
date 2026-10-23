@@ -300,8 +300,7 @@ type UpgradedConnection = (
     NtexServerResponse,
 );
 
-/// How long a closing server waits for the peer to finish its side of the
-/// close handshake before shutting the transport down.
+/// The default of [`Connection::closing_wait`].
 const CLOSE_DRAIN_TIMEOUT: ntex::time::Millis = ntex::time::Millis(1_000);
 
 /// Consumes and discards every incoming byte, so that a closing connection
@@ -310,9 +309,9 @@ struct Drain;
 
 impl Decoder for Drain {
     type Item = ();
-    type Error = std::io::Error;
+    type Error = std::convert::Infallible;
 
-    fn decode(&self, src: &mut NBytesMut) -> Result<Option<()>, std::io::Error> {
+    fn decode(&self, src: &mut NBytesMut) -> Result<Option<()>, Self::Error> {
         if src.is_empty() {
             Ok(None)
         } else {
@@ -590,12 +589,13 @@ fn switching_protocols(
 /// What the task of one upgraded connection needs besides the transport.
 struct Connection {
     /// `payload_limit` of the configuration: the largest message that the
-    /// connection takes from the peer.
+    /// exchange of the connection takes from the peer.
     limit: usize,
     input: mpsc::Sender<Result<Bytes, Bytes>>,
     output: mpsc::Receiver<Bytes>,
     /// Serializes, in the error type of the function, the error that the
-    /// connection sends to the input when it refuses a frame of the peer.
+    /// connection sends to the input after an exchange that ends at a
+    /// refused frame.
     terminal_error: fn(String) -> Bytes,
     /// The sender of the [`ConnectionScope`] of the dispatch that prepared
     /// the connection, when it has one. It is dropped with the [`Upgrade`]
@@ -603,7 +603,8 @@ struct Connection {
     /// its pump ends; the rustdoc of `NtexServerFnBackend` states what that
     /// cancels.
     cancel: Option<oneshot::Sender<()>>,
-    /// How long closing waits for the peer to finish its side.
+    /// The longest that the task waits, between its Close frame and
+    /// closing the transport, for what [`End::farewell`] tells.
     closing_wait: ntex::time::Millis,
 }
 
@@ -638,8 +639,8 @@ impl Connection {
 }
 
 /// The error with `message` in `I`, the error type of a function, serialized
-/// as the connection sends it to the input of the function when it refuses a
-/// frame of the peer.
+/// as the connection sends it to the input of the function after an exchange
+/// that ends at a refused frame.
 fn terminal_error<I: FromServerFnError>(message: String) -> Bytes {
     I::from_server_fn_error(ServerFnErrorErr::Args(message)).ser()
 }
@@ -657,28 +658,11 @@ fn serve(io: IoBoxed, connection: Connection) {
     ntex::rt::spawn(async move {
         // Dropping a oneshot sender also signals cancellation on panic/unwind.
         let cancel = cancel;
-        let end = pump(&io, limit, terminal_error, input, output).await;
+        let codec = CheckedCodec::new(limit);
+        let (end, remainder) = pump(&io, &codec, limit, input, output).await;
+        hand_over(remainder, &end, limit, terminal_error);
         drop(cancel);
-        let reason = match end {
-            End::Gone => None,
-            End::PeerClosed(reason) => Some(reason),
-            End::Violation(error) => Some(Some(error.reason(limit))),
-            End::OutputFinished => Some(None),
-        };
-        if let Some(reason) = reason {
-            let _ = io.encode(Message::Close(reason), &ws::Codec::new());
-            // RFC 6455 §7.1.1: after sending Close, keep reading until the peer
-            // closes. Bytes the peer is still sending (for example the rest of
-            // an oversized frame) would otherwise remain unread in the socket,
-            // and closing then answers with a reset that can overtake the Close
-            // frame. The wait is bounded like ntex's own disconnect timeout.
-            let _ = ntex::time::timeout(closing_wait, async {
-                while io.recv(&Drain).await.is_ok_and(|item| item.is_some()) {}
-            })
-            .await;
-            io.close();
-            io.on_disconnect().await;
-        }
+        close(&io, &codec, end.farewell(limit), closing_wait).await;
     });
 }
 
@@ -952,17 +936,64 @@ fn exhausted(write: Write, read: Read) -> bool {
     write == Write::Dead && read != Read::Advanced
 }
 
-/// Why the exchange of a connection ended.
+/// Where the exchange of a connection ended, as the rustdoc of
+/// `NtexRequest::try_into_websocket` defines it.
 #[derive(Debug)]
 enum End {
-    /// The peer is gone or its transport failed.
+    /// At the stop of the transport.
     Gone,
-    /// The peer sent Close, with this reason.
+    /// At a Close frame of the peer, with this reason.
     PeerClosed(Option<CloseReason>),
-    /// A frame of the peer broke the protocol.
+    /// At a refused frame of the peer, for this failure.
     Violation(FrameError),
-    /// The output of the function ended.
+    /// At the end of the output of the function.
     OutputFinished,
+}
+
+/// What a connection says to the peer once its exchange ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Goodbye {
+    /// Nothing; the task does not close the transport itself.
+    Silent,
+    /// A Close frame with this reason, after which the task closes the
+    /// transport; the rustdoc of `NtexRequest::try_into_websocket` states
+    /// when the peer does not receive the frame.
+    Close(Option<CloseReason>),
+}
+
+/// What a connection waits for between its Close frame and closing its
+/// transport, for at most [`Connection::closing_wait`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    /// Nothing.
+    Nothing,
+    /// A Close frame of the peer that `CheckedCodec` decodes, or the stop
+    /// of the transport, which the rustdoc of
+    /// `NtexRequest::try_into_websocket` defines; other frames are
+    /// discarded, and after a frame that `CheckedCodec` refuses the wait
+    /// becomes [`Wait::PeerEnd`].
+    PeerClose,
+    /// The stop of the transport, which the rustdoc of
+    /// `NtexRequest::try_into_websocket` defines; the bytes of the peer are
+    /// discarded without decoding.
+    PeerEnd,
+}
+
+impl End {
+    /// What the connection says to the peer after this end, and what it
+    /// waits for before it closes the transport. The rustdoc of
+    /// `NtexRequest::try_into_websocket` states the rule.
+    fn farewell(&self, limit: usize) -> (Goodbye, Wait) {
+        match self {
+            Self::Gone => (Goodbye::Silent, Wait::Nothing),
+            // The Close of the peer and its answer complete the closing
+            // handshake (RFC 6455, section 7.1.1).
+            Self::PeerClosed(reason) => (Goodbye::Close(reason.clone()), Wait::Nothing),
+            // The bytes of the peer are no longer aligned on frames.
+            Self::Violation(error) => (Goodbye::Close(Some(error.reason(limit))), Wait::PeerEnd),
+            Self::OutputFinished => (Goodbye::Close(None), Wait::PeerClose),
+        }
+    }
 }
 
 /// The input of a function, `None` once the function dropped its receiver.
@@ -988,23 +1019,31 @@ fn offer(input: &mut Input, message: Bytes, cx: &mut Context<'_>) -> Option<Byte
     }
 }
 
-/// Exchanges messages between the peer over `io` and the function, through
-/// `input` and `output`, until a pass ends the exchange, and returns why it
-/// ended. The steps of a pass and their order are the rule that the rustdoc
-/// of `NtexRequest::try_into_websocket` states.
+/// What an exchange leaves of the input of the function once it ended.
+struct Remainder {
+    /// The input, `None` once the function dropped its receiver.
+    input: Input,
+    /// The message that the exchange held for the input.
+    held: Option<Bytes>,
+}
+
+/// Exchanges messages between the peer over `io`, whose frames `codec`
+/// decodes, and the function, through `input` and `output`, until a pass
+/// ends the exchange, and returns why it ended and what it leaves of the
+/// input. The steps of a pass and their order are the rule that the
+/// rustdoc of `NtexRequest::try_into_websocket` states.
 async fn pump(
     io: &IoBoxed,
+    codec: &CheckedCodec,
     limit: usize,
-    terminal_error: fn(String) -> Bytes,
     input: mpsc::Sender<Result<Bytes, Bytes>>,
     mut output: mpsc::Receiver<Bytes>,
-) -> End {
-    let codec = CheckedCodec::new(limit);
+) -> (End, Remainder) {
     let mut assembly = Assembly::default();
     let mut disconnected = io.on_disconnect();
     let mut input = Some(input);
     let mut held: Option<Bytes> = None;
-    poll_fn(|cx| {
+    let end = poll_fn(|cx| {
         // One task owns all IO polling: Io uses one dispatch waker for read/flush.
         for _ in 0..32 {
             // Polled only for its wake: the flush and the read of the pass
@@ -1023,7 +1062,7 @@ async fn pump(
             } else if write == Write::Full {
                 Read::Idle
             } else {
-                match poll_frame(io, &codec, cx) {
+                match poll_frame(io, codec, cx) {
                     Poll::Ready(Recv::Item(frame)) => {
                         progress = true;
                         match frame {
@@ -1043,21 +1082,12 @@ async fn pump(
                                     }
                                 }
                                 Ok(None) => {}
-                                Err(error) => {
-                                    return Poll::Ready(violation(
-                                        &mut input,
-                                        error,
-                                        limit,
-                                        terminal_error,
-                                    ));
-                                }
+                                Err(error) => return Poll::Ready(End::Violation(error)),
                             },
                         }
                         Read::Advanced
                     }
-                    Poll::Ready(Recv::Invalid(error)) => {
-                        return Poll::Ready(violation(&mut input, error, limit, terminal_error));
-                    }
+                    Poll::Ready(Recv::Invalid(error)) => return Poll::Ready(End::Violation(error)),
                     Poll::Ready(Recv::Gone) => return Poll::Ready(End::Gone),
                     Poll::Ready(Recv::Again) => {
                         progress = true;
@@ -1094,23 +1124,110 @@ async fn pump(
         cx.waker().wake_by_ref();
         Poll::Pending
     })
-    .await
+    .await;
+    (end, Remainder { input, held })
 }
 
-/// Ends an exchange with `error`: offers `input` the terminal error that
-/// describes it, without waiting for room.
-fn violation(
-    input: &mut Input,
-    error: FrameError,
-    limit: usize,
-    terminal_error: fn(String) -> Bytes,
-) -> End {
-    let reason = error.reason(limit);
-    // Teardown must never wait for an application that stopped reading input.
-    if let Some(input) = input {
-        let _ = input.try_send(Err(terminal_error(reason.description.unwrap_or_default())));
+/// Offers the input of `remainder`, without waiting for room, the message
+/// that the exchange held and, after an exchange that `end` says ended at a
+/// refused frame, the error that `terminal_error` serializes for its
+/// failure; then drops the sender of the input. An offer for which
+/// the input has no room, or whose receiver is dropped, is dropped.
+fn hand_over(remainder: Remainder, end: &End, limit: usize, terminal_error: fn(String) -> Bytes) {
+    let Remainder { input, held } = remainder;
+    let Some(mut input) = input else {
+        return;
+    };
+    if let Some(message) = held {
+        let _ = input.try_send(Ok(message));
     }
-    End::Violation(error)
+    if let End::Violation(error) = end {
+        let description = error.reason(limit).description.unwrap_or_default();
+        let _ = input.try_send(Err(terminal_error(description)));
+    }
+}
+
+/// Encodes `goodbye` for the peer over `io`, waits, for at most
+/// `closing_wait`, for what `wait` names, reading the peer as [`Wait`]
+/// says, and then closes the transport and awaits its disconnect. After
+/// [`Goodbye::Silent`] it returns at once and leaves the transport as it
+/// is.
+async fn close(
+    io: &IoBoxed,
+    codec: &CheckedCodec,
+    (goodbye, wait): (Goodbye, Wait),
+    closing_wait: ntex::time::Millis,
+) {
+    let Goodbye::Close(reason) = goodbye else {
+        return;
+    };
+    let _ = io.encode(Message::Close(reason), &codec.codec);
+    let mut wait = wait;
+    let _ = ntex::time::timeout(
+        closing_wait,
+        poll_fn(|cx| poll_wait(io, codec, &mut wait, cx)),
+    )
+    .await;
+    io.close();
+    // A close that the transport completes in order wakes the dispatch
+    // task of the transport, not this future, so the task registers as
+    // that task while it awaits the disconnect.
+    let mut disconnected = io.on_disconnect();
+    poll_fn(|cx| {
+        io.poll_dispatch(cx);
+        Pin::new(&mut disconnected).poll(cx)
+    })
+    .await;
+}
+
+/// What the closing wait read from the peer.
+enum Heard {
+    /// A Close frame.
+    Close,
+    /// A frame or bytes to discard, or nothing that ends the wait.
+    Other,
+    /// A frame that `CheckedCodec` refused.
+    Garbled,
+    /// The stop of the transport, which the rustdoc of
+    /// `NtexRequest::try_into_websocket` defines.
+    Gone,
+}
+
+/// Reads the peer over `io` until `wait` is over: ready when it read what
+/// `wait` names, and at once for [`Wait::Nothing`]. A frame that `codec`
+/// refuses while `wait` is [`Wait::PeerClose`] turns it into
+/// [`Wait::PeerEnd`].
+fn poll_wait(
+    io: &IoBoxed,
+    codec: &CheckedCodec,
+    wait: &mut Wait,
+    cx: &mut Context<'_>,
+) -> Poll<()> {
+    // As a pass of `pump`, a call yields after a bounded number of reads.
+    for _ in 0..32 {
+        let read = match *wait {
+            Wait::Nothing => return Poll::Ready(()),
+            Wait::PeerClose => poll_frame(io, codec, cx).map(|read| match read {
+                Recv::Item(Frame::Close(_)) => Heard::Close,
+                Recv::Item(_) | Recv::Again => Heard::Other,
+                Recv::Invalid(_) => Heard::Garbled,
+                Recv::Gone => Heard::Gone,
+            }),
+            Wait::PeerEnd => poll_frame(io, &Drain, cx).map(|read| match read {
+                Recv::Item(()) | Recv::Again => Heard::Other,
+                Recv::Invalid(never) => match never {},
+                Recv::Gone => Heard::Gone,
+            }),
+        };
+        match read {
+            Poll::Ready(Heard::Close | Heard::Gone) => return Poll::Ready(()),
+            Poll::Ready(Heard::Other) => {}
+            Poll::Ready(Heard::Garbled) => *wait = Wait::PeerEnd,
+            Poll::Pending => return Poll::Pending,
+        }
+    }
+    cx.waker().wake_by_ref();
+    Poll::Pending
 }
 
 #[cfg(test)]

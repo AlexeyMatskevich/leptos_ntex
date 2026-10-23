@@ -1,0 +1,15 @@
+about = "after an exchange that ends at the end of the output of the function, the connection reads the bytes of the peer until the transport stops or the closing wait passes, past a Close frame of the peer"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_output_of_the_function_finished::to_sends_a_close_without_a_code_and_waits_for_the_close_of_the_client",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Self::OutputFinished => (Goodbye::Close(None), Wait::PeerClose),
+"""
+replace = """
+            Self::OutputFinished => (Goodbye::Close(None), Wait::PeerEnd),
+"""

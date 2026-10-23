@@ -1,0 +1,19 @@
+about = "after an exchange that ends at a refused frame of the peer, the connection decodes the bytes of the peer as frames and closes the transport at a Close frame among them"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_client_broke_the_protocol::when_by_a_frame_over_the_frame_limit_of_ntex::to_closes_with_1009_and_waits_for_the_end_of_the_client",
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_client_broke_the_protocol::when_by_a_frame_that_ntex_refuses::to_closes_with_1002_and_waits_for_the_end_of_the_client",
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_client_broke_the_protocol::when_by_a_frame_that_the_crate_refuses::to_closes_with_1002_and_waits_for_the_end_of_the_client",
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_client_broke_the_protocol::when_by_a_message_over_the_limit::to_closes_with_1009_and_waits_for_the_end_of_the_client",
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_client_broke_the_protocol::when_by_invalid_text::to_closes_with_1007_and_waits_for_the_end_of_the_client",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Self::Violation(error) => (Goodbye::Close(Some(error.reason(limit))), Wait::PeerEnd),
+"""
+replace = """
+            Self::Violation(error) => (Goodbye::Close(Some(error.reason(limit))), Wait::PeerClose),
+"""

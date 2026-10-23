@@ -253,16 +253,17 @@ custom ntex WebSocket handler and `ntex::web::ws::subprotocols`.
 
 ### Streaming and connection lifetime
 
-The payload limit applies to incoming HTTP bodies and complete incoming
-WebSocket messages. Oversized declared lengths and overflow observed by the
-dispatcher before it returns the response produce `413`. A streaming server
-function can return its response before it finishes reading its input. A later
-input error remains a stream error, even if no response bytes have reached the
-client yet; an already sent status cannot change. On HTTP/1 the adapter
-terminates a failed response connection; HTTP/2 keeps ntex's native stream-error
-handling. A lazy response can therefore end without any response bytes or with
-an incomplete original response. Clients must treat a truncated body as a
-failed response.
+The payload limit applies to incoming HTTP bodies; `payload_limit` of
+`LeptosServerFnConfig` in the [API docs](https://docs.rs/leptos-ntex-unofficial)
+gives the WebSocket messages that it bounds. Oversized declared lengths and
+overflow observed by the dispatcher before it returns the response produce
+`413`. A streaming server function can return its response before it finishes
+reading its input. A later input error remains a stream error, even if no
+response bytes have reached the client yet; an already sent status cannot
+change. On HTTP/1 the adapter terminates a failed response connection; HTTP/2
+keeps ntex's native stream-error handling. A lazy response can therefore end
+without any response bytes or with an incomplete original response. Clients must
+treat a truncated body as a failed response.
 
 Application headers supplied through `ResponseOptions` reach handshake and
 payload-limit errors detected after context setup. These errors retain their

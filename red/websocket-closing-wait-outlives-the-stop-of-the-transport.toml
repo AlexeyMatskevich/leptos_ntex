@@ -1,0 +1,21 @@
+about = "the closing wait goes on after the transport stopped, until the closing wait passes, so the closing of a connection does not end when the stream of the peer ends or reading or writing the transport fails"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_reading_the_transport_fails::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_stream_of_the_client_ends::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_writing_the_transport_fails::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_end_of_the_client::when_reading_the_transport_fails::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_end_of_the_client::when_the_stream_of_the_client_ends::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_end_of_the_client::when_writing_the_transport_fails::to_returns",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Poll::Ready(Heard::Close | Heard::Gone) => return Poll::Ready(()),
+"""
+replace = """
+            Poll::Ready(Heard::Close) => return Poll::Ready(()),
+            Poll::Ready(Heard::Gone) => {}
+"""

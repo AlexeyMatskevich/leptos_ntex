@@ -1,0 +1,27 @@
+about = "the closing wait ends at any frame of the peer that it decodes, so a Ping, a Pong, a data frame or a fragment of the peer closes the transport as a Close frame does"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_binary_frame::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_binary_frame::to_waits",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_fragmented_binary_message::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_fragmented_binary_message::to_waits",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_fragmented_text_message::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_fragmented_text_message::to_waits",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_ping::to_waits",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_pong::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_pong::to_waits",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_text_frame::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_text_frame::to_waits",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_finished::when_the_client_sends_a_ping::to_keeps_the_transport_open",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                Recv::Item(_) | Recv::Again => Heard::Other,
+"""
+replace = """
+                Recv::Item(_) => Heard::Close,
+                Recv::Again => Heard::Other,
+"""

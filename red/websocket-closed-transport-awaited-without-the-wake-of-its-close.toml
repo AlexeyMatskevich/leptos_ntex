@@ -1,0 +1,17 @@
+about = "the task of the connection awaits the disconnect of the transport it closes without registering as the dispatch task of the transport, which the end of an orderly close wakes, so the task does not end"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_nothing::to_returns_at_once",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_answers_with_a_close::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_client_closed_first::to_releases_the_transport",
+    "server_fn::websocket::flow_specs::expect_the_end_of_a_connection_for_its_client::when_the_client_closed_first::to_sees_the_connection_end_after_the_echo_before_the_closing_wait",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        io.poll_dispatch(cx);
+"""
+replace = """
+"""

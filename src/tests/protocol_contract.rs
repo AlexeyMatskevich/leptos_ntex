@@ -952,6 +952,19 @@ lets_expect! {
             when description_is_invalid_utf8 { let bytes = frame(0x88, &[3, 232, 255]); to close_invalid_payload { equal(close(1007)) } }
         }
     }
+    expect(run_ntex(frame_exchange_under(client_frame(opcode, &[b'x'; 126]), limit))) as a_control_frame_longer_than_125_bytes {
+        let limit = 16;
+        let opcode = 0x89;
+        to close_protocol_error { equal(close(1002)) }
+        when it_is_a_pong { let opcode = 0x8a; to close_protocol_error { equal(close(1002)) } }
+        when it_is_a_close { let opcode = 0x88; to close_protocol_error { equal(close(1002)) } }
+        when the_limit_exceeds_125_bytes {
+            let limit = 256;
+            to close_protocol_error { equal(close(1002)) }
+            when it_is_a_pong { let opcode = 0x8a; to close_protocol_error { equal(close(1002)) } }
+            when it_is_a_close { let opcode = 0x88; to close_protocol_error { equal(close(1002)) } }
+        }
+    }
     expect(run_ntex(frame_exchange(bytes))) as fragment_transition_contract {
         let bytes = joined(frame(0x02, "hel".as_bytes()), frame(0x80, "lo".as_bytes()));
         to echo_reassembled_binary { equal(FrameObservation::Binary("hello".as_bytes().to_vec())) }

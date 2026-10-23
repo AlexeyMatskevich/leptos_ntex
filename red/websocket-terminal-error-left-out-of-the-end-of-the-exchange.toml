@@ -1,0 +1,22 @@
+about = "an exchange that ends at a refused frame of the peer gives the input no terminal error"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_a_frame_is_invalid_after_a_valid_message::to_delivers_the_message_then_the_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::to_ends_after_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::to_ends_after_the_held_message_and_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_a_frame_over_the_frame_limit_of_ntex::to_ends_after_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_a_frame_that_ntex_refuses::to_ends_after_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_a_message_over_the_limit::to_ends_after_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_by_invalid_text::to_ends_after_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_the_input_has_room_for_one_message::to_ends_after_the_terminal_error",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        let _ = input.try_send(Err(terminal_error(description)));
+"""
+replace = """
+        let _ = (terminal_error, description);
+"""

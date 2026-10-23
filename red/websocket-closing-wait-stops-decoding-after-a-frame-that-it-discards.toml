@@ -1,0 +1,41 @@
+about = "the closing wait of a connection that waits for a Close frame of the peer stops decoding the frames of the peer after any frame that it decodes or a read that reports a flagged timeout, so a Close frame of the peer that follows them no longer closes the transport"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_a_timeout_is_flagged_on_the_transport::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_a_timeout_is_flagged_on_the_transport::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_binary_frame_over_a_limit_below_125_bytes::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_binary_frame_over_a_limit_below_125_bytes::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_complete_text_frame_inside_a_fragmented_message::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_complete_text_frame_inside_a_fragmented_message::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_first_fragment_over_the_limit::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_first_fragment_over_the_limit::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_fragmented_message_over_the_limit::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_fragmented_message_over_the_limit::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_fragmented_text_message_that_is_not_utf_8::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_fragmented_text_message_that_is_not_utf_8::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_text_frame_that_is_not_utf_8::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_fails_a_check_that_the_wait_leaves_out::when_with_a_text_frame_that_is_not_utf_8::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_binary_frame::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_binary_frame::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_fragmented_binary_message::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_fragmented_binary_message::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_fragmented_text_message::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_fragmented_text_message::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_ping::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_ping::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_pong::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_pong::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_text_frame::when_the_client_closes_next::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_sends_a_text_frame::when_the_client_closes_next::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_finished_while_a_message_of_the_client_was_open::when_the_client_ends_that_message_then_closes::to_closes_the_transport",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                Recv::Item(_) | Recv::Again => Heard::Other,
+"""
+replace = """
+                Recv::Item(_) | Recv::Again => Heard::Garbled,
+"""

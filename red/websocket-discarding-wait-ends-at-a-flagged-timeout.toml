@@ -1,0 +1,20 @@
+about = "the wait that discards the bytes of the peer ends when a read of the transport reports a timeout that was flagged on it, as when the transport stops"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_end_of_the_client::when_a_timeout_is_flagged_on_the_transport::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_end_of_the_client::when_a_timeout_is_flagged_on_the_transport::to_waits",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_client_broke_the_protocol::when_with_a_message_over_the_limit::when_a_timeout_is_flagged_on_the_transport::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_client_broke_the_protocol::when_with_invalid_text::when_a_timeout_is_flagged_on_the_transport::to_keeps_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_client_broke_the_protocol::when_with_reserved_bits::when_a_timeout_is_flagged_on_the_transport::to_keeps_the_transport_open",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                Recv::Item(()) | Recv::Again => Heard::Other,
+"""
+replace = """
+                Recv::Item(()) => Heard::Other,
+                Recv::Again => Heard::Gone,
+"""

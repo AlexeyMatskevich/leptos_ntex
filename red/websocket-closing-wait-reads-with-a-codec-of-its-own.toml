@@ -1,0 +1,17 @@
+about = "the closing wait of a connection reads the peer with a codec of its own instead of the codec of the exchange, so it decodes the frames of the peer as if no fragmented message were open when the exchange ended"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_finished_while_a_message_of_the_client_was_open::when_the_client_ends_that_message_then_closes::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_finished_while_a_message_of_the_client_was_open::when_the_client_ends_that_message_then_closes::to_releases_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_finished_while_a_message_of_the_client_was_open::when_the_client_starts_another_message_then_closes::to_keeps_the_transport_open",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        close(&io, &codec, end.farewell(limit), closing_wait).await;
+"""
+replace = """
+        close(&io, &CheckedCodec::new(limit), end.farewell(limit), closing_wait).await;
+"""

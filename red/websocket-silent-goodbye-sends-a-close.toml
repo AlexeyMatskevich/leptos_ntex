@@ -1,0 +1,25 @@
+about = "a connection whose goodbye is to say nothing sends a Close frame without a code, waits as its wait names and closes the transport"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_saying_nothing::when_waiting_for_nothing::to_leaves_the_transport_open",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_saying_nothing::when_waiting_for_nothing::to_writes_nothing",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_saying_nothing::when_waiting_for_the_close_of_the_client::to_returns_at_once",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_saying_nothing::when_waiting_for_the_close_of_the_client::to_writes_nothing",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_saying_nothing::when_waiting_for_the_end_of_the_client::to_returns_at_once",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_saying_nothing::when_waiting_for_the_end_of_the_client::to_writes_nothing",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    let Goodbye::Close(reason) = goodbye else {
+        return;
+    };
+"""
+replace = """
+    let reason = match goodbye {
+        Goodbye::Close(reason) => reason,
+        Goodbye::Silent => None,
+    };
+"""

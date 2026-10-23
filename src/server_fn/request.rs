@@ -223,7 +223,15 @@ where
     /// writes; while the incoming stream has its receiver, a message that the
     /// frame completes is held for the next pass. Last, while the transport
     /// takes writes and the outgoing stream is open, the pass encodes the next
-    /// outgoing message, if the function has given one.
+    /// outgoing message, if the function has given one. The exchange ends in
+    /// the first pass whose reading step decodes a Close frame of the
+    /// client, which ends it at a Close frame of the client, or refuses a
+    /// frame of the client, which ends it at a refused frame; that reads no
+    /// frame once the transport stops, which ends it at the stop of the
+    /// transport; or whose writing step finds the outgoing stream ended,
+    /// which ends it at the end of the outgoing stream. The transport stops
+    /// when the stream of the client ends, or when reading or writing the
+    /// transport fails.
     ///
     /// While the function keeps the incoming stream without reading it, keeps
     /// the outgoing stream open and gives it no message, and the transport
@@ -238,10 +246,47 @@ where
     /// adds its configured watermarks and at most one encoded outgoing
     /// message; applications control outgoing sizes.
     ///
-    /// Text and fragmented messages are validated and bounded by
-    /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit).
-    /// Invalid protocol, UTF-8 and size failures close with 1002, 1007 and 1009.
-    /// Delivery of the terminal input error is best effort if the receiver is full.
+    /// The refusal of a frame by the reading step of a pass has the close
+    /// code of the check that refused the frame: 1009 for a check of size,
+    /// of a data frame or of the fragmented message that it continues
+    /// against
+    /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit),
+    /// or of a frame against the larger of `payload_limit` and 125 bytes;
+    /// 1007 for a check of UTF-8, of the reason of a Close frame or of a
+    /// text message; and 1002 for any other check, among them the check
+    /// that a control frame is at most 125 bytes long and is not
+    /// fragmented, the check that a complete text or binary frame does not
+    /// come inside a fragmented message, and the checks of the order of
+    /// fragments.
+    ///
+    /// When the exchange ends, the task offers the incoming stream, without
+    /// waiting for room, the message that it holds and, when the exchange
+    /// ends at a refused frame, the terminal input error; an offer for which
+    /// the stream has no room is dropped. It then ends the incoming stream.
+    ///
+    /// After an exchange that ends at a Close frame of the client, the task
+    /// sends a Close frame with the code and the reason of that frame and
+    /// closes the transport. After one that ends at the end of the outgoing
+    /// stream, it sends a Close frame without a code and nothing more, and
+    /// closes the transport once it decodes a Close frame of the client,
+    /// the transport stops or one second passes. Until then it decodes the
+    /// frames of the client and discards them. It checks them as the
+    /// reading step does, except for the checks of size of a data frame and
+    /// of the fragmented message that it continues against `payload_limit`,
+    /// the check of UTF-8 of a text message and the check that a complete
+    /// text or binary frame does not come inside a fragmented message; the
+    /// check of size of a frame against the larger of `payload_limit` and
+    /// 125 bytes is among the checks that it makes. After a frame that fails
+    /// a check that it makes, it discards the bytes of the client without
+    /// decoding them.
+    /// After one that ends at a refused frame, it sends a Close frame with
+    /// the code and the description of the refusal and nothing more, and
+    /// discards the bytes of the client, without decoding them, until the
+    /// transport stops or one second passes, and then closes the transport.
+    /// After one that ends at the stop of the transport, it sends nothing.
+    /// The client receives no Close frame of the task when the transport
+    /// stopped before the task sends it, as ntex IO then refuses the write,
+    /// or when writing it fails.
     ///
     /// Authentication and Origin checks can run in ntex middleware, in
     /// server-function middleware or in the function, which can refuse the

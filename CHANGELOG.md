@@ -380,15 +380,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transport still took writes after that. The rustdoc of
   `NtexRequest::try_into_websocket` gives the order in which a connection
   reads and writes.
-- Close a server-function WebSocket connection with close code `1009`
-  when the frame after the first fragment of a fragmented message is larger
-  than `LeptosServerFnConfig::payload_limit` and is a complete text or
-  binary frame, or the first fragment of another message larger than 125
-  bytes. 0.8.0 closed the connection with `1002` in these cases: it refused
-  a text or binary frame inside a fragmented message from the header of the
-  frame, before any check of its size. A first fragment of another message
-  that is larger than `payload_limit` and at most 125 bytes long still
-  closes the connection with `1002`.
+- Close the transport of a server-function WebSocket connection whose
+  exchange ends at a Close frame of the client without reading the client
+  after the exchange. Close the transport of one whose exchange ends at the
+  end of its outgoing stream once the connection decodes a Close frame of
+  the client after its own Close frame. In both cases 0.8.0 read and
+  discarded the bytes of the client after its own Close frame until the
+  stream of the client ended, a read failed or reported a flagged timeout,
+  or one second passed, and closed the transport then. After the Close
+  frame of a connection whose exchange ends at the end of its outgoing
+  stream or at a frame of the client that the connection refuses, a read
+  that reports a timeout flagged on the transport no longer ends the wait
+  of the connection for the client; in 0.8.0 it did. The rustdoc of
+  `NtexRequest::try_into_websocket` defines where an exchange ends and
+  gives the rule.
+- Give close code `1009` to the refusal, by the reading step of the
+  exchange of a server-function WebSocket connection, of the frame after the
+  first fragment of a fragmented message when that frame is larger than
+  `LeptosServerFnConfig::payload_limit` and is a complete text or binary
+  frame, or the first fragment of another message larger than 125 bytes.
+  0.8.0 closed the connection with `1002` in these cases: it refused a text
+  or binary frame inside a fragmented message from the header of the frame,
+  before any check of its size. The refusal, by that reading step, of a
+  first fragment of another message that is larger than `payload_limit` and
+  at most 125 bytes long still has close code `1002`. The rustdoc of
+  `NtexRequest::try_into_websocket` states what a connection sends after a
+  refused frame.
 - Refuse the WebSocket upgrade of a request whose connection this crate has
   taken for a WebSocket upgrade, and a second upgrade in one dispatch of the
   handlers of this crate. `NtexRequest::try_into_websocket` now returns the

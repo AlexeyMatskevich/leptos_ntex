@@ -1,0 +1,18 @@
+about = "the closing wait discards a Close frame of the peer as it discards other frames, so the connection waits for the stop of the transport or the closing wait after the peer answered its Close frame"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_answers_with_a_close::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_close::when_sending_a_close::when_waiting_for_the_close_of_the_client::when_the_client_answers_with_a_close::to_returns",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_finished::when_the_client_answers_with_a_close::to_closes_the_transport",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_finished::when_the_client_answers_with_a_close::to_releases_the_transport",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                Recv::Item(Frame::Close(_)) => Heard::Close,
+"""
+replace = """
+                Recv::Item(Frame::Close(_)) => Heard::Other,
+"""

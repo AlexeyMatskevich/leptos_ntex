@@ -1,0 +1,15 @@
+about = "the connection sends a Close frame without a code to a peer whose transport is gone"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_connection_farewell::to_says_nothing_and_waits_for_nothing",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Self::Gone => (Goodbye::Silent, Wait::Nothing),
+"""
+replace = """
+            Self::Gone => (Goodbye::Close(None), Wait::Nothing),
+"""
