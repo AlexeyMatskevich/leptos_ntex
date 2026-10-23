@@ -1,0 +1,41 @@
+about = "the connection reads frames of the client while it holds a message for the input and the transport takes writes, so a message that a frame completes replaces the held message, which the input never gets, and the connection keeps reading frames of a client whose input is full"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_flood_while_the_input_is_not_read::to_does_not_see_the_end_of_the_stream_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_a_flood_while_the_input_is_not_read::to_leaves_the_rest_in_the_transport",
+    "server_fn::websocket::flow_specs::expect_a_flood_while_the_input_is_not_read::to_reads_up_to_the_read_watermark_of_ntex_io",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::to_delivers_every_message_in_order_once_it_reads",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_eight::to_delivers_every_message_in_order_once_it_reads",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_eight::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_eight::when_the_function_has_output_ready::to_delivers_every_message_in_order_once_it_reads",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_eight::when_the_function_has_output_ready::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_zero::to_delivers_every_message_in_order_once_it_reads",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_zero::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_zero::when_the_function_has_output_ready::to_delivers_every_message_in_order_once_it_reads",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_zero::when_the_function_has_output_ready::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_function_has_output_ready::to_delivers_every_message_in_order_once_it_reads",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_function_has_output_ready::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::to_answers_with_a_pong_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::to_writes_nothing_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_eight::to_answers_with_a_pong_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_eight::to_writes_nothing_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_eight::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_eight::when_the_control_frame_is_a_close::to_writes_nothing_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_zero::to_answers_with_a_pong_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_zero::to_writes_nothing_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_zero::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_zero::when_the_control_frame_is_a_close::to_writes_nothing_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_control_frame_is_a_close::to_writes_nothing_before_the_input_is_read",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            let read = if held.is_some() {
+"""
+replace = """
+            let read = if held.is_some() && write == Write::Full {
+"""

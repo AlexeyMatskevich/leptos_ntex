@@ -292,11 +292,13 @@ The normal codec still handles masking, framing and encoding. Its frame limit
 is configured from `payload_limit`, with space for valid control frames.
 
 One pump polls both directions and the connection-disconnect signal. It owns
-one incoming sender, stops reading when that sender has no capacity, and polls
-transport flushing before taking another outgoing message. This avoids both
-per-frame pending tasks and an ever-growing encoded output buffer. Channel
+one incoming sender and polls transport flushing before taking another outgoing
+message; the rustdoc of `NtexRequest::try_into_websocket` states when it reads
+the client. This avoids both per-frame pending tasks and an ever-growing encoded
+output buffer. Channel
 capacity is a message count plus futures' sender reservations; fragment
-assembly, one current output message, ntex watermarks and OS buffers are extra.
+assembly, the incoming message that the pump holds for the input channel, one
+current output message, ntex watermarks and OS buffers are extra.
 Application-created sender clones and arbitrarily large outgoing messages are
 not bounded by the incoming message limit.
 
@@ -311,12 +313,11 @@ unbounded control queue to bypass backpressure.
 The rustdoc of `NtexRequest::try_into_websocket` states when a disconnect that
 ntex reports drops the future of the function and its middleware. The rustdoc of
 `NtexServerFnBackend` states when tasks spawned through `Server::spawn` in an
-adapter dispatch are cancelled. If input remains full and the application keeps
-its receiver without reading, paused transport reads can delay even FIN/RST
-detection until input resumes. The adapter currently has no inactivity deadline
-that resolves that case. The reactive scope of the dispatch stays alive until
-those tasks are dropped, then it is cleaned up even if application code
-retained an Owner clone.
+adapter dispatch are cancelled, and that detecting a transport disconnect can be
+delayed while the input of the function stays full. The adapter currently has no
+inactivity deadline that ends such a connection. The reactive scope of the
+dispatch stays alive until those tasks are dropped, then it is cleaned up even
+if application code retained an Owner clone.
 Direct callers of `Req::try_into_websocket` own their own spawned application
 tasks and must manage them themselves.
 

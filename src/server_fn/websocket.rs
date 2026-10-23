@@ -3,7 +3,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::{Bytes, BytesMut};
 use futures::{
-    FutureExt, Sink, Stream,
+    FutureExt, Stream,
     channel::{mpsc, oneshot},
     future::{BoxFuture, Shared, poll_fn},
 };
@@ -938,7 +938,7 @@ impl Write {
 /// What the reading step of one pass of an exchange did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Read {
-    /// The input of the function had no room, so no frame was read.
+    /// A message was held for the input, so no frame was read.
     Blocked,
     /// No frame was read from the transport.
     Idle,
@@ -965,20 +965,45 @@ enum End {
     OutputFinished,
 }
 
+/// The input of a function, `None` once the function dropped its receiver.
+type Input = Option<mpsc::Sender<Result<Bytes, Bytes>>>;
+
+/// Gives `message` to `input` when `input` has room for it, and returns it
+/// when `input` has none. A message for an input whose receiver is dropped
+/// is dropped, and `input` becomes `None`.
+fn offer(input: &mut Input, message: Bytes, cx: &mut Context<'_>) -> Option<Bytes> {
+    let sender = input.as_mut()?;
+    match sender.poll_ready(cx) {
+        Poll::Ready(Ok(())) => {
+            if sender.start_send(Ok(message)).is_err() {
+                *input = None;
+            }
+            None
+        }
+        Poll::Ready(Err(_)) => {
+            *input = None;
+            None
+        }
+        Poll::Pending => Some(message),
+    }
+}
+
 /// Exchanges messages between the peer over `io` and the function, through
 /// `input` and `output`, until a pass ends the exchange, and returns why it
-/// ended.
+/// ended. The steps of a pass and their order are the rule that the rustdoc
+/// of `NtexRequest::try_into_websocket` states.
 async fn pump(
     io: &IoBoxed,
     limit: usize,
     terminal_error: fn(String) -> Bytes,
-    mut input: mpsc::Sender<Result<Bytes, Bytes>>,
+    input: mpsc::Sender<Result<Bytes, Bytes>>,
     mut output: mpsc::Receiver<Bytes>,
 ) -> End {
     let codec = CheckedCodec::new(limit);
     let mut assembly = Assembly::default();
     let mut disconnected = io.on_disconnect();
-    let mut input_open = true;
+    let mut input = Some(input);
+    let mut held: Option<Bytes> = None;
     poll_fn(|cx| {
         // One task owns all IO polling: Io uses one dispatch waker for read/flush.
         for _ in 0..32 {
@@ -986,7 +1011,65 @@ async fn pump(
             // tell whether the peer is gone.
             let _ = Pin::new(&mut disconnected).poll(cx);
             let mut progress = false;
-            if Write::of(io.poll_flush(cx, false)) == Write::Open {
+            if let Some(message) = held.take() {
+                held = offer(&mut input, message, cx);
+                progress = held.is_none();
+            }
+            // A Pong also writes bytes, so no frame is read while the
+            // transport presses back on writes.
+            let write = Write::of(io.poll_flush(cx, false));
+            let read = if held.is_some() {
+                Read::Blocked
+            } else if write == Write::Full {
+                Read::Idle
+            } else {
+                match poll_frame(io, &codec, cx) {
+                    Poll::Ready(Recv::Item(frame)) => {
+                        progress = true;
+                        match frame {
+                            Frame::Close(reason) => {
+                                return Poll::Ready(End::PeerClosed(reason));
+                            }
+                            Frame::Ping(bytes) => {
+                                if write == Write::Open {
+                                    let _ = io.encode(Message::Pong(bytes), &codec.codec);
+                                }
+                            }
+                            Frame::Pong(_) => {}
+                            frame => match assembly.accept(frame, limit) {
+                                Ok(Some(message)) => {
+                                    if input.is_some() {
+                                        held = Some(message);
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    return Poll::Ready(violation(
+                                        &mut input,
+                                        error,
+                                        limit,
+                                        terminal_error,
+                                    ));
+                                }
+                            },
+                        }
+                        Read::Advanced
+                    }
+                    Poll::Ready(Recv::Invalid(error)) => {
+                        return Poll::Ready(violation(&mut input, error, limit, terminal_error));
+                    }
+                    Poll::Ready(Recv::Gone) => return Poll::Ready(End::Gone),
+                    Poll::Ready(Recv::Again) => {
+                        progress = true;
+                        Read::Idle
+                    }
+                    Poll::Pending => Read::Idle,
+                }
+            };
+            if exhausted(write, read) {
+                return Poll::Ready(End::Gone);
+            }
+            if write == Write::Open && Write::of(io.poll_flush(cx, false)) == Write::Open {
                 match Pin::new(&mut output).poll_next(cx) {
                     Poll::Ready(Some(bytes)) => {
                         if io
@@ -1004,83 +1087,6 @@ async fn pump(
                     Poll::Pending => {}
                 }
             }
-            // A Pong also writes bytes, so no frame is read while the
-            // transport presses back on writes.
-            let write = Write::of(io.poll_flush(cx, false));
-            let read = if write == Write::Full {
-                Read::Idle
-            } else {
-                let ready = if input_open {
-                    match Pin::new(&mut input).poll_ready(cx) {
-                        Poll::Ready(Err(_)) => {
-                            input_open = false;
-                            Poll::Ready(Ok(()))
-                        }
-                        ready => ready,
-                    }
-                } else {
-                    Poll::Ready(Ok(()))
-                };
-                match ready {
-                    Poll::Ready(Ok(())) => match poll_frame(io, &codec, cx) {
-                        Poll::Ready(Recv::Item(frame)) => {
-                            progress = true;
-                            match frame {
-                                Frame::Close(reason) => {
-                                    return Poll::Ready(End::PeerClosed(reason));
-                                }
-                                Frame::Ping(bytes) => {
-                                    if write == Write::Open {
-                                        let _ = io.encode(Message::Pong(bytes), &codec.codec);
-                                    }
-                                }
-                                Frame::Pong(_) => {}
-                                frame => match assembly.accept(frame, limit) {
-                                    Ok(Some(bytes)) => {
-                                        if input_open
-                                            && Pin::new(&mut input).start_send(Ok(bytes)).is_err()
-                                        {
-                                            input_open = false;
-                                        }
-                                    }
-                                    Ok(None) => {}
-                                    Err(error) => {
-                                        return Poll::Ready(violation(
-                                            &mut input,
-                                            error,
-                                            limit,
-                                            terminal_error,
-                                        ));
-                                    }
-                                },
-                            }
-                            Read::Advanced
-                        }
-                        Poll::Ready(Recv::Invalid(error)) => {
-                            return Poll::Ready(violation(
-                                &mut input,
-                                error,
-                                limit,
-                                terminal_error,
-                            ));
-                        }
-                        Poll::Ready(Recv::Gone) => return Poll::Ready(End::Gone),
-                        Poll::Ready(Recv::Again) => {
-                            progress = true;
-                            Read::Idle
-                        }
-                        Poll::Pending => Read::Idle,
-                    },
-                    Poll::Ready(Err(_)) => unreachable!("sender failure handled above"),
-                    Poll::Pending => {
-                        io.pause();
-                        Read::Blocked
-                    }
-                }
-            };
-            if exhausted(write, read) {
-                return Poll::Ready(End::Gone);
-            }
             if !progress {
                 return Poll::Pending;
             }
@@ -1094,14 +1100,16 @@ async fn pump(
 /// Ends an exchange with `error`: offers `input` the terminal error that
 /// describes it, without waiting for room.
 fn violation(
-    input: &mut mpsc::Sender<Result<Bytes, Bytes>>,
+    input: &mut Input,
     error: FrameError,
     limit: usize,
     terminal_error: fn(String) -> Bytes,
 ) -> End {
     let reason = error.reason(limit);
     // Teardown must never wait for an application that stopped reading input.
-    let _ = input.try_send(Err(terminal_error(reason.description.unwrap_or_default())));
+    if let Some(input) = input {
+        let _ = input.try_send(Err(terminal_error(reason.description.unwrap_or_default())));
+    }
     End::Violation(error)
 }
 

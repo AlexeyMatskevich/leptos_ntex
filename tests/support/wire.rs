@@ -706,6 +706,12 @@ impl MemoryPeer {
         self.client.write(bytes);
     }
 
+    /// The number of bytes handed to the server that the server has not
+    /// taken from the transport yet.
+    pub fn untaken(&self) -> usize {
+        self.client.remote_buffer(|bytes| bytes.len())
+    }
+
     /// Reads the response to `call`, which was sent, with [`framed`], as the
     /// named step `the response` of `super::runtime::within`. The bytes
     /// after it stay for the next read of the peer.

@@ -276,11 +276,14 @@ HEAD still constructs the response, including SSR setup and any required
 prefetch. Once constructed, the response retains its body size and ownership
 for headers and cleanup, but does not poll its body producer.
 
-The WebSocket bridge has one I/O task per connection. It pauses input when the
-application stops reading and waits for transport write capacity before taking
-more output. `ws_channel_buffer` is a message count, not a connection memory
-quota: `futures` channels also reserve one slot per sender, and memory includes
-fragment assembly, the current output message, ntex buffers and socket buffers.
+The WebSocket bridge has one I/O task per connection. How far it reads the
+client ahead of the application is given by `try_into_websocket` of
+`NtexRequest` in the [API docs](https://docs.rs/leptos-ntex-unofficial), and it
+waits for transport write capacity before taking more output.
+`ws_channel_buffer` is a message count, not a connection memory quota:
+`futures` channels also reserve one slot per sender, and memory includes
+fragment assembly, the incoming message that the bridge holds for the input
+channel, the current output message, ntex buffers and socket buffers.
 Application-created sender clones add reservations. If input stays full and the
 application retains its receiver without reading it, ntex may also delay
 observing a transport close until reading resumes; there is no automatic

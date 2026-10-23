@@ -1,0 +1,36 @@
+about = "the connection reads no frame of the client while the input channel of the server function has no room, so it holds no message for that channel and leaves a Ping or a Close behind a full channel unread"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_held_message_while_the_client_does_not_read::to_reaches_the_input_with_the_messages_before_it",
+    "server_fn::websocket::flow_specs::expect_a_held_message_while_the_client_does_not_read::when_the_channel_buffer_is_eight::to_reaches_the_input_with_the_messages_before_it",
+    "server_fn::websocket::flow_specs::expect_a_held_message_while_the_client_does_not_read::when_the_channel_buffer_is_zero::to_reaches_the_input_with_the_messages_before_it",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_eight::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_a_paused_consumer::when_the_channel_buffer_is_zero::to_takes_the_buffer_and_two_messages_from_the_client",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::to_answers_with_a_pong_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::to_answers_with_a_pong_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_eight::to_answers_with_a_pong_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_eight::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_zero::to_answers_with_a_pong_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_channel_buffer_is_zero::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_one_more_message_precedes_the_control_frame::when_the_control_frame_is_a_close::to_answers_with_a_close_once_one_message_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_the_channel_buffer_is_eight::to_answers_with_a_pong_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_the_channel_buffer_is_eight::when_the_control_frame_is_a_close::to_answers_with_a_close_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_the_channel_buffer_is_zero::to_answers_with_a_pong_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_the_channel_buffer_is_zero::when_the_control_frame_is_a_close::to_answers_with_a_close_before_the_input_is_read",
+    "server_fn::websocket::flow_specs::expect_control_frames_while_the_application_does_not_read::when_the_control_frame_is_a_close::to_answers_with_a_close_before_the_input_is_read",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            let read = if held.is_some() {
+"""
+replace = """
+            let read = if held.is_some()
+                || input
+                    .as_mut()
+                    .is_some_and(|sender| sender.poll_ready(cx).is_pending())
+            {
+"""

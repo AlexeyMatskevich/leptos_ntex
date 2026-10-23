@@ -212,11 +212,31 @@ where
     /// handlers of this crate after one that prepared the upgrade in that
     /// dispatch.
     ///
-    /// One worker-local task owns the connection. Its single inbound sender and
-    /// outbound receiver apply backpressure before reading another message or
-    /// encoding more output. Each futures mpsc channel has the configured buffer
-    /// plus one sender reservation. ntex IO adds its configured watermarks and at
-    /// most one encoded outgoing message; applications control outgoing sizes.
+    /// One worker-local task owns the connection. Each futures mpsc channel has
+    /// the configured buffer,
+    /// [`LeptosServerFnConfig::ws_channel_buffer`](crate::LeptosServerFnConfig::ws_channel_buffer),
+    /// plus one sender reservation. The task works in passes. A pass first
+    /// gives the incoming stream the message of the client that the task holds,
+    /// if the stream has room for it. It then reads the next frame of the
+    /// client if the connection has taken it in full from the transport,
+    /// unless the task still holds a message or the transport presses back on
+    /// writes; while the incoming stream has its receiver, a message that the
+    /// frame completes is held for the next pass. Last, while the transport
+    /// takes writes and the outgoing stream is open, the pass encodes the next
+    /// outgoing message, if the function has given one.
+    ///
+    /// While the function keeps the incoming stream without reading it, keeps
+    /// the outgoing stream open and gives it no message, and the transport
+    /// takes writes, the task therefore reads the buffer + 2 messages of a
+    /// client whose first frames on the connection are more messages than
+    /// that. While the function keeps the incoming stream without reading it,
+    /// keeps the outgoing stream open and gives it no message, the connection
+    /// answers a Ping or a Close that the client sends right after the
+    /// buffer + 1 messages that are its first frames, and answers one that
+    /// the client sends right after the buffer + 2 messages that are its
+    /// first frames once a message of the incoming stream is read. ntex IO
+    /// adds its configured watermarks and at most one encoded outgoing
+    /// message; applications control outgoing sizes.
     ///
     /// Text and fragmented messages are validated and bounded by
     /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit).

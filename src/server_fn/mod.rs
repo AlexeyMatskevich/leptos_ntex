@@ -212,7 +212,7 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// drops that connection and returns its response without the upgrade, when the
 /// client leaves before the answer, and when an upgraded connection stops
 /// exchanging messages. Detecting a transport disconnect can be delayed while
-/// input is paused.
+/// the input of the function stays full.
 pub struct NtexServerFnBackend;
 
 impl<Error, InputStreamError, OutputStreamError> Server<Error, InputStreamError, OutputStreamError>

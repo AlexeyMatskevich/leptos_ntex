@@ -363,6 +363,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server-function WebSocket in a buffer of its own length. 0.8.0 delivered
   it in the buffer that had collected its fragments, at the capacity to
   which that buffer had grown.
+- Answer a Ping or a Close that the client of a server-function WebSocket
+  sends right after `ws_channel_buffer` + 1 messages that are its first
+  frames on the connection, while the server function retains its receiver
+  without reading it and keeps its output open without giving it a
+  message. 0.8.0 read no frame while the input channel was full.
+- Answer a Ping or a Close that is the only frame that the client of a
+  server-function WebSocket has sent on the connection, and that the
+  connection takes in full from the transport while the transport presses
+  back on the writes of a server function that retains its receiver
+  without reading it and keeps its output open and ready, before the
+  connection encodes another output message after taking that frame. In
+  0.8.0 a pass that read a frame of the client had first encoded the
+  output message that the server function had ready, if the transport took
+  writes at the start of the pass, and a pass read a frame only if the
+  transport still took writes after that. The rustdoc of
+  `NtexRequest::try_into_websocket` gives the order in which a connection
+  reads and writes.
 - Close a server-function WebSocket connection with close code `1009`
   when the frame after the first fragment of a fragmented message is larger
   than `LeptosServerFnConfig::payload_limit` and is a complete text or
@@ -671,6 +688,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Read `ws_channel_buffer` + 2 messages of a client of a
+  server-function WebSocket whose first frames on the connection are more
+  messages than that, while the server function retains its receiver
+  without reading it and keeps its output open without giving it a
+  message, and the transport takes writes. 0.8.0 read
+  `ws_channel_buffer` + 1 of them and then paused the reads of its
+  transport. The rustdoc of `NtexRequest::try_into_websocket` gives the
+  rule.
 - Check the path and query of an absolute URI of the origin of the
   connection, in a `Location` value, by the rule of the same-origin check of
   the form redirect of a server function for a path value. In

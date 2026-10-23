@@ -1,0 +1,21 @@
+about = "the connection gives the input the message it holds only while the transport takes writes, so the server function does not get that message while the transport presses back on writes"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_held_message_while_the_client_does_not_read::to_reaches_the_input_with_the_messages_before_it",
+    "server_fn::websocket::flow_specs::expect_a_held_message_while_the_client_does_not_read::when_the_channel_buffer_is_eight::to_reaches_the_input_with_the_messages_before_it",
+    "server_fn::websocket::flow_specs::expect_a_held_message_while_the_client_does_not_read::when_the_channel_buffer_is_zero::to_reaches_the_input_with_the_messages_before_it",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                held = offer(&mut input, message, cx);
+"""
+replace = """
+                held = if Write::of(io.poll_flush(cx, false)) == Write::Open {
+                    offer(&mut input, message, cx)
+                } else {
+                    Some(message)
+                };
+"""

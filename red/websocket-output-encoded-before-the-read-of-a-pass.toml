@@ -1,0 +1,74 @@
+about = "a pass of the connection that reads a frame of the client first encodes the output message that the server function has ready, if the transport takes writes at the start of the pass, so a Ping or a Close that is the only frame of the client, and that the connection takes in full from the transport while the transport presses back on the output that the function keeps ready, is answered after the connection encodes more output after taking that frame"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_a_message_precedes_the_ping::to_encodes_one_output_message_after_the_message",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_channel_buffer_is_eight::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_channel_buffer_is_eight::when_the_frame_is_a_close::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_channel_buffer_is_zero::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_channel_buffer_is_zero::when_the_frame_is_a_close::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_frame_is_a_close::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_frames_are_at_the_write_watermark::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_frames_are_at_the_write_watermark::when_a_message_precedes_the_ping::to_encodes_one_output_message_after_the_message",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_frames_are_at_the_write_watermark::when_the_frame_is_a_close::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_frames_are_one_byte_below_the_write_watermark::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_frames_are_one_byte_below_the_write_watermark::when_a_message_precedes_the_ping::to_encodes_one_output_message_after_the_message",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_frames_are_one_byte_below_the_write_watermark::when_the_frame_is_a_close::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_messages_are_one_mebibyte::to_answers_before_it_encodes_more_output",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_messages_are_one_mebibyte::when_a_message_precedes_the_ping::to_encodes_one_output_message_after_the_message",
+    "server_fn::websocket::flow_specs::expect_input_during_continuous_output::when_the_output_messages_are_one_mebibyte::when_the_frame_is_a_close::to_answers_before_it_encodes_more_output",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            if write == Write::Open && Write::of(io.poll_flush(cx, false)) == Write::Open {
+                match Pin::new(&mut output).poll_next(cx) {
+                    Poll::Ready(Some(bytes)) => {
+                        if io
+                            .encode(
+                                Message::Binary(NBytes::copy_from_slice(&bytes)),
+                                &codec.codec,
+                            )
+                            .is_err()
+                        {
+                            return Poll::Ready(End::Gone);
+                        }
+                        progress = true;
+                    }
+                    Poll::Ready(None) => return Poll::Ready(End::OutputFinished),
+                    Poll::Pending => {}
+                }
+            }
+"""
+replace = ""
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            // A Pong also writes bytes, so no frame is read while the
+            // transport presses back on writes.
+            let write = Write::of(io.poll_flush(cx, false));
+"""
+replace = """
+            if Write::of(io.poll_flush(cx, false)) == Write::Open {
+                match Pin::new(&mut output).poll_next(cx) {
+                    Poll::Ready(Some(bytes)) => {
+                        if io
+                            .encode(
+                                Message::Binary(NBytes::copy_from_slice(&bytes)),
+                                &codec.codec,
+                            )
+                            .is_err()
+                        {
+                            return Poll::Ready(End::Gone);
+                        }
+                        progress = true;
+                    }
+                    Poll::Ready(None) => return Poll::Ready(End::OutputFinished),
+                    Poll::Pending => {}
+                }
+            }
+            let write = Write::of(io.poll_flush(cx, false));
+"""

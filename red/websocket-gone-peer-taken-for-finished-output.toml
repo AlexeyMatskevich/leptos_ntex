@@ -8,8 +8,8 @@ fails = [
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-                        Poll::Ready(Recv::Gone) => return Poll::Ready(End::Gone),
+                    Poll::Ready(Recv::Gone) => return Poll::Ready(End::Gone),
 """
 replace = """
-                        Poll::Ready(Recv::Gone) => return Poll::Ready(End::OutputFinished),
+                    Poll::Ready(Recv::Gone) => return Poll::Ready(End::OutputFinished),
 """

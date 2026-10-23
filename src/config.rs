@@ -71,8 +71,10 @@ pub struct LeptosServerFnConfig {
     ///
     /// This counts messages, not bytes. The underlying futures channel adds
     /// one reservation per sender (including application-created clones).
-    /// Fragment assembly, the current output message and ntex/socket buffers
-    /// use additional memory. `payload_limit` bounds incoming messages only.
+    /// Fragment assembly, the incoming message that the connection holds for
+    /// the incoming channel, the current output message and ntex/socket
+    /// buffers use additional memory. `payload_limit` bounds incoming
+    /// messages only.
     ///
     /// A value larger than the largest buffer that a futures channel accepts,
     /// `(usize::MAX >> 2) - 1`, is taken as that largest buffer.

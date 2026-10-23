@@ -78,6 +78,35 @@ const SENT: u32 = 32;
 /// The first byte of a final binary frame.
 const FINAL_BINARY: u8 = 0x82;
 
+/// The length of a frame of [`message`]: two header bytes, the mask and
+/// four bytes of payload.
+const MESSAGE_FRAME: usize = 10;
+
+/// The number of output messages that the server function of
+/// [`a_paused_consumer`] sends while its output is ready.
+const READY_OUTPUT: usize = 4;
+
+/// The payload size of each of those messages.
+const READY_PAYLOAD: usize = 1024;
+
+/// The length of the frame of a server that carries one of them: a header
+/// of four bytes and the payload.
+const READY_FRAME: usize = READY_PAYLOAD + 4;
+
+/// What the server function of [`a_paused_consumer`] gives its output once
+/// the input holds messages.
+#[derive(Clone, Copy, Debug)]
+enum Output {
+    /// Nothing.
+    Idle,
+    /// [`READY_OUTPUT`] messages of [`READY_PAYLOAD`] bytes. Their frames
+    /// hold fewer bytes than the high watermark of the write buffer of a
+    /// connection of ntex-io 3.13.1 with the default configuration of
+    /// `ntex::SharedCfg`, `16 * 1024 - 24` bytes, so the transport takes
+    /// writes after them.
+    ReadyBelowTheWriteWatermark,
+}
+
 /// What the input of a connection did with the messages of a client
 /// while the server function did not read them and after it did.
 #[derive(Debug)]
@@ -85,6 +114,13 @@ struct PausedConsumer {
     /// The number of messages that the input held once it held one and
     /// `runtime::settle` returned.
     held: usize,
+    /// The number of messages that the connection had decoded from the
+    /// bytes of the client then: those that neither the transport nor the
+    /// read buffer of the server half still held.
+    taken: usize,
+    /// The number of output messages whose frames the write buffer of the
+    /// server half held then.
+    encoded: usize,
     /// The index that each message of the input carried, in the order
     /// of the input; `u32::MAX` for an error or a message of another
     /// length.
@@ -95,10 +131,12 @@ struct PausedConsumer {
 }
 
 /// Sends [`SENT`] messages, each carrying its index, over a connection
-/// with `buffer` as `ws_channel_buffer`, counts the messages that the
-/// input holds, reads them all, and then terminates the server half of
+/// with `buffer` as `ws_channel_buffer`, gives the output what `output`
+/// names once the input holds a message and the runtime settled, counts
+/// the messages that the input holds, reads the input until a settled
+/// runtime brings no more messages, and then terminates the server half of
 /// the transport.
-fn a_paused_consumer(buffer: usize) -> PausedConsumer {
+fn a_paused_consumer(buffer: usize, output: Output) -> PausedConsumer {
     runtime::run(move || async move {
         let mut flow = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
         for index in 0..SENT {
@@ -107,16 +145,44 @@ fn a_paused_consumer(buffer: usize) -> PausedConsumer {
         }
         reached("a message in the input", || flow.input.size_hint().0 > 0).await;
         runtime::settle().await;
+        if let Output::ReadyBelowTheWriteWatermark = output {
+            for _ in 0..READY_OUTPUT {
+                runtime::within(
+                    "the output taking a message",
+                    futures::SinkExt::send(&mut flow.output, Bytes::from(vec![0; READY_PAYLOAD])),
+                )
+                .await
+                .expect("the output stays open while the transport does");
+            }
+            runtime::settle().await;
+            assert!(
+                !flow.io.is_wr_backpressure(),
+                "the frames of the output stay below the write watermark"
+            );
+        }
+        let undecoded = flow.peer.untaken() + flow.io.with_read_buf(|bytes| bytes.len());
+        let taken = SENT as usize - undecoded / MESSAGE_FRAME;
+        let encoded = flow
+            .io
+            .with_write_buf(|bytes| bytes.len())
+            .expect("the transport is open")
+            / READY_FRAME;
         let mut delivered = Vec::new();
         while let Ok(message) = flow.input.try_recv() {
             delivered.push(index_of(&message));
         }
         let held = delivered.len();
-        while delivered.len() < SENT as usize {
-            let message = runtime::within("the next message of the input", flow.input.next())
-                .await
-                .expect("the input stays open while the transport does");
-            delivered.push(index_of(&message));
+        // Each read of the input makes room for more messages; the reads
+        // end at the first round of the runtime that brings none.
+        loop {
+            runtime::settle().await;
+            let before = delivered.len();
+            while let Ok(message) = flow.input.try_recv() {
+                delivered.push(index_of(&message));
+            }
+            if delivered.len() == before {
+                break;
+            }
         }
         flow.io.terminate();
         let ended = runtime::within("the return of the pump", &mut flow.ended)
@@ -124,6 +190,8 @@ fn a_paused_consumer(buffer: usize) -> PausedConsumer {
             .is_err();
         PausedConsumer {
             held,
+            taken,
+            encoded,
             delivered,
             ended,
         }
@@ -139,16 +207,50 @@ fn index_of(message: &Result<Bytes, Bytes>) -> u32 {
 }
 
 lets_expect! {
-    expect(a_paused_consumer(buffer)) as a_paused_consumer {
+    expect(a_paused_consumer(buffer, output)) as a_paused_consumer {
         let buffer = 1;
+        let output = Output::Idle;
         to holds_the_buffer_and_one_reservation { have(held) equal(buffer + 1) }
+        to takes_the_buffer_and_two_messages_from_the_client { have(taken) equal(buffer + 2) }
         to delivers_every_message_in_order_once_it_reads { have(delivered) equal((0..SENT).collect::<Vec<_>>()) }
         to ends_when_the_transport_is_terminated { have(ended) be_true }
+        when the_function_has_output_ready {
+            let output = Output::ReadyBelowTheWriteWatermark;
+            to holds_the_buffer_and_one_reservation { have(held) equal(buffer + 1) }
+            to takes_the_buffer_and_two_messages_from_the_client { have(taken) equal(buffer + 2) }
+            to encodes_the_output_while_it_holds_a_message { have(encoded) equal(READY_OUTPUT) }
+            to delivers_every_message_in_order_once_it_reads { have(delivered) equal((0..SENT).collect::<Vec<_>>()) }
+            to ends_when_the_transport_is_terminated { have(ended) be_true }
+        }
+        when the_channel_buffer_is_zero {
+            let buffer = 0;
+            to holds_the_buffer_and_one_reservation { have(held) equal(buffer + 1) }
+            to takes_the_buffer_and_two_messages_from_the_client { have(taken) equal(buffer + 2) }
+            to delivers_every_message_in_order_once_it_reads { have(delivered) equal((0..SENT).collect::<Vec<_>>()) }
+            to ends_when_the_transport_is_terminated { have(ended) be_true }
+            when the_function_has_output_ready {
+                let output = Output::ReadyBelowTheWriteWatermark;
+                to holds_the_buffer_and_one_reservation { have(held) equal(buffer + 1) }
+                to takes_the_buffer_and_two_messages_from_the_client { have(taken) equal(buffer + 2) }
+                to encodes_the_output_while_it_holds_a_message { have(encoded) equal(READY_OUTPUT) }
+                to delivers_every_message_in_order_once_it_reads { have(delivered) equal((0..SENT).collect::<Vec<_>>()) }
+                to ends_when_the_transport_is_terminated { have(ended) be_true }
+            }
+        }
         when the_channel_buffer_is_eight {
             let buffer = 8;
             to holds_the_buffer_and_one_reservation { have(held) equal(buffer + 1) }
+            to takes_the_buffer_and_two_messages_from_the_client { have(taken) equal(buffer + 2) }
             to delivers_every_message_in_order_once_it_reads { have(delivered) equal((0..SENT).collect::<Vec<_>>()) }
             to ends_when_the_transport_is_terminated { have(ended) be_true }
+            when the_function_has_output_ready {
+                let output = Output::ReadyBelowTheWriteWatermark;
+                to holds_the_buffer_and_one_reservation { have(held) equal(buffer + 1) }
+                to takes_the_buffer_and_two_messages_from_the_client { have(taken) equal(buffer + 2) }
+                to encodes_the_output_while_it_holds_a_message { have(encoded) equal(READY_OUTPUT) }
+                to delivers_every_message_in_order_once_it_reads { have(delivered) equal((0..SENT).collect::<Vec<_>>()) }
+                to ends_when_the_transport_is_terminated { have(ended) be_true }
+            }
         }
     }
 }
@@ -779,5 +881,493 @@ lets_expect! {
             let departure = Departure::TheOutputEnds;
             to ends_with_the_output { match_pattern!(End::OutputFinished) }
         }
+    }
+}
+
+/// What a client writes right behind the messages it sent.
+#[derive(Clone, Copy, Debug)]
+enum Control {
+    /// A Ping frame with the payload `ping`.
+    APing,
+    /// A Close frame with code 1000.
+    AClose,
+}
+
+impl Control {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::APing => client::client_frame(0x89, b"ping"),
+            Self::AClose => client::client_frame(0x88, &1000_u16.to_be_bytes()),
+        }
+    }
+}
+
+/// The bytes of a Pong frame of a server with the payload `ping`.
+const PONG: [u8; 6] = [0x8a, 0x04, b'p', b'i', b'n', b'g'];
+
+/// The bytes of a Close frame of a server with code 1000.
+const CLOSE: [u8; 4] = [0x88, 0x02, 0x03, 0xe8];
+
+/// How many messages a client sends before its control frame, over a
+/// connection with `buffer` as `ws_channel_buffer`.
+#[derive(Clone, Copy, Debug)]
+enum Ahead {
+    /// `buffer + 1`: as many as the input holds.
+    AsManyAsTheInputHolds,
+    /// `buffer + 2`.
+    OneMore,
+}
+
+/// What the server wrote to a client that sent messages and then a control
+/// frame to a connection whose input nobody read.
+#[derive(Debug)]
+struct Answer {
+    /// The bytes that the server wrote once it had taken every byte of the
+    /// client, while the input was not read.
+    before_reading: Vec<u8>,
+    /// The bytes that it wrote after that, once one message of the input
+    /// was read.
+    after_one_read: Vec<u8>,
+}
+
+/// Sends the messages that `ahead` names and then `control` over a
+/// connection with `buffer` as `ws_channel_buffer`, and reads what the
+/// server writes before and after one message of the input is read.
+fn a_control_frame_behind(buffer: usize, ahead: Ahead, control: Control) -> Answer {
+    runtime::run(move || async move {
+        let mut flow = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
+        let messages = match ahead {
+            Ahead::AsManyAsTheInputHolds => buffer + 1,
+            Ahead::OneMore => buffer + 2,
+        };
+        for index in 0..messages {
+            flow.peer.send(&message(index as u32));
+        }
+        flow.peer.send(&control.bytes());
+        reached("the server taking every byte of the client", || {
+            flow.peer.untaken() == 0
+        })
+        .await;
+        let before_reading = flow.peer.written_while_settling().await;
+        let _ = flow.input.try_recv();
+        let after_one_read = flow.peer.written_while_settling().await;
+        Answer {
+            before_reading,
+            after_one_read,
+        }
+    })
+}
+
+lets_expect! {
+    expect(a_control_frame_behind(buffer, ahead, control)) as control_frames_while_the_application_does_not_read {
+        let buffer = 1;
+        let ahead = Ahead::AsManyAsTheInputHolds;
+        let control = Control::APing;
+        to answers_with_a_pong_before_the_input_is_read { have(before_reading) equal(PONG.to_vec()) }
+        when the_control_frame_is_a_close {
+            let control = Control::AClose;
+            to answers_with_a_close_before_the_input_is_read { have(before_reading) equal(CLOSE.to_vec()) }
+        }
+        when the_channel_buffer_is_zero {
+            let buffer = 0;
+            to answers_with_a_pong_before_the_input_is_read { have(before_reading) equal(PONG.to_vec()) }
+            when the_control_frame_is_a_close {
+                let control = Control::AClose;
+                to answers_with_a_close_before_the_input_is_read { have(before_reading) equal(CLOSE.to_vec()) }
+            }
+        }
+        when the_channel_buffer_is_eight {
+            let buffer = 8;
+            to answers_with_a_pong_before_the_input_is_read { have(before_reading) equal(PONG.to_vec()) }
+            when the_control_frame_is_a_close {
+                let control = Control::AClose;
+                to answers_with_a_close_before_the_input_is_read { have(before_reading) equal(CLOSE.to_vec()) }
+            }
+        }
+        when one_more_message_precedes_the_control_frame {
+            let ahead = Ahead::OneMore;
+            to writes_nothing_before_the_input_is_read { have(before_reading) equal(Vec::<u8>::new()) }
+            to answers_with_a_pong_once_one_message_is_read { have(after_one_read) equal(PONG.to_vec()) }
+            when the_control_frame_is_a_close {
+                let control = Control::AClose;
+                to writes_nothing_before_the_input_is_read { have(before_reading) equal(Vec::<u8>::new()) }
+                to answers_with_a_close_once_one_message_is_read { have(after_one_read) equal(CLOSE.to_vec()) }
+            }
+            when the_channel_buffer_is_zero {
+                let buffer = 0;
+                to writes_nothing_before_the_input_is_read { have(before_reading) equal(Vec::<u8>::new()) }
+                to answers_with_a_pong_once_one_message_is_read { have(after_one_read) equal(PONG.to_vec()) }
+                when the_control_frame_is_a_close {
+                    let control = Control::AClose;
+                    to writes_nothing_before_the_input_is_read { have(before_reading) equal(Vec::<u8>::new()) }
+                    to answers_with_a_close_once_one_message_is_read { have(after_one_read) equal(CLOSE.to_vec()) }
+                }
+            }
+            when the_channel_buffer_is_eight {
+                let buffer = 8;
+                to writes_nothing_before_the_input_is_read { have(before_reading) equal(Vec::<u8>::new()) }
+                to answers_with_a_pong_once_one_message_is_read { have(after_one_read) equal(PONG.to_vec()) }
+                when the_control_frame_is_a_close {
+                    let control = Control::AClose;
+                    to writes_nothing_before_the_input_is_read { have(before_reading) equal(Vec::<u8>::new()) }
+                    to answers_with_a_close_once_one_message_is_read { have(after_one_read) equal(CLOSE.to_vec()) }
+                }
+            }
+        }
+    }
+}
+
+/// The number of messages that the server function of
+/// [`a_frame_during_output`] produces; it keeps its output open after the
+/// last of them.
+const STREAMED: usize = 32;
+
+/// The payload size of each output message of that function. A frame of
+/// a server takes a header of four bytes before a payload of 126 to 65535
+/// bytes and one of ten bytes before a longer payload; the write buffer of
+/// a connection of ntex-io 3.13.1 with the default configuration of
+/// `ntex::SharedCfg` presses back on writes once it holds its high
+/// watermark, `16 * 1024 - 24` bytes.
+#[derive(Clone, Copy, Debug)]
+enum Streamed {
+    /// 1024 bytes.
+    OneKibibyte,
+    /// 16355 bytes: a frame of one byte less than the high watermark.
+    OneByteBelowTheWriteWatermark,
+    /// 16356 bytes: a frame of the high watermark.
+    AtTheWriteWatermark,
+    /// 1048576 bytes.
+    OneMebibyte,
+}
+
+impl Streamed {
+    fn payload(self) -> usize {
+        match self {
+            Self::OneKibibyte => 1024,
+            Self::OneByteBelowTheWriteWatermark => 16_355,
+            Self::AtTheWriteWatermark => 16_356,
+            Self::OneMebibyte => 1 << 20,
+        }
+    }
+
+    /// The length of the frame of a server that carries a message.
+    fn frame(self) -> usize {
+        match self {
+            Self::OneMebibyte => self.payload() + 10,
+            _ => self.payload() + 4,
+        }
+    }
+}
+
+/// What a client writes while the server function streams its output.
+#[derive(Clone, Copy, Debug)]
+enum Incoming {
+    /// A Ping frame with the payload `ping`.
+    Ping,
+    /// A Close frame with code 1000.
+    Close,
+    /// A message that carries 0, then a Ping frame with the payload `ping`.
+    MessageThenPing,
+}
+
+impl Incoming {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::Ping => Control::APing.bytes(),
+            Self::Close => Control::AClose.bytes(),
+            Self::MessageThenPing => [message(0), Control::APing.bytes()].concat(),
+        }
+    }
+}
+
+/// Spawns a server function that sends [`STREAMED`] messages of
+/// `streamed` to `output` as fast as `output` takes them and keeps
+/// `output` open after them.
+fn stream_output(mut output: mpsc::Sender<Bytes>, streamed: Streamed) {
+    ntex::rt::spawn(async move {
+        for _ in 0..STREAMED {
+            if futures::SinkExt::send(&mut output, Bytes::from(vec![0; streamed.payload()]))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
+    });
+}
+
+/// What a client read from a connection that streamed output while the
+/// frames of the client arrived.
+#[derive(Debug)]
+struct DuringOutput {
+    /// The number of output messages that the client read before the
+    /// answer and that the connection encoded after the frames of the
+    /// client arrived; `None` when the client read fewer output messages
+    /// than the write buffer held then.
+    encoded_after_the_arrival: Option<usize>,
+    /// The opcode of the first frame that the client read after them
+    /// that is not a binary frame.
+    answer: ws::OpCode,
+    /// What the input gave once the client read the answer.
+    delivered: Vec<Seen>,
+}
+
+/// Streams [`STREAMED`] messages of `streamed` from the server function
+/// of a connection with `buffer` as `ws_channel_buffer` whose client reads
+/// nothing until the transport presses back on writes. The client then
+/// writes `incoming`; once the server half has taken those bytes from the
+/// transport, the output messages that its write buffer holds are counted,
+/// and the client reads frames up to the first that is not binary.
+fn a_frame_during_output(buffer: usize, streamed: Streamed, incoming: Incoming) -> DuringOutput {
+    runtime::run(move || async move {
+        let Flow {
+            mut peer,
+            io,
+            mut input,
+            output,
+            ..
+        } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
+        stream_output(output, streamed);
+        reached("the transport pressing back on writes", || {
+            io.is_wr_backpressure()
+        })
+        .await;
+        peer.send(&incoming.bytes());
+        reached("the server taking the bytes of the client", || {
+            peer.untaken() == 0
+        })
+        .await;
+        runtime::settle().await;
+        let written = io
+            .with_write_buf(|buffer| buffer.len())
+            .expect("the transport is open")
+            / streamed.frame();
+        let mut binaries: usize = 0;
+        let answer = loop {
+            let frame = peer.frames(1).await.remove(0);
+            if frame.opcode == ws::OpCode::Binary {
+                binaries += 1;
+            } else {
+                break frame.opcode;
+            }
+        };
+        let mut delivered = Vec::new();
+        while let Ok(message) = input.try_recv() {
+            delivered.push(seen(&message));
+        }
+        DuringOutput {
+            encoded_after_the_arrival: binaries.checked_sub(written),
+            answer,
+            delivered,
+        }
+    })
+}
+
+lets_expect! {
+    expect(a_frame_during_output(buffer, streamed, incoming)) as input_during_continuous_output {
+        let buffer = 1;
+        let streamed = Streamed::OneKibibyte;
+        let incoming = Incoming::Ping;
+        to answers_with_a_pong { have(answer) equal(ws::OpCode::Pong) }
+        to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+        when the_frame_is_a_close {
+            let incoming = Incoming::Close;
+            to answers_with_a_close { have(answer) equal(ws::OpCode::Close) }
+            to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+        }
+        when the_channel_buffer_is_zero {
+            let buffer = 0;
+            to answers_with_a_pong { have(answer) equal(ws::OpCode::Pong) }
+            to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            when the_frame_is_a_close {
+                let incoming = Incoming::Close;
+                to answers_with_a_close { have(answer) equal(ws::OpCode::Close) }
+                to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            }
+        }
+        when the_channel_buffer_is_eight {
+            let buffer = 8;
+            to answers_with_a_pong { have(answer) equal(ws::OpCode::Pong) }
+            to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            when the_frame_is_a_close {
+                let incoming = Incoming::Close;
+                to answers_with_a_close { have(answer) equal(ws::OpCode::Close) }
+                to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            }
+        }
+        when a_message_precedes_the_ping {
+            let incoming = Incoming::MessageThenPing;
+            to answers_with_a_pong { have(answer) equal(ws::OpCode::Pong) }
+            to encodes_one_output_message_after_the_message { have(encoded_after_the_arrival) equal(Some(1)) }
+            to gives_the_message_to_the_input { have(delivered) equal(vec![Seen::Message(0)]) }
+        }
+        when the_output_frames_are_one_byte_below_the_write_watermark {
+            let streamed = Streamed::OneByteBelowTheWriteWatermark;
+            to answers_with_a_pong { have(answer) equal(ws::OpCode::Pong) }
+            to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            when the_frame_is_a_close {
+                let incoming = Incoming::Close;
+                to answers_with_a_close { have(answer) equal(ws::OpCode::Close) }
+                to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            }
+            when a_message_precedes_the_ping {
+                let incoming = Incoming::MessageThenPing;
+                to encodes_one_output_message_after_the_message { have(encoded_after_the_arrival) equal(Some(1)) }
+                to gives_the_message_to_the_input { have(delivered) equal(vec![Seen::Message(0)]) }
+            }
+        }
+        when the_output_frames_are_at_the_write_watermark {
+            let streamed = Streamed::AtTheWriteWatermark;
+            to answers_with_a_pong { have(answer) equal(ws::OpCode::Pong) }
+            to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            when the_frame_is_a_close {
+                let incoming = Incoming::Close;
+                to answers_with_a_close { have(answer) equal(ws::OpCode::Close) }
+                to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            }
+            when a_message_precedes_the_ping {
+                let incoming = Incoming::MessageThenPing;
+                to encodes_one_output_message_after_the_message { have(encoded_after_the_arrival) equal(Some(1)) }
+                to gives_the_message_to_the_input { have(delivered) equal(vec![Seen::Message(0)]) }
+            }
+        }
+        when the_output_messages_are_one_mebibyte {
+            let streamed = Streamed::OneMebibyte;
+            to answers_with_a_pong { have(answer) equal(ws::OpCode::Pong) }
+            to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            when the_frame_is_a_close {
+                let incoming = Incoming::Close;
+                to answers_with_a_close { have(answer) equal(ws::OpCode::Close) }
+                to answers_before_it_encodes_more_output { have(encoded_after_the_arrival) equal(Some(0)) }
+            }
+            when a_message_precedes_the_ping {
+                let incoming = Incoming::MessageThenPing;
+                to encodes_one_output_message_after_the_message { have(encoded_after_the_arrival) equal(Some(1)) }
+                to gives_the_message_to_the_input { have(delivered) equal(vec![Seen::Message(0)]) }
+            }
+        }
+    }
+}
+
+/// Sends `buffer + 2` messages over a connection with `buffer` as
+/// `ws_channel_buffer` whose input nobody reads, then gives its output one
+/// message of 16 KiB, which its client does not read, and returns the
+/// number of messages that the input gives once the transport presses back
+/// on writes: those it holds, and those it holds after them once the
+/// runtime settled.
+fn a_held_message_while_writes_are_pressed_back(buffer: usize) -> usize {
+    runtime::run(move || async move {
+        let mut flow = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
+        for index in 0..buffer + 2 {
+            flow.peer.send(&message(index as u32));
+        }
+        reached("the server taking every byte of the client", || {
+            flow.peer.untaken() == 0
+        })
+        .await;
+        runtime::settle().await;
+        flow.output
+            .try_send(Bytes::from(vec![0; 16 * 1024]))
+            .expect("the output has room");
+        reached("the transport pressing back on writes", || {
+            flow.io.is_wr_backpressure()
+        })
+        .await;
+        let mut delivered = 0;
+        while flow.input.try_recv().is_ok() {
+            delivered += 1;
+        }
+        runtime::settle().await;
+        while flow.input.try_recv().is_ok() {
+            delivered += 1;
+        }
+        delivered
+    })
+}
+
+lets_expect! {
+    expect(a_held_message_while_writes_are_pressed_back(buffer)) as a_held_message_while_the_client_does_not_read {
+        let buffer = 1;
+        to reaches_the_input_with_the_messages_before_it { equal(buffer + 2) }
+        when the_channel_buffer_is_zero {
+            let buffer = 0;
+            to reaches_the_input_with_the_messages_before_it { equal(buffer + 2) }
+        }
+        when the_channel_buffer_is_eight {
+            let buffer = 8;
+            to reaches_the_input_with_the_messages_before_it { equal(buffer + 2) }
+        }
+    }
+}
+
+/// The number of messages of [`a_flood_while_the_input_is_not_read`].
+const FLOODED: usize = 64;
+
+/// What a connection with the default configuration of `ntex::SharedCfg`
+/// took from a client that sent more than its input could hold.
+#[derive(Debug)]
+struct Flood {
+    /// The number of bytes that the read buffer of the server half held
+    /// once the client had sent every message.
+    read_buffer: usize,
+    /// The number of bytes that the transport still held then.
+    untaken: usize,
+    /// Whether the sender of [`Flow::ended`] was dropped once the client
+    /// half was dropped after that and the runtime settled.
+    ended_before_reading: bool,
+    /// Whether it was dropped once the input was read to its end after
+    /// that.
+    ended_after_reading: bool,
+}
+
+/// Sends [`FLOODED`] messages of 1024 bytes, each in a frame of 1032
+/// bytes, over a connection with 1 as `ws_channel_buffer` whose input
+/// nobody reads, one at a time with the runtime settled after each, then
+/// drops the client half and reads the input to its end. The read buffer
+/// of ntex-io 3.13.1 with that configuration has a high watermark of
+/// `16 * 1024 - 24` bytes, 16360; ntex-io reads no more from the transport
+/// once a read has filled the read buffer to it.
+fn a_flood_while_the_input_is_not_read() -> Flood {
+    runtime::run(|| async {
+        let Flow {
+            peer,
+            io,
+            mut input,
+            output: _output,
+            mut ended,
+        } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(1));
+        for _ in 0..FLOODED {
+            peer.send(&client::client_frame(FINAL_BINARY, &[0; 1024]));
+            runtime::settle().await;
+        }
+        let untaken = peer.untaken();
+        let read_buffer = io.with_read_buf(|bytes| bytes.len());
+        drop(peer);
+        runtime::settle().await;
+        let ended_before_reading = !matches!(ended.try_recv(), Ok(None));
+        while runtime::within("the next item of the input", input.next())
+            .await
+            .is_some()
+        {}
+        let ended_after_reading = runtime::within("the end of the exchange", &mut ended)
+            .await
+            .is_err();
+        Flood {
+            read_buffer,
+            untaken,
+            ended_before_reading,
+            ended_after_reading,
+        }
+    })
+}
+
+lets_expect! {
+    expect(a_flood_while_the_input_is_not_read()) as a_flood_while_the_input_is_not_read {
+        to reads_up_to_the_read_watermark_of_ntex_io { have(read_buffer) be_greater_or_equal_to(16_360) }
+        to stops_reading_within_one_frame_past_that_watermark { have(read_buffer) be_less_than(16_360 + 1032) }
+        to leaves_the_rest_in_the_transport { have(untaken) be_greater_than(0) }
+        to does_not_see_the_end_of_the_stream_before_the_input_is_read { have(ended_before_reading) be_false }
+        to ends_once_the_input_is_read_to_its_end { have(ended_after_reading) be_true }
     }
 }

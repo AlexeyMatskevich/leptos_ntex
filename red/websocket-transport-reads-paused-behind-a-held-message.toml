@@ -1,0 +1,18 @@
+about = "the connection pauses the reads of its transport while it holds a message for the input, so ntex stops reading before its read buffer reaches its own high watermark"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_a_flood_while_the_input_is_not_read::to_reads_up_to_the_read_watermark_of_ntex_io",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            let read = if held.is_some() {
+                Read::Blocked
+"""
+replace = """
+            let read = if held.is_some() {
+                io.pause();
+                Read::Blocked
+"""
