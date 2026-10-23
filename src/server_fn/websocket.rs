@@ -813,6 +813,12 @@ impl Decoder for CheckedCodec {
     }
 }
 
+/// The message that `Assembly` delivers for a validated `payload`: a copy of
+/// it in a buffer of its length, apart from the buffers of the transport.
+fn retained(payload: &[u8]) -> Bytes {
+    Bytes::copy_from_slice(payload)
+}
+
 #[derive(Default)]
 struct Assembly(Option<(bool, BytesMut)>);
 
@@ -829,9 +835,7 @@ impl Assembly {
         if text && std::str::from_utf8(&bytes).is_err() {
             return Err(FrameError::InvalidText);
         }
-        // A decoded frame can share a much larger transport read allocation.
-        // Retained application messages own only their validated payload bytes.
-        Ok(Some(Bytes::copy_from_slice(&bytes)))
+        Ok(Some(retained(&bytes)))
     }
 
     fn accept(&mut self, frame: Frame, limit: usize) -> Result<Option<Bytes>, FrameError> {
@@ -860,7 +864,7 @@ impl Assembly {
                     if text && std::str::from_utf8(&bytes).is_err() {
                         return Err(FrameError::InvalidText);
                     }
-                    Ok(Some(bytes.freeze()))
+                    Ok(Some(retained(&bytes)))
                 } else {
                     Ok(None)
                 }

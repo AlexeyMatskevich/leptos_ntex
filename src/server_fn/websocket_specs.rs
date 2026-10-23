@@ -518,6 +518,86 @@ lets_expect! {
     }
 }
 
+/// The capacity of the buffer of each message that the assembly delivers
+/// when a message, text when `text` is set, arrives as frames whose payloads
+/// hold `sizes` bytes each: one complete frame for one size, a first
+/// fragment, continuations and a last fragment for more. The capacity is
+/// read through `Vec::from`.
+fn retained_capacities(text: bool, sizes: &[usize]) -> Vec<usize> {
+    let payload = |size: usize| NBytes::from(vec![b'x'; size]);
+    let frames = match sizes {
+        [] => panic!("the fixture is written for messages of one or more frames"),
+        [size] => vec![complete_frame(text, &vec![b'x'; *size])],
+        [first, middle @ .., last] => {
+            let first = if text {
+                Item::FirstText(payload(*first))
+            } else {
+                Item::FirstBinary(payload(*first))
+            };
+            let middle = middle.iter().map(|size| Item::Continue(payload(*size)));
+            std::iter::once(first)
+                .chain(middle)
+                .chain(std::iter::once(Item::Last(payload(*last))))
+                .map(Frame::Continuation)
+                .collect()
+        }
+    };
+    let mut assembly = Assembly::default();
+    frames
+        .into_iter()
+        .filter_map(|frame| {
+            assembly
+                .accept(frame, 1024)
+                .expect("the assembly accepts the frame")
+        })
+        .map(|message| Vec::<u8>::from(message).capacity())
+        .collect()
+}
+
+lets_expect! {
+    expect(retained_capacities(text, &sizes)) as retained_message_storage {
+        let text = false;
+        let sizes = vec![65];
+        to keeps_a_buffer_of_its_length { equal(vec![65]) }
+        when the_message_is_empty {
+            let sizes = vec![0];
+            to keeps_a_buffer_of_its_length { equal(vec![0]) }
+        }
+        when the_message_arrives_in_two_fragments {
+            let sizes = vec![64, 1];
+            to keeps_a_buffer_of_its_length { equal(vec![65]) }
+            when the_fragments_are_equal {
+                let sizes = vec![32, 32];
+                to keeps_a_buffer_of_its_length { equal(vec![64]) }
+            }
+            when the_first_fragment_is_empty {
+                let sizes = vec![0, 5];
+                to keeps_a_buffer_of_its_length { equal(vec![5]) }
+            }
+            when the_message_is_empty {
+                let sizes = vec![0, 0];
+                to keeps_a_buffer_of_its_length { equal(vec![0]) }
+            }
+        }
+        when the_message_arrives_in_three_fragments {
+            let sizes = vec![64, 1, 1];
+            to keeps_a_buffer_of_its_length { equal(vec![66]) }
+        }
+        when the_message_is_text {
+            let text = true;
+            to keeps_a_buffer_of_its_length { equal(vec![65]) }
+            when the_message_arrives_in_two_fragments {
+                let sizes = vec![64, 1];
+                to keeps_a_buffer_of_its_length { equal(vec![65]) }
+            }
+            when the_message_arrives_in_three_fragments {
+                let sizes = vec![64, 1, 1];
+                to keeps_a_buffer_of_its_length { equal(vec![66]) }
+            }
+        }
+    }
+}
+
 /// Pairs of split points `(i, j)`, `i <= j`, at which `text` sent as three
 /// fragments — first `..i`, continuation `i..j`, last `j..` — is not
 /// delivered whole by the assembly.

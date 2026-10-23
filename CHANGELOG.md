@@ -359,6 +359,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep a server-function WebSocket connection open when a read of it reports
   a timeout that was flagged on its transport; the connection arms no timer
   on its transport. 0.8.0 ended the connection on such a report.
+- Deliver a message that arrives in fragments to the input of a
+  server-function WebSocket in a buffer of its own length. 0.8.0 delivered
+  it in the buffer that had collected its fragments, at the capacity to
+  which that buffer had grown.
 - Refuse the WebSocket upgrade of a request whose connection this crate has
   taken for a WebSocket upgrade, and a second upgrade in one dispatch of the
   handlers of this crate. `NtexRequest::try_into_websocket` now returns the
