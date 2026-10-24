@@ -584,7 +584,7 @@ impl Methods {
     }
 }
 
-/// The guard of a route or a resource of the adapter: it takes a request
+/// The guard of a route of the adapter: it takes a request
 /// whose method is one of its methods.
 struct Listed(Vec<Method>);
 
@@ -654,11 +654,8 @@ impl<Err: ErrorRenderer> Bound<Err> {
 pub(crate) enum Unlisted {
     /// The resource does not take the request: the router that holds the
     /// resource goes on as though its pattern did not match the path of the
-    /// request.
-    NextResource,
-    /// The resource does not take the request, as for
-    /// [`Unlisted::NextResource`], and its guard adds the methods that its
-    /// routes take to the [`Passed`] in the extensions of the request, which
+    /// request. Its guard adds the methods that its routes take to the
+    /// [`Passed`] in the extensions of the request, which
     /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
     /// reads.
     ToFallback,
@@ -699,7 +696,6 @@ pub(crate) fn resource<Err: ErrorRenderer>(
         });
     match (listed, unlisted) {
         (None, _) => resource,
-        (Some(listed), Unlisted::NextResource) => resource.guard(Listed(listed)),
         (Some(listed), Unlisted::ToFallback) => resource.guard(ListedOrPassed(listed)),
         (Some(allow), Unlisted::MethodNotAllowed) => {
             resource.route(unlisted_method(allow).into_route())

@@ -3,6 +3,7 @@ spec = "src/tests/method_ownership.rs"
 target = "lib"
 fails = [
     "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::to_is_read_to_its_end_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::to_is_read_to_its_end_before_the_405",
 ]
 
 [[edit]]

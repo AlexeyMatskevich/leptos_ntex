@@ -1295,6 +1295,10 @@ mod methods {
         /// `/rendered`: the route of `render_app_async` for `GET` that the
         /// application registers with `App::route`.
         AnApplicationRoute,
+        /// `/pkg/app.js`: a file of the package directory of the scope of
+        /// `site_pkg_dir_service`, which the application of
+        /// [`two_posts_on_one_connection`] registers.
+        AFileOfThePackageDirectory,
     }
 
     impl Target {
@@ -1321,6 +1325,7 @@ mod methods {
                 Self::AFileAtATemplateOfGet => "/docs/guide.txt",
                 Self::APageOfEachMode => return modes().iter().map(mode_template).collect(),
                 Self::AnApplicationRoute => "/rendered",
+                Self::AFileOfThePackageDirectory => "/pkg/app.js",
             };
             vec![path]
         }
@@ -1335,7 +1340,8 @@ mod methods {
                 | Self::APage
                 | Self::APageOfEachMode
                 | Self::AFileWhoseCodingsTheRequestRefuses
-                | Self::AnApplicationRoute => Some("POST"),
+                | Self::AnApplicationRoute
+                | Self::AFileOfThePackageDirectory => Some("POST"),
                 Self::AParameterTemplate
                 | Self::ATailTemplate
                 | Self::TwoTemplates
@@ -1844,7 +1850,9 @@ mod methods {
     /// The statuses of the answers to two `POST` requests with a body of
     /// 1 MiB to the path of `target`, the second sent after the answer to the
     /// first, over one HTTP/1.1 connection to the application of the wiring
-    /// of the README, which mounts `file_and_error_handler`, with a payload
+    /// of the README, which mounts `site_pkg_dir_service` for the directory
+    /// `pkg` and `file_and_error_handler`, whose site holds `hello.txt` and
+    /// `pkg/app.js`, with a payload
     /// limit of server functions of [`WIRE_LIMIT`]; `Err` of the message of a
     /// run that failed, such as the one of a connection that the server ended
     /// before the second answer.
@@ -1853,9 +1861,12 @@ mod methods {
             crate::tests::support::runtime::run(move || async move {
                 let parent = temp_site_root("fallback_methods_wire");
                 std::fs::write(parent.join("hello.txt"), "world!").unwrap();
+                std::fs::create_dir(parent.join("pkg")).unwrap();
+                std::fs::write(parent.join("pkg/app.js"), "console.log(1);").unwrap();
                 let options = LeptosOptions::builder()
                     .output_name("fallback_methods_wire")
                     .site_root(parent.to_string_lossy().into_owned())
+                    .site_pkg_dir("pkg")
                     .build();
                 let mut peer = MemoryPeer::serve(
                     NtexApp::new()
@@ -1913,6 +1924,10 @@ mod methods {
             }
             when the_path_matches_the_template_of_a_page {
                 let target = Target::APage;
+                to are_both_405 { equal(Ok(vec![405, 405])) }
+            }
+            when the_path_is_a_file_of_the_package_directory {
+                let target = Target::AFileOfThePackageDirectory;
                 to are_both_405 { equal(Ok(vec![405, 405])) }
             }
         }

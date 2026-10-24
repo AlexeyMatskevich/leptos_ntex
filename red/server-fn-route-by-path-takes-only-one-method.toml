@@ -19,4 +19,4 @@ replace = "    crate::entry::route(Methods::Only(ntex::http::Method::POST), move
 [[edit]]
 file = "src/leptos_routes.rs"
 find = "                    )],\n                    Unlisted::MethodNotAllowed,\n"
-replace = "                    )],\n                    Unlisted::NextResource,\n"
+replace = "                    )],\n                    Unlisted::ToFallback,\n"

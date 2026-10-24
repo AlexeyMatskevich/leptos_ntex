@@ -1,0 +1,11 @@
+about = "the resource of site_pkg_dir_service is built for Unlisted::ToFallback, so a request whose method its route does not take passes the resource by"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::methods::expect_the_answers_to_two_posts_with_a_body_on_one_connection::when_the_path_is_a_file_of_the_package_directory::to_are_both_405",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        vec![route],\n        crate::entry::Unlisted::MethodNotAllowed,\n"
+replace = "        vec![route],\n        crate::entry::Unlisted::ToFallback,\n"

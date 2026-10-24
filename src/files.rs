@@ -34,11 +34,12 @@ use or_poisoned::OrPoisoned;
 /// # }
 /// ```
 ///
-/// If `.br` / `.gz` siblings exist, they are served when the request's
-/// `Accept-Encoding` allows them. File responses are still built with
-/// [`ntex_files::NamedFile`], so MIME, ETag, Last-Modified, ranges, and
-/// streaming remain provided by `ntex-files`. The adapter evaluates request
-/// preconditions before ranges, including HEAD and If-Range semantics.
+/// If `.br` / `.gz` siblings exist, they are served for a `GET` or `HEAD`
+/// request whose `Accept-Encoding` allows them. File responses are still
+/// built with [`ntex_files::NamedFile`], so MIME, ETag, Last-Modified,
+/// ranges, and streaming remain provided by `ntex-files`. For a `GET` or
+/// `HEAD` request, the adapter evaluates request preconditions before
+/// ranges, including HEAD and If-Range semantics.
 ///
 /// The `Content-Encoding` of a sibling is sent with a response for the file
 /// that carries the bytes of the sibling or a part of them, and with the
@@ -58,6 +59,20 @@ use or_poisoned::OrPoisoned;
 /// of `Vary` that the context of `file_and_error_handler_with_context` sets
 /// for the response, unless one of those members is `Accept-Encoding`, in
 /// any case, or `*`.
+///
+/// # Methods other than `GET` and `HEAD`
+///
+/// The route of the scope takes a request of every method whose path is
+/// below the served directory: for the `site_pkg_dir` `pkg`, a path that
+/// begins with `/pkg/`. Before it answers such a request whose method is
+/// neither `GET` nor `HEAD`, it reads the body of the request, and it stops
+/// reading once the bytes read exceed the payload limit of server functions
+/// ([`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)).
+/// It then answers `405 Method Not Allowed` with the field
+/// `Allow: GET, HEAD`. Registered with `App::service`, the scope for the
+/// `site_pkg_dir` `pkg` hands a request of each method for `/pkg`, the path
+/// of the directory without a trailing `/`, to the `default_service` of the
+/// `App`.
 pub fn site_pkg_dir_service<Err>(options: &LeptosOptions) -> ntex::web::Scope<Err>
 where
     Err: ErrorRenderer,
@@ -123,7 +138,7 @@ where
     scope.service(crate::entry::resource(
         "/{tail}*",
         vec![route],
-        crate::entry::Unlisted::NextResource,
+        crate::entry::Unlisted::MethodNotAllowed,
     ))
 }
 

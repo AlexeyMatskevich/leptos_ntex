@@ -1,6 +1,7 @@
 //! Which route answers a request to the path of a route that the adapter
 //! mounts, by the method of the request and by the route that the
-//! application registers beside it.
+//! application registers beside it. The first table records the status and
+//! the `Allow` field of each answer.
 //!
 //! The application answers [`DEFAULT`] from its default service and, when it
 //! registers a route of its own, [`OWN`] from that route, which takes `PUT`, a
@@ -21,7 +22,11 @@
 //!
 //! The second table builds a resource with `entry::resource` for each value
 //! of `Unlisted` and each set of routes, beside a route of the application
-//! for `PUT` at its path registered after it.
+//! for `PUT` at its path registered after it. The table of
+//! [`package_answers`] asks the package scope, beside the default service
+//! and a route of the application at `/{tail}*` registered after it, for
+//! paths that its prefix takes and for a path that only begins with the name
+//! of its directory.
 //!
 //! The third table registers a route of ntex for `GET` by each method of
 //! ntex that registers a route and asks it for `PUT`.
@@ -107,6 +112,10 @@ type Own = Option<(Place, Order)>;
 /// [`METHODS`].
 type Statuses = Vec<(&'static str, u16)>;
 
+/// The status and the `Allow` field of the answer to a request of each
+/// method, in the order of [`METHODS`].
+type Answers = Vec<(&'static str, u16, Option<String>)>;
+
 impl Class {
     /// The path of the request, and the patterns of [`Place::AParameter`] and
     /// [`Place::ATail`] for it.
@@ -166,16 +175,16 @@ fn own_route() -> ntex::web::Route<DefaultError> {
         .to(|| async { HttpResponse::build(StatusCode::from_u16(OWN).unwrap()).finish() })
 }
 
-/// The status of the answer to a request of each method of [`METHODS`] to
-/// the path of `class`, from an application that registers `listing` on
-/// `registration`, or the package scope for `None`, and its own route as
-/// `own` says.
+/// The status and the `Allow` field of the answer to a request of each
+/// method of [`METHODS`] to the path of `class`, from an application that
+/// registers `listing` on `registration`, or the package scope for `None`,
+/// and its own route as `own` says.
 async fn answers(
     class: Class,
     listing: Option<NtexRouteListing>,
     registration: Registration,
     own: Own,
-) -> Statuses {
+) -> Answers {
     let (path, parameter, tail) = class.paths();
     let own = own.map(|(place, order)| {
         let pattern = match place {
@@ -214,7 +223,11 @@ async fn answers(
             .method(Method::from_bytes(method.as_bytes()).unwrap())
             .to_request();
         let response = test::call_service(&app, request).await;
-        answers.push((method, response.status().as_u16()));
+        let allow = response
+            .headers()
+            .get(ntex::http::header::ALLOW)
+            .map(|value| value.to_str().unwrap().to_owned());
+        answers.push((method, response.status().as_u16(), allow));
         let _ = test::read_body(response).await;
     }
     answers
@@ -224,7 +237,7 @@ async fn answers(
 /// [`Registration::BOTH`], each named by its mode and its registration; for
 /// [`Class::PackageFile`], which no registration of listings mounts, the one
 /// application under [`Registration::App`].
-async fn on_both_registrations(class: Class, own: Own) -> Vec<(String, Statuses)> {
+async fn on_both_registrations(class: Class, own: Own) -> Vec<(String, Answers)> {
     let mut all = Vec::new();
     if let Class::PackageFile = class {
         all.push((
@@ -244,7 +257,9 @@ async fn on_both_registrations(class: Class, own: Own) -> Vec<(String, Statuses)
 
 /// That the answers of each application equal `expected`, naming the
 /// applications whose answers differ.
-fn each_equal(expected: Statuses) -> impl Fn(&Vec<(String, Statuses)>) -> AssertionResult {
+fn each_equal<T: PartialEq + std::fmt::Debug>(
+    expected: Vec<T>,
+) -> impl Fn(&Vec<(String, Vec<T>)>) -> AssertionResult {
     move |all| {
         let failures = all
             .iter()
@@ -257,6 +272,19 @@ fn each_equal(expected: Statuses) -> impl Fn(&Vec<(String, Statuses)>) -> Assert
             Err(AssertionError::new(failures))
         }
     }
+}
+
+/// [`each_equal`] for answers whose `Allow` fields are written as
+/// `&'static str`.
+fn each_answer(
+    expected: Vec<(&'static str, u16, Option<&'static str>)>,
+) -> impl Fn(&Vec<(String, Answers)>) -> AssertionResult {
+    each_equal(
+        expected
+            .into_iter()
+            .map(|(method, status, allow)| (method, status, allow.map(str::to_owned)))
+            .collect(),
+    )
 }
 
 /// The status of the answer of each route of the resources of
@@ -351,8 +379,8 @@ async fn resource_answers(
     answers
 }
 
-/// That the answers of [`resource_answers`] equal `expected`, whose `Allow`
-/// fields are written as `&'static str`.
+/// That the answers of [`resource_answers`] or of [`package_answers`] equal
+/// `expected`, whose `Allow` fields are written as `&'static str`.
 fn answer(
     expected: Vec<(&'static str, u16, Option<&'static str>)>,
 ) -> impl Fn(&Vec<(&'static str, u16, Option<String>)>) -> AssertionResult {
@@ -371,24 +399,46 @@ fn answer(
     }
 }
 
-/// The status of the answer to a `POST` to `/resource`, whose body is
-/// `chunks` chunks of 16 bytes, from an application whose payload limit of
-/// server functions is 64 bytes and which registers there the resource of
-/// [`Routes::GetAndHead`] and [`Unlisted::MethodNotAllowed`], and whether the
-/// body was read to its end before the answer.
-async fn body_of_an_unlisted_method(chunks: usize) -> (u16, bool) {
+/// What answers the request of [`body_of_an_unlisted_method`].
+#[derive(Clone, Copy, Debug)]
+enum Refuser {
+    /// The resource of [`Routes::GetAndHead`] and
+    /// [`Unlisted::MethodNotAllowed`] at `/resource`.
+    AResource,
+    /// `site_pkg_dir_service` for the directory `pkg`, asked for
+    /// `/pkg/app.js`, a path without a file.
+    ThePackageScope,
+}
+
+/// The status of the answer to a `POST` to the path of `refuser`, whose
+/// body is `chunks` chunks of 16 bytes, from an application whose payload
+/// limit of server functions is 64 bytes and which registers `refuser`,
+/// and whether the body was read to its end before the answer.
+async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize) -> (u16, bool) {
     use futures::StreamExt;
     use std::sync::atomic::{AtomicBool, Ordering};
-    let app = test::init_service(
-        App::new()
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit(64))
-            .service(crate::entry::resource(
+    let app = App::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(64));
+    let (app, path) = match refuser {
+        Refuser::AResource => (
+            app.service(crate::entry::resource(
                 "/resource",
                 vec![answering(Methods::GetAndHead)],
                 Unlisted::MethodNotAllowed,
             )),
-    )
-    .await;
+            "/resource",
+        ),
+        Refuser::ThePackageScope => (
+            app.service(crate::site_pkg_dir_service(
+                &LeptosOptions::builder()
+                    .output_name("method_ownership")
+                    .site_root("/nonexistent-site-root-of-method-ownership")
+                    .site_pkg_dir("pkg")
+                    .build(),
+            )),
+            "/pkg/app.js",
+        ),
+    };
+    let app = test::init_service(app).await;
     let read = std::sync::Arc::new(AtomicBool::new(false));
     let observed = read.clone();
     let body = futures::stream::iter((0..chunks).map(|_| {
@@ -398,7 +448,7 @@ async fn body_of_an_unlisted_method(chunks: usize) -> (u16, bool) {
         observed.store(true, Ordering::SeqCst);
         std::task::Poll::Ready(None)
     }));
-    let mut request = test::TestRequest::with_uri("/resource")
+    let mut request = test::TestRequest::with_uri(path)
         .method(Method::POST)
         .to_request();
     request.replace_payload(ntex::http::Payload::Stream(Box::pin(body)));
@@ -406,6 +456,51 @@ async fn body_of_an_unlisted_method(chunks: usize) -> (u16, bool) {
     let status = response.status().as_u16();
     let _ = test::read_body(response).await;
     (status, read.load(Ordering::SeqCst))
+}
+
+/// The status and the `Allow` field of the answer to a request of each
+/// method of [`METHODS`] to `path`, from an application whose default service answers
+/// [`DEFAULT`] and which registers `site_pkg_dir_service` for the directory
+/// `pkg`, whose site holds `pkg/app.js`, and after it a route of every
+/// method at `/{tail}*` that answers [`OWN`].
+async fn package_answers(path: &'static str) -> Vec<(&'static str, u16, Option<String>)> {
+    let root = crate::tests::temp_site_root("method_ownership_package");
+    std::fs::create_dir(root.join("pkg")).unwrap();
+    std::fs::write(root.join("pkg/app.js"), "console.log(1);").unwrap();
+    let app = test::init_service(
+        App::new()
+            .default_service(ntex::web::to(|| async {
+                HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).finish()
+            }))
+            .service(crate::site_pkg_dir_service::<DefaultError>(
+                &LeptosOptions::builder()
+                    .output_name("method_ownership")
+                    .site_root(root.to_string_lossy().into_owned())
+                    .site_pkg_dir("pkg")
+                    .build(),
+            ))
+            .route(
+                "/{tail}*",
+                ntex::web::to(|| async {
+                    HttpResponse::build(StatusCode::from_u16(OWN).unwrap()).finish()
+                }),
+            ),
+    )
+    .await;
+    let mut answers = Vec::new();
+    for method in METHODS {
+        let request = test::TestRequest::with_uri(path)
+            .method(Method::from_bytes(method.as_bytes()).unwrap())
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        let allow = response
+            .headers()
+            .get(ntex::http::header::ALLOW)
+            .map(|value| value.to_str().unwrap().to_owned());
+        answers.push((method, response.status().as_u16(), allow));
+        let _ = test::read_body(response).await;
+    }
+    answers
 }
 
 /// The type whose method `route` registers the route of
@@ -580,42 +675,42 @@ lets_expect! {
         when the_path_is_a_page_of_get {
             let class = Class::PageOfGet;
             to is_the_page_for_get_and_head_and_the_default_service_otherwise {
-                each_equal(vec![("GET", 200), ("HEAD", 200), ("POST", 418), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                each_answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 418, None), ("PUT", 418, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
             }
             when the_application_routes_put_at_the_same_path_after_the_page {
                 let own: Own = Some((Place::TheSamePath, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 200), ("HEAD", 200), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_the_same_path_before_the_page {
                 let own: Own = Some((Place::TheSamePath, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 200), ("HEAD", 200), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_parameter_after_the_page {
                 let own: Own = Some((Place::AParameter, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 200), ("HEAD", 200), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_parameter_before_the_page {
                 let own: Own = Some((Place::AParameter, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 200), ("HEAD", 200), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_tail_after_the_page {
                 let own: Own = Some((Place::ATail, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 200), ("HEAD", 200), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_tail_before_the_page {
                 let own: Own = Some((Place::ATail, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 200), ("HEAD", 200), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
         }
@@ -623,42 +718,42 @@ lets_expect! {
         when the_path_is_a_page_of_post {
             let class = Class::PageOfPost;
             to is_the_page_for_post_and_the_default_service_otherwise {
-                each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 200), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 200, None), ("PUT", 418, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
             }
             when the_application_routes_put_at_the_same_path_after_the_page {
                 let own: Own = Some((Place::TheSamePath, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 200), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 200, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_the_same_path_before_the_page {
                 let own: Own = Some((Place::TheSamePath, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 200), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 200, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_parameter_after_the_page {
                 let own: Own = Some((Place::AParameter, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 200), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 200, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_parameter_before_the_page {
                 let own: Own = Some((Place::AParameter, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 200), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 200, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_tail_after_the_page {
                 let own: Own = Some((Place::ATail, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 200), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 200, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_tail_before_the_page {
                 let own: Own = Some((Place::ATail, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 200), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 200, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
         }
@@ -666,42 +761,42 @@ lets_expect! {
         when the_path_is_a_static_page_of_get {
             let class = Class::StaticPageOfGet;
             to is_the_static_page_for_get_and_head_and_the_default_service_otherwise {
-                each_equal(vec![("GET", 500), ("HEAD", 500), ("POST", 418), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                each_answer(vec![("GET", 500, None), ("HEAD", 500, None), ("POST", 418, None), ("PUT", 418, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
             }
             when the_application_routes_put_at_the_same_path_after_the_page {
                 let own: Own = Some((Place::TheSamePath, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 500), ("HEAD", 500), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 500, None), ("HEAD", 500, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_the_same_path_before_the_page {
                 let own: Own = Some((Place::TheSamePath, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 500), ("HEAD", 500), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 500, None), ("HEAD", 500, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_parameter_after_the_page {
                 let own: Own = Some((Place::AParameter, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 500), ("HEAD", 500), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 500, None), ("HEAD", 500, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_parameter_before_the_page {
                 let own: Own = Some((Place::AParameter, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 500), ("HEAD", 500), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 500, None), ("HEAD", 500, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_tail_after_the_page {
                 let own: Own = Some((Place::ATail, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 500), ("HEAD", 500), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 500, None), ("HEAD", 500, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_tail_before_the_page {
                 let own: Own = Some((Place::ATail, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 500), ("HEAD", 500), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 500, None), ("HEAD", 500, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
         }
@@ -709,136 +804,95 @@ lets_expect! {
         when the_path_is_a_static_page_of_post {
             let class = Class::StaticPageOfPost;
             to is_the_static_page_for_post_and_the_default_service_otherwise {
-                each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 500), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 500, None), ("PUT", 418, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
             }
             when the_application_routes_put_at_the_same_path_after_the_page {
                 let own: Own = Some((Place::TheSamePath, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 500), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 500, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_the_same_path_before_the_page {
                 let own: Own = Some((Place::TheSamePath, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 500), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 500, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_parameter_after_the_page {
                 let own: Own = Some((Place::AParameter, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 500), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 500, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_parameter_before_the_page {
                 let own: Own = Some((Place::AParameter, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 500), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 500, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_tail_after_the_page {
                 let own: Own = Some((Place::ATail, Order::After));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 500), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 500, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
             when the_application_routes_put_at_a_tail_before_the_page {
                 let own: Own = Some((Place::ATail, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 500), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 500, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
                 }
             }
         }
 
-        // A request to `/pkg/app.js` that no route of the scope of
-        // `site_pkg_dir_service` takes goes to the default service of the
-        // application, not to a route of the application registered after
-        // the scope.
+        // The scope of `site_pkg_dir_service` answers a request to
+        // `/pkg/app.js` of each method of `METHODS`, so the route of the
+        // application for `PUT` registered after the scope, at each place of
+        // `Place`, receives none.
         when the_path_is_a_file_of_the_package_directory {
             let class = Class::PackageFile;
-            to is_the_package_scope_for_get_and_head_and_the_default_service_otherwise {
-                each_equal(vec![("GET", 404), ("HEAD", 404), ("POST", 418), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+            to is_the_package_scope_for_get_and_head_and_a_405_that_allows_them_otherwise {
+                each_answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
             }
             when the_application_routes_put_at_the_same_path_after_the_scope {
                 let own: Own = Some((Place::TheSamePath, Order::After));
-                to is_still_the_default_service_for_put {
-                    each_equal(vec![("GET", 404), ("HEAD", 404), ("POST", 418), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                to is_still_the_405_of_the_package_scope_for_put {
+                    each_answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
                 }
             }
             when the_application_routes_put_at_the_same_path_before_the_scope {
                 let own: Own = Some((Place::TheSamePath, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 404), ("HEAD", 404), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 299, None), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
                 }
             }
             when the_application_routes_put_at_a_parameter_after_the_scope {
                 let own: Own = Some((Place::AParameter, Order::After));
-                to is_still_the_default_service_for_put {
-                    each_equal(vec![("GET", 404), ("HEAD", 404), ("POST", 418), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                to is_still_the_405_of_the_package_scope_for_put {
+                    each_answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
                 }
             }
             when the_application_routes_put_at_a_parameter_before_the_scope {
                 let own: Own = Some((Place::AParameter, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 404), ("HEAD", 404), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 299, None), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
                 }
             }
             when the_application_routes_put_at_a_tail_after_the_scope {
                 let own: Own = Some((Place::ATail, Order::After));
-                to is_still_the_default_service_for_put {
-                    each_equal(vec![("GET", 404), ("HEAD", 404), ("POST", 418), ("PUT", 418), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                to is_still_the_405_of_the_package_scope_for_put {
+                    each_answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
                 }
             }
             when the_application_routes_put_at_a_tail_before_the_scope {
                 let own: Own = Some((Place::ATail, Order::Before));
                 to is_the_route_of_the_application_for_put {
-                    each_equal(vec![("GET", 404), ("HEAD", 404), ("POST", 418), ("PUT", 299), ("DELETE", 418), ("PATCH", 418), ("OPTIONS", 418), ("PURGE", 418)])
+                    each_answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 299, None), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
                 }
             }
         }
     }
 
     expect(run_ntex(resource_answers(routes, unlisted))) as the_answer_of_a_resource_to_each_method {
-        let unlisted = Unlisted::NextResource;
-
-        when a_method_that_no_route_takes_passes_the_resource_by {
-            when its_route_is_of_get {
-                let routes = Routes::GetAndHead;
-                to is_its_route_for_get_and_head_and_the_route_or_default_service_after_it_otherwise {
-                    answer(vec![("GET", ROUTE, None), ("HEAD", ROUTE, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
-                }
-            }
-            when its_route_is_of_post {
-                let routes = Routes::Post;
-                to is_its_route_for_post_and_the_route_or_default_service_after_it_otherwise {
-                    answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", ROUTE, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
-                }
-            }
-            when its_routes_are_of_get_and_of_post {
-                let routes = Routes::GetAndHeadThenPost;
-                to is_its_routes_for_get_head_and_post_and_the_route_or_default_service_after_it_otherwise {
-                    answer(vec![("GET", ROUTE, None), ("HEAD", ROUTE, None), ("POST", ROUTE, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
-                }
-            }
-            when its_route_takes_any_method {
-                let routes = Routes::AnyMethod;
-                to is_its_route_for_every_method {
-                    answer(vec![("GET", ROUTE, None), ("HEAD", ROUTE, None), ("POST", ROUTE, None), ("PUT", ROUTE, None), ("DELETE", ROUTE, None), ("PATCH", ROUTE, None), ("OPTIONS", ROUTE, None), ("PURGE", ROUTE, None)])
-                }
-            }
-            when its_routes_are_of_get_and_of_any_method {
-                let routes = Routes::GetAndHeadThenAny;
-                to is_its_first_route_for_get_and_head_and_its_route_of_any_method_otherwise {
-                    answer(vec![("GET", ROUTE, None), ("HEAD", ROUTE, None), ("POST", ANY_ROUTE, None), ("PUT", ANY_ROUTE, None), ("DELETE", ANY_ROUTE, None), ("PATCH", ANY_ROUTE, None), ("OPTIONS", ANY_ROUTE, None), ("PURGE", ANY_ROUTE, None)])
-                }
-            }
-            when its_routes_are_of_any_method_and_of_get {
-                let routes = Routes::AnyThenGetAndHead;
-                to is_its_route_of_any_method_for_every_method {
-                    answer(vec![("GET", ANY_ROUTE, None), ("HEAD", ANY_ROUTE, None), ("POST", ANY_ROUTE, None), ("PUT", ANY_ROUTE, None), ("DELETE", ANY_ROUTE, None), ("PATCH", ANY_ROUTE, None), ("OPTIONS", ANY_ROUTE, None), ("PURGE", ANY_ROUTE, None)])
-                }
-            }
-        }
-
         when a_method_that_no_route_takes_passes_the_resource_by_on_its_way_to_the_fallback {
             let unlisted = Unlisted::ToFallback;
 
@@ -922,12 +976,60 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(body_of_an_unlisted_method(chunks))) as the_body_of_a_request_that_a_resource_does_not_allow {
+    expect(run_ntex(body_of_an_unlisted_method(refuser, chunks))) as the_body_of_a_request_that_a_resource_does_not_allow {
+        let refuser = Refuser::AResource;
         let chunks = 2;
         to is_read_to_its_end_before_the_405 { equal((405, true)) }
         when it_exceeds_the_payload_limit_of_server_functions {
             let chunks = 8;
             to is_left_at_the_limit_before_the_405 { equal((405, false)) }
+        }
+        when the_package_scope_does_not_allow_it {
+            let refuser = Refuser::ThePackageScope;
+            to is_read_to_its_end_before_the_405 { equal((405, true)) }
+            when it_exceeds_the_payload_limit_of_server_functions {
+                let chunks = 8;
+                to is_left_at_the_limit_before_the_405 { equal((405, false)) }
+            }
+        }
+    }
+
+    expect(run_ntex(package_answers(path))) as the_answer_to_each_method_by_the_path_under_the_package_scope {
+        let path = "/pkg/app.js";
+        to is_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise {
+            answer(vec![("GET", 200, None), ("HEAD", 200, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
+        }
+        when the_path_is_nested_in_a_directory {
+            let path = "/pkg/a/b.js";
+            to is_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise {
+                answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
+            }
+        }
+        when the_path_has_an_empty_segment {
+            let path = "/pkg//a.js";
+            to is_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise {
+                answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
+            }
+        }
+        when the_path_is_the_directory_with_a_trailing_slash {
+            let path = "/pkg/";
+            to is_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise {
+                answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
+            }
+        }
+        // The scope takes `/pkg` by its prefix, and no route of it matches
+        // that path.
+        when the_path_is_the_directory_without_a_trailing_slash {
+            let path = "/pkg";
+            to is_the_default_service_of_the_application_for_each_method {
+                answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 418, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+            }
+        }
+        when the_path_only_begins_with_the_name_of_the_directory {
+            let path = "/pkgx";
+            to is_the_route_of_the_application_after_the_scope_for_each_method {
+                answer(vec![("GET", 299, None), ("HEAD", 299, None), ("POST", 299, None), ("PUT", 299, None), ("DELETE", 299, None), ("PATCH", 299, None), ("OPTIONS", 299, None), ("PURGE", 299, None)])
+            }
         }
     }
 

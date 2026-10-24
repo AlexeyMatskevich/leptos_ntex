@@ -75,6 +75,9 @@ table! {
         PackageAsset,
         /// `site_pkg_dir_service` for a path without a file.
         PackageMiss,
+        /// `site_pkg_dir_service` for a file of the package directory, by a
+        /// method that its route does not take.
+        PackageUnlistedMethod,
         /// A static route whose page was generated at startup.
         StaticHit,
         /// A static route whose page, generated at startup, sets the fields
@@ -144,6 +147,10 @@ enum Methods {
     /// each method at a path without a function, and each method other than
     /// that of the function at its path.
     NotTakenByAFunction,
+    /// The answer of the entry is a refusal of a resource of the adapter by
+    /// the method of the request, so the entry is defined for each method
+    /// that no route of the resource takes.
+    NotTakenByTheResource,
 }
 
 /// The methods for which `entry` is defined, as the variant of [`Methods`]
@@ -183,6 +190,7 @@ fn method(entry: Entry) -> Methods {
         | Entry::StaticUnsatisfiableRange
         | Entry::StaticMalformedRange => Methods::Only("GET"),
         Entry::CatchAllWithoutFunction | Entry::CatchAllWrongMethod => Methods::NotTakenByAFunction,
+        Entry::PackageUnlistedMethod => Methods::NotTakenByTheResource,
     }
 }
 
@@ -212,6 +220,7 @@ fn stand(entry: Entry) -> Stand {
         | Entry::FallbackMalformedRange
         | Entry::PackageAsset
         | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
         | Entry::StaticHit
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
@@ -273,6 +282,7 @@ fn request(entry: Entry) -> (Call, Framing) {
         ),
         Entry::PackageAsset => (Call::get("/pkg/app.js"), Framing::ContentLength),
         Entry::PackageMiss => (Call::get("/pkg/missing.js"), Framing::ContentLength),
+        Entry::PackageUnlistedMethod => (Call::post("/pkg/app.js"), Framing::ContentLength),
         Entry::StaticHit | Entry::StaticMiss => (Call::get("/about"), Framing::ContentLength),
         Entry::StaticError => (Call::get("/gone"), Framing::ContentLength),
         Entry::StaticWithoutContent => (Call::get("/empty"), Framing::ContentLength),
@@ -352,7 +362,7 @@ fn answer(entry: Entry) -> u16 {
         | Entry::FallbackMalformedRange
         | Entry::StaticMalformedRange => 400,
         Entry::FallbackShell | Entry::PackageMiss | Entry::StaticSpelling => 404,
-        Entry::CatchAllWrongMethod => 405,
+        Entry::CatchAllWrongMethod | Entry::PackageUnlistedMethod => 405,
         Entry::FallbackRefusedCoding => 406,
         Entry::StaticError => 410,
         Entry::FallbackFailedPrecondition | Entry::StaticFailedPrecondition => 412,
@@ -732,7 +742,7 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
                 }),
             );
         }
-        Entry::PackageAsset | Entry::PackageMiss => {
+        Entry::PackageAsset | Entry::PackageMiss | Entry::PackageUnlistedMethod => {
             cfg.service(crate::site_pkg_dir_service(&site.options));
         }
         Entry::StaticHit
@@ -984,6 +994,7 @@ fn context_of(entry: Entry) -> Context {
         Entry::UnsupportedMode
         | Entry::PackageAsset
         | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
         | Entry::StaticHit
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
@@ -1022,6 +1033,7 @@ fn sets_the_file_fields(entry: Entry) -> bool {
         | Entry::FallbackMalformedRange
         | Entry::PackageAsset
         | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
         | Entry::StaticHit
         | Entry::StaticMiss
         | Entry::StaticError
@@ -1084,6 +1096,7 @@ fn author(entry: Entry) -> Author {
         | Entry::StaticUnsatisfiableRange
         | Entry::StaticMalformedRange
         | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
         | Entry::StaticSpelling
         | Entry::CatchAllWithoutFunction
         | Entry::CatchAllWrongMethod
@@ -1130,6 +1143,7 @@ fn refuses_a_range(entry: Entry) -> bool {
         | Entry::FallbackFailedPrecondition
         | Entry::PackageAsset
         | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
         | Entry::StaticHit
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
@@ -1347,6 +1361,7 @@ fn content_type_source(entry: Entry) -> Option<ContentTypeSource> {
         | Entry::FallbackUnsatisfiableRange
         | Entry::FallbackMalformedRange
         | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
         | Entry::StaticMalformedRange
@@ -1726,6 +1741,7 @@ fn pairing(entry: Entry) -> Pairing {
         | Entry::FallbackMalformedRange
         | Entry::PackageAsset
         | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
         | Entry::StaticHit
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
@@ -1948,6 +1964,7 @@ fn http_10(entry: Entry) -> Http10 {
         | Entry::FallbackMalformedRange
         | Entry::PackageAsset
         | Entry::PackageMiss
+        | Entry::PackageUnlistedMethod
         | Entry::StaticHit
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
@@ -2797,9 +2814,7 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
         ),
         RefusalKind::UnknownServerFn => Provocation::Wire(Entry::CatchAllWithoutFunction),
         RefusalKind::MethodNotAllowed => Provocation::Wire(Entry::CatchAllWrongMethod),
-        RefusalKind::UnlistedMethod => Provocation::UnitOnly(
-            "no resource of the entries answers a method that its routes do not take",
-        ),
+        RefusalKind::UnlistedMethod => Provocation::Wire(Entry::PackageUnlistedMethod),
         RefusalKind::PayloadTooLarge => Provocation::Wire(Entry::DeclaredTooLarge),
         RefusalKind::Handshake => Provocation::Wire(Entry::RefusedHandshake),
         RefusalKind::Capacity => Provocation::UnitOnly(

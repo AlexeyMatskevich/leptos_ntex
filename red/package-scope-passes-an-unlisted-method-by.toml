@@ -1,0 +1,23 @@
+about = "the resource of site_pkg_dir_service is built for Unlisted::ToFallback, so a request whose method its route does not take passes the resource by"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_to_each_method_by_the_path_under_the_package_scope::to_is_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_by_the_path_under_the_package_scope::when_the_path_has_an_empty_segment::to_is_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_by_the_path_under_the_package_scope::when_the_path_is_nested_in_a_directory::to_is_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise",
+    "tests::method_ownership::expect_the_answer_to_each_method_by_the_path_under_the_package_scope::when_the_path_is_the_directory_with_a_trailing_slash::to_is_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::to_is_read_to_its_end_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_it_exceeds_the_payload_limit_of_server_functions::to_is_left_at_the_limit_before_the_405",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_file_of_the_package_directory::to_is_the_package_scope_for_get_and_head_and_a_405_that_allows_them_otherwise",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_file_of_the_package_directory::when_the_application_routes_put_at_a_parameter_after_the_scope::to_is_still_the_405_of_the_package_scope_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_file_of_the_package_directory::when_the_application_routes_put_at_a_parameter_before_the_scope::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_file_of_the_package_directory::when_the_application_routes_put_at_a_tail_after_the_scope::to_is_still_the_405_of_the_package_scope_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_file_of_the_package_directory::when_the_application_routes_put_at_a_tail_before_the_scope::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_file_of_the_package_directory::when_the_application_routes_put_at_the_same_path_after_the_scope::to_is_still_the_405_of_the_package_scope_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_file_of_the_package_directory::when_the_application_routes_put_at_the_same_path_before_the_scope::to_is_the_route_of_the_application_for_put",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        vec![route],\n        crate::entry::Unlisted::MethodNotAllowed,\n"
+replace = "        vec![route],\n        crate::entry::Unlisted::ToFallback,\n"

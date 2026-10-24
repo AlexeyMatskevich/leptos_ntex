@@ -758,6 +758,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poll of the stream of a regeneration function, or in a regeneration
   function, which the task of the static generation of the page called after
   it had rendered the page, left that task.
+- Answer in the route of `site_pkg_dir_service` a request whose method is
+  neither `GET` nor `HEAD`. In 0.8.0 the route took `GET` and `HEAD` alone,
+  and with ntex 3.12.3 its scope, registered with `App::service`, handed such
+  a request to the `default_service` of the `App`. The section "Methods
+  other than `GET` and `HEAD`" of the rustdoc of `site_pkg_dir_service`
+  gives the paths that the route takes, how it reads the body of such a
+  request and how it answers it.
 
 ### Changed
 
