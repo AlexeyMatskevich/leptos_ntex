@@ -7,7 +7,11 @@
 //! its pages. Without a System and without a `RequestScope`, registering a
 //! route of the class `ApplicationRoute` panics, a request that needs a
 //! scope is answered `500`, and static generation publishes nothing; the
-//! last two report the missing scope once.
+//! last two report the missing scope once. When the `RequestScope` open at
+//! the registration of such a route on a thread without a System closes,
+//! the route answers the requests of [`BEFORE_APPLICATION`] that
+//! [`asks_of`] gives it as its handler decides, without that report, and
+//! the request of [`WITH_APPLICATION`] with `500` and the report.
 //!
 //! The report is made at most once per process, so each observation runs in
 //! a fresh child process: the parent re-executes this binary with the role
@@ -650,6 +654,200 @@ fn answer_without_a_system() -> Vec<u16> {
         .collect()
 }
 
+/// What a request to a route of the class `ApplicationRoute` asks of its
+/// handler.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
+    /// The request of the row of the route, which its handler answers with
+    /// application code.
+    Application,
+    /// A call of a server function whose declared body is longer than the
+    /// payload limit of the application.
+    OversizedBody,
+    /// A call, with a body, of a path at which no server function is
+    /// registered.
+    UnknownServerFn,
+    /// A call, with a body, of a registered server function with a method
+    /// that it does not take.
+    MethodNotAllowed,
+    /// A request of a static page in another spelling than the one that the
+    /// page is rendered for.
+    OtherSpelling,
+    /// A request of a static page that static generation published.
+    StoredPage,
+    /// A request of a file or a static page when the application state holds
+    /// no `LeptosOptions`.
+    MissingOptions,
+}
+
+/// The asks of [`Ask`] whose answer the handler of a route decides before it
+/// needs application code, with that answer: its status, and the number of
+/// lines that report a missing scope.
+const BEFORE_APPLICATION: &[(Ask, (u16, usize))] = &[
+    (Ask::OversizedBody, (413, 0)),
+    (Ask::UnknownServerFn, (400, 0)),
+    (Ask::MethodNotAllowed, (405, 0)),
+    (Ask::OtherSpelling, (404, 0)),
+    (Ask::StoredPage, (200, 0)),
+    (Ask::MissingOptions, (500, 0)),
+];
+
+/// The ask of [`Ask`] that the handler of a route answers with application
+/// code, with that answer.
+const WITH_APPLICATION: &[(Ask, (u16, usize))] = &[(Ask::Application, (500, 1))];
+
+/// The asks that the route of `name`, a name of the class
+/// `ApplicationRoute`, answers; `None` for a name that this specification
+/// does not know.
+fn asks_of(name: &str) -> Option<&'static [Ask]> {
+    Some(match name {
+        "render_app_async"
+        | "render_app_async_with_context"
+        | "render_app_to_stream"
+        | "render_app_to_stream_in_order"
+        | "render_app_to_stream_in_order_with_context"
+        | "render_app_to_stream_with_context"
+        | "render_app_to_stream_with_context_and_replace_blocks" => &[Ask::Application],
+        "file_and_error_handler" | "file_and_error_handler_with_context" => {
+            &[Ask::Application, Ask::MissingOptions]
+        }
+        "handle_server_fns" | "handle_server_fns_with_context" => &[
+            Ask::Application,
+            Ask::OversizedBody,
+            Ask::UnknownServerFn,
+            Ask::MethodNotAllowed,
+        ],
+        "LeptosRoutes" | "register_leptos_routes" => &[
+            Ask::Application,
+            Ask::OversizedBody,
+            Ask::OtherSpelling,
+            Ask::StoredPage,
+            Ask::MissingOptions,
+        ],
+        _ => return None,
+    })
+}
+
+/// Each ask of `expected` that the route of a name of the class
+/// `ApplicationRoute` answers, as [`asks_of`] gives them, whose answer after
+/// the `RequestScope` open at the registration of the route on a thread
+/// without a System closed differs from the answer that `expected` gives,
+/// with that answer; and each name of that class, other than those of
+/// [`WITHOUT_REGISTRATION`], without asks in this specification. Each answer
+/// is observed in a fresh child process.
+fn answers_after_the_scope_closed(expected: &[(Ask, (u16, usize))]) -> Vec<String> {
+    SURFACE
+        .iter()
+        .filter(|(name, runs)| {
+            matches!(runs, Runs::ApplicationRoute) && !WITHOUT_REGISTRATION.contains(name)
+        })
+        .flat_map(|(name, _)| match asks_of(name) {
+            None => vec![format!("{name}: no asks in this spec")],
+            Some(asks) => expected
+                .iter()
+                .filter(|(ask, _)| asks.contains(ask))
+                .filter_map(|(ask, (status, reports))| {
+                    let report = process::fresh("process_role", &format!("Closed {name} {ask:?}"));
+                    let answered = (report.observation.clone(), report.reports());
+                    (answered != (status.to_string(), *reports))
+                        .then(|| format!("{name} {ask:?}: {answered:?}"))
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// The listings of `generated` with the page `path`.
+fn with_page(
+    generated: &[adapter::NtexRouteListing],
+    path: &str,
+) -> Vec<adapter::NtexRouteListing> {
+    let mut listings = generated.to_vec();
+    listings.extend(listing(path));
+    listings
+}
+
+/// The request of `ask` to the route of `name`.
+fn asked(name: &str, ask: &str) -> test::TestRequest {
+    let call = row(name).expect("a row for each name with asks").call;
+    let server_fn = match call {
+        Call::Post(path) => path,
+        Call::Get(_) => <First as server_fn::ServerFn>::PATH,
+    };
+    let with_body = |request: test::TestRequest, body: &'static str| {
+        request
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("content-length", body.len().to_string())
+            .set_payload(body)
+    };
+    match ask {
+        "Application" => call.to_request(),
+        "OversizedBody" => with_body(test::TestRequest::post().uri(server_fn), "0123456789"),
+        "UnknownServerFn" => with_body(
+            test::TestRequest::post().uri(&format!("{server_fn}_unknown")),
+            "a=1",
+        ),
+        "MethodNotAllowed" => with_body(
+            test::TestRequest::with_uri(server_fn).method(ntex::http::Method::PUT),
+            "a=1",
+        ),
+        "OtherSpelling" => test::TestRequest::get().uri("/%6Fne"),
+        "StoredPage" => test::TestRequest::get().uri("/one"),
+        "MissingOptions" => match call {
+            Call::Get(uri) if uri.ends_with("file.txt") => test::TestRequest::get().uri(uri),
+            _ => test::TestRequest::get().uri("/one"),
+        },
+        other => panic!("this spec has no ask named {other}"),
+    }
+}
+
+/// The child of [`answers_after_the_scope_closed`]: on this thread, which
+/// has no System, registers the route of `name` inside a `RequestScope`,
+/// closes the scope, and returns the status of the answer to the request of
+/// `ask`, with a payload limit of 4 bytes for server functions. For
+/// [`Ask::StoredPage`], the pages of [`two_pages`] are published first, on a
+/// System that returns before the registration.
+fn answer_after_the_scope_closed(name: &str, ask: &str) -> u16 {
+    let (_root, options) = site();
+    let (generated, generator) = adapter::generate_route_list_with_ssg(two_pages);
+    if ask == "StoredPage" {
+        let options = options.clone();
+        ntex::rt::System::new("publish", ntex::rt::DefaultRuntime)
+            .block_on(async move { generator.try_generate(&options).await })
+            .expect("the pages are published");
+    } else {
+        drop(generator);
+    }
+    let scope = adapter::RequestScope::new();
+    let app = App::new().state(adapter::LeptosServerFnConfig::new().with_payload_limit(4));
+    let app = if ask == "MissingOptions" {
+        app
+    } else {
+        app.state(options.clone())
+    };
+    let name_of_route = name.to_owned();
+    let mount_options = options.clone();
+    let app = app.configure(move |cfg| match name_of_route.as_str() {
+        "LeptosRoutes" => {
+            let _ = cfg.leptos_routes(with_page(&generated, "/leptos_routes"), two_pages);
+        }
+        "register_leptos_routes" => adapter::register_leptos_routes(
+            cfg,
+            with_page(&generated, "/register_leptos_routes"),
+            two_pages,
+        ),
+        other => (row(other).expect("a row for each name with asks").mount)(cfg, &mount_options),
+    });
+    let app = futures::executor::block_on(test::init_service(app));
+    drop(scope);
+    futures::executor::block_on(async {
+        let response = test::call_service(&app, asked(name, ask).to_request()).await;
+        let status = response.status().as_u16();
+        let _ = test::read_body(response).await;
+        status
+    })
+}
+
 /// Where static generation runs.
 #[derive(Clone, Copy, Debug)]
 enum Generation {
@@ -805,6 +1003,12 @@ fn generate(generation: &str, routes: &str) -> (Option<Vec<String>>, Vec<String>
 }
 
 fn scenario(case: &str) {
+    if let Some((name, ask)) = case
+        .strip_prefix("Closed ")
+        .and_then(|asked| asked.split_once(' '))
+    {
+        return process::observed(answer_after_the_scope_closed(name, ask));
+    }
     match case.split_once(' ') {
         Some((generation, routes)) => process::observed(generate(generation, routes)),
         None if case == "WithoutASystem" => process::observed(answer_without_a_system()),
@@ -857,6 +1061,18 @@ lets_expect! {
     expect(answered_without_a_system()) as a_request_answered_without_a_system_and_without_a_scope {
         to is_answered_with_500 { have(statuses) equal("[500, 500]".to_owned()) }
         to reports_the_missing_scope_once { have(reports) equal(1) }
+    }
+
+    expect(answers_after_the_scope_closed(expected)) as a_route_that_runs_the_application_after_its_request_scope_closed_without_a_system {
+        when its_handler_decides_the_answer_before_it_needs_application_code {
+            let expected = BEFORE_APPLICATION;
+            to answers_as_its_handler_decides_and_reports_no_missing_scope { equal(Vec::<String>::new()) }
+        }
+
+        when its_handler_needs_application_code {
+            let expected = WITH_APPLICATION;
+            to answers_500_and_reports_the_missing_scope_once { equal(Vec::<String>::new()) }
+        }
     }
 
     expect(prebuild(generation, routes)) as static_generation_without_request_runtime {

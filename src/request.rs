@@ -75,11 +75,19 @@ impl Request {
     /// # Panics
     /// Panics if this thread has no active [`RequestScope`]. Use
     /// [`Self::try_new`] when absence of a scope is an expected outcome.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "one constructor of Request delegates to another"
+    )]
     pub fn new(req: &HttpRequest) -> Self {
         Self::try_new(req).expect("Request::new requires an active RequestScope")
     }
 
     /// Registers a clone of a native request in the current local scope.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "one constructor of Request delegates to another"
+    )]
     pub fn try_new(req: &HttpRequest) -> Result<Self, RequestAccessError> {
         let registry = current_registry().ok_or(RequestAccessError::MissingScope)?;
         Self::try_new_in(ScopeId(registry.id), req)
@@ -348,36 +356,6 @@ pub(crate) fn bind_to_scope(
 // policy that `crate::owner::finish_all` documents.
 fn drop_entries(entries: impl IntoIterator<Item = Entry>) {
     crate::owner::finish_all(entries.into_iter().map(|entry| move || drop(entry)));
-}
-
-/// Registers the request for an adapter handler in the scope that is current
-/// on this thread after [`ensure_scope`], or returns
-/// [`Refusal::MissingScope`](crate::entry::Refusal::MissingScope), whose
-/// handler answers with it in place of a panic, when no scope is open on
-/// this thread after it. The cause is reported once per process.
-pub(crate) fn scoped_request(req: &HttpRequest) -> Result<Request, crate::entry::Refusal> {
-    ensure_scope();
-    Request::try_new(req).map_err(|error| {
-        report_missing_scope(&error);
-        crate::entry::Refusal::MissingScope
-    })
-}
-
-/// Reports the runtime misconfiguration behind a [`RequestAccessError`] once
-/// per process, through [`ReportOnce`](crate::diag::ReportOnce).
-///
-/// Handlers and static generation share the one report, and whichever meets
-/// the misconfiguration first makes it, so its text names the outcome of both.
-pub(crate) fn report_missing_scope(error: &RequestAccessError) {
-    static REPORT: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
-    REPORT.report(crate::diag::Level::Error, || {
-        format!(
-            "leptos_ntex cannot serve requests: {error}. Outside a running ntex System the \
-             adapter opens no request scope itself: open a `RequestScope` on this thread around \
-             the work that serves requests or generates static pages; requests that need one \
-             are answered with 500, and static paths are not generated without one"
-        )
-    });
 }
 
 /// The message of the panic of [`registration_scope`].

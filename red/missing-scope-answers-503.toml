@@ -1,9 +1,9 @@
-about = "scoped_request refuses with the 503 of the capacity refusal instead of the 500 of a missing request scope on a thread without a running ntex System and without a request scope"
+about = "entry::enter refuses with the 503 of the capacity refusal instead of the 500 of a missing request scope on a thread without a running ntex System and without a request scope"
 spec = "tests/request_runtime_absent.rs"
 target = "request_runtime_absent"
 fails = ["expect_a_request_answered_without_a_system_and_without_a_scope::to_is_answered_with_500"]
 
 [[edit]]
-file = "src/request.rs"
-find = "        crate::entry::Refusal::MissingScope\n"
-replace = "        crate::entry::Refusal::Capacity\n"
+file = "src/entry.rs"
+find = "            Err(Refusal::MissingScope)\n"
+replace = "            Err(Refusal::Capacity)\n"

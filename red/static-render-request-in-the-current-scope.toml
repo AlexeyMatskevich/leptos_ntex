@@ -11,6 +11,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "        let request = Request::try_new_in(owner, &mock_req)\n"
-replace = "        let _ = owner;\n        let request = Request::try_new(&mock_req)\n"
+file = "src/entry.rs"
+find = "    let request = Request::try_new_in(owner, &synthetic).map_err(NotEntered::Scope)?;\n"
+replace = "    let _ = owner;\n    let request = Request::try_new(&synthetic).map_err(NotEntered::Scope)?;\n"

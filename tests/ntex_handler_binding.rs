@@ -14,6 +14,11 @@
 //! answers requests are compared with the `disallowed-methods` of
 //! ci/clippy-production/clippy.toml, which [`disallowed_methods`] reads with
 //! `toml`.
+//!
+//! The functions written in src/request.rs whose return type names
+//! `Request`, which [`request_constructors`] reads with `syn` in the area
+//! that [`request_file`] gives, are compared with the other entries of that
+//! list, which [`disallowed_request_functions`] reads.
 
 use lets_expect::*;
 use serde::Deserialize;
@@ -543,15 +548,28 @@ struct Disallowed {
     path: String,
 }
 
+/// A function that a `disallowed-methods` entry of
+/// ci/clippy-production/clippy.toml names.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Named {
+    /// A function of `ntex::web`, as [`Function::path`] writes it:
+    /// `<Owner>::<name>`, or `<name>`.
+    NtexWeb(String),
+    /// A function of src/request.rs of this crate, as
+    /// [`request_constructors`] writes it: `<Type>::<name>`, or
+    /// `request::<name>`.
+    Request(String),
+}
+
 /// The function that each `disallowed-methods` entry of
-/// ci/clippy-production/clippy.toml names, as [`Function::path`] writes it:
-/// `<Owner>::<name>`, or `<name>`.
+/// ci/clippy-production/clippy.toml names.
 ///
 /// The area of this reading: paths `ntex::web::<name>`,
-/// `ntex::web::<Owner>::<name>` and `ntex::web::dev::<Owner>::<name>`,
-/// parsed by `syn`. It panics for any other path, so that the rule is
-/// revisited.
-fn disallowed_methods() -> BTreeSet<String> {
+/// `ntex::web::<Owner>::<name>`, `ntex::web::dev::<Owner>::<name>`,
+/// `leptos_ntex_unofficial::request::<name>` and
+/// `leptos_ntex_unofficial::request::<Type>::<name>`, parsed by `syn`. It
+/// panics for any other path, so that the rule is revisited.
+fn named_by_disallowed_methods() -> BTreeSet<Named> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ci/clippy-production/clippy.toml");
     let text = std::fs::read_to_string(&path).expect("read the clippy configuration");
     let config: ClippyConfig = toml::from_str(&text).expect("the clippy configuration is TOML");
@@ -568,19 +586,349 @@ fn disallowed_methods() -> BTreeSet<String> {
                 .collect();
             let names: Vec<&str> = segments.iter().map(String::as_str).collect();
             match names.as_slice() {
-                ["ntex", "web", name] => (*name).to_owned(),
+                ["ntex", "web", name] => Named::NtexWeb((*name).to_owned()),
+                ["leptos_ntex_unofficial", "request", name] => {
+                    Named::Request(format!("request::{name}"))
+                }
+                ["leptos_ntex_unofficial", "request", owner, name] => {
+                    Named::Request(format!("{owner}::{name}"))
+                }
                 ["ntex", "web", "dev", owner, name] | ["ntex", "web", owner, name] => {
-                    format!("{owner}::{name}")
+                    Named::NtexWeb(format!("{owner}::{name}"))
                 }
                 _ => panic!(
                     "the rule reads disallowed methods of the forms ntex::web::<name>, \
-                     ntex::web::<Owner>::<name> and ntex::web::dev::<Owner>::<name>; \
-                     revisit it for {}",
+                     ntex::web::<Owner>::<name>, ntex::web::dev::<Owner>::<name>, \
+                     leptos_ntex_unofficial::request::<name> and \
+                     leptos_ntex_unofficial::request::<Type>::<name>; revisit it for {}",
                     disallowed.path
                 ),
             }
         })
         .collect()
+}
+
+/// The functions of `ntex::web` that the `disallowed-methods` of
+/// ci/clippy-production/clippy.toml name, as [`Function::path`] writes them.
+fn disallowed_methods() -> BTreeSet<String> {
+    named_by_disallowed_methods()
+        .into_iter()
+        .filter_map(|named| match named {
+            Named::NtexWeb(function) => Some(function),
+            Named::Request(_) => None,
+        })
+        .collect()
+}
+
+/// The functions of src/request.rs that the `disallowed-methods` of
+/// ci/clippy-production/clippy.toml name, as [`request_constructors`]
+/// writes them.
+fn disallowed_request_functions() -> Vec<String> {
+    named_by_disallowed_methods()
+        .into_iter()
+        .filter_map(|named| match named {
+            Named::Request(function) => Some(function),
+            Named::NtexWeb(_) => None,
+        })
+        .collect()
+}
+
+/// Each function of [`request_constructors`] that no `disallowed-methods`
+/// entry names, and each function of src/request.rs that an entry names and
+/// [`request_constructors`] does not list.
+fn request_functions_against_the_lint() -> Vec<String> {
+    let constructors = request_constructors();
+    let disallowed = disallowed_request_functions();
+    let allowed = constructors
+        .iter()
+        .filter(|function| !disallowed.contains(function))
+        .map(|function| format!("{function}: not disallowed"));
+    let stray = disallowed
+        .iter()
+        .filter(|function| !constructors.contains(function))
+        .map(|function| format!("{function}: disallowed, but it returns no request"));
+    allowed.chain(stray).collect()
+}
+
+/// Whether a type names `Request`, or `Self` when `self_is_request`.
+struct NamesRequest {
+    self_is_request: bool,
+    named: bool,
+}
+
+impl<'ast> Visit<'ast> for NamesRequest {
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        self.named |= ident == "Request" || (self.self_is_request && ident == "Self");
+    }
+}
+
+/// Whether `output`, a return type, names `Request`, or `Self` when
+/// `self_is_request`.
+fn returns_request(output: &syn::ReturnType, self_is_request: bool) -> bool {
+    let mut names = NamesRequest {
+        self_is_request,
+        named: false,
+    };
+    names.visit_return_type(output);
+    names.named
+}
+
+/// Whether `attrs` hold `#[cfg(test)]`.
+fn is_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<syn::Path>()
+                .is_ok_and(|path| path.is_ident("test"))
+    })
+}
+
+/// The attributes of `item`.
+fn item_attrs(item: &Item) -> &[syn::Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::ExternCrate(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::ForeignMod(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::TraitAlias(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of `item`.
+fn impl_item_attrs(item: &ImplItem) -> &[syn::Attribute] {
+    match item {
+        ImplItem::Const(item) => &item.attrs,
+        ImplItem::Fn(item) => &item.attrs,
+        ImplItem::Type(item) => &item.attrs,
+        ImplItem::Macro(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of `item`.
+fn trait_item_attrs(item: &TraitItem) -> &[syn::Attribute] {
+    match item {
+        TraitItem::Const(item) => &item.attrs,
+        TraitItem::Fn(item) => &item.attrs,
+        TraitItem::Type(item) => &item.attrs,
+        TraitItem::Macro(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+/// The owner of the functions being read by [`RequestFile`].
+#[derive(Clone)]
+enum Owner {
+    /// An impl block of the type or the trait named `label`, whose self type
+    /// is `Request` when `self_is_request`.
+    Impl {
+        label: String,
+        self_is_request: bool,
+    },
+    /// A trait named `label`.
+    Trait { label: String },
+    /// No impl block or trait: a module, or the body of a function; `path`
+    /// names it, as `request::<module or function>::..`.
+    Free { path: String },
+}
+
+/// The reading of src/request.rs by [`request_file`].
+struct RequestFile {
+    /// The owner of the items being visited, innermost last.
+    owners: Vec<Owner>,
+    /// The functions found, as [`request_constructors`] writes them.
+    constructors: Vec<String>,
+    /// The macros found, as [`request_item_macros`] writes them.
+    macros: BTreeSet<String>,
+}
+
+impl RequestFile {
+    fn owner(&self) -> Owner {
+        self.owners.last().cloned().unwrap_or(Owner::Free {
+            path: "request".to_owned(),
+        })
+    }
+
+    /// Visits `visit` with the owner `owner` around it.
+    fn within(&mut self, owner: Owner, visit: impl FnOnce(&mut Self)) {
+        self.owners.push(owner);
+        visit(self);
+        self.owners.pop();
+    }
+
+    /// Records `name`, a function whose return type is `output`, under the
+    /// current owner, and visits its body as a free owner.
+    fn function(
+        &mut self,
+        name: &syn::Ident,
+        output: &syn::ReturnType,
+        visit: impl FnOnce(&mut Self),
+    ) {
+        let (label, self_is_request, path) = match self.owner() {
+            Owner::Impl {
+                label,
+                self_is_request,
+            } => (
+                format!("{label}::{name}"),
+                self_is_request,
+                format!("request::{label}::{name}"),
+            ),
+            Owner::Trait { label } => (
+                format!("{label}::{name}"),
+                false,
+                format!("request::{label}::{name}"),
+            ),
+            Owner::Free { path } => (format!("{path}::{name}"), false, format!("{path}::{name}")),
+        };
+        if returns_request(output, self_is_request) {
+            self.constructors.push(label);
+        }
+        self.within(Owner::Free { path }, visit);
+    }
+}
+
+impl<'ast> Visit<'ast> for RequestFile {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast ImplItem) {
+        if !is_test(impl_item_attrs(item)) {
+            syn::visit::visit_impl_item(self, item);
+        }
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast TraitItem) {
+        if !is_test(trait_item_attrs(item)) {
+            syn::visit::visit_trait_item(self, item);
+        }
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if module.content.is_none() {
+            panic!(
+                "the rule reads the functions written in src/request.rs, which declares the \
+                 module {} in another file outside tests; revisit it",
+                module.ident
+            );
+        }
+        let path = match self.owner() {
+            Owner::Free { path } => format!("{path}::{}", module.ident),
+            _ => format!("request::{}", module.ident),
+        };
+        self.within(Owner::Free { path }, |reading| {
+            syn::visit::visit_item_mod(reading, module)
+        });
+    }
+
+    fn visit_item_impl(&mut self, block: &'ast syn::ItemImpl) {
+        let label = match &block.trait_ {
+            Some((_, path, _)) => format!("<{} as {}>", type_name(&block.self_ty), last(path)),
+            None => type_name(&block.self_ty),
+        };
+        let owner = Owner::Impl {
+            label,
+            self_is_request: type_name(&block.self_ty) == "Request",
+        };
+        self.within(owner, |reading| syn::visit::visit_item_impl(reading, block));
+    }
+
+    fn visit_item_trait(&mut self, definition: &'ast syn::ItemTrait) {
+        let owner = Owner::Trait {
+            label: definition.ident.to_string(),
+        };
+        self.within(owner, |reading| {
+            syn::visit::visit_item_trait(reading, definition)
+        });
+    }
+
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        self.function(&function.sig.ident, &function.sig.output, |reading| {
+            syn::visit::visit_item_fn(reading, function)
+        });
+    }
+
+    fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+        self.function(&function.sig.ident, &function.sig.output, |reading| {
+            syn::visit::visit_impl_item_fn(reading, function)
+        });
+    }
+
+    fn visit_trait_item_fn(&mut self, function: &'ast syn::TraitItemFn) {
+        self.function(&function.sig.ident, &function.sig.output, |reading| {
+            syn::visit::visit_trait_item_fn(reading, function)
+        });
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        self.macros.insert(match &item.ident {
+            Some(ident) => format!("macro_rules! {ident}"),
+            None => format!("{}!", last(&item.mac.path)),
+        });
+    }
+
+    fn visit_impl_item_macro(&mut self, item: &'ast syn::ImplItemMacro) {
+        self.macros.insert(format!("{}!", last(&item.mac.path)));
+    }
+
+    fn visit_trait_item_macro(&mut self, item: &'ast syn::TraitItemMacro) {
+        self.macros.insert(format!("{}!", last(&item.mac.path)));
+    }
+}
+
+/// The reading of src/request.rs with `syn`.
+///
+/// The field of `Request` is private to the module of src/request.rs, so a
+/// `Request` is made in a function written there or in a module declared
+/// there. The area of this reading is the text of src/request.rs: each item
+/// at any depth that `syn` parses there, at the top level, in inline
+/// modules, impl blocks, traits and the bodies of functions, except the
+/// items, impl items and trait items under `#[cfg(test)]` and what they
+/// hold. It panics when that file declares a module in another file outside
+/// tests, so that the rule is revisited. It does not expand macros:
+/// [`request_item_macros`] names the macros written there as items.
+fn request_file() -> RequestFile {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/request.rs");
+    let text = std::fs::read_to_string(&path).expect("read src/request.rs");
+    let file = syn::parse_file(&text).expect("syn parses src/request.rs");
+    let mut reading = RequestFile {
+        owners: Vec::new(),
+        constructors: Vec::new(),
+        macros: BTreeSet::new(),
+    };
+    reading.visit_file(&file);
+    reading
+}
+
+/// The functions that [`request_file`] reads whose return type names
+/// `Request`, or `Self` in an impl block whose self type is `Request`, in
+/// the order of the declarations: as `<Type>::<name>` in an impl block of
+/// `Type`, `<<Type> as <Trait>>::<name>` in an impl block of `Trait` for
+/// `Type`, `<Trait>::<name>` in a trait, and `request::<path>::<name>`
+/// otherwise, where `<path>` names the inline modules and functions around
+/// the function.
+fn request_constructors() -> Vec<String> {
+    request_file().constructors
+}
+
+/// The macros written as items where [`request_file`] reads:
+/// `macro_rules! <name>` for a definition, `<name>!` for an invocation, in
+/// sorted order.
+fn request_item_macros() -> Vec<String> {
+    request_file().macros.into_iter().collect()
 }
 
 /// The public functions declared in src/web of the resolved `ntex` that
@@ -702,6 +1050,28 @@ lets_expect! {
 
     expect(binding_functions_allowed()) as the_public_functions_of_ntex_web_that_take_a_handler_or_an_answering_service {
         to are_each_a_disallowed_method_of_the_production_lint { equal(Vec::<String>::new()) }
+    }
+
+    expect(request_functions_against_the_lint()) as the_functions_written_in_src_request_rs_that_return_a_request {
+        to are_each_a_disallowed_method_of_the_production_lint_and_no_other_function_of_src_request_rs_is {
+            equal(Vec::<String>::new())
+        }
+    }
+
+    expect(request_item_macros()) as the_macros_written_as_items_in_src_request_rs {
+        to are_the_thread_locals_that_the_reading_of_the_file_was_written_for {
+            equal(vec!["thread_local!".to_owned()])
+        }
+    }
+
+    expect(request_constructors()) as the_functions_whose_return_type_names_a_request_in_src_request_rs {
+        to are_the_three_that_register_a_native_request {
+            equal(vec![
+                "Request::new".to_owned(),
+                "Request::try_new".to_owned(),
+                "Request::try_new_in".to_owned(),
+            ])
+        }
     }
 
     expect(disallowed_methods_binding_nothing()) as the_disallowed_methods_of_the_production_lint {

@@ -20,5 +20,10 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    let handler = Rc::new(crate::owner::AppHeld::new(handler));\n"
-replace = "    let handler = Rc::new(handler);\n"
+find = "    held(Rc::new(crate::owner::AppHeld::new(handler)))\n"
+replace = "    held(Rc::new(handler))\n"
+
+[[edit]]
+file = "src/entry.rs"
+find = "fn held<Err: ErrorRenderer>(handler: Rc<crate::owner::AppHeld<Handler>>) -> Route<Err> {\n"
+replace = "fn held<Err: ErrorRenderer>(handler: Rc<Handler>) -> Route<Err> {\n"

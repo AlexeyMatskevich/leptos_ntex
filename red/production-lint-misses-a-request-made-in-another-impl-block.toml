@@ -1,0 +1,12 @@
+about = "src/request.rs gains a function of RequestScope that returns a request registered with Request::try_new and that the production lint does not disallow, so the library could register a request through it outside entry::enter and entry::enter_synthetic"
+spec = "tests/ntex_handler_binding.rs"
+target = "ntex_handler_binding"
+fails = [
+    "expect_the_functions_written_in_src_request_rs_that_return_a_request::to_are_each_a_disallowed_method_of_the_production_lint_and_no_other_function_of_src_request_rs_is",
+    "expect_the_functions_whose_return_type_names_a_request_in_src_request_rs::to_are_the_three_that_register_a_native_request",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    pub fn collect(&self) -> usize {\n        self.registry.collect()\n    }\n"
+replace = "    pub fn collect(&self) -> usize {\n        self.registry.collect()\n    }\n\n    #[allow(dead_code)]\n    pub(crate) fn register(&self, req: &HttpRequest) -> Request {\n        Request::try_new(req).unwrap()\n    }\n"

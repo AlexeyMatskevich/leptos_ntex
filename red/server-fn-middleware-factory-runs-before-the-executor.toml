@@ -1,0 +1,9 @@
+about = "the route of one server function, which LeptosRoutes and register_leptos_routes build for the registered functions, calls the middleware factory of the function before entry::route calls process, so an executor that the factory installs is installed before the executor of the adapter"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = ["expect_each_start_of_the_surface::to_installs_the_executor_of_the_adapter"]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let method = server_fn.method();\n\n    crate::entry::route::<Err, _, _>(move || {\n        let middleware: Arc<[Arc<dyn Layer<NtexRequest, NtexServerResponse>>]> =\n            server_fn.middleware().into();\n        let server_fn = Arc::new(server_fn);\n"
+replace = "    let method = server_fn.method();\n    let middleware: Arc<[Arc<dyn Layer<NtexRequest, NtexServerResponse>>]> =\n        server_fn.middleware().into();\n\n    crate::entry::route::<Err, _, _>(move || {\n        let server_fn = Arc::new(server_fn);\n"

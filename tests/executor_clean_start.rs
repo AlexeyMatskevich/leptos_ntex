@@ -7,12 +7,16 @@
 //! `try_init_executor`, and prints the two outcomes.
 //!
 //! A start is a name of the class `Start` of `support::surface`, or a name of
-//! its class `ApplicationRoute` with one request that runs the application
-//! through it: a route of a page renders the page, a route of server
-//! functions calls one, and `handle_response_inner` is called as a request
+//! its class `ApplicationRoute`: the routes that it builds, built on a System
+//! without a request, and `handle_response_inner`, called as a request
 //! handler calls it, without a poll of its response. The start
 //! `get_server_fn_service` looks up a path without a server function; the
 //! lookup of a registered one is a start of its own.
+//!
+//! The server function of this binary, [`Registered`], has a middleware
+//! factory that tries to install [`Probe`] whenever it runs, so a start that
+//! runs the factory before the adapter installs its executor leaves the
+//! executor to [`Probe`].
 //!
 //! The names of the classes `PlainRoute` and `No` have starts too: the route
 //! of `site_pkg_dir_service` serves a request for a file that is not there,
@@ -114,7 +118,34 @@ fn static_generation() {
     let _ = on_ntex(async move { generator.try_generate(&options).await });
 }
 
+/// A server-function middleware that passes the service through unchanged.
+struct PassThrough;
+
+impl server_fn::middleware::Layer<adapter::NtexRequest, adapter::NtexServerResponse>
+    for PassThrough
+{
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<
+            adapter::NtexRequest,
+            adapter::NtexServerResponse,
+        >,
+    ) -> server_fn::middleware::BoxedService<adapter::NtexRequest, adapter::NtexServerResponse>
+    {
+        inner
+    }
+}
+
+/// The middleware factory of [`Registered`]: application code that tries to
+/// install [`Probe`], as an application that brings an executor of its own
+/// would.
+fn installing_a_probe() -> PassThrough {
+    let _ = any_spawner::Executor::init_custom_executor(Probe);
+    PassThrough
+}
+
 #[server(name = Registered, prefix = "/executor_clean_start", endpoint = "registered", server = adapter::NtexServerFnBackend)]
+#[middleware(installing_a_probe())]
 async fn registered() -> Result<(), ServerFnError> {
     Ok(())
 }
@@ -156,33 +187,6 @@ fn response_of_an_application_handler() {
     });
 }
 
-fn request_to_a_rendered_route() {
-    on_ntex(async {
-        let app = test::init_service(App::new().route(
-            "/",
-            adapter::render_app_async::<_, DefaultError>(Page, Method::Get),
-        ))
-        .await;
-        let _ = test::call_service(&app, test::TestRequest::get().uri("/").to_request()).await;
-    });
-}
-
-/// Serves `request` with an App over the options of a new site root that
-/// `routes` gives its routes.
-macro_rules! serve_one {
-    ($routes:expr, $request:expr) => {{
-        let root = support::root::TempRoot::new("executor_clean_start");
-        let options = LeptosOptions::builder()
-            .output_name("executor_clean_start")
-            .site_root(root.path().to_string_lossy().into_owned())
-            .build();
-        on_ntex(async move {
-            let app = test::init_service(($routes)(App::new().state(options))).await;
-            let _ = test::read_body(test::call_service(&app, $request.to_request()).await).await;
-        });
-    }};
-}
-
 /// The page `/` of a route list built without the route walk, which would
 /// install the executor itself.
 fn page_listing() -> Vec<adapter::NtexRouteListing> {
@@ -194,30 +198,9 @@ fn page_listing() -> Vec<adapter::NtexRouteListing> {
     )]
 }
 
-/// A GET of `/` to the route that `route` builds.
-fn page_request(route: fn() -> ntex::web::Route<DefaultError>) {
-    serve_one!(
-        |app: App<_, _, DefaultError>| app.route("/", route()),
-        test::TestRequest::get().uri("/")
-    );
-}
-
-/// A GET of a path without a file to the route that `route` builds.
-fn fallback_request(route: fn() -> ntex::web::Route<DefaultError>) {
-    serve_one!(
-        |app: App<_, _, DefaultError>| app.route("/{tail}*", route()),
-        test::TestRequest::get().uri("/missing")
-    );
-}
-
-/// A POST that calls [`Registered`] to the route that `route` builds.
-fn function_request(route: fn() -> ntex::web::Route<DefaultError>) {
-    serve_one!(
-        |app: App<_, _, DefaultError>| app.route("/executor_clean_start/{tail}*", route()),
-        test::TestRequest::post()
-            .uri(<Registered as server_fn::ServerFn>::PATH)
-            .header("content-type", "application/x-www-form-urlencoded")
-    );
+/// Builds the route that `route` gives on a System, without a request.
+fn registration(route: fn() -> ntex::web::Route<DefaultError>) {
+    on_ntex(async move { drop(route()) });
 }
 
 /// A GET of a file that is not there to the route of `site_pkg_dir_service`.
@@ -271,26 +254,26 @@ fn start(name: &str) -> Option<fn()> {
         "get_server_fn_service" => server_function_service,
         "get_server_fn_service of a registered function" => registered_server_function_service,
         "handle_response_inner" => response_of_an_application_handler,
-        "render_app_async" => request_to_a_rendered_route,
+        "render_app_async" => || registration(|| adapter::render_app_async(Page, Method::Get)),
         "render_app_async_with_context" => {
-            || page_request(|| adapter::render_app_async_with_context(|| {}, Page, Method::Get))
+            || registration(|| adapter::render_app_async_with_context(|| {}, Page, Method::Get))
         }
         "render_app_to_stream" => {
-            || page_request(|| adapter::render_app_to_stream(Page, Method::Get))
+            || registration(|| adapter::render_app_to_stream(Page, Method::Get))
         }
         "render_app_to_stream_in_order" => {
-            || page_request(|| adapter::render_app_to_stream_in_order(Page, Method::Get))
+            || registration(|| adapter::render_app_to_stream_in_order(Page, Method::Get))
         }
         "render_app_to_stream_in_order_with_context" => || {
-            page_request(|| {
+            registration(|| {
                 adapter::render_app_to_stream_in_order_with_context(|| {}, Page, Method::Get)
             })
         },
         "render_app_to_stream_with_context" => {
-            || page_request(|| adapter::render_app_to_stream_with_context(|| {}, Page, Method::Get))
+            || registration(|| adapter::render_app_to_stream_with_context(|| {}, Page, Method::Get))
         }
         "render_app_to_stream_with_context_and_replace_blocks" => || {
-            page_request(|| {
+            registration(|| {
                 adapter::render_app_to_stream_with_context_and_replace_blocks(
                     || {},
                     Page,
@@ -300,23 +283,20 @@ fn start(name: &str) -> Option<fn()> {
             })
         },
         "file_and_error_handler" => {
-            || fallback_request(|| adapter::file_and_error_handler(|_: LeptosOptions| Page()))
+            || registration(|| adapter::file_and_error_handler(|_: LeptosOptions| Page()))
         }
         "file_and_error_handler_with_context" => || {
-            fallback_request(|| {
+            registration(|| {
                 adapter::file_and_error_handler_with_context(|| {}, |_: LeptosOptions| Page())
             })
         },
-        "handle_server_fns" => || function_request(adapter::handle_server_fns),
+        "handle_server_fns" => || registration(adapter::handle_server_fns),
         "handle_server_fns_with_context" => {
-            || function_request(|| adapter::handle_server_fns_with_context(|| {}))
+            || registration(|| adapter::handle_server_fns_with_context(|| {}))
         }
         "LeptosRoutes" => || {
             use adapter::LeptosRoutes;
-            serve_one!(
-                |app: App<_, _, DefaultError>| app.leptos_routes(page_listing(), Page),
-                test::TestRequest::get().uri("/")
-            );
+            on_ntex(async { drop(App::new().leptos_routes(page_listing(), Page)) });
         },
         "site_pkg_dir_service" => package_request,
         "RequestRuntime" => || on_ntex(async {}),
@@ -340,13 +320,15 @@ fn start(name: &str) -> Option<fn()> {
         "server_fn_paths" => || {
             let _ = adapter::server_fn_paths().count();
         },
-        "register_leptos_routes" => || {
-            serve_one!(
-                |app: App<_, _, DefaultError>| app
-                    .configure(|cfg| adapter::register_leptos_routes(cfg, page_listing(), Page)),
-                test::TestRequest::get().uri("/")
-            );
-        },
+        "register_leptos_routes" => {
+            || {
+                on_ntex(async {
+                    drop(App::new().configure(|cfg| {
+                        adapter::register_leptos_routes(cfg, page_listing(), Page)
+                    }))
+                });
+            }
+        }
         _ => return None,
     })
 }
@@ -482,7 +464,7 @@ lets_expect! {
             to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
         }
 
-        when a_rendered_route_serves_a_request {
+        when a_rendered_route_is_built {
             let name = "render_app_async";
             to installs_the_executor_of_the_adapter { equal(Ok(ADAPTER_EXECUTOR.to_owned())) }
         }

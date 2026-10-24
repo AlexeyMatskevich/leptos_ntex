@@ -2,12 +2,15 @@ disallowed-types = [
     { path = "ntex::web::test::TestRequest", reason = "the library builds the request of a static render in src/synthetic.rs" },
 ]
 disallowed-methods = [
-    { path = "ntex::web::Route::to", reason = "the library binds a handler with entry::route in src/entry.rs" },
-    { path = "ntex::web::Resource::to", reason = "the library binds a handler with entry::route in src/entry.rs" },
-    { path = "ntex::web::to", reason = "the library binds a handler with entry::route in src/entry.rs" },
-    { path = "ntex::web::App::default_service", reason = "the library binds a handler with entry::route in src/entry.rs" },
-    { path = "ntex::web::Scope::default_service", reason = "the library binds a handler with entry::route in src/entry.rs" },
-    { path = "ntex::web::Resource::default_service", reason = "the library binds a handler with entry::route in src/entry.rs" },
-    { path = "ntex::web::dev::WebServiceAdapter::finish", reason = "the library binds a handler with entry::route in src/entry.rs" },
-    { path = "ntex::web::dev::WebServiceConfig::register_service", reason = "the library binds a handler with entry::route in src/entry.rs" },
+    { path = "ntex::web::Route::to", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },
+    { path = "ntex::web::Resource::to", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },
+    { path = "ntex::web::to", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },
+    { path = "ntex::web::App::default_service", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },
+    { path = "ntex::web::Scope::default_service", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },
+    { path = "ntex::web::Resource::default_service", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },
+    { path = "ntex::web::dev::WebServiceAdapter::finish", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },
+    { path = "ntex::web::dev::WebServiceConfig::register_service", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },
+    { path = "leptos_ntex_unofficial::request::Request::new", reason = "the library registers a request with entry::enter or entry::enter_synthetic in src/entry.rs" },
+    { path = "leptos_ntex_unofficial::request::Request::try_new", reason = "the library registers a request with entry::enter or entry::enter_synthetic in src/entry.rs" },
+    { path = "leptos_ntex_unofficial::request::Request::try_new_in", reason = "the library registers a request with entry::enter or entry::enter_synthetic in src/entry.rs" },
 ]

@@ -1,9 +1,9 @@
-about = "the production lint does not disallow Resource::to of ntex, so the library could bind a handler with it outside entry::route"
+about = "the production lint does not disallow Resource::to of ntex, so the library could bind a handler with it outside entry::bind"
 spec = "tests/ntex_handler_binding.rs"
 target = "ntex_handler_binding"
 fails = ["expect_the_public_functions_of_ntex_web_that_take_a_handler_or_an_answering_service::to_are_each_a_disallowed_method_of_the_production_lint"]
 
 [[edit]]
 file = "ci/clippy-production/clippy.toml"
-find = "    { path = \"ntex::web::Resource::to\", reason = \"the library binds a handler with entry::route in src/entry.rs\" },\n"
+find = "    { path = \"ntex::web::Resource::to\", reason = \"the library binds a handler with entry::route or entry::plain_route in src/entry.rs\" },\n"
 replace = ""

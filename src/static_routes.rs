@@ -33,7 +33,7 @@ use leptos::{IntoView, config::LeptosOptions, reactive::owner::Owner};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{RouteList, static_routes::RegenerationFn};
 use ntex::http::{StatusCode, header};
-use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
+use ntex::web::{ErrorRenderer, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
 #[cfg(test)]
 use publication_fixture::{is_stray_entry, publish, static_path};
@@ -49,7 +49,6 @@ use crate::entry::{Refusal, Reply};
 use crate::owner::{Life, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
-use crate::request::Request;
 use crate::response::{ResponseOptions, ResponseParts};
 
 /// Coordination belongs to one generated application route list. It stores
@@ -554,7 +553,7 @@ impl StaticRuntime {
             policy: policy.clone(),
             streams: regenerate.len(),
             // After the last await: the work and its task stay on this thread.
-            owner: crate::request::executor_scope(),
+            owner: crate::entry::work_scope(),
             callbacks,
         };
         // Callbacks a work does not use are destroyed here, after `admit`
@@ -690,19 +689,16 @@ impl StaticRouteGenerator {
         additional_context: impl Fn() + Clone + Send + 'static,
     ) -> RenderedRoute {
         let (meta_context, meta_output) = ServerMetaContext::new();
-        let mock_req = crate::synthetic::static_render_request(&route)
-            .map_err(|refusal| StaticPolicyError::Render(refusal.to_string()))?;
         // The synthetic request is registered in the scope that owns the
         // generation, not in a scope opened after it, so closing such a scope
         // does not close the request while the generation renders.
-        let request = Request::try_new_in(owner, &mock_req)
-            .map_err(|error| StaticPolicyError::Render(error.to_string()))?;
-        drop(mock_req);
+        let (request, url) = crate::entry::enter_synthetic(owner, &route)
+            .map_err(|refusal| StaticPolicyError::Render(refusal.to_string()))?;
         let additional_context = {
             let add_context = additional_context.clone();
             move || {
                 let res_options = ResponseOptions::default();
-                provide_contexts(request.clone(), &meta_context, &res_options);
+                provide_contexts(&url, request.clone(), &meta_context, &res_options);
                 add_context();
             }
         };
@@ -1359,15 +1355,14 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    crate::entry::process();
-    crate::request::registration_scope();
-    let handler = move |req: HttpRequest, payload| {
+    let handler = move |admission: crate::entry::Admission, payload| {
         let app_fn = app_fn.clone();
         let additional_context = additional_context.clone();
         let regenerate = regenerate.clone();
         let runtime = runtime.clone();
         let reply = async move {
-            let options = match crate::entry::options(&req) {
+            let req = admission.http();
+            let options = match crate::entry::options(req) {
                 Ok(options) => options,
                 Err(refusal) => return Reply::refused(refusal, None),
             };
@@ -1445,7 +1440,7 @@ where
                 // `open_static_response` reported the read.
                 Stored::Unreadable(_) => return Reply::refused(Refusal::StaticUnavailable, None),
             };
-            crate::files::serve(file, crate::files::Coding::NotNegotiated, &req, parts)
+            crate::files::serve(file, crate::files::Coding::NotNegotiated, req, parts)
         };
         async move {
             let reply = reply.await;
@@ -1453,7 +1448,7 @@ where
             reply
         }
     };
-    let route = crate::entry::route::<Err, _, _>(handler);
+    let route = crate::entry::route::<Err, _, _>(move || handler);
     match method {
         leptos_router::Method::Get => {
             route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))

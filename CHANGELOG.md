@@ -1084,6 +1084,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says when the adapter opens and closes such a scope, and what it leaves
   undestroyed on the thread of the System; `RequestRuntime` stays optional,
   as its rustdoc says.
+- Make the attempt to install the executor of the adapter on `any_spawner`
+  when `render_app_async`, `render_app_async_with_context`,
+  `render_app_to_stream`, `render_app_to_stream_in_order`,
+  `render_app_to_stream_in_order_with_context`,
+  `render_app_to_stream_with_context` or
+  `render_app_to_stream_with_context_and_replace_blocks` builds its route, as
+  `file_and_error_handler*` and `handle_server_fns*` make it when they build
+  theirs. The warning about an executor installed outside the adapter, which
+  the attempt writes at most once per process when another executor was
+  installed first, is written at that point too. In 0.8.0 the routes of the
+  `render_app_*` functions made the attempt, and wrote the warning, when they
+  answered a request.
 
 ### Removed
 

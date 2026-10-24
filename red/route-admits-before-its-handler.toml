@@ -1,0 +1,9 @@
+about = "entry::route admits each request with entry::enter before its handler runs and answers a refusal of the admission in place of the handler, so after the request scope open at the registration of a route closes on a thread without a running ntex System, the answers that a handler decides before it needs application code become the 500 of the missing scope, with its report"
+spec = "tests/request_runtime_absent.rs"
+target = "request_runtime_absent"
+fails = ["expect_a_route_that_runs_the_application_after_its_request_scope_closed_without_a_system::when_its_handler_decides_the_answer_before_it_needs_application_code::to_answers_as_its_handler_decides_and_reports_no_missing_scope"]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    plain_route(move |http, payload| handler(Admission { http }, payload))\n"
+replace = "    plain_route(move |http, payload| {\n        let admitted = enter(&http).map(|_| handler(Admission { http }, payload));\n        async move {\n            match admitted {\n                Ok(reply) => reply.await,\n                Err(refusal) => Reply::refused(refusal, None),\n            }\n        }\n    })\n"

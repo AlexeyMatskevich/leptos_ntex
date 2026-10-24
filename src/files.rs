@@ -12,7 +12,7 @@ use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use crate::entry::{Refusal, Reply};
+use crate::entry::{Admission, Refusal, Reply};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::response::{ResponseOptions, ResponseParts};
 use or_poisoned::OrPoisoned;
@@ -78,7 +78,7 @@ where
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
     ntex::web::scope(prefix.clone()).route(
         "/{tail}*",
-        crate::entry::route::<Err, _, _>(move |req: HttpRequest, payload| {
+        crate::entry::plain_route::<Err, _, _>(move |req: HttpRequest, payload| {
             let dir = dir.clone();
             let prefix = prefix.clone();
             let canon_root = canon_root.clone();
@@ -832,23 +832,21 @@ where
     IV: IntoView + 'static,
     Err: ErrorRenderer,
 {
-    crate::entry::process();
-    crate::request::registration_scope();
     // Cache the opened site root across requests (see `cached_site_root`).
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
-    let handler = move |req: HttpRequest, payload| {
+    let handler = move |admission: Admission, payload| {
         let shell = shell.clone();
         let additional_context = additional_context.clone();
         let canon_root = canon_root.clone();
         let reply = async move {
-            let options = match crate::entry::options(&req) {
+            let options = match crate::entry::options(admission.http()) {
                 Ok(options) => options,
                 Err(refusal) => return Reply::refused(refusal, None),
             };
             let site_root = PathBuf::from(&*options.site_root);
-            let uri_path = req.uri().path().to_owned();
+            let uri_path = admission.http().uri().path().to_owned();
 
-            let encodings = accepted_encodings(&req);
+            let encodings = accepted_encodings(admission.http());
             let opened = ntex::rt::spawn_blocking(move || {
                 let asset = crate::path::AssetPath::parse(&uri_path, 0).ok()?;
                 let root = cached_site_root(&canon_root, &site_root)?;
@@ -860,10 +858,12 @@ where
                 None
             });
 
-            let req_ctx = match crate::request::scoped_request(&req) {
-                Ok(request) => request,
+            let entered = match admission.enter() {
+                Ok(entered) => entered,
                 Err(refusal) => return Reply::refused(refusal, None),
             };
+            let req = entered.http();
+            let req_ctx = entered.request();
             if let Some(opened) = opened {
                 let res_options = ResponseOptions::default();
                 let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
@@ -874,7 +874,7 @@ where
 
                     let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
                     match opened {
-                        Ok(opened) => serve(opened.file, opened.coding, &req, Some(parts)),
+                        Ok(opened) => serve(opened.file, opened.coding, req, Some(parts)),
                         Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
                     }
                 });
@@ -890,11 +890,12 @@ where
             res_options.set_status(StatusCode::NOT_FOUND);
             let (meta_context, meta_output) = ServerMetaContext::new();
 
+            let url = entered.url();
             let cx = {
                 let meta_context = meta_context.clone();
                 let res_options = res_options.clone();
                 move || {
-                    provide_contexts(req_ctx, &meta_context, &res_options);
+                    provide_contexts(&url, req_ctx, &meta_context, &res_options);
                     additional_context();
                 }
             };
@@ -927,7 +928,7 @@ where
     // Using a union guard instead of `.method()` because `take_guards`
     // turns `.method()` into AND-combined guards — incompatible with
     // multi-method routes.
-    crate::entry::route::<Err, _, _>(handler)
+    crate::entry::route::<Err, _, _>(move || handler)
         .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
 }
 

@@ -13,7 +13,7 @@ use ntex::http::Payload;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
-use crate::entry::{Refusal, Reply};
+use crate::entry::{Admission, Entered, Refusal, Reply};
 use crate::request::Request;
 use crate::response::{ResponseOptions, redirect};
 
@@ -27,15 +27,15 @@ pub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {
     }
 }
 
+/// Provides the contexts of a render of the request `req`, whose URL, as
+/// the Leptos router sees it, is `url`.
 pub(crate) fn provide_contexts(
+    url: &str,
     req: Request,
     meta_context: &ServerMetaContext,
     res_options: &ResponseOptions,
 ) {
-    let url = req
-        .with(leptos_corrected_path)
-        .expect("new request context belongs to the active request scope");
-    provide_context(RequestUrl::new(&url));
+    provide_context(RequestUrl::new(url));
     provide_context(meta_context.clone());
     provide_context(res_options.clone());
     provide_context(req);
@@ -97,7 +97,7 @@ where
     #[cfg(not(feature = "tracing"))]
     eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
 
-    let route = crate::entry::route(|_, payload| async move {
+    let route = crate::entry::plain_route(|_, payload| async move {
         let response = Reply::refused(Refusal::UnsupportedSsrMode, None);
         drop(payload);
         response
@@ -124,19 +124,17 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    crate::request::registration_scope();
-    let handler = move |req: HttpRequest, payload| {
+    let handler = move |admission: Admission, payload| {
         let add_context = additional_context.clone();
         let app_fn = app_fn.clone();
-        crate::entry::process();
-        let reply = page(add_context, app_fn, req, stream_builder);
+        let reply = page(add_context, app_fn, admission.enter(), stream_builder);
         async move {
             let reply = reply.await;
             drop(payload);
             reply
         }
     };
-    let route = crate::entry::route::<Err, _, _>(handler);
+    let route = crate::entry::route::<Err, _, _>(move || handler);
     // RFC 9110 §9.3.2: HEAD == GET without body. ntex's h1 encoder
     // unconditionally strips the body when the request method is HEAD
     // (ntex-3.12.3/src/http/h1/encoder.rs forces
@@ -200,16 +198,24 @@ where
     Box::pin(SendWrapper::new(crate::entry::serve(
         req,
         Payload::None,
-        move |req, _| page(additional_context, app_fn, req, stream_builder),
+        move |req, _| {
+            page(
+                additional_context,
+                app_fn,
+                crate::entry::enter(&req),
+                stream_builder,
+            )
+        },
     )))
 }
 
-/// The reply of the page that `app_fn` renders for `req`.
+/// The reply of the page that `app_fn` renders for the request that
+/// `entered` admitted, or the reply of the refusal of its admission.
 #[allow(clippy::type_complexity)]
 async fn page<IV>(
     additional_context: impl FnOnce() + 'static + Send,
     app_fn: impl FnOnce() -> IV + Send + 'static,
-    req: HttpRequest,
+    entered: Result<Entered, Refusal>,
     stream_builder: fn(
         IV,
         BoxedFnOnce<PinnedStream<String>>,
@@ -219,20 +225,22 @@ async fn page<IV>(
 where
     IV: IntoView + 'static,
 {
+    let entered = match entered {
+        Ok(entered) => entered,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
     let is_island_router_navigation =
-        cfg!(feature = "islands-router") && req.headers().contains_key("Islands-Router");
+        cfg!(feature = "islands-router") && entered.http().headers().contains_key("Islands-Router");
     let res_options = ResponseOptions::default();
     let (meta_context, meta_output) = ServerMetaContext::new();
 
-    let req_ctx = match crate::request::scoped_request(&req) {
-        Ok(request) => request,
-        Err(refusal) => return Reply::refused(refusal, None),
-    };
+    let url = entered.url();
+    let req_ctx = entered.request();
     let cx = {
         let meta_context = meta_context.clone();
         let res_options = res_options.clone();
         move || {
-            provide_contexts(req_ctx, &meta_context, &res_options);
+            provide_contexts(&url, req_ctx, &meta_context, &res_options);
             additional_context();
             if is_island_router_navigation {
                 provide_context(IslandsRouterNavigation);

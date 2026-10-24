@@ -17,7 +17,7 @@ use server_fn::{
 use std::sync::Arc;
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
-use crate::entry::{Refusal, Reply};
+use crate::entry::{Admission, Refusal, Reply};
 use crate::response::ResponseOptions;
 use crate::server_fn::registry::{chain, dispatched, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
@@ -110,21 +110,25 @@ impl Marks {
     }
 }
 
-/// Runs a prepared [`BoxedService`] for a server function, setting up the
-/// reactive Owner, provided contexts and `ResponseOptions`, and answers as
-/// [`Marks::tail`] says. Shared between
-/// the catchall [`handle_server_fns_with_context`] handler and the per-path
+/// Admits the request of `admission`, whose body is `payload`, to
+/// application code, then runs a prepared [`BoxedService`] for a server
+/// function for it, setting up the reactive Owner, provided contexts and
+/// `ResponseOptions`, and answers as [`Marks::tail`] says; when the admission
+/// is refused, answers with the reply of that refusal. Shared between the
+/// catchall [`handle_server_fns_with_context`] handler and the per-path
 /// [`handle_specific_server_fn_with_context`] handler.
 pub(crate) async fn dispatch_server_fn(
     mut service: BoxedService<NtexRequest, NtexServerResponse>,
-    req: HttpRequest,
+    admission: Admission,
     payload: Payload,
     additional_context: impl FnOnce() + 'static + Send,
 ) -> Reply {
-    let request = match crate::request::scoped_request(&req) {
-        Ok(request) => request,
+    let entered = match admission.enter() {
+        Ok(entered) => entered,
         Err(refusal) => return Reply::refused(refusal, None),
     };
+    let request = entered.request();
+    let req = entered.http().clone();
     let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
     let built = life
         .work(async move {
@@ -257,8 +261,9 @@ fn origin_relative(reference: &str) -> Option<HeaderValue> {
 /// at registration time so every server-fn endpoint closes over its own
 /// [`ServerFnTraitObj`] and middleware list.
 ///
-/// The middleware factory is invoked once at registration and the result
-/// is cached behind an [`Arc`] — cheap to clone per request (one atomic
+/// The middleware factory is invoked once at registration, in the `setup`
+/// of [`entry::route`](crate::entry::route), and the result is cached behind
+/// an [`Arc`] — cheap to clone per request (one atomic
 /// increment), no per-request `Vec` allocation for the layer list.
 pub(crate) fn handle_specific_server_fn_with_context<Err>(
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
@@ -267,26 +272,26 @@ pub(crate) fn handle_specific_server_fn_with_context<Err>(
 where
     Err: ErrorRenderer,
 {
-    crate::entry::process();
-    crate::request::registration_scope();
     let method = server_fn.method();
-    let middleware: Arc<[Arc<dyn Layer<NtexRequest, NtexServerResponse>>]> =
-        server_fn.middleware().into();
-    let server_fn = Arc::new(server_fn);
 
-    crate::entry::route::<Err, _, _>(move |req: HttpRequest, payload| {
-        let server_fn = server_fn.clone();
-        let middleware = middleware.clone();
-        let additional_context = additional_context.clone();
-        async move {
-            let limit = server_fn_config(&req).payload_limit;
-            // Preflight: reject oversize bodies declared up-front
-            // via Content-Length without reading any of the body.
-            if content_length_exceeds(&req, limit) {
-                return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
+    crate::entry::route::<Err, _, _>(move || {
+        let middleware: Arc<[Arc<dyn Layer<NtexRequest, NtexServerResponse>>]> =
+            server_fn.middleware().into();
+        let server_fn = Arc::new(server_fn);
+        move |admission: Admission, payload| {
+            let server_fn = server_fn.clone();
+            let middleware = middleware.clone();
+            let additional_context = additional_context.clone();
+            async move {
+                let limit = server_fn_config(admission.http()).payload_limit;
+                // Preflight: reject oversize bodies declared up-front
+                // via Content-Length without reading any of the body.
+                if content_length_exceeds(admission.http(), limit) {
+                    return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
+                }
+                let service = chain((*server_fn).clone(), &middleware);
+                dispatch_server_fn(service, admission, payload, additional_context).await
             }
-            let service = chain((*server_fn).clone(), &middleware);
-            dispatch_server_fn(service, req, payload, additional_context).await
         }
     })
     .method(method)
@@ -432,17 +437,16 @@ pub fn handle_server_fns_with_context<Err>(
 where
     Err: ErrorRenderer,
 {
-    crate::entry::process();
-    crate::request::registration_scope();
-    crate::entry::route(move |req: HttpRequest, payload| {
+    let handler = move |admission: Admission, payload| {
         let additional_context = additional_context.clone();
         async move {
+            let req = admission.http().clone();
             let limit = server_fn_config(&req).payload_limit;
             if content_length_exceeds(&req, limit) {
                 return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
             }
             if let Some(service) = dispatched(req.path(), req.method()) {
-                dispatch_server_fn(service, req, payload, additional_context).await
+                dispatch_server_fn(service, admission, payload, additional_context).await
             } else {
                 drain_payload(payload, limit).await;
                 let allow = server_fn_methods(req.path());
@@ -459,7 +463,8 @@ where
                 Reply::refused(refusal, None)
             }
         }
-    })
+    };
+    crate::entry::route(move || handler)
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
 //! What the adapter does around application code: the installation of
 //! `NtexExecutor` on `any_spawner`, the start of application work that
-//! does not arrive through a route, the binding of the handlers of its
-//! routes, the way from the answer of a handler to the response that ntex
-//! sends, and the rule of the header fields that the application sets
-//! through `ResponseOptions`.
+//! does not arrive through a route, the admission of a request to
+//! application code, the binding of the handlers of its routes, the way
+//! from the answer of a handler to the response that ntex sends, and the
+//! rule of the header fields that the application sets through
+//! `ResponseOptions`.
 
 /// Declares an enum whose variants have no fields, and, for
 /// specifications, `ALL`: its variants, in the order of the declaration.
@@ -36,8 +37,11 @@ pub(crate) use reply::{Reply, forbids_content, switching_fields, terminating};
 
 use crate::files::{Coding, FileRefusal};
 use crate::owner::{Life, OwnerContextFuture, Tasks};
+use crate::path::RoutePath;
+use crate::request::{Request, RequestAccessError, ScopeId};
 use crate::server_fn::NtexExecutor;
 use crate::server_fn::websocket::Requirement;
+use futures::future::LocalBoxFuture;
 use hydration_context::SsrSharedContext;
 use leptos::config::LeptosOptions;
 use ntex::http::{Method, Payload, header};
@@ -371,20 +375,204 @@ pub(crate) fn options(req: &HttpRequest) -> Result<LeptosOptions, Refusal> {
     })
 }
 
+/// A request to a route of [`route`] that its handler has not yet admitted
+/// to application code. The handler reads the native request through
+/// [`Admission::http`] for what it decides before it needs application
+/// code, and admits the request with [`Admission::enter`] where it needs
+/// it. Only [`route`] makes one.
+pub(crate) struct Admission {
+    http: HttpRequest,
+}
+
+impl Admission {
+    /// The native request.
+    pub(crate) fn http(&self) -> &HttpRequest {
+        &self.http
+    }
+
+    /// Admits the request to application code with [`enter`].
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`enter`].
+    pub(crate) fn enter(self) -> Result<Entered, Refusal> {
+        enter(&self.http)
+    }
+}
+
+/// A request admitted to application code: [`process`] ran, and the native
+/// request is registered in the request scope of its thread. Only [`enter`]
+/// makes one.
+pub(crate) struct Entered {
+    http: HttpRequest,
+    request: Request,
+}
+
+impl Entered {
+    /// The native request.
+    pub(crate) fn http(&self) -> &HttpRequest {
+        &self.http
+    }
+
+    /// The request registered for application code.
+    pub(crate) fn request(&self) -> Request {
+        self.request.clone()
+    }
+
+    /// The URL that the Leptos router sees for the request, read from the
+    /// native request.
+    pub(crate) fn url(&self) -> String {
+        crate::render::leptos_corrected_path(&self.http)
+    }
+}
+
+/// Admits `req` to application code: calls [`process`], then registers `req`
+/// in the request scope that is current on this thread after
+/// [`ensure_scope`](crate::request::ensure_scope).
+///
+/// # Errors
+///
+/// [`Refusal::MissingScope`] when no scope is open on this thread after
+/// [`ensure_scope`](crate::request::ensure_scope); the cause is reported
+/// once per process, by [`report_missing_scope`].
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the adapter registers the request of a handler here"
+)]
+pub(crate) fn enter(req: &HttpRequest) -> Result<Entered, Refusal> {
+    process();
+    crate::request::ensure_scope();
+    match Request::try_new(req) {
+        Ok(request) => Ok(Entered {
+            http: req.clone(),
+            request,
+        }),
+        Err(error) => {
+            report_missing_scope(&error);
+            Err(Refusal::MissingScope)
+        }
+    }
+}
+
+/// Reports the runtime misconfiguration behind a [`RequestAccessError`] once
+/// per process, through [`ReportOnce`](crate::diag::ReportOnce).
+///
+/// [`enter`] and [`work_without_scope`] share the one report, and whichever
+/// meets the misconfiguration first makes it, so its text names the outcome
+/// of both.
+fn report_missing_scope(error: &RequestAccessError) {
+    static REPORT: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
+    REPORT.report(crate::diag::Level::Error, || {
+        format!(
+            "leptos_ntex cannot serve requests: {error}. Outside a running ntex System the \
+             adapter opens no request scope itself: open a `RequestScope` on this thread around \
+             the work that serves requests or generates static pages; requests that need one \
+             are answered with 500, and static paths are not generated without one"
+        )
+    });
+}
+
+/// The request scope that owns the static work started on this thread: the
+/// scope that [`executor_scope`](crate::request::executor_scope) finds.
+///
+/// # Errors
+///
+/// The error of [`executor_scope`](crate::request::executor_scope).
+pub(crate) fn work_scope() -> Result<ScopeId, RequestAccessError> {
+    crate::request::executor_scope()
+}
+
+/// Reports `error`, the reason why static work found no request scope on its
+/// thread to own it, by [`report_missing_scope`].
+pub(crate) fn work_without_scope(error: &RequestAccessError) {
+    report_missing_scope(error);
+}
+
+/// Why [`enter_synthetic`] gave no request.
+#[derive(Debug)]
+pub(crate) enum NotEntered {
+    /// The route of the page is not a target of a request.
+    Target(crate::synthetic::InvalidTarget),
+    /// The request could not be registered in the scope that owns the
+    /// render.
+    Scope(RequestAccessError),
+}
+
+impl std::fmt::Display for NotEntered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Target(target) => target.fmt(f),
+            Self::Scope(error) => error.fmt(f),
+        }
+    }
+}
+
+/// The request that a static render of `route` observes, which
+/// [`static_render_request`](crate::synthetic::static_render_request)
+/// builds, registered in `owner`, the request scope that owns the render,
+/// whichever scope is current on this thread; with it, the URL that the
+/// Leptos router sees for it.
+///
+/// # Errors
+///
+/// [`NotEntered::Target`] when `static_render_request` refuses `route`;
+/// [`NotEntered::Scope`] when `owner` is not open on this thread.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the adapter registers the request of a static render here"
+)]
+pub(crate) fn enter_synthetic(
+    owner: ScopeId,
+    route: &RoutePath,
+) -> Result<(Request, String), NotEntered> {
+    let synthetic = crate::synthetic::static_render_request(route).map_err(NotEntered::Target)?;
+    let url = crate::render::leptos_corrected_path(&synthetic);
+    let request = Request::try_new_in(owner, &synthetic).map_err(NotEntered::Scope)?;
+    Ok((request, url))
+}
+
+/// Builds a route of the adapter whose handler runs application code.
+///
+/// When the route is built, [`process`] runs, then
+/// [`registration_scope`](crate::request::registration_scope), which panics
+/// as its rustdoc says, then `setup`, which gives the handler. Each request
+/// is answered through [`plain_route`]: the handler receives it as an
+/// [`Admission`], with its body.
+pub(crate) fn route<Err, H, Fut>(setup: impl FnOnce() -> H) -> Route<Err>
+where
+    Err: ErrorRenderer,
+    H: Fn(Admission, Payload) -> Fut + 'static,
+    Fut: Future<Output = Reply> + 'static,
+{
+    process();
+    crate::request::registration_scope();
+    let handler = setup();
+    plain_route(move |http, payload| handler(Admission { http }, payload))
+}
+
+/// The handler of a route of the adapter, with the type of its future erased.
+type Handler = Box<dyn Fn(HttpRequest, Payload) -> LocalBoxFuture<'static, Reply>>;
+
 /// Builds a route of the adapter that answers each request with `handler`,
 /// through [`serve`].
 ///
 /// The handler receives the request and its body. A handler that does not
-/// read the body is to hold it until its reply is ready; `route` does not
-/// hold the body for it. The route holds the handler in an
+/// read the body is to hold it until its reply is ready; `plain_route` does
+/// not hold the body for it. The route holds the handler in an
 /// [`AppHeld`](crate::owner::AppHeld).
-pub(crate) fn route<Err, H, Fut>(handler: H) -> Route<Err>
+pub(crate) fn plain_route<Err, H, Fut>(handler: H) -> Route<Err>
 where
     Err: ErrorRenderer,
     H: Fn(HttpRequest, Payload) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
 {
-    let handler = Rc::new(crate::owner::AppHeld::new(handler));
+    let handler: Handler = Box::new(move |req, payload| Box::pin(handler(req, payload)));
+    held(Rc::new(crate::owner::AppHeld::new(handler)))
+}
+
+/// The route of [`plain_route`] for `handler`; one function for each
+/// `Err`, whichever the handler.
+fn held<Err: ErrorRenderer>(handler: Rc<crate::owner::AppHeld<Handler>>) -> Route<Err> {
     bind(move |req, payload| {
         let handler = Rc::clone(&handler);
         serve(req, payload, move |req, payload| handler(req, payload))

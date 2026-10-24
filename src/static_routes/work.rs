@@ -17,7 +17,7 @@
 //! as [`Report`] says, never by the callers that receive them.
 //!
 //! A work belongs to the request scope that
-//! [`crate::request::executor_scope`] finds on the thread it was registered
+//! [`crate::entry::work_scope`] finds on the thread it was registered
 //! on, and that scope closing ends it. Only that thread ends a work: callers
 //! on other threads enter it through [`StaticWork::visit`], which cannot end
 //! it, so [`WhileOpen`] sees the end of a work before the next poll of its
@@ -582,8 +582,8 @@ pub(super) enum NotAdmitted {
 }
 
 /// What a refusal before admission reports. A missing request scope is
-/// reported once per process by [`crate::request::report_missing_scope`]
-/// instead, and a refusal of a pool when it opens an episode.
+/// reported by [`crate::entry::work_without_scope`] instead, and a refusal
+/// of a pool when it opens an episode.
 fn admission_report(path: &Arc<str>, refusal: &NotAdmitted) -> Option<Report> {
     match refusal {
         NotAdmitted::InvalidPath => Some(Report::Failed {
@@ -615,7 +615,7 @@ impl StaticRuntime {
             NotAdmitted::InvalidPath => invalid_path(),
             NotAdmitted::Fault(error) => error,
             NotAdmitted::NoScope(error) => {
-                crate::request::report_missing_scope(&error);
+                crate::entry::work_without_scope(&error);
                 StaticPolicyError::Render(error.to_string())
             }
             NotAdmitted::Capacity(refusal) => refusal.error(),
@@ -933,7 +933,7 @@ pub(super) struct Entry {
     /// The regeneration streams the route declares.
     pub(super) streams: usize,
     /// The request scope that would own a work this caller creates, as
-    /// [`crate::request::executor_scope`] finds it.
+    /// [`crate::entry::work_scope`] finds it.
     pub(super) owner: Result<ScopeId, RequestAccessError>,
     pub(super) callbacks: RenderTemplate,
 }

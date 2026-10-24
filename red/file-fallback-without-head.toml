@@ -5,5 +5,5 @@ fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_h
 
 [[edit]]
 file = "src/files.rs"
-find = "    crate::entry::route::<Err, _, _>(handler)\n        .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))\n"
-replace = "    crate::entry::route::<Err, _, _>(handler)\n        .guard(ntex::web::guard::Get())\n"
+find = "    crate::entry::route::<Err, _, _>(move || handler)\n        .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))\n"
+replace = "    crate::entry::route::<Err, _, _>(move || handler)\n        .guard(ntex::web::guard::Get())\n"

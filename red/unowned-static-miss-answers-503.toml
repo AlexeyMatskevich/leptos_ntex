@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "                crate::request::report_missing_scope(&error);\n                StaticPolicyError::Render(error.to_string())\n"
-replace = "                crate::request::report_missing_scope(&error);\n                StaticPolicyError::WorkCapacity {\n                    resource: \"scope\",\n                    limit: 0,\n                }\n"
+find = "                crate::entry::work_without_scope(&error);\n                StaticPolicyError::Render(error.to_string())\n"
+replace = "                crate::entry::work_without_scope(&error);\n                StaticPolicyError::WorkCapacity {\n                    resource: \"scope\",\n                    limit: 0,\n                }\n"

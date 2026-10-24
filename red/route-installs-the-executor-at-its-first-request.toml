@@ -1,0 +1,12 @@
+about = "entry::route does not call process when it builds a route, so the builders of the routes that run the application, render_app_async and the other render_app_* builders among them, leave the executor to whichever executor is installed first before their first request"
+spec = "tests/executor_clean_start.rs"
+target = "executor_clean_start"
+fails = [
+    "expect_a_fresh_process::when_a_rendered_route_is_built::to_installs_the_executor_of_the_adapter",
+    "expect_each_start_of_the_surface::to_installs_the_executor_of_the_adapter",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    process();\n    crate::request::registration_scope();\n    let handler = setup();\n"
+replace = "    crate::request::registration_scope();\n    let handler = setup();\n"
