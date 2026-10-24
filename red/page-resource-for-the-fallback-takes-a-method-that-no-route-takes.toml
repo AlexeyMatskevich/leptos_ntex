@@ -1,0 +1,13 @@
+about = "a resource of entry::resource for Unlisted::ToFallback whose routes list their methods has no guard of a method"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_passes_the_resource_by_on_its_way_to_the_fallback::when_its_route_is_of_get::to_is_its_route_for_get_and_head_and_the_route_or_default_service_after_it_otherwise",
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_passes_the_resource_by_on_its_way_to_the_fallback::when_its_route_is_of_post::to_is_its_route_for_post_and_the_route_or_default_service_after_it_otherwise",
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_passes_the_resource_by_on_its_way_to_the_fallback::when_its_routes_are_of_get_and_of_post::to_is_its_routes_for_get_head_and_post_and_the_route_or_default_service_after_it_otherwise",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        (Some(listed), Unlisted::ToFallback) => resource.guard(ListedOrPassed(listed)),\n"
+replace = "        (Some(_), Unlisted::ToFallback) => resource,\n"

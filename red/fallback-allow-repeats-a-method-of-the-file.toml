@@ -1,0 +1,12 @@
+about = "the route of file_and_error_handler adds each method that the pages that did not take the request list to the Allow field of its answer also when the field already names it"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file_at_the_template_of_a_page::when_the_page_lists_get::to_is_a_405_that_allows_each_method_once",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_templates_of_two_pages::to_is_a_405_that_allows_the_methods_of_both_each_once",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    for method in crate::entry::passed(req) {\n        if !allow.contains(&method) {\n"
+replace = "    for method in crate::entry::passed(req) {\n        if true {\n"

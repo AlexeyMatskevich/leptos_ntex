@@ -130,7 +130,8 @@ table! {
 /// The methods for which an entry is defined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Methods {
-    /// The route of the entry is bound to GET, and with GET to HEAD.
+    /// The answer of the entry is defined for a request of GET and for a
+    /// request of HEAD.
     GetAndHead,
     /// The answer of the entry is defined for a request of the one method
     /// named: the method of its route, of its server function, of the

@@ -86,7 +86,8 @@ impl ResponseParts {
 /// A stored file is a static page that the adapter serves from its
 /// published file, or a file that
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-/// finds under the site root. The adapter serves a stored file by
+/// finds under the site root for a `GET` or `HEAD` request. The adapter
+/// serves a stored file by
 /// evaluating it against the conditional and range header fields of the
 /// request from a base status: the status set for a static page when it
 /// rendered, or the status set in the context of

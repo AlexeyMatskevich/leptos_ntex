@@ -174,8 +174,12 @@ pub(crate) enum Refusal {
         method: Method,
         allow: Vec<Method>,
     },
-    /// The routes of the resource of the path take the methods of `allow`,
-    /// and not the method of the request.
+    /// The method of the request is not one of `allow`, the methods that
+    /// the adapter answers at the path of the request: those of the routes
+    /// of a resource of [`Unlisted::MethodNotAllowed`], or those that the
+    /// route of
+    /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
+    /// names for a request of another method than `GET` and `HEAD`.
     UnlistedMethod { allow: Vec<Method> },
     /// The body of the request exceeds `limit`, the payload limit of
     /// server functions.
@@ -590,6 +594,42 @@ impl ntex::web::guard::Guard for Listed {
     }
 }
 
+/// The guard of a resource of [`Unlisted::ToFallback`]: it takes a request
+/// whose method is one of its methods, and adds its methods to the end of
+/// the [`Passed`] in the extensions of a request that it does not take.
+struct ListedOrPassed(Vec<Method>);
+
+impl ntex::web::guard::Guard for ListedOrPassed {
+    fn check(&self, request: &RequestHead) -> bool {
+        if self.0.contains(&request.method) {
+            return true;
+        }
+        let mut extensions = request.extensions_mut();
+        match extensions.get_mut::<Passed>() {
+            Some(Passed(passed)) => passed.extend(self.0.iter().cloned()),
+            None => {
+                extensions.insert(Passed(self.0.clone()));
+            }
+        }
+        false
+    }
+}
+
+/// The methods that the guards of the resources of [`Unlisted::ToFallback`]
+/// that did not take a request added to its extensions: the methods of each
+/// such guard that a router of ntex asked about the request, in the order in
+/// which it asked them.
+struct Passed(Vec<Method>);
+
+/// The methods of the [`Passed`] in the extensions of `req`, in their
+/// order; none when it has no [`Passed`].
+pub(crate) fn passed(req: &HttpRequest) -> Vec<Method> {
+    req.extensions()
+        .get::<Passed>()
+        .map(|Passed(passed)| passed.clone())
+        .unwrap_or_default()
+}
+
 /// A route of the adapter and the methods of a request that it takes.
 pub(crate) struct Bound<Err: ErrorRenderer> {
     methods: Methods,
@@ -616,6 +656,12 @@ pub(crate) enum Unlisted {
     /// resource goes on as though its pattern did not match the path of the
     /// request.
     NextResource,
+    /// The resource does not take the request, as for
+    /// [`Unlisted::NextResource`], and its guard adds the methods that its
+    /// routes take to the [`Passed`] in the extensions of the request, which
+    /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
+    /// reads.
+    ToFallback,
     /// The resource answers the request with [`Refusal::UnlistedMethod`],
     /// whose `allow` holds the methods that its routes take, after
     /// [`drain_payload`](crate::server_fn::handlers::drain_payload) read the
@@ -654,6 +700,7 @@ pub(crate) fn resource<Err: ErrorRenderer>(
     match (listed, unlisted) {
         (None, _) => resource,
         (Some(listed), Unlisted::NextResource) => resource.guard(Listed(listed)),
+        (Some(listed), Unlisted::ToFallback) => resource.guard(ListedOrPassed(listed)),
         (Some(allow), Unlisted::MethodNotAllowed) => {
             resource.route(unlisted_method(allow).into_route())
         }

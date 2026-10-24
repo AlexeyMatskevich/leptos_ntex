@@ -1,0 +1,15 @@
+about = "the resource of each listing that LeptosRoutes and register_leptos_routes register passes a request of a method that the listing does not take on without adding the methods of the listing to it"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_template_of_a_page::to_is_a_405_that_allows_the_methods_of_the_page_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_a_template_with_a_parameter::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_a_template_with_a_tail_match::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_matches_the_template_of_a_page_of_each_mode::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answers_to_two_posts_with_a_body_on_one_connection::when_the_path_matches_the_template_of_a_page::to_are_both_405",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        (Some(listed), Unlisted::ToFallback) => resource.guard(ListedOrPassed(listed)),\n"
+replace = "        (Some(listed), Unlisted::ToFallback) => resource.guard(Listed(listed)),\n"

@@ -839,6 +839,47 @@ lets_expect! {
             }
         }
 
+        when a_method_that_no_route_takes_passes_the_resource_by_on_its_way_to_the_fallback {
+            let unlisted = Unlisted::ToFallback;
+
+            when its_route_is_of_get {
+                let routes = Routes::GetAndHead;
+                to is_its_route_for_get_and_head_and_the_route_or_default_service_after_it_otherwise {
+                    answer(vec![("GET", ROUTE, None), ("HEAD", ROUTE, None), ("POST", 418, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+            when its_route_is_of_post {
+                let routes = Routes::Post;
+                to is_its_route_for_post_and_the_route_or_default_service_after_it_otherwise {
+                    answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", ROUTE, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+            when its_routes_are_of_get_and_of_post {
+                let routes = Routes::GetAndHeadThenPost;
+                to is_its_routes_for_get_head_and_post_and_the_route_or_default_service_after_it_otherwise {
+                    answer(vec![("GET", ROUTE, None), ("HEAD", ROUTE, None), ("POST", ROUTE, None), ("PUT", 299, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+                }
+            }
+            when its_route_takes_any_method {
+                let routes = Routes::AnyMethod;
+                to is_its_route_for_every_method {
+                    answer(vec![("GET", ROUTE, None), ("HEAD", ROUTE, None), ("POST", ROUTE, None), ("PUT", ROUTE, None), ("DELETE", ROUTE, None), ("PATCH", ROUTE, None), ("OPTIONS", ROUTE, None), ("PURGE", ROUTE, None)])
+                }
+            }
+            when its_routes_are_of_get_and_of_any_method {
+                let routes = Routes::GetAndHeadThenAny;
+                to is_its_first_route_for_get_and_head_and_its_route_of_any_method_otherwise {
+                    answer(vec![("GET", ROUTE, None), ("HEAD", ROUTE, None), ("POST", ANY_ROUTE, None), ("PUT", ANY_ROUTE, None), ("DELETE", ANY_ROUTE, None), ("PATCH", ANY_ROUTE, None), ("OPTIONS", ANY_ROUTE, None), ("PURGE", ANY_ROUTE, None)])
+                }
+            }
+            when its_routes_are_of_any_method_and_of_get {
+                let routes = Routes::AnyThenGetAndHead;
+                to is_its_route_of_any_method_for_every_method {
+                    answer(vec![("GET", ANY_ROUTE, None), ("HEAD", ANY_ROUTE, None), ("POST", ANY_ROUTE, None), ("PUT", ANY_ROUTE, None), ("DELETE", ANY_ROUTE, None), ("PATCH", ANY_ROUTE, None), ("OPTIONS", ANY_ROUTE, None), ("PURGE", ANY_ROUTE, None)])
+                }
+            }
+        }
+
         when a_method_that_no_route_takes_is_not_allowed {
             let unlisted = Unlisted::MethodNotAllowed;
 

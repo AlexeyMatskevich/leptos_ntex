@@ -244,26 +244,6 @@ lets_expect! {
             let request = FileRequest { method: HttpMethod::HEAD, ..Default::default() };
             to preserves_get_status_and_mime { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
         }
-        when the_method_is_post {
-            let request = FileRequest { method: HttpMethod::POST, ..Default::default() };
-            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
-        }
-        when the_method_is_put {
-            let request = FileRequest { method: HttpMethod::PUT, ..Default::default() };
-            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
-        }
-        when the_method_is_delete {
-            let request = FileRequest { method: HttpMethod::DELETE, ..Default::default() };
-            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
-        }
-        when the_method_is_patch {
-            let request = FileRequest { method: HttpMethod::PATCH, ..Default::default() };
-            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
-        }
-        when the_method_is_options {
-            let request = FileRequest { method: HttpMethod::OPTIONS, ..Default::default() };
-            to does_not_dispatch_the_handler { have(status) equal(StatusCode::NOT_FOUND), have(body) equal("".to_owned()) }
-        }
         when additional_context_sets_a_header {
             let request = FileRequest { context: true, ..Default::default() };
             to applies_the_header_on_a_file_hit { have(context) equal(Some("yes".to_owned())) }
@@ -1155,6 +1135,785 @@ lets_expect! {
                 let uri = "/assets/a%1Bb.txt";
                 let content = "FILE package escape";
                 to hides_the_file { have(status) equal(StatusCode::NOT_FOUND), have(body) excludes_text(content) }
+            }
+        }
+    }
+}
+
+/// What the route of `file_and_error_handler` and of
+/// `file_and_error_handler_with_context`, mounted with `App::route` at
+/// `/{tail}*`, answers by the method of a request, by what lies at its path
+/// and by its body.
+///
+/// The application of `answers` registers, in this order, the
+/// pages of `pages` with `LeptosRoutes`, the route of
+/// `render_app_async` for `GET` at `/rendered`, and the fallback. Its site
+/// holds `hello.txt`, `user/card.txt` and `docs/guide.txt`, and its payload limit of server
+/// functions is `LIMIT`; its state holds its `LeptosOptions` but where a
+/// context says otherwise. Each answer is asked of the four mounts
+/// of `MOUNTS`.
+mod methods {
+    use super::*;
+    use crate::tests::support::{
+        http::Call,
+        wire::{self, Framing, MemoryPeer, Version},
+    };
+    use crate::{LeptosRoutes, NtexRouteListing};
+    use futures::StreamExt;
+    use leptos_router::{Method as Listed, SsrMode, static_routes::StaticRoute};
+    use ntex::web::{DefaultError, HttpResponse, Route};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    /// The payload limit of server functions of the application, in bytes.
+    const LIMIT: usize = 64;
+
+    /// The status of the route that the application registers for the
+    /// methods outside `GET` and `HEAD`.
+    const OWN: u16 = 299;
+
+    /// The text of the shell of the fallback.
+    const SHELL: &str = "Not Found Shell";
+
+    /// The methods outside `GET` and `HEAD` that no page of [`pages`] lists.
+    const UNLISTED: [&str; 5] = ["PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"];
+
+    /// The public name of the fallback.
+    #[derive(Clone, Copy, Debug)]
+    enum Fallback {
+        FileAndErrorHandler,
+        FileAndErrorHandlerWithContext,
+    }
+
+    /// The receiver of the registration of the pages.
+    #[derive(Clone, Copy, Debug)]
+    enum Registration {
+        App,
+        ServiceConfig,
+    }
+
+    /// The mounts that each answer is asked of.
+    const MOUNTS: [(Fallback, Registration); 4] = [
+        (Fallback::FileAndErrorHandler, Registration::App),
+        (Fallback::FileAndErrorHandler, Registration::ServiceConfig),
+        (Fallback::FileAndErrorHandlerWithContext, Registration::App),
+        (
+            Fallback::FileAndErrorHandlerWithContext,
+            Registration::ServiceConfig,
+        ),
+    ];
+
+    /// The pages of the application, by their template and their methods,
+    /// in the order of their registration.
+    fn pages() -> Vec<NtexRouteListing> {
+        [
+            ("/page", SsrMode::Async, vec![Listed::Get]),
+            ("/user/{id}", SsrMode::Async, vec![Listed::Post]),
+            (
+                "/docs/{tail}*",
+                SsrMode::Async,
+                vec![Listed::Get, Listed::Post],
+            ),
+            ("/team/{name}", SsrMode::Async, vec![Listed::Post]),
+            (
+                "/team/lead",
+                SsrMode::Async,
+                vec![Listed::Get, Listed::Post],
+            ),
+        ]
+        .into_iter()
+        .chain(
+            modes()
+                .into_iter()
+                .map(|mode| (mode_template(&mode), mode, vec![Listed::Get])),
+        )
+        .map(|(path, mode, methods)| {
+            NtexRouteListing::new(path.to_owned(), mode, methods, Vec::new())
+        })
+        .collect()
+    }
+
+    /// A value of each mode of `SsrMode`.
+    fn modes() -> Vec<SsrMode> {
+        vec![
+            SsrMode::OutOfOrder,
+            SsrMode::PartiallyBlocked,
+            SsrMode::InOrder,
+            SsrMode::Async,
+            SsrMode::Static(StaticRoute::new()),
+        ]
+    }
+
+    /// The template of the page of `mode` for `GET`. The match has no
+    /// catch-all arm: a mode that `SsrMode` gains fails to compile here, and
+    /// [`modes`] is then to be reviewed for it.
+    fn mode_template(mode: &SsrMode) -> &'static str {
+        match mode {
+            SsrMode::OutOfOrder => "/mode/out-of-order",
+            SsrMode::PartiallyBlocked => "/mode/partially-blocked",
+            SsrMode::InOrder => "/mode/in-order",
+            SsrMode::Async => "/mode/async",
+            SsrMode::Static(_) => "/mode/static",
+        }
+    }
+
+    fn page() -> impl IntoView {
+        "page"
+    }
+
+    /// What lies at the path of a request.
+    #[derive(Clone, Copy, Debug)]
+    enum Target {
+        /// `/missing`: no file, no page and no route of the application.
+        Nothing,
+        /// `/hello.txt`: a file of the site.
+        AFile,
+        /// `/page`: the template `/page` of a page for `GET`.
+        APage,
+        /// `/user/7`: the template `/user/{id}` of a page for `POST`.
+        AParameterTemplate,
+        /// `/docs/a/b`: the template `/docs/{tail}*` of a page for `GET`
+        /// and `POST`.
+        ATailTemplate,
+        /// `/team/lead`: the templates `/team/{name}`, of a page for `POST`,
+        /// and `/team/lead`, of a page for `GET` and `POST`.
+        TwoTemplates,
+        /// `/user/card.txt`: a file of the site, at the template
+        /// `/user/{id}` of a page for `POST`.
+        AFileAtATemplate,
+        /// `/docs/guide.txt`: a file of the site, at the template
+        /// `/docs/{tail}*` of a page for `GET` and `POST`.
+        AFileAtATemplateOfGet,
+        /// The template of the page for `GET` of each mode of [`modes`],
+        /// each at its own path.
+        APageOfEachMode,
+        /// `/hello.txt`, asked by a request that refuses each coding of the
+        /// file.
+        AFileWhoseCodingsTheRequestRefuses,
+        /// `/rendered`: the route of `render_app_async` for `GET` that the
+        /// application registers with `App::route`.
+        AnApplicationRoute,
+    }
+
+    impl Target {
+        /// The header lines of the requests.
+        fn headers(self) -> Vec<(&'static str, &'static str)> {
+            match self {
+                Self::AFileWhoseCodingsTheRequestRefuses => {
+                    vec![("accept-encoding", "identity;q=0, *;q=0")]
+                }
+                _ => Vec::new(),
+            }
+        }
+
+        /// The paths of the requests.
+        fn paths(self) -> Vec<&'static str> {
+            let path = match self {
+                Self::Nothing => "/missing",
+                Self::AFile | Self::AFileWhoseCodingsTheRequestRefuses => "/hello.txt",
+                Self::APage => "/page",
+                Self::AParameterTemplate => "/user/7",
+                Self::ATailTemplate => "/docs/a/b",
+                Self::TwoTemplates => "/team/lead",
+                Self::AFileAtATemplate => "/user/card.txt",
+                Self::AFileAtATemplateOfGet => "/docs/guide.txt",
+                Self::APageOfEachMode => return modes().iter().map(mode_template).collect(),
+                Self::AnApplicationRoute => "/rendered",
+            };
+            vec![path]
+        }
+
+        /// The methods outside `GET` and `HEAD` of the requests to the path:
+        /// those of [`UNLISTED`], and `POST` where no page at the path lists
+        /// it.
+        fn methods(self) -> Vec<&'static str> {
+            let post = match self {
+                Self::Nothing
+                | Self::AFile
+                | Self::APage
+                | Self::APageOfEachMode
+                | Self::AFileWhoseCodingsTheRequestRefuses
+                | Self::AnApplicationRoute => Some("POST"),
+                Self::AParameterTemplate
+                | Self::ATailTemplate
+                | Self::TwoTemplates
+                | Self::AFileAtATemplate
+                | Self::AFileAtATemplateOfGet => None,
+            };
+            post.into_iter().chain(UNLISTED).collect()
+        }
+    }
+
+    /// The body of a request.
+    #[derive(Clone, Copy, Debug)]
+    enum RequestBody {
+        None,
+        /// Two chunks of 16 bytes: within [`LIMIT`].
+        WithinTheLimit,
+        /// Eight chunks of 16 bytes: beyond [`LIMIT`].
+        BeyondTheLimit,
+    }
+
+    /// Whether the state of the application holds its `LeptosOptions`.
+    #[derive(Clone, Copy, Debug)]
+    enum State {
+        WithLeptosOptions,
+        WithoutLeptosOptions,
+    }
+
+    /// Where the route of the application for the methods of
+    /// [`Target::methods`] lies against the path of the request.
+    #[derive(Clone, Copy, Debug)]
+    enum Place {
+        TheSamePath,
+        /// `/{tail}*`.
+        ATail,
+    }
+
+    /// When the application registers its route for the methods of
+    /// [`Target::methods`].
+    #[derive(Clone, Copy, Debug)]
+    enum Order {
+        BeforeThePages,
+        AfterThePages,
+        AfterTheFallback,
+    }
+
+    /// The content of an answer.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Content {
+        Empty,
+        /// A body that holds [`SHELL`].
+        Shell,
+        Text(String),
+    }
+
+    /// What a client receives; whether the body of the request was read to
+    /// its end before the answer, `None` for a request without a body; and
+    /// whether the shell or the `additional_context` of the fallback ran.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Answer {
+        status: u16,
+        allow: Option<String>,
+        content: Content,
+        read_to_its_end: Option<bool>,
+        application_code_ran: bool,
+    }
+
+    /// The fallback of `fallback`, whose shell and `additional_context` set
+    /// `ran`.
+    fn fallback_route(fallback: Fallback, ran: Arc<AtomicBool>) -> Route<DefaultError> {
+        let shell = {
+            let ran = ran.clone();
+            move |_: LeptosOptions| {
+                ran.store(true, Ordering::SeqCst);
+                view! { <h1>"Not Found Shell"</h1> }
+            }
+        };
+        match fallback {
+            Fallback::FileAndErrorHandler => crate::file_and_error_handler(shell),
+            Fallback::FileAndErrorHandlerWithContext => crate::file_and_error_handler_with_context(
+                move || ran.store(true, Ordering::SeqCst),
+                shell,
+            ),
+        }
+    }
+
+    /// The guard of the route of the application: it takes a request of one
+    /// of its methods.
+    struct OwnMethods(Vec<HttpMethod>);
+
+    impl ntex::web::guard::Guard for OwnMethods {
+        fn check(&self, request: &ntex::http::RequestHead) -> bool {
+            self.0.contains(&request.method)
+        }
+    }
+
+    /// The route of the application for `methods`, answered with [`OWN`].
+    fn own_route(methods: &[&'static str]) -> Route<DefaultError> {
+        let methods = methods
+            .iter()
+            .map(|method| HttpMethod::from_bytes(method.as_bytes()).unwrap())
+            .collect();
+        ntex::web::route()
+            .guard(OwnMethods(methods))
+            .to(|| async { HttpResponse::build(StatusCode::from_u16(OWN).unwrap()).finish() })
+    }
+
+    /// The answers to `requests`, each a method and a body, to each path of
+    /// `target` with its header lines, named by the method and the path, from
+    /// the application of `mount` whose state is `state`, which registers its
+    /// route for the methods of [`Target::methods`] of `target` as `own` says,
+    /// [`Place::TheSamePath`] being the first path of `target`.
+    async fn answers(
+        mount: (Fallback, Registration),
+        state: State,
+        own: Option<(Place, Order)>,
+        target: Target,
+        requests: &[(&'static str, RequestBody)],
+    ) -> Vec<(String, Answer)> {
+        let parent = temp_site_root("fallback_methods");
+        std::fs::create_dir_all(parent.join("user")).unwrap();
+        std::fs::create_dir_all(parent.join("docs")).unwrap();
+        std::fs::write(parent.join("hello.txt"), "world!").unwrap();
+        std::fs::write(parent.join("user/card.txt"), "card").unwrap();
+        std::fs::write(parent.join("docs/guide.txt"), "guide").unwrap();
+        let options = LeptosOptions::builder()
+            .output_name("fallback_methods")
+            .site_root(parent.to_string_lossy().into_owned())
+            .build();
+        let paths = target.paths();
+        let own = own.map(|(place, order)| {
+            let pattern = match place {
+                Place::TheSamePath => paths[0],
+                Place::ATail => "/{tail}*",
+            };
+            (pattern, order)
+        });
+        let (fallback, registration) = mount;
+        let ran = Arc::new(AtomicBool::new(false));
+        let mut app =
+            NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(LIMIT));
+        if let State::WithLeptosOptions = state {
+            app = app.state(options);
+        }
+        if let Some((pattern, Order::BeforeThePages)) = own {
+            app = app.route(pattern, own_route(&target.methods()));
+        }
+        app = match registration {
+            Registration::App => app.leptos_routes(pages(), page),
+            Registration::ServiceConfig => app.configure(|cfg| {
+                cfg.leptos_routes(pages(), page);
+            }),
+        };
+        if let Some((pattern, Order::AfterThePages)) = own {
+            app = app.route(pattern, own_route(&target.methods()));
+        }
+        app = app
+            .route("/rendered", crate::render_app_async(page, Listed::Get))
+            .route("/{tail}*", fallback_route(fallback, ran.clone()));
+        if let Some((pattern, Order::AfterTheFallback)) = own {
+            app = app.route(pattern, own_route(&target.methods()));
+        }
+        let app = test::init_service(app).await;
+        let mut answers = Vec::new();
+        for path in paths {
+            for &(method, body) in requests {
+                let mut request = test::TestRequest::with_uri(path)
+                    .method(HttpMethod::from_bytes(method.as_bytes()).unwrap());
+                for (name, value) in target.headers() {
+                    request = request.header(name, value);
+                }
+                let mut request = request.to_request();
+                let chunks = match body {
+                    RequestBody::None => None,
+                    RequestBody::WithinTheLimit => Some(2),
+                    RequestBody::BeyondTheLimit => Some(8),
+                };
+                let read = chunks.map(|chunks| {
+                    let read = Arc::new(AtomicBool::new(false));
+                    let observed = read.clone();
+                    let stream = futures::stream::iter((0..chunks).map(|_| {
+                        Ok::<_, ntex::http::error::PayloadError>(ntex::util::Bytes::from(vec![
+                            b'a';
+                            16
+                        ]))
+                    }))
+                    .chain(futures::stream::poll_fn(move |_| {
+                        observed.store(true, Ordering::SeqCst);
+                        std::task::Poll::Ready(None)
+                    }));
+                    request.replace_payload(ntex::http::Payload::Stream(Box::pin(stream)));
+                    read
+                });
+                ran.store(false, Ordering::SeqCst);
+                let response = test::call_service(&app, request).await;
+                let status = response.status().as_u16();
+                let allow = response
+                    .headers()
+                    .get(header::ALLOW)
+                    .map(|value| value.to_str().unwrap().to_owned());
+                let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+                let content = if body.is_empty() {
+                    Content::Empty
+                } else if body.contains(SHELL) {
+                    Content::Shell
+                } else {
+                    Content::Text(body)
+                };
+                answers.push((
+                    format!("{method} {path}"),
+                    Answer {
+                        status,
+                        allow,
+                        content,
+                        read_to_its_end: read.map(|read| read.load(Ordering::SeqCst)),
+                        application_code_ran: ran.load(Ordering::SeqCst),
+                    },
+                ));
+            }
+        }
+        answers
+    }
+
+    /// Each answer of [`answers`] on each mount of [`MOUNTS`], named also by
+    /// its mount.
+    async fn on_each_mount(
+        state: State,
+        own: Option<(Place, Order)>,
+        target: Target,
+        requests: Vec<(&'static str, RequestBody)>,
+    ) -> Vec<(String, Answer)> {
+        let mut all = Vec::new();
+        for mount in MOUNTS {
+            for (name, answer) in answers(mount, state, own, target, &requests).await {
+                all.push((format!("{name} on {mount:?}"), answer));
+            }
+        }
+        all
+    }
+
+    /// The answers to a request of each method of [`Target::methods`] with
+    /// `body` to each path of `target`, from the application whose state is
+    /// `state`.
+    async fn other_method_answers(
+        target: Target,
+        body: RequestBody,
+        state: State,
+    ) -> Vec<(String, Answer)> {
+        let requests = target
+            .methods()
+            .into_iter()
+            .map(|method| (method, body))
+            .collect();
+        on_each_mount(state, None, target, requests).await
+    }
+
+    /// The statuses of the answers to a request of each method of
+    /// [`Target::methods`] with a body within [`LIMIT`] to the path of
+    /// `target`, from the application that registers its route for those
+    /// methods at `place` as `order` says.
+    async fn own_route_answers(target: Target, place: Place, order: Order) -> Vec<(String, u16)> {
+        let requests = target
+            .methods()
+            .into_iter()
+            .map(|method| (method, RequestBody::WithinTheLimit))
+            .collect();
+        on_each_mount(
+            State::WithLeptosOptions,
+            Some((place, order)),
+            target,
+            requests,
+        )
+        .await
+        .into_iter()
+        .map(|(name, answer)| (name, answer.status))
+        .collect()
+    }
+
+    /// The status, `Allow` and content of the answer to a request of
+    /// `method` with `body` to the path of `target`.
+    async fn get_or_head_answers(
+        target: Target,
+        method: &'static str,
+        body: RequestBody,
+    ) -> Vec<(String, (u16, Option<String>, Content))> {
+        on_each_mount(State::WithLeptosOptions, None, target, vec![(method, body)])
+            .await
+            .into_iter()
+            .map(|(name, answer)| (name, (answer.status, answer.allow, answer.content)))
+            .collect()
+    }
+
+    /// An answer with an empty body, after which neither the shell nor
+    /// the `additional_context` of the fallback ran.
+    fn answer(status: u16, allow: Option<&str>, read_to_its_end: Option<bool>) -> Answer {
+        Answer {
+            status,
+            allow: allow.map(str::to_owned),
+            content: Content::Empty,
+            read_to_its_end,
+            application_code_ran: false,
+        }
+    }
+
+    /// That each named value of a subject equals `expected`, naming those
+    /// that differ.
+    fn each_equal<T: PartialEq + std::fmt::Debug>(
+        expected: T,
+    ) -> impl Fn(&Vec<(String, T)>) -> lets_expect::AssertionResult {
+        move |all| {
+            let failures = all
+                .iter()
+                .filter(|(_, value)| *value != expected)
+                .map(|(name, value)| format!("{name}: {value:?}, expected {expected:?}"))
+                .collect::<Vec<_>>();
+            if all.is_empty() {
+                Err(lets_expect::AssertionError::new(vec![
+                    "no answers".to_owned(),
+                ]))
+            } else if failures.is_empty() {
+                Ok(())
+            } else {
+                Err(lets_expect::AssertionError::new(failures))
+            }
+        }
+    }
+
+    lets_expect! {
+        expect(run_ntex(other_method_answers(target, body, state))) as the_answer_of_the_fallback_to_a_method_other_than_get_or_head {
+            let target = Target::Nothing;
+            let body = RequestBody::WithinTheLimit;
+            let state = State::WithLeptosOptions;
+            to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(true))) }
+            when the_request_has_no_body {
+                let body = RequestBody::None;
+                to is_an_empty_404 { each_equal(answer(404, None, None)) }
+            }
+            when the_body_exceeds_the_payload_limit {
+                let body = RequestBody::BeyondTheLimit;
+                to is_an_empty_404_that_leaves_the_rest_of_the_body { each_equal(answer(404, None, Some(false))) }
+            }
+            when the_application_state_has_no_leptos_options {
+                let state = State::WithoutLeptosOptions;
+                to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(true))) }
+                when the_path_is_a_file {
+                    let target = Target::AFile;
+                    to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(true))) }
+                }
+            }
+            when the_path_is_a_file {
+                let target = Target::AFile;
+                to is_a_405_that_allows_get_and_head_after_the_body_is_read { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
+                when the_request_has_no_body {
+                    let body = RequestBody::None;
+                    to is_a_405_that_allows_get_and_head { each_equal(answer(405, Some("GET, HEAD"), None)) }
+                }
+                when the_body_exceeds_the_payload_limit {
+                    let body = RequestBody::BeyondTheLimit;
+                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(false))) }
+                }
+            }
+            when the_path_matches_the_template_of_a_page {
+                let target = Target::APage;
+                to is_a_405_that_allows_the_methods_of_the_page_after_the_body_is_read { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
+                when the_request_has_no_body {
+                    let body = RequestBody::None;
+                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD"), None)) }
+                }
+                when the_body_exceeds_the_payload_limit {
+                    let body = RequestBody::BeyondTheLimit;
+                    to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(false))) }
+                }
+            }
+            when the_path_matches_a_template_with_a_parameter {
+                let target = Target::AParameterTemplate;
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), Some(true))) }
+            }
+            when the_path_matches_a_template_with_a_tail_match {
+                let target = Target::ATailTemplate;
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD, POST"), Some(true))) }
+            }
+            when the_path_matches_the_templates_of_two_pages {
+                let target = Target::TwoTemplates;
+                to is_a_405_that_allows_the_methods_of_both_each_once { each_equal(answer(405, Some("POST, GET, HEAD"), Some(true))) }
+            }
+            when the_path_is_a_file_whose_codings_the_request_refuses {
+                let target = Target::AFileWhoseCodingsTheRequestRefuses;
+                to is_a_405_that_allows_get_and_head { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
+            }
+            when the_path_is_a_file_at_the_template_of_a_page {
+                let target = Target::AFileAtATemplate;
+                to is_a_405_that_allows_get_and_head_and_then_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD, POST"), Some(true))) }
+                when the_page_lists_get {
+                    let target = Target::AFileAtATemplateOfGet;
+                    to is_a_405_that_allows_each_method_once { each_equal(answer(405, Some("GET, HEAD, POST"), Some(true))) }
+                }
+            }
+            when the_path_matches_the_template_of_a_page_of_each_mode {
+                let target = Target::APageOfEachMode;
+                to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
+            }
+            when the_path_is_that_of_a_route_that_the_application_registers_with_render_app_async {
+                let target = Target::AnApplicationRoute;
+                to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(true))) }
+            }
+        }
+    }
+
+    lets_expect! {
+        expect(run_ntex(own_route_answers(target, place, order))) as the_answer_to_a_method_other_than_get_or_head_for_which_the_application_registers_a_route {
+            let target = Target::Nothing;
+            let place = Place::TheSamePath;
+            let order = Order::BeforeThePages;
+            to comes_from_the_route_of_the_application { each_equal(OWN) }
+            when the_route_is_registered_after_the_pages {
+                let order = Order::AfterThePages;
+                to comes_from_the_route_of_the_application { each_equal(OWN) }
+            }
+            when the_route_is_registered_after_the_fallback {
+                let order = Order::AfterTheFallback;
+                to comes_from_the_fallback { each_equal(404) }
+            }
+            when the_route_is_at_a_tail_match {
+                let place = Place::ATail;
+                to comes_from_the_route_of_the_application { each_equal(OWN) }
+                when the_route_is_registered_after_the_pages {
+                    let order = Order::AfterThePages;
+                    to comes_from_the_route_of_the_application { each_equal(OWN) }
+                }
+                when the_route_is_registered_after_the_fallback {
+                    let order = Order::AfterTheFallback;
+                    to comes_from_the_fallback { each_equal(404) }
+                }
+            }
+            when the_path_matches_the_template_of_a_page {
+                let target = Target::APage;
+                to comes_from_the_route_of_the_application { each_equal(OWN) }
+                when the_route_is_registered_after_the_pages {
+                    let order = Order::AfterThePages;
+                    to comes_from_the_route_of_the_application { each_equal(OWN) }
+                }
+                when the_route_is_registered_after_the_fallback {
+                    // The router of ntex keeps the resources of one pattern
+                    // together, in the place of the first of them: it tries
+                    // this route with the page `/page`, before the fallback
+                    // (`Tree::insert_path` of ntex-router 1.1.0).
+                    let order = Order::AfterTheFallback;
+                    to comes_from_the_route_of_the_application_which_ntex_tries_with_the_page { each_equal(OWN) }
+                }
+                when the_route_is_at_a_tail_match {
+                    let place = Place::ATail;
+                    to comes_from_the_route_of_the_application { each_equal(OWN) }
+                    when the_route_is_registered_after_the_pages {
+                        let order = Order::AfterThePages;
+                        to comes_from_the_route_of_the_application { each_equal(OWN) }
+                    }
+                    when the_route_is_registered_after_the_fallback {
+                        let order = Order::AfterTheFallback;
+                        to comes_from_the_fallback { each_equal(405) }
+                    }
+                }
+            }
+        }
+    }
+
+    lets_expect! {
+        expect(run_ntex(get_or_head_answers(target, method, body))) as the_answer_of_the_fallback_to_get_or_head {
+            let target = Target::AFile;
+            let method = "GET";
+            let body = RequestBody::None;
+            to serves_the_file { each_equal((200, None, Content::Text("world!".to_owned()))) }
+            when the_method_is_head {
+                let method = "HEAD";
+                to answers_as_for_get_without_the_content { each_equal((200, None, Content::Empty)) }
+            }
+            when the_request_has_a_body {
+                let body = RequestBody::WithinTheLimit;
+                to serves_the_file { each_equal((200, None, Content::Text("world!".to_owned()))) }
+            }
+            when the_path_has_no_file {
+                let target = Target::Nothing;
+                to renders_the_shell_with_404 { each_equal((404, None, Content::Shell)) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to answers_as_for_get_without_the_content { each_equal((404, None, Content::Empty)) }
+                }
+                when the_request_has_a_body {
+                    let body = RequestBody::WithinTheLimit;
+                    to renders_the_shell_with_404 { each_equal((404, None, Content::Shell)) }
+                }
+            }
+            when the_path_matches_the_template_of_a_page_that_does_not_list_get {
+                let target = Target::AParameterTemplate;
+                to renders_the_shell_with_404 { each_equal((404, None, Content::Shell)) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to answers_as_for_get_without_the_content { each_equal((404, None, Content::Empty)) }
+                }
+            }
+        }
+    }
+
+    /// The payload limit of server functions of the application of
+    /// [`two_posts_on_one_connection`], in bytes.
+    const WIRE_LIMIT: usize = 2 * 1024 * 1024;
+
+    /// The statuses of the answers to two `POST` requests with a body of
+    /// 1 MiB to the path of `target`, the second sent after the answer to the
+    /// first, over one HTTP/1.1 connection to the application of the wiring
+    /// of the README, which mounts `file_and_error_handler`, with a payload
+    /// limit of server functions of [`WIRE_LIMIT`]; `Err` of the message of a
+    /// run that failed, such as the one of a connection that the server ended
+    /// before the second answer.
+    fn two_posts_on_one_connection(target: Target) -> Result<Vec<u16>, String> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::tests::support::runtime::run(move || async move {
+                let parent = temp_site_root("fallback_methods_wire");
+                std::fs::write(parent.join("hello.txt"), "world!").unwrap();
+                let options = LeptosOptions::builder()
+                    .output_name("fallback_methods_wire")
+                    .site_root(parent.to_string_lossy().into_owned())
+                    .build();
+                let mut peer = MemoryPeer::serve(
+                    NtexApp::new()
+                        .state(options.clone())
+                        .state(crate::LeptosServerFnConfig::new().with_payload_limit(WIRE_LIMIT))
+                        .service(crate::site_pkg_dir_service::<DefaultError>(&options))
+                        .configure(|cfg| {
+                            crate::register_leptos_routes(cfg, pages(), page);
+                        })
+                        .route(
+                            "/{tail}*",
+                            crate::file_and_error_handler::<_, DefaultError>(
+                                |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
+                            ),
+                        ),
+                )
+                .await;
+                let [path] = target.paths()[..] else {
+                    panic!("the wire table asks one path of each target");
+                };
+                let call = Call::post(path).body([vec![b'a'; 1024 * 1024]]);
+                let mut statuses = Vec::new();
+                for _ in 0..2 {
+                    peer.send(&wire::request(
+                        &call,
+                        Version::Http11,
+                        Framing::ContentLength,
+                    ));
+                    statuses.push(peer.response(&call).await.head.status);
+                }
+                drop(parent);
+                statuses
+            })
+        }))
+        .map_err(|payload| {
+            payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| {
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_owned())
+                })
+                .unwrap_or_else(|| "the run failed with a payload that is not text".to_owned())
+        })
+    }
+
+    lets_expect! {
+        expect(two_posts_on_one_connection(target)) as the_answers_to_two_posts_with_a_body_on_one_connection {
+            let target = Target::Nothing;
+            to are_both_404 { equal(Ok(vec![404, 404])) }
+            when the_path_is_a_file {
+                let target = Target::AFile;
+                to are_both_405 { equal(Ok(vec![405, 405])) }
+            }
+            when the_path_matches_the_template_of_a_page {
+                let target = Target::APage;
+                to are_both_405 { equal(Ok(vec![405, 405])) }
             }
         }
     }

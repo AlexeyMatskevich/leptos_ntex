@@ -181,7 +181,7 @@ fn mount<IV, Err>(
             cfg.service(crate::entry::resource(
                 listing.path(),
                 routes,
-                Unlisted::NextResource,
+                Unlisted::ToFallback,
             ));
         }
     });

@@ -211,6 +211,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a request reached the route of the application. Migration: register the
   route of the application before the routes of `leptos_routes*` or
   `register_leptos_routes`.
+- Take a request of every method in the route of `file_and_error_handler`
+  and `file_and_error_handler_with_context`, which in 0.8.0 took `GET` and
+  `HEAD` alone. The section "Methods other than `GET` and `HEAD`" of the
+  rustdoc of `file_and_error_handler_with_context` gives how the route reads
+  the body of a request of another method and answers it. Such a request no
+  longer passes the route by; the section "Recommended ntex wiring" of the
+  README says what the `default_service` of an `App` of ntex 3.12.3 does with
+  a request that it receives. With the route of `file_and_error_handler*`
+  registered at `/{tail}*`, a route that the application registers with
+  `App::route` after it receives a request whose method is neither `GET` nor
+  `HEAD` only as the section "Methods other than `GET` and `HEAD`" of the
+  rustdoc of `file_and_error_handler_with_context` says. Migration: register
+  the route of the application before the route of
+  `file_and_error_handler*`.
 
 ### Security
 

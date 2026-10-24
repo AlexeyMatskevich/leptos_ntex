@@ -127,8 +127,9 @@ let _app = NtexApp::new()
 
 `site_pkg_dir_service` is intended for generated assets such as JS, WASM,
 CSS, and their precompressed `.br` / `.gz` siblings. `file_and_error_handler`
-is the catch-all fallback: it first serves a safe file hit from `site_root`,
-then renders the Leptos shell with `404 Not Found` when no file exists.
+is the catch-all fallback: to a `GET` or `HEAD` request it first serves a safe
+file hit from `site_root`, then renders the Leptos shell with `404 Not Found`
+when no file exists.
 
 The documentation of `file_and_error_handler` names the methods that its
 route takes. In ntex 3.12.3, a request that no service of an `App` takes, or
@@ -139,13 +140,13 @@ takes by its path while no service of the scope takes it, goes to the
 without reading its body. A scope with a `default_service` of its own hands
 such a request to that service, and a resource that takes a request by its
 path and has no route for its method answers it as the documentation of
-`Resource::default_service` says. With the wiring above on ntex 3.12.3, a
-`POST` request over HTTP/1.1 with a body of 1 MiB to the path of a page, of a
-file of the package directory or of no file was answered with that `404`, and
-then the same connection sent a second response,
-`431 Request Header Fields Too Large`.
+`Resource::default_service` says. The scope of `site_pkg_dir_service` has no
+`default_service` of its own. With the wiring above on ntex 3.12.3, a `POST`
+request over HTTP/1.1 with a body of 1 MiB to the path of a file of the
+package directory was answered with that `404`, and then the same connection
+sent a second response, `431 Request Header Fields Too Large`.
 With a `default_service` that reads the body before it answers, the same
-requests were answered with the `404` alone:
+request was answered with the `404` alone:
 
 ```rust,no_run
 use ntex::web::{self, App as NtexApp, HttpResponse};
@@ -181,7 +182,7 @@ carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 | `LeptosRoutes::leptos_routes` | Extension trait on `ntex::web::App` to mount routes |
 | `register_leptos_routes` | `ServiceConfig`-style alternative for composable setup |
 | `handle_server_fns` | Returns a `Route` that dispatches all registered server functions |
-| `file_and_error_handler` | Serves files from `site_root` and falls back to a shell on 404 |
+| `file_and_error_handler` | Serves files from `site_root` and falls back to a shell on 404 for `GET` and `HEAD` |
 | `site_pkg_dir_service` | Serves `cargo-leptos`-produced JS/WASM/CSS bundle, including `.br`/`.gz` siblings |
 | `NtexServerFnBackend` | Use as `server = leptos_ntex_unofficial::NtexServerFnBackend` on `#[server]` |
 | `extract`, `extract_with_err` | Extract ntex extractors (e.g. `HttpRequest`) from a server function |
@@ -437,10 +438,11 @@ path that ends with `/`, or a path with a segment ending in `.html` before its
 last segment, which would need a directory at the name of the file of another
 page, with `404` without rendering it; `try_generate` returns such a resolved
 path among its failures without publishing it, with an error that does not say
-what makes the path invalid. A request for `/x.html` or `/x/index.html` that
-reaches `file_and_error_handler` is answered from the published file of `/x`
-or `/x/` like any other file under `site_root`, without the status and headers
-that the page set through `ResponseOptions` when it was rendered.
+what makes the path invalid. A `GET` or `HEAD` request for `/x.html` or
+`/x/index.html` that reaches `file_and_error_handler` is answered from the
+published file of `/x` or `/x/` like any other file under `site_root`, without
+the status and headers that the page set through `ResponseOptions` when it was
+rendered.
 
 Static routes render the page of a path for one spelling of the path, its
 canonical spelling. In the canonical spelling, each segment of the path is

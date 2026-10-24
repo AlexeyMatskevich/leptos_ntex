@@ -34,5 +34,5 @@ fails = [
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "                routes,\n                Unlisted::NextResource,\n"
+find = "                routes,\n                Unlisted::ToFallback,\n"
 replace = "                routes,\n                Unlisted::MethodNotAllowed,\n"

@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "                    None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),\n"
-replace = "                    None => Some(StatusCode::NOT_FOUND),\n"
+find = "            None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),\n"
+replace = "            None => Some(StatusCode::NOT_FOUND),\n"

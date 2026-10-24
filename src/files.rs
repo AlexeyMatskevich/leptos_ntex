@@ -5,7 +5,7 @@
 use leptos::{IntoView, config::LeptosOptions, context::provide_context};
 use leptos_meta::ServerMetaContext;
 use ntex::http::{
-    StatusCode,
+    Method, Payload, StatusCode,
     header::{self, ContentEncoding, HeaderValue},
 };
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
@@ -47,9 +47,10 @@ use or_poisoned::OrPoisoned;
 /// `304`, a redirection without content, and the `400`, `412`, `416` and
 /// `500` that the adapter answers in place of the file. The section
 /// "Status" of the rustdoc of [`ResponseOptions`] gives the statuses of the
-/// responses for a file that [`file_and_error_handler_with_context`] finds.
-/// [`file_and_error_handler`] and [`file_and_error_handler_with_context`]
-/// serve the files that they find by the same rules.
+/// responses for a file that [`file_and_error_handler_with_context`] finds
+/// for a `GET` or `HEAD` request. [`file_and_error_handler`] and
+/// [`file_and_error_handler_with_context`] serve the files that they find
+/// for such a request by the same rules.
 ///
 /// The `Vary` of each of these responses, and of the `406` to a request
 /// that accepts neither the file nor a sibling, names `Accept-Encoding`, in
@@ -126,10 +127,12 @@ where
     ))
 }
 
-/// A [`Route`] for `GET` and `HEAD` requests that first tries to serve a file
-/// from `options.site_root` matching the request URI, and falls back to
-/// rendering `shell` with a `404 Not Found` status if the file is missing. A
-/// request with another method passes the route by. It is the route of
+/// A [`Route`] for requests of every method. To a `GET` or `HEAD` request it
+/// first tries to serve a file from `options.site_root` matching the request
+/// URI, and falls back to rendering `shell` with a `404 Not Found` status if
+/// the file is missing. To a request of another method it answers as the
+/// section "Methods other than `GET` and `HEAD`" of the documentation of
+/// [`file_and_error_handler_with_context`] says. It is the route of
 /// [`file_and_error_handler_with_context`] with an `additional_context` that
 /// does nothing.
 ///
@@ -820,10 +823,40 @@ fn evaluate(
 
 /// Variant of [`file_and_error_handler`] that injects additional values
 /// into the reactive context for a file response, a negotiation refusal, or
-/// the rendered shell on a miss. The callback runs once after context setup;
+/// the rendered shell on a miss, to a request of `GET` or `HEAD`. The
+/// callback runs once after context setup;
 /// the sections "Status" and "Header fields" of the rustdoc of
 /// [`ResponseOptions`] give which status and which header fields set there
 /// each of these responses takes.
+///
+/// # Methods other than `GET` and `HEAD`
+///
+/// The route takes a request of every method. Before it answers a request
+/// whose method is neither `GET` nor `HEAD`, it reads the body of the
+/// request, and it stops reading once the bytes read exceed the payload
+/// limit of server functions
+/// ([`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)).
+/// Without `LeptosOptions` in the application state, it answers as the
+/// section "Application state" of the documentation of
+/// [`file_and_error_handler`] says. Otherwise it answers
+/// `405 Method Not Allowed` with an `Allow` field when that field names
+/// methods, and `404 Not Found` when it names none, each with an empty body.
+/// The field names `GET, HEAD`, first, when a `GET` request to the path would
+/// find a file of the site, and the methods of each page registered by
+/// [`LeptosRoutes`](crate::LeptosRoutes) or
+/// [`register_leptos_routes`](crate::register_leptos_routes) that the router
+/// of the `App` tried for the request, its path pattern matching the path of
+/// the request, and that did not take the request by its method; it names
+/// each method once. Neither `shell` nor `additional_context` runs for such a
+/// request.
+///
+/// A route that the application registers with `App::route` after this
+/// route receives a request whose method is neither `GET` nor `HEAD`, at a
+/// path that this route takes, only when the router of the `App` tries it
+/// before this route, in the order in which `Tree::insert_path` of
+/// ntex-router 1.1.0 places their patterns. With this route at `/{tail}*`,
+/// a route that the application registers with `App::route` after it at
+/// `/{tail}*` receives no such request.
 ///
 /// # Panics
 ///
@@ -839,98 +872,160 @@ where
 {
     // Cache the opened site root across requests (see `cached_site_root`).
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
-    let handler = move |admission: Admission, payload| {
+    let handler = move |admission: Admission, payload: Payload| {
         let shell = shell.clone();
         let additional_context = additional_context.clone();
         let canon_root = canon_root.clone();
-        let reply = async move {
-            let options = match crate::entry::options(admission.http()) {
-                Ok(options) => options,
-                Err(refusal) => return Reply::refused(refusal, None),
-            };
-            let site_root = PathBuf::from(&*options.site_root);
-            let uri_path = admission.http().uri().path().to_owned();
-
-            let encodings = accepted_encodings(admission.http());
-            let opened = ntex::rt::spawn_blocking(move || {
-                let asset = crate::path::AssetPath::parse(&uri_path, 0).ok()?;
-                let root = cached_site_root(&canon_root, &site_root)?;
-                open_static_file(&root, &asset, encodings)
-            })
-            .await
-            .unwrap_or_else(|join_err| {
-                warn_blocking_join_failed("file fallback open task", &join_err);
-                None
-            });
-
-            let entered = match admission.enter() {
-                Ok(entered) => entered,
-                Err(refusal) => return Reply::refused(refusal, None),
-            };
-            let req = entered.http();
-            let req_ctx = entered.request();
-            if let Some(opened) = opened {
-                let res_options = ResponseOptions::default();
-                let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
-                let served = life.enter(|| {
-                    provide_context(req_ctx);
-                    provide_context(res_options.clone());
-                    additional_context();
-
-                    let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
-                    match opened {
-                        Ok(opened) => serve(opened.file, opened.coding, req, Some(parts)),
-                        Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
-                    }
-                });
-                return match served {
-                    Ok(reply) => reply,
-                    Err(crate::owner::Stopped::Panicked) => {
-                        Reply::refused(Refusal::ApplicationPanic, None)
-                    }
-                };
-            }
-
-            let res_options = ResponseOptions::default();
-            res_options.set_status(StatusCode::NOT_FOUND);
-            let (meta_context, meta_output) = ServerMetaContext::new();
-
-            let url = entered.url();
-            let cx = {
-                let meta_context = meta_context.clone();
-                let res_options = res_options.clone();
-                move || {
-                    provide_contexts(&url, req_ctx, &meta_context, &res_options);
-                    additional_context();
-                }
-            };
-
-            let app_fn = move || shell(options);
-
-            // The shell answers a path without a file: a status that the
-            // application left unset or set to `200` is `404`.
-            crate::response::render_page(
-                app_fn,
-                meta_output,
-                cx,
-                res_options,
-                async_stream_builder,
-                true,
-                |status| match status {
-                    None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),
-                    Some(status) => Some(status),
-                },
-            )
-            .await
-        };
         async move {
-            let reply = reply.await;
+            if !matches!(*admission.http().method(), Method::GET | Method::HEAD) {
+                return unlisted_method(admission.http(), payload, &canon_root).await;
+            }
+            let reply = serve_get_or_head(admission, canon_root, additional_context, shell).await;
             drop(payload);
             reply
         }
     };
-    crate::entry::route::<Err, _, _>(crate::entry::Methods::GetAndHead, move || handler)
-        .into_route()
+    crate::entry::route::<Err, _, _>(crate::entry::Methods::Any, move || handler).into_route()
+}
+
+/// The answer of the route of [`file_and_error_handler_with_context`] to a
+/// request of `GET` or `HEAD`.
+async fn serve_get_or_head<IV>(
+    admission: Admission,
+    canon_root: Arc<RootCache>,
+    additional_context: impl Fn() + 'static + Clone + Send,
+    shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
+) -> Reply
+where
+    IV: IntoView + 'static,
+{
+    let options = match crate::entry::options(admission.http()) {
+        Ok(options) => options,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
+    let opened = site_file(admission.http(), &options, &canon_root).await;
+
+    let entered = match admission.enter() {
+        Ok(entered) => entered,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
+    let req = entered.http();
+    let req_ctx = entered.request();
+    if let Some(opened) = opened {
+        let res_options = ResponseOptions::default();
+        let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
+        let served = life.enter(|| {
+            provide_context(req_ctx);
+            provide_context(res_options.clone());
+            additional_context();
+
+            let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
+            match opened {
+                Ok(opened) => serve(opened.file, opened.coding, req, Some(parts)),
+                Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
+            }
+        });
+        return match served {
+            Ok(reply) => reply,
+            Err(crate::owner::Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic, None),
+        };
+    }
+
+    let res_options = ResponseOptions::default();
+    res_options.set_status(StatusCode::NOT_FOUND);
+    let (meta_context, meta_output) = ServerMetaContext::new();
+
+    let url = entered.url();
+    let cx = {
+        let meta_context = meta_context.clone();
+        let res_options = res_options.clone();
+        move || {
+            provide_contexts(&url, req_ctx, &meta_context, &res_options);
+            additional_context();
+        }
+    };
+
+    let app_fn = move || shell(options);
+
+    // The shell answers a path without a file: a status that the
+    // application left unset or set to `200` is `404`.
+    crate::response::render_page(
+        app_fn,
+        meta_output,
+        cx,
+        res_options,
+        async_stream_builder,
+        true,
+        |status| match status {
+            None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),
+            Some(status) => Some(status),
+        },
+    )
+    .await
+}
+
+/// The answer of the route of [`file_and_error_handler_with_context`] to
+/// `req`, whose method is neither `GET` nor `HEAD`, after
+/// [`drain_payload`](crate::server_fn::handlers::drain_payload) read
+/// `payload`, its body, within the payload limit of server functions.
+///
+/// Without `LeptosOptions` in the application state, the answer is the
+/// refusal of [`options`](crate::entry::options). Otherwise it is
+/// [`Refusal::UnlistedMethod`] when its `allow` is not empty, and
+/// [`Refusal::NotFound`] when it is. `allow` holds `GET` and `HEAD` when
+/// [`site_file`] finds a file at the path of `req`, then the methods of
+/// [`passed`](crate::entry::passed) for `req` that it does not hold yet, in
+/// their order.
+async fn unlisted_method(
+    req: &HttpRequest,
+    payload: Payload,
+    canon_root: &Arc<RootCache>,
+) -> Reply {
+    let limit = crate::config::server_fn_config(req).payload_limit;
+    crate::server_fn::handlers::drain_payload(payload, limit).await;
+    let options = match crate::entry::options(req) {
+        Ok(options) => options,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
+    let mut allow = match site_file(req, &options, canon_root).await {
+        Some(_) => vec![Method::GET, Method::HEAD],
+        None => Vec::new(),
+    };
+    for method in crate::entry::passed(req) {
+        if !allow.contains(&method) {
+            allow.push(method);
+        }
+    }
+    if allow.is_empty() {
+        Reply::refused(Refusal::NotFound, None)
+    } else {
+        Reply::refused(Refusal::UnlistedMethod { allow }, None)
+    }
+}
+
+/// The file of the site at the path of `req`, which [`open_static_file`]
+/// opens for the `Accept-Encoding` of `req` under the site root of
+/// `options`, kept in `canon_root` as [`cached_site_root`] says; `None`
+/// when it finds none.
+async fn site_file(
+    req: &HttpRequest,
+    options: &LeptosOptions,
+    canon_root: &Arc<RootCache>,
+) -> Option<Result<OpenedStaticFile, ()>> {
+    let site_root = PathBuf::from(&*options.site_root);
+    let uri_path = req.uri().path().to_owned();
+    let encodings = accepted_encodings(req);
+    let canon_root = canon_root.clone();
+    ntex::rt::spawn_blocking(move || {
+        let asset = crate::path::AssetPath::parse(&uri_path, 0).ok()?;
+        let root = cached_site_root(&canon_root, &site_root)?;
+        open_static_file(&root, &asset, encodings)
+    })
+    .await
+    .unwrap_or_else(|join_err| {
+        warn_blocking_join_failed("file fallback open task", &join_err);
+        None
+    })
 }
 
 #[cfg(test)]
