@@ -1,0 +1,18 @@
+about = "a pass that finds the output of the function ended ends the exchange at the end of the output also when the stop of the scope of the function is marked, so the connection closes without a code after a panic stopped that scope"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange::when_the_output_of_the_function_ends_after_a_stop_of_its_scope::to_ends_with_the_failure",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_scope_of_the_function_stopped_before_the_output_ended::when_the_client_sent_nothing::to_ends_with_the_failure",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_scope_of_the_function_stopped_before_the_output_ended::when_the_client_sent_a_message::to_ends_with_the_failure",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_ended_after_a_stop_of_its_scope::to_sends_a_close_with_1011_and_no_reason",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                        return Poll::Ready(if stop.is_marked() {
+"""
+replace = """
+                        return Poll::Ready(if false && stop.is_marked() {
+"""

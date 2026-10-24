@@ -40,7 +40,13 @@ find = """
                         }
                         progress = true;
                     }
-                    Poll::Ready(None) => return Poll::Ready(End::OutputFinished),
+                    Poll::Ready(None) => {
+                        return Poll::Ready(if stop.is_marked() {
+                            End::Failed
+                        } else {
+                            End::OutputFinished
+                        });
+                    }
                     Poll::Pending => {}
                 }
             }
@@ -69,7 +75,13 @@ replace = """
                         }
                         progress = true;
                     }
-                    Poll::Ready(None) => return Poll::Ready(End::OutputFinished),
+                    Poll::Ready(None) => {
+                        return Poll::Ready(if stop.is_marked() {
+                            End::Failed
+                        } else {
+                            End::OutputFinished
+                        });
+                    }
                     Poll::Pending => {}
                 }
             }

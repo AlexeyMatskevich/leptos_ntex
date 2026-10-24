@@ -430,6 +430,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at most 125 bytes long still has close code `1002`. The rustdoc of
   `NtexRequest::try_into_websocket` states what a connection sends after a
   refused frame.
+- Close a server-function WebSocket connection whose exchange ends at a
+  failure of the function with close code `1011` and no reason. The rustdoc
+  of `NtexRequest::try_into_websocket` now defines that end through a panic
+  that stops the reactive scope of the dispatch of the handlers of this
+  crate that prepared the connection, and states what a connection sends
+  after each end of its exchange. `server_fn` 0.8.13 forwards the outgoing
+  stream of a WebSocket server function in a task of `Server::spawn`. A
+  connection whose exchange ends at the end of the outgoing stream sends a
+  Close frame without a code, so its client can tell the two ends apart.
 - Refuse the WebSocket upgrade of a request whose connection this crate has
   taken for a WebSocket upgrade, and a second upgrade in one dispatch of the
   handlers of this crate. `NtexRequest::try_into_websocket` now returns the

@@ -25,7 +25,10 @@ use std::{
     collections::HashSet,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -45,6 +48,7 @@ use crate::{
 pub(crate) struct ConnectionScope {
     sender: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     pub(crate) cancelled: Shared<BoxFuture<'static, ()>>,
+    stop: ScopeStop,
 }
 
 impl ConnectionScope {
@@ -57,6 +61,7 @@ impl ConnectionScope {
             }
             .boxed()
             .shared(),
+            stop: ScopeStop::default(),
         }
     }
 
@@ -64,9 +69,35 @@ impl ConnectionScope {
         self.sender.lock().or_poisoned().take()
     }
 
+    /// The [`ScopeStop`] of the dispatch.
+    pub(crate) fn stop(&self) -> ScopeStop {
+        self.stop.clone()
+    }
+
     /// Whether no upgrade has taken the sender of the scope yet.
     fn holds_its_sender(&self) -> bool {
         self.sender.lock().or_poisoned().is_some()
+    }
+}
+
+/// Whether a task of the `Server::spawn` of
+/// [`NtexServerFnBackend`](crate::NtexServerFnBackend) that keeps the
+/// reactive scope of a dispatch has panicked or has been cancelled because a
+/// panic stopped that scope: the task marks it when the
+/// [`InLife`](crate::owner::InLife) that holds its future returns the cause
+/// of the stop. The [`ConnectionScope`] of the dispatch
+/// and the [`Connection`] that the dispatch prepared share it, and [`pump`]
+/// reads it when it finds the output of the function ended.
+#[derive(Clone, Default)]
+pub(crate) struct ScopeStop(Arc<AtomicBool>);
+
+impl ScopeStop {
+    pub(crate) fn mark(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_marked(&self) -> bool {
+        self.0.load(Ordering::Acquire)
     }
 }
 
@@ -372,7 +403,10 @@ impl Upgrade {
             .and_then(|protocol| header::HeaderValue::from_str(protocol).ok());
         let cancel =
             leptos::context::use_context::<ConnectionScope>().and_then(|scope| scope.take_sender());
-        let (connection, channels) = Connection::new::<I>(&config, cancel);
+        let stop = leptos::context::use_context::<ConnectionScope>()
+            .map(|scope| scope.stop())
+            .unwrap_or_default();
+        let (connection, channels) = Connection::new::<I>(&config, cancel, stop);
         Ok((
             Self {
                 protocol,
@@ -599,6 +633,9 @@ struct Connection {
     /// [`hand_over`] returns; the rustdoc of `NtexServerFnBackend` states
     /// what that cancels.
     cancel: Option<oneshot::Sender<()>>,
+    /// The [`ScopeStop`] of the dispatch that prepared the connection, or
+    /// one that nothing marks when the dispatch has no [`ConnectionScope`].
+    stop: ScopeStop,
     /// The receiver of the `done` of the [`Input`] of the function.
     done: oneshot::Receiver<()>,
     /// The longest that the task waits, between its Close frame and
@@ -639,11 +676,12 @@ impl Stream for Input {
 
 impl Connection {
     /// The connection that `config` describes for a function whose error
-    /// type is `I`, with `cancel`, and the ends of its channels that the
-    /// function holds.
+    /// type is `I`, with `cancel` and `stop`, and the ends of its channels
+    /// that the function holds.
     fn new<I>(
         config: &LeptosServerFnConfig,
         cancel: Option<oneshot::Sender<()>>,
+        stop: ScopeStop,
     ) -> (Self, Channels)
     where
         I: FromServerFnError,
@@ -658,6 +696,7 @@ impl Connection {
             output,
             terminal_error: terminal_error::<I>,
             cancel,
+            stop,
             done,
             closing_wait: CLOSE_DRAIN_TIMEOUT,
         };
@@ -684,12 +723,13 @@ fn serve(io: IoBoxed, connection: Connection) {
         output,
         terminal_error,
         cancel,
+        stop,
         done,
         closing_wait,
     } = connection;
     ntex::rt::spawn(async move {
         let codec = CheckedCodec::new(limit);
-        let (end, remainder) = pump(&io, &codec, limit, input, output).await;
+        let (end, remainder) = pump(&io, &codec, limit, input, output, &stop).await;
         let farewell = end.farewell(limit);
         // The transport is dropped once the connection is closed, while the
         // function may still read its input.
@@ -988,6 +1028,9 @@ enum End {
     Violation(FrameError),
     /// At the end of the output of the function.
     OutputFinished,
+    /// At the end of the output of the function after the [`ScopeStop`] of
+    /// the connection was marked.
+    Failed,
 }
 
 /// What a connection says to the peer once its exchange ended.
@@ -1032,6 +1075,13 @@ impl End {
             // The bytes of the peer are no longer aligned on frames.
             Self::Violation(error) => (Goodbye::Close(Some(error.reason(limit))), Wait::PeerEnd),
             Self::OutputFinished => (Goodbye::Close(None), Wait::PeerClose),
+            Self::Failed => (
+                Goodbye::Close(Some(CloseReason {
+                    code: CloseCode::Error,
+                    description: None,
+                })),
+                Wait::PeerClose,
+            ),
         }
     }
 }
@@ -1074,13 +1124,16 @@ struct Remainder {
 /// decodes, and the function, through `input` and `output`, until a pass
 /// ends the exchange, and returns why it ended and what it leaves of the
 /// channels of the function. The steps of a pass and their order are the
-/// rule that the rustdoc of `NtexRequest::try_into_websocket` states.
+/// rule that the rustdoc of `NtexRequest::try_into_websocket` states; a
+/// pass that finds `output` ended ends the exchange at [`End::Failed`] when
+/// `stop` is marked then, and at [`End::OutputFinished`] otherwise.
 async fn pump(
     io: &IoBoxed,
     codec: &CheckedCodec,
     limit: usize,
     input: mpsc::Sender<Result<Bytes, Bytes>>,
     mut output: mpsc::Receiver<Bytes>,
+    stop: &ScopeStop,
 ) -> (End, Remainder) {
     let mut assembly = Assembly::default();
     let mut disconnected = io.on_disconnect();
@@ -1156,7 +1209,13 @@ async fn pump(
                         }
                         progress = true;
                     }
-                    Poll::Ready(None) => return Poll::Ready(End::OutputFinished),
+                    Poll::Ready(None) => {
+                        return Poll::Ready(if stop.is_marked() {
+                            End::Failed
+                        } else {
+                            End::OutputFinished
+                        });
+                    }
                     Poll::Pending => {}
                 }
             }
@@ -1204,7 +1263,7 @@ async fn hand_over(
         End::Violation(error) => Some(Err(terminal_error(
             error.reason(limit).description.unwrap_or_default(),
         ))),
-        End::Gone | End::PeerClosed(_) | End::OutputFinished => None,
+        End::Gone | End::PeerClosed(_) | End::OutputFinished | End::Failed => None,
     };
     let handing = async move {
         if let Some(mut input) = input {

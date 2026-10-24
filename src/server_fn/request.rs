@@ -229,9 +229,15 @@ where
     /// frame of the client, which ends it at a refused frame; that reads no
     /// frame once the transport stops, which ends it at the stop of the
     /// transport; or whose writing step finds the outgoing stream ended,
-    /// which ends it at the end of the outgoing stream. The transport stops
-    /// when the stream of the client ends, or when reading or writing the
-    /// transport fails.
+    /// which ends it at a failure of the function when, before that step, a
+    /// task of the `Server::spawn` of
+    /// [`NtexServerFnBackend`](crate::NtexServerFnBackend) that keeps the
+    /// reactive scope of the dispatch of the handlers of this crate that
+    /// prepared the connection has panicked or has been cancelled because a
+    /// panic stopped that scope, as the rustdoc of `NtexServerFnBackend`
+    /// states, and at the end of the outgoing stream otherwise. The
+    /// transport stops when the stream of the client ends, or when reading
+    /// or writing the transport fails.
     ///
     /// While the function keeps the incoming stream without reading it, keeps
     /// the outgoing stream open and gives it no message, and the transport
@@ -279,7 +285,9 @@ where
     /// After an exchange that ends at a Close frame of the client, the task
     /// sends a Close frame with the code and the reason of that frame and
     /// closes the transport. After one that ends at the end of the outgoing
-    /// stream, it sends a Close frame without a code and nothing more, and
+    /// stream or at a failure of the function, it sends a Close frame and
+    /// nothing more, without a code after the end of the outgoing stream and
+    /// with the code 1011 and no reason after a failure of the function, and
     /// closes the transport once it decodes a Close frame of the client,
     /// the transport stops or one second passes. Until then it decodes the
     /// frames of the client and discards them. It checks them as the

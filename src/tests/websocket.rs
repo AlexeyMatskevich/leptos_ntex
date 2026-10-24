@@ -2265,3 +2265,194 @@ lets_expect! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// What the client of a WebSocket server function receives when the output
+// of the function ends, by what ends it.
+// ---------------------------------------------------------------------------
+
+/// The message after which the output of `ending_websocket` ends.
+const LAST: &str = "last";
+
+/// What ends the output of `ending_websocket` once its output stream reads
+/// [`LAST`] from its input; the route provides it through its context.
+#[derive(Clone, Copy, Debug)]
+enum OutputEnd {
+    /// The output stream ends.
+    TheStreamEnds,
+    /// The output stream panics.
+    TheStreamPanics,
+    /// A task that the function started through the `Server::spawn` of
+    /// `NtexServerFnBackend` before it returned panics; the output stream
+    /// stays open.
+    AServerSpawnTaskPanics,
+    /// A task that the function started through
+    /// `leptos::task::spawn_local` before it returned panics; the output
+    /// stream stays open.
+    AnExecutorTaskPanics,
+}
+
+/// Whether `item` is [`LAST`].
+fn is_last(item: &Result<String, ServerFnError>) -> bool {
+    matches!(item, Ok(message) if message == LAST)
+}
+
+#[server(
+    name = EndingWebsocket,
+    prefix = "/api",
+    endpoint = "ending_websocket",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+async fn ending_websocket(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    use futures::{StreamExt, future::ready};
+
+    let end = use_context::<OutputEnd>().expect("the route provides the end of the output");
+    let (fail, failed) = futures::channel::oneshot::channel::<()>();
+    // Resumed rather than raised, so the panic prints nothing into the
+    // output of the leaf that a failed leaf reports.
+    let task = async move {
+        if failed.await.is_ok() {
+            std::panic::resume_unwind(Box::new("a task of the function panics"));
+        }
+    };
+    match end {
+        OutputEnd::AServerSpawnTaskPanics => {
+            <crate::NtexServerFnBackend as server_fn::server::Server<ServerFnError>>::spawn(task)?;
+        }
+        OutputEnd::AnExecutorTaskPanics => leptos::task::spawn_local(task),
+        OutputEnd::TheStreamEnds | OutputEnd::TheStreamPanics => drop(task),
+    }
+    let mut fail = Some(fail);
+    let input: std::pin::Pin<
+        Box<dyn futures::Stream<Item = Result<String, ServerFnError>> + Send>,
+    > = input.into();
+    Ok(input
+        .take_while(move |item| ready(!(matches!(end, OutputEnd::TheStreamEnds) && is_last(item))))
+        .filter_map(move |item| {
+            if !is_last(&item) {
+                return ready(Some(item));
+            }
+            if let OutputEnd::TheStreamPanics = end {
+                std::panic::resume_unwind(Box::new("the output stream panics"));
+            }
+            if let Some(fail) = fail.take() {
+                let _ = fail.send(());
+            }
+            ready(None)
+        })
+        .into())
+}
+
+/// What the client writes before [`LAST`].
+#[derive(Clone, Copy, Debug)]
+enum Earlier {
+    /// Nothing.
+    Nothing,
+    /// The message `one`, whose echo it reads before it writes [`LAST`].
+    AMessage,
+}
+
+/// Serves `ending_websocket` through `handle_server_fns_with_context` with
+/// `end` in its context, answers its handshake, writes what `earlier` names
+/// and then [`LAST`], and returns the frames that the server writes up to
+/// and with its Close frame.
+fn the_end_of_the_output(end: OutputEnd, earlier: Earlier) -> Vec<support::ws::Frame> {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, MemoryPeer, Version};
+        register_explicit::<EndingWebsocket>();
+        let mut peer = MemoryPeer::serve(NtexApp::new().route(
+            "/api/{tail}*",
+            crate::handle_server_fns_with_context(move || provide_context(end)),
+        ))
+        .await;
+        let call = support::ws::handshake(EndingWebsocket::PATH);
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        let status = peer.response(&call).await.head.status;
+        assert_eq!(status, 101, "the handshake switches protocols");
+        let mut frames = Vec::new();
+        if let Earlier::AMessage = earlier {
+            peer.send(&a_message("one"));
+            frames.extend(peer.frames(1).await);
+        }
+        peer.send(&a_message(LAST));
+        loop {
+            let frame = peer.frames(1).await.remove(0);
+            let closing = frame.opcode == ntex::ws::OpCode::Close;
+            frames.push(frame);
+            if closing {
+                return frames;
+            }
+        }
+    })
+}
+
+/// The echo of the message `value` in one binary frame of the server.
+fn echo_frame(value: &str) -> support::ws::Frame {
+    support::ws::Frame {
+        fin: true,
+        opcode: ntex::ws::OpCode::Binary,
+        payload: encoded(value),
+    }
+}
+
+/// A Close frame of the server whose payload is `payload`.
+fn close_frame(payload: &[u8]) -> support::ws::Frame {
+    support::ws::Frame {
+        fin: true,
+        opcode: ntex::ws::OpCode::Close,
+        payload: payload.to_vec(),
+    }
+}
+
+lets_expect! {
+    expect(the_end_of_the_output(end, earlier)) as the_close_of_a_connection_at_the_end_of_its_output {
+        let earlier = Earlier::Nothing;
+        when the_output_stream_ends {
+            let end = OutputEnd::TheStreamEnds;
+            to closes_without_a_code { equal(vec![close_frame(&[])]) }
+            when after_a_message {
+                let earlier = Earlier::AMessage;
+                to sends_the_message_then_closes_without_a_code {
+                    equal(vec![echo_frame("one"), close_frame(&[])])
+                }
+            }
+        }
+        when the_output_stream_panics {
+            let end = OutputEnd::TheStreamPanics;
+            to closes_with_1011 { equal(vec![close_frame(&1011_u16.to_be_bytes())]) }
+            when after_a_message {
+                let earlier = Earlier::AMessage;
+                to sends_the_message_then_closes_with_1011 {
+                    equal(vec![echo_frame("one"), close_frame(&1011_u16.to_be_bytes())])
+                }
+            }
+        }
+        when a_task_that_the_function_started_through_server_spawn_panics {
+            let end = OutputEnd::AServerSpawnTaskPanics;
+            to closes_with_1011 { equal(vec![close_frame(&1011_u16.to_be_bytes())]) }
+            when after_a_message {
+                let earlier = Earlier::AMessage;
+                to sends_the_message_then_closes_with_1011 {
+                    equal(vec![echo_frame("one"), close_frame(&1011_u16.to_be_bytes())])
+                }
+            }
+        }
+        when a_task_that_the_function_started_through_the_executor_panics {
+            let end = OutputEnd::AnExecutorTaskPanics;
+            to closes_with_1011 { equal(vec![close_frame(&1011_u16.to_be_bytes())]) }
+            when after_a_message {
+                let earlier = Earlier::AMessage;
+                to sends_the_message_then_closes_with_1011 {
+                    equal(vec![echo_frame("one"), close_frame(&1011_u16.to_be_bytes())])
+                }
+            }
+        }
+    }
+}

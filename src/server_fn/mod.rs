@@ -213,7 +213,9 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// client leaves before the answer, and when the task of an upgraded connection
 /// stops waiting for the function after the exchange of messages ended, which
 /// the rustdoc of `try_into_websocket` states. Detecting a transport disconnect
-/// can be delayed while the input of the function stays full.
+/// can be delayed while the input of the function stays full. The rustdoc of
+/// `try_into_websocket` also states how a panic that stops the reactive scope
+/// of such a dispatch changes the Close frame of its upgraded connection.
 pub struct NtexServerFnBackend;
 
 impl<Error, InputStreamError, OutputStreamError> Server<Error, InputStreamError, OutputStreamError>
@@ -229,6 +231,7 @@ where
     fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Result<(), Error> {
         use futures::FutureExt;
         let scope = leptos::context::use_context::<websocket::ConnectionScope>();
+        let stop = scope.as_ref().map(websocket::ConnectionScope::stop);
         let future = async move {
             if let Some(scope) = scope {
                 futures::pin_mut!(future);
@@ -245,7 +248,16 @@ where
                 let held = life.hold(future);
                 crate::owner::spawn(
                     Box::pin(async move {
-                        let _ = held.await;
+                        // `held` destroys the future, with the output of a
+                        // connection that the future may hold, in the poll in
+                        // which it returns the cause of the stop, so the mark
+                        // is set before the task of that connection, which
+                        // runs on this thread, sees the output ended.
+                        if held.await.is_err()
+                            && let Some(stop) = stop
+                        {
+                            stop.mark();
+                        }
                     }),
                     Some(life.place()),
                 )

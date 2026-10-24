@@ -1229,6 +1229,12 @@ lets_expect! {
                 equal((Goodbye::Close(None), Wait::PeerClose))
             }
         }
+        when the_output_of_the_function_ended_after_a_stop_of_its_scope {
+            let end = End::Failed;
+            to closes_with_1011_without_a_reason_and_waits_for_the_close_of_the_client {
+                equal((Goodbye::Close(Some(CloseReason { code: CloseCode::Error, description: None })), Wait::PeerClose))
+            }
+        }
         when the_client_broke_the_protocol {
             when by_a_frame_that_the_crate_refuses {
                 let end = End::Violation(FrameError::Protocol("invalid close code"));
@@ -1265,7 +1271,7 @@ lets_expect! {
 }
 
 lets_expect! {
-    expect(Connection::new::<ServerFnError>(&LeptosServerFnConfig::new(), None).0.closing_wait) as the_closing_wait_of_a_connection {
+    expect(Connection::new::<ServerFnError>(&LeptosServerFnConfig::new(), None, ScopeStop::default()).0.closing_wait) as the_closing_wait_of_a_connection {
         to is_one_second_by_default { equal(ntex::time::Millis(1_000)) }
     }
 }
