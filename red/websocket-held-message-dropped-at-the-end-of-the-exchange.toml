@@ -1,23 +1,28 @@
-about = "the message that the exchange holds for the input when it ends is dropped in place of being offered to the input"
+about = "the message that the exchange holds for the input when it ends is dropped in place of being given to the input"
 spec = "src/server_fn/websocket_flow_specs.rs"
 target = "lib"
 fails = [
     "server_fn::websocket::flow_specs::expect_a_message_taken_as_the_output_ends::to_reaches_the_input",
-    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::to_ends_after_the_held_message_and_the_terminal_error",
-    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::when_the_input_has_room_for_one_message::to_ends_after_the_held_message",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::to_delivers_the_queue_and_the_held_message",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_output_finished::when_a_message_is_held::to_ends_after_the_held_message",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_output_finished::when_a_message_is_held::when_the_input_has_room_for_one_message::to_ends_after_the_held_message",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_output_finished::when_a_message_is_held::when_the_input_is_full::to_ends_after_what_it_held_and_the_held_message",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_peer_closed::when_a_message_is_held::to_ends_after_the_held_message",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_peer_closed::when_a_message_is_held::when_the_input_has_room_for_one_message::to_ends_after_the_held_message",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_peer_closed::when_a_message_is_held::when_the_input_is_full::to_ends_after_what_it_held_and_the_held_message",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_peer_is_gone::when_a_message_is_held::to_ends_after_the_held_message",
     "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_peer_is_gone::when_a_message_is_held::when_the_input_has_room_for_one_message::to_ends_after_the_held_message",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_peer_is_gone::when_a_message_is_held::when_the_input_is_full::to_ends_after_what_it_held_and_the_held_message",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::to_ends_after_the_held_message_and_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::when_the_input_has_room_for_one_message::to_ends_after_the_held_message_and_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_input_that_an_exchange_leaves::when_the_task_refused_a_frame::when_a_message_is_held::when_the_input_is_full::to_ends_after_what_it_held_the_held_message_and_the_terminal_error",
 ]
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-        let _ = input.try_send(Ok(message));
+            for message in held.map(Ok).into_iter().chain(error) {
 """
 replace = """
-        let _ = message;
+            for message in held.filter(|_| false).map(Ok).into_iter().chain(error) {
 """

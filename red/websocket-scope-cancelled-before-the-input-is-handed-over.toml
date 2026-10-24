@@ -1,0 +1,21 @@
+about = "the tasks of the dispatch of a WebSocket server function are cancelled as soon as the exchange of its connection ends, before the function has read the input that the exchange left"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_input_at_the_end_of_a_connection::when_a_message_and_a_close_arrive_in_one_write::to_reads_the_message",
+    "tests::websocket::expect_input_at_the_end_of_a_connection::when_a_message_and_the_end_of_the_stream_arrive_in_one_write::to_reads_the_message",
+    "tests::websocket::expect_input_at_the_end_of_a_connection::when_a_frame_is_invalid_after_a_valid_message::to_reads_the_message_then_the_error_of_the_refusal",
+    "tests::websocket::expect_input_at_the_end_of_a_connection::when_a_frame_is_invalid_after_as_many_messages_as_the_input_holds::to_reads_the_messages_then_the_error_of_the_refusal",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            hand_over(remainder, &end, limit, terminal_error, done, closing_wait).await;
+            // Also dropped with the task when the task is dropped before this.
+            drop(cancel);
+"""
+replace = """
+            drop(cancel);
+            hand_over(remainder, &end, limit, terminal_error, done, closing_wait).await;
+"""

@@ -3,7 +3,7 @@ spec = "src/server_fn/websocket_flow_specs.rs"
 target = "lib"
 fails = [
     "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_a_frame_is_invalid_after_a_valid_message::to_delivers_the_message_then_the_error",
-    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::to_delivers_what_the_queue_held",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::to_delivers_the_queue_and_the_held_message",
     "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_two_messages_and_a_close_precede_the_end::to_delivers_both_messages",
 ]
 

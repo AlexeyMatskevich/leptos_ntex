@@ -10,8 +10,8 @@ fails = [
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-        close(&io, &codec, end.farewell(limit), closing_wait).await;
+            close(&io, &codec, farewell, closing_wait).await;
 """
 replace = """
-        close(&io, &CheckedCodec::new(limit), end.farewell(limit), closing_wait).await;
+            close(&io, &CheckedCodec::new(limit), farewell, closing_wait).await;
 """

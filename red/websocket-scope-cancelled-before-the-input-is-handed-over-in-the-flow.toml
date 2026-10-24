@@ -1,0 +1,18 @@
+about = "the tasks of the dispatch of a WebSocket server function are cancelled as soon as the exchange of its connection ends, before the function has read the input that the exchange left"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::to_does_not_end_the_hand_over_before_the_input_is_read",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            hand_over(remainder, &end, limit, terminal_error, done, closing_wait).await;
+            // Also dropped with the task when the task is dropped before this.
+            drop(cancel);
+"""
+replace = """
+            drop(cancel);
+            hand_over(remainder, &end, limit, terminal_error, done, closing_wait).await;
+"""

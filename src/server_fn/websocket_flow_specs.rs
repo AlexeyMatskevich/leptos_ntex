@@ -26,12 +26,12 @@ struct Flow {
     /// The server half of the transport.
     io: IoRef,
     /// The input of the server function.
-    input: mpsc::Receiver<Result<Bytes, Bytes>>,
+    input: Input,
     /// The output of the server function.
     output: mpsc::Sender<Bytes>,
     /// The receiver of the `cancel` of the connection: [`serve`] drops
-    /// that sender when the pump of the connection returns, or with the
-    /// task of the connection.
+    /// that sender when [`hand_over`] returns, or with the task of the
+    /// connection.
     ended: oneshot::Receiver<()>,
 }
 
@@ -143,7 +143,8 @@ struct PausedConsumer {
     /// length.
     delivered: Vec<u32>,
     /// Whether the sender of [`Flow::ended`] was dropped after the server
-    /// half of the transport was terminated.
+    /// half of the transport was terminated and the input was read to its
+    /// end.
     ended: bool,
 }
 
@@ -152,7 +153,7 @@ struct PausedConsumer {
 /// names once the input holds a message and the runtime settled, counts
 /// the messages that the input holds, reads the input until a settled
 /// runtime brings no more messages, and then terminates the server half of
-/// the transport.
+/// the transport and reads the input to its end.
 fn a_paused_consumer(buffer: usize, output: Output) -> PausedConsumer {
     runtime::run(move || async move {
         let mut flow = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
@@ -185,7 +186,7 @@ fn a_paused_consumer(buffer: usize, output: Output) -> PausedConsumer {
             .expect("the transport is open")
             / READY_FRAME;
         let mut delivered = Vec::new();
-        while let Ok(message) = flow.input.try_recv() {
+        while let Ok(message) = flow.input.queue.try_recv() {
             delivered.push(index_of(&message));
         }
         let held = delivered.len();
@@ -194,7 +195,7 @@ fn a_paused_consumer(buffer: usize, output: Output) -> PausedConsumer {
         loop {
             runtime::settle().await;
             let before = delivered.len();
-            while let Ok(message) = flow.input.try_recv() {
+            while let Ok(message) = flow.input.queue.try_recv() {
                 delivered.push(index_of(&message));
             }
             if delivered.len() == before {
@@ -202,7 +203,12 @@ fn a_paused_consumer(buffer: usize, output: Output) -> PausedConsumer {
             }
         }
         flow.io.terminate();
-        let ended = runtime::within("the return of the pump", &mut flow.ended)
+        while let Some(message) =
+            runtime::within("the next item of the input", flow.input.next()).await
+        {
+            delivered.push(index_of(&message));
+        }
+        let ended = runtime::within("the end of the hand-over", &mut flow.ended)
             .await
             .is_err();
         PausedConsumer {
@@ -487,7 +493,8 @@ impl Sent {
 enum Application {
     /// Once the client has written, until the input ends.
     Reading,
-    /// Once the exchange has ended.
+    /// Once the server half of the transport stopped and the runtime
+    /// settled, until the input ends.
     ReadingAfterTheEnd,
     /// Never: it drops its input before the client writes.
     Dropped,
@@ -499,56 +506,61 @@ struct Delivery {
     /// What the input gave, in order, until it ended; nothing when the
     /// function dropped its input.
     delivered: Vec<Seen>,
-    /// Whether the sender of [`Flow::ended`] was dropped.
+    /// Whether the sender of [`Flow::ended`] was dropped once the input
+    /// ended, or once the function dropped it and the client wrote.
     ended: bool,
+    /// For [`Application::ReadingAfterTheEnd`], whether that sender had
+    /// been dropped before the function read its input.
+    ended_before_reading: Option<bool>,
 }
 
 /// Writes the bytes of `sent` on the client half of the transport of a
 /// connection with 1 as `ws_channel_buffer` and then drops that half,
 /// with no yield in between, so that the server half reads the end of
 /// the stream after those bytes. The input is read as `application`
-/// tells.
+/// tells; the function keeps its output open without giving it a message.
 fn before_the_end(sent: Sent, application: Application) -> Delivery {
     runtime::run(move || async move {
         let Flow {
             peer,
+            io,
             mut input,
+            output: _output,
             mut ended,
-            ..
         } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(1));
         if let Application::Dropped = application {
             drop(input);
             peer.send(&sent.bytes());
             drop(peer);
-            let ended = runtime::within("the end of the exchange", &mut ended)
+            let ended = runtime::within("the end of the hand-over", &mut ended)
                 .await
                 .is_err();
             return Delivery {
                 delivered: Vec::new(),
                 ended,
+                ended_before_reading: None,
             };
         }
         peer.send(&sent.bytes());
         drop(peer);
-        let mut finished = false;
+        let mut ended_before_reading = None;
         if let Application::ReadingAfterTheEnd = application {
-            finished = runtime::within("the end of the exchange", &mut ended)
-                .await
-                .is_err();
+            reached("the stop of the transport", || io.is_closed()).await;
+            runtime::settle().await;
+            ended_before_reading = Some(!matches!(ended.try_recv(), Ok(None)));
         }
         let mut delivered = Vec::new();
         while let Some(message) = runtime::within("the next item of the input", input.next()).await
         {
             delivered.push(seen(&message));
         }
-        if let Application::Reading = application {
-            finished = runtime::within("the end of the exchange", &mut ended)
-                .await
-                .is_err();
-        }
+        let ended = runtime::within("the end of the hand-over", &mut ended)
+            .await
+            .is_err();
         Delivery {
             delivered,
-            ended: finished,
+            ended,
+            ended_before_reading,
         }
     })
 }
@@ -558,26 +570,29 @@ lets_expect! {
         let sent = Sent::OneMessage;
         let application = Application::Reading;
         to delivers_the_message { have(delivered) equal(vec![Seen::Message(0)]) }
-        to ends_the_exchange { have(ended) be_true }
+        to ends_the_hand_over_once_the_input_ended { have(ended) be_true }
         when two_messages_and_a_close_precede_the_end {
             let sent = Sent::TwoMessagesAndAClose;
             to delivers_both_messages { have(delivered) equal(vec![Seen::Message(0), Seen::Message(1)]) }
-            to ends_the_exchange { have(ended) be_true }
+            to ends_the_hand_over_once_the_input_ended { have(ended) be_true }
         }
         when a_frame_is_invalid_after_a_valid_message {
             let sent = Sent::AMessageAndAnInvalidFrame;
             to delivers_the_message_then_the_error { have(delivered) equal(vec![Seen::Message(0), Seen::Error]) }
-            to ends_the_exchange { have(ended) be_true }
+            to ends_the_hand_over_once_the_input_ended { have(ended) be_true }
         }
         when the_application_reads_only_after_the_transport_ended {
             let sent = Sent::FiveMessages;
             let application = Application::ReadingAfterTheEnd;
-            to delivers_what_the_queue_held { have(delivered) equal(vec![Seen::Message(0), Seen::Message(1)]) }
-            to ends_the_exchange { have(ended) be_true }
+            to delivers_the_queue_and_the_held_message {
+                have(delivered) equal(vec![Seen::Message(0), Seen::Message(1), Seen::Message(2)])
+            }
+            to does_not_end_the_hand_over_before_the_input_is_read { have(ended_before_reading) equal(Some(false)) }
+            to ends_the_hand_over_once_the_input_ended { have(ended) be_true }
         }
         when the_application_dropped_its_input {
             let application = Application::Dropped;
-            to ends_the_exchange { have(ended) be_true }
+            to ends_the_hand_over { have(ended) be_true }
         }
     }
 }
@@ -1206,18 +1221,20 @@ const END_CEILING: ntex::time::Millis = ntex::time::Millis(5_000);
 /// What the client of a connection read once its exchange ended.
 #[derive(Debug)]
 struct ClientEnd {
-    /// The Close frame of the server.
-    goodbye: client::Frame,
+    /// The Close frame of the server, when the client read it within
+    /// [`END_CEILING`]; `None` otherwise.
+    goodbye: Option<client::Frame>,
     /// The bytes that followed it up to the end of the connection, when
-    /// the client read that end within [`END_CEILING`]; `None` otherwise.
+    /// the client read that end within [`END_CEILING`] after it; `None`
+    /// otherwise.
     after_the_close: Option<Vec<u8>>,
 }
 
 /// Ends the exchange of a connection with `closing_wait` as its closing
 /// wait, whose function keeps its input without reading it, as `ending`
-/// tells, and reads as the client the Close frame of the server and then,
-/// for at most [`END_CEILING`], up to the end of the connection; the
-/// client writes nothing after `ending`.
+/// tells, and reads as the client, for at most [`END_CEILING`] each, the
+/// Close frame of the server and then up to the end of the connection;
+/// the client writes nothing after `ending`.
 fn the_close_for_the_client(ending: Ending, closing_wait: ntex::time::Millis) -> ClientEnd {
     runtime::run(move || async move {
         let (client, server) = IoTest::create();
@@ -1238,10 +1255,15 @@ fn the_close_for_the_client(ending: Ending, closing_wait: ntex::time::Millis) ->
             drop(output.take());
         }
         peer.send(&ending.bytes());
-        let goodbye = peer.frames(1).await.remove(0);
+        let Ok(mut goodbye) = ntex::time::timeout(END_CEILING, peer.frames(1)).await else {
+            return ClientEnd {
+                goodbye: None,
+                after_the_close: None,
+            };
+        };
         let ended = ntex::time::timeout(END_CEILING, peer.read_to_end()).await;
         ClientEnd {
-            goodbye,
+            goodbye: Some(goodbye.remove(0)),
             after_the_close: ended.ok().map(|ended| ended.after_head),
         }
     })
@@ -1252,7 +1274,7 @@ lets_expect! {
         when the_client_closed_first {
             let ending = Ending::TheClientCloses;
             let closing_wait = A_LONG_CLOSING_WAIT;
-            to receives_the_echo_of_its_close { have(goodbye) equal(close_frame(1000, "bye")) }
+            to receives_the_echo_of_its_close { have(goodbye) equal(Some(close_frame(1000, "bye"))) }
             to sees_the_connection_end_after_the_echo_before_the_closing_wait {
                 have(after_the_close) equal(Some(Vec::<u8>::new()))
             }
@@ -1260,7 +1282,7 @@ lets_expect! {
         when the_output_of_the_function_finished_and_the_client_stays_silent {
             let ending = Ending::TheOutputEnds;
             let closing_wait = ntex::time::Millis(100);
-            to receives_a_close_without_a_code { have(goodbye) equal(close_frame_without_a_code()) }
+            to receives_a_close_without_a_code { have(goodbye) equal(Some(close_frame_without_a_code())) }
             to sees_the_connection_end_after_the_closing_wait {
                 have(after_the_close) equal(Some(Vec::<u8>::new()))
             }
@@ -1269,7 +1291,7 @@ lets_expect! {
             let ending = Ending::AFrameWithReservedBits;
             let closing_wait = ntex::time::Millis(100);
             to receives_a_close_with_1002 {
-                have(goodbye) equal(close_frame(1002, "reserved frame bits without an extension"))
+                have(goodbye) equal(Some(close_frame(1002, "reserved frame bits without an extension")))
             }
             to sees_the_connection_end_after_the_closing_wait {
                 have(after_the_close) equal(Some(Vec::<u8>::new()))
@@ -2226,7 +2248,7 @@ enum Left {
     Gone,
 }
 
-/// What the receiver of an input gave once [`hand_over`] returned.
+/// What the receiver of an input gave while [`hand_over`] ran.
 #[derive(Debug, PartialEq, Eq)]
 struct Received {
     /// Its messages.
@@ -2249,47 +2271,81 @@ fn the_description(description: String) -> Bytes {
     Bytes::from(description)
 }
 
+/// `end` as a value of its own.
+fn owned(end: &End) -> End {
+    match end {
+        End::Gone => End::Gone,
+        End::PeerClosed(reason) => End::PeerClosed(reason.clone()),
+        End::Violation(error) => End::Violation(*error),
+        End::OutputFinished => End::OutputFinished,
+    }
+}
+
 /// Hands over to the input that `left` describes, after `end`, `held` as
-/// the message that the exchange held, with [`CLOSING_LIMIT`] and
-/// [`the_description`]; returns what the receiver of the input gives then
-/// without waiting, or `None` when the input has no receiver.
+/// the message that the exchange held, with [`CLOSING_LIMIT`],
+/// [`the_description`] and [`A_LONG_CLOSING_WAIT`], while the function
+/// reads the input until it ends; returns what the function read once both
+/// ended, or `None` when the input has no receiver.
 fn handed_over(end: &End, held: Option<&'static [u8]>, left: Left) -> Option<Received> {
-    let (mut sender, receiver) = match left {
-        Left::WithRoom => mpsc::channel(1),
-        _ => mpsc::channel(0),
-    };
-    if let Left::Full = left {
-        sender
-            .try_send(Ok(Bytes::from_static(QUEUED)))
-            .expect("the input has room for one message");
-    }
-    let receiver = match left {
-        Left::WithoutItsReceiver | Left::Gone => None,
-        _ => Some(receiver),
-    };
-    let input = match left {
-        Left::Gone => None,
-        _ => Some(sender),
-    };
-    let remainder = Remainder {
-        input,
-        held: held.map(Bytes::from_static),
-    };
-    hand_over(remainder, end, CLOSING_LIMIT, the_description);
-    let mut receiver = receiver?;
-    let mut messages = Vec::new();
-    loop {
-        match receiver.try_recv() {
-            Ok(message) => messages.push(message),
-            Err(mpsc::TryRecvError::Closed) => return ended_after(messages),
-            Err(mpsc::TryRecvError::Empty) => {
-                return Some(Received {
-                    messages,
-                    ended: false,
-                });
-            }
+    let end = owned(end);
+    runtime::run(move || async move {
+        let (mut sender, queue) = match left {
+            Left::WithRoom => mpsc::channel(1),
+            _ => mpsc::channel(0),
+        };
+        if let Left::Full = left {
+            sender
+                .try_send(Ok(Bytes::from_static(QUEUED)))
+                .expect("the input has room for one message");
         }
-    }
+        let (done_tx, done) = oneshot::channel();
+        let input = Input {
+            queue,
+            done: Some(done_tx),
+        };
+        let input = match left {
+            Left::WithoutItsReceiver | Left::Gone => {
+                drop(input);
+                None
+            }
+            _ => Some(input),
+        };
+        let sender = match left {
+            Left::Gone => None,
+            _ => Some(sender),
+        };
+        let (_output, output) = mpsc::channel(0);
+        let remainder = Remainder {
+            input: sender,
+            held: held.map(Bytes::from_static),
+            output,
+        };
+        let handing = hand_over(
+            remainder,
+            &end,
+            CLOSING_LIMIT,
+            the_description,
+            done,
+            A_LONG_CLOSING_WAIT,
+        );
+        let Some(mut input) = input else {
+            runtime::within("the return of the hand-over", handing).await;
+            return None;
+        };
+        let reading = async {
+            let mut messages = Vec::new();
+            while let Some(message) = input.next().await {
+                messages.push(message);
+            }
+            messages
+        };
+        let ((), messages) = runtime::within(
+            "the return of the hand-over and the end of the input",
+            futures::future::join(handing, reading),
+        )
+        .await;
+        ended_after(messages)
+    })
 }
 
 // The variants of `End` are the rows: `End` has no other (see its
@@ -2326,7 +2382,7 @@ lets_expect! {
                 }
                 when the_input_is_full {
                     let left = Left::Full;
-                    to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                    to ends_after_what_it_held_and_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED)), Ok(Bytes::from_static(HELD))])) }
                 }
                 when the_function_dropped_the_receiver {
                     let left = Left::WithoutItsReceiver;
@@ -2366,7 +2422,7 @@ lets_expect! {
                 }
                 when the_input_is_full {
                     let left = Left::Full;
-                    to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                    to ends_after_what_it_held_and_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED)), Ok(Bytes::from_static(HELD))])) }
                 }
                 when the_function_dropped_the_receiver {
                     let left = Left::WithoutItsReceiver;
@@ -2406,7 +2462,7 @@ lets_expect! {
                 }
                 when the_input_is_full {
                     let left = Left::Full;
-                    to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                    to ends_after_what_it_held_and_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED)), Ok(Bytes::from_static(HELD))])) }
                 }
                 when the_function_dropped_the_receiver {
                     let left = Left::WithoutItsReceiver;
@@ -2420,46 +2476,14 @@ lets_expect! {
         }
         when the_task_refused_a_frame {
             let end = End::Violation(FrameError::Protocol("invalid close code"));
-            to ends_after_the_terminal_error {
-                equal(ended_after(vec![Err(Bytes::from_static(b"invalid close code"))]))
-            }
-            // The failure gives the terminal error its description, and the
-            // input takes the error whatever the failure, so the failures
-            // other than the default one are not crossed with the input and
-            // the held message.
-            when by_a_frame_that_ntex_refuses {
-                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::BadOpCode));
-                to ends_after_the_terminal_error {
-                    equal(ended_after(vec![Err(Bytes::from_static(b"Bad web socket op code"))]))
-                }
-            }
-            when by_invalid_text {
-                let end = End::Violation(FrameError::InvalidText);
-                to ends_after_the_terminal_error {
-                    equal(ended_after(vec![Err(Bytes::from_static(b"text frame payload is not valid UTF-8"))]))
-                }
-            }
-            when by_a_message_over_the_limit {
-                let end = End::Violation(FrameError::TooBig);
-                to ends_after_the_terminal_error {
-                    equal(ended_after(vec![Err(Bytes::from_static(b"message exceeds limit of 64 bytes"))]))
-                }
-            }
-            when by_a_frame_over_the_frame_limit_of_ntex {
-                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::Overflow));
-                to ends_after_the_terminal_error {
-                    equal(ended_after(vec![Err(Bytes::from_static(b"message exceeds limit of 64 bytes"))]))
-                }
-            }
+            to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"invalid close code"))])) }
             when the_input_has_room_for_one_message {
                 let left = Left::WithRoomForOne;
-                to ends_after_the_terminal_error {
-                    equal(ended_after(vec![Err(Bytes::from_static(b"invalid close code"))]))
-                }
+                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"invalid close code"))])) }
             }
             when the_input_is_full {
                 let left = Left::Full;
-                to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                to ends_after_what_it_held_and_the_terminal_error { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED)), Err(Bytes::from_static(b"invalid close code"))])) }
             }
             when the_function_dropped_the_receiver {
                 let left = Left::WithoutItsReceiver;
@@ -2471,19 +2495,14 @@ lets_expect! {
             }
             when a_message_is_held {
                 let held = Some(HELD);
-                to ends_after_the_held_message_and_the_terminal_error {
-                    equal(ended_after(vec![
-                        Ok(Bytes::from_static(HELD)),
-                        Err(Bytes::from_static(b"invalid close code")),
-                    ]))
-                }
+                to ends_after_the_held_message_and_the_terminal_error { equal(ended_after(vec![Ok(Bytes::from_static(HELD)), Err(Bytes::from_static(b"invalid close code"))])) }
                 when the_input_has_room_for_one_message {
                     let left = Left::WithRoomForOne;
-                    to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                    to ends_after_the_held_message_and_the_terminal_error { equal(ended_after(vec![Ok(Bytes::from_static(HELD)), Err(Bytes::from_static(b"invalid close code"))])) }
                 }
                 when the_input_is_full {
                     let left = Left::Full;
-                    to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+                    to ends_after_what_it_held_the_held_message_and_the_terminal_error { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED)), Ok(Bytes::from_static(HELD)), Err(Bytes::from_static(b"invalid close code"))])) }
                 }
                 when the_function_dropped_the_receiver {
                     let left = Left::WithoutItsReceiver;
@@ -2494,6 +2513,223 @@ lets_expect! {
                     to not_panic
                 }
             }
+            // The failure gives the terminal error its description, and the
+            // input takes the error whatever the failure, so the failures
+            // other than the default one are not crossed with the input and
+            // the held message.
+            when by_a_frame_that_ntex_refuses {
+                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::BadOpCode));
+                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"Bad web socket op code"))])) }
+            }
+            when by_invalid_text {
+                let end = End::Violation(FrameError::InvalidText);
+                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"text frame payload is not valid UTF-8"))])) }
+            }
+            when by_a_message_over_the_limit {
+                let end = End::Violation(FrameError::TooBig);
+                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"message exceeds limit of 64 bytes"))])) }
+            }
+            when by_a_frame_over_the_frame_limit_of_ntex {
+                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::Overflow));
+                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"message exceeds limit of 64 bytes"))])) }
+            }
+        }
+    }
+}
+
+/// What a function does with its input while [`hand_over`] waits.
+#[derive(Clone, Copy, Debug)]
+enum Reader {
+    /// Reads it to its end and keeps it.
+    ReadsItToItsEnd,
+    /// Drops it.
+    DropsIt,
+    /// Keeps it without reading it.
+    KeepsItWithoutReadingIt,
+}
+
+/// What a function does with its output while [`hand_over`] waits, before
+/// it does what [`Reader`] names with its input.
+#[derive(Clone, Copy, Debug)]
+enum Writer {
+    /// Keeps it open without giving it a message.
+    KeepsItOpen,
+    /// Gives it [`GIVEN`] messages, one at a time with the runtime settled
+    /// after each.
+    GivesItMessages,
+    /// Ends it.
+    EndsIt,
+}
+
+/// The number of messages of [`Writer::GivesItMessages`]: more than an
+/// output with 0 as its buffer takes from its one sender.
+const GIVEN: usize = 3;
+
+/// A short wait of [`hand_over`].
+const A_SHORT_WAIT: ntex::time::Millis = ntex::time::Millis(100);
+
+/// How long [`waiting`] waits for the return of [`hand_over`] once the
+/// function did what [`Reader`] names: far above [`A_SHORT_WAIT`] and far
+/// below [`A_LONG_CLOSING_WAIT`].
+const RETURN_CEILING: ntex::time::Millis = ntex::time::Millis(5_000);
+
+/// When [`hand_over`] returned, as [`waiting`] saw it.
+#[derive(Debug)]
+struct Waited {
+    /// Whether it had returned before the function did what [`Reader`]
+    /// names, once the function did what [`Writer`] names with its output
+    /// and the runtime settled.
+    returned_before_the_reader: bool,
+    /// Whether it returned within [`RETURN_CEILING`] after that.
+    returned: bool,
+    /// The number of messages that the output took from the function.
+    taken: usize,
+}
+
+/// Runs [`hand_over`] after an exchange that ended at the stop of the
+/// transport and left an empty input with room for one message and no held
+/// message, with `wait`; the function does what `writer` names with its
+/// output and then what `reader` names with its input.
+fn waiting(reader: Reader, writer: Writer, wait: ntex::time::Millis) -> Waited {
+    runtime::run(move || async move {
+        let (sender, queue) = mpsc::channel(0);
+        let (done_tx, done) = oneshot::channel();
+        let mut input = Input {
+            queue,
+            done: Some(done_tx),
+        };
+        let (mut output_tx, output) = mpsc::channel(0);
+        let remainder = Remainder {
+            input: Some(sender),
+            held: None,
+            output,
+        };
+        let (returned_tx, mut returned_rx) = oneshot::channel();
+        ntex::rt::spawn(async move {
+            hand_over(
+                remainder,
+                &End::Gone,
+                CLOSING_LIMIT,
+                the_description,
+                done,
+                wait,
+            )
+            .await;
+            let _ = returned_tx.send(());
+        });
+        let mut taken = 0;
+        match writer {
+            Writer::KeepsItOpen => {}
+            Writer::GivesItMessages => {
+                for _ in 0..GIVEN {
+                    if output_tx.try_send(Bytes::from_static(b"out")).is_ok() {
+                        taken += 1;
+                    }
+                    runtime::settle().await;
+                }
+            }
+            Writer::EndsIt => output_tx.close_channel(),
+        }
+        runtime::settle().await;
+        let returned_before_the_reader = matches!(returned_rx.try_recv(), Ok(Some(())));
+        match reader {
+            Reader::ReadsItToItsEnd => {
+                while runtime::within("the next item of the input", input.next())
+                    .await
+                    .is_some()
+                {}
+            }
+            Reader::DropsIt => drop(input),
+            Reader::KeepsItWithoutReadingIt => {}
+        }
+        let returned = ntex::time::timeout(RETURN_CEILING, returned_rx)
+            .await
+            .is_ok_and(|returned| returned.is_ok());
+        Waited {
+            returned_before_the_reader,
+            returned,
+            taken,
+        }
+    })
+}
+
+lets_expect! {
+    expect(waiting(reader, writer, wait)) as the_wait_of_a_hand_over {
+        let reader = Reader::ReadsItToItsEnd;
+        let writer = Writer::KeepsItOpen;
+        let wait = A_LONG_CLOSING_WAIT;
+        to does_not_return_before_the_function_is_done_with_its_input { have(returned_before_the_reader) be_false }
+        to returns_once_the_function_read_its_input_to_its_end { have(returned) be_true }
+        when the_function_gives_its_output_messages {
+            let writer = Writer::GivesItMessages;
+            to takes_and_drops_each_of_them { have(taken) equal(GIVEN) }
+            to does_not_return_before_the_function_is_done_with_its_input { have(returned_before_the_reader) be_false }
+            to returns_once_the_function_read_its_input_to_its_end { have(returned) be_true }
+        }
+        when the_function_ends_its_output {
+            let writer = Writer::EndsIt;
+            to does_not_return_before_the_function_is_done_with_its_input { have(returned_before_the_reader) be_false }
+            to returns_once_the_function_read_its_input_to_its_end { have(returned) be_true }
+        }
+        when the_function_drops_its_input {
+            let reader = Reader::DropsIt;
+            to does_not_return_before_the_function_is_done_with_its_input { have(returned_before_the_reader) be_false }
+            to returns_once_the_function_dropped_its_input { have(returned) be_true }
+        }
+        when the_function_keeps_its_input_without_reading_it {
+            let reader = Reader::KeepsItWithoutReadingIt;
+            let wait = A_SHORT_WAIT;
+            to returns_once_the_wait_passed { have(returned) be_true }
+        }
+    }
+}
+
+/// Runs [`hand_over`] with [`A_SHORT_WAIT`] after an exchange that ended
+/// at a refused frame and left a full input that holds [`QUEUED`] and
+/// [`HELD`] as the held message, while the function keeps its input without
+/// reading it; once `hand_over` returned, within [`RETURN_CEILING`], reads
+/// the input until it ends and returns what it gave, or `None` when
+/// `hand_over` did not return by then.
+fn left_when_the_wait_passed() -> Option<Received> {
+    runtime::run(|| async {
+        let (mut sender, queue) = mpsc::channel(0);
+        sender
+            .try_send(Ok(Bytes::from_static(QUEUED)))
+            .expect("the input has room for one message");
+        let (done_tx, done) = oneshot::channel();
+        let mut input = Input {
+            queue,
+            done: Some(done_tx),
+        };
+        let (_output, output) = mpsc::channel(0);
+        let remainder = Remainder {
+            input: Some(sender),
+            held: Some(Bytes::from_static(HELD)),
+            output,
+        };
+        let end = End::Violation(FrameError::Protocol("invalid close code"));
+        let handing = hand_over(
+            remainder,
+            &end,
+            CLOSING_LIMIT,
+            the_description,
+            done,
+            A_SHORT_WAIT,
+        );
+        ntex::time::timeout(RETURN_CEILING, handing).await.ok()?;
+        let mut messages = Vec::new();
+        while let Some(message) = runtime::within("the next item of the input", input.next()).await
+        {
+            messages.push(message);
+        }
+        ended_after(messages)
+    })
+}
+
+lets_expect! {
+    expect(left_when_the_wait_passed()) as the_input_when_the_wait_of_a_hand_over_passed {
+        to ends_after_what_it_held_without_the_held_message_and_the_terminal_error {
+            equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))]))
         }
     }
 }
@@ -2563,7 +2799,7 @@ fn a_control_frame_behind(buffer: usize, ahead: Ahead, control: Control) -> Answ
         })
         .await;
         let before_reading = flow.peer.written_while_settling().await;
-        let _ = flow.input.try_recv();
+        let _ = flow.input.queue.try_recv();
         let after_one_read = flow.peer.written_while_settling().await;
         Answer {
             before_reading,
@@ -2767,7 +3003,7 @@ fn a_frame_during_output(buffer: usize, streamed: Streamed, incoming: Incoming) 
             }
         };
         let mut delivered = Vec::new();
-        while let Ok(message) = input.try_recv() {
+        while let Ok(message) = input.queue.try_recv() {
             delivered.push(seen(&message));
         }
         DuringOutput {
@@ -2889,11 +3125,11 @@ fn a_held_message_while_writes_are_pressed_back(buffer: usize) -> usize {
         })
         .await;
         let mut delivered = 0;
-        while flow.input.try_recv().is_ok() {
+        while flow.input.queue.try_recv().is_ok() {
             delivered += 1;
         }
         runtime::settle().await;
-        while flow.input.try_recv().is_ok() {
+        while flow.input.queue.try_recv().is_ok() {
             delivered += 1;
         }
         delivered

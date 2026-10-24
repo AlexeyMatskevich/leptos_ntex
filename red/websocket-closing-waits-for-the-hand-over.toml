@@ -1,0 +1,17 @@
+about = "a WebSocket connection closes only after the hand-over of its input, so a client that closed first waits for a function that keeps its input without reading it"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_end_of_a_connection_for_its_client::when_the_client_closed_first::to_receives_the_echo_of_its_close",
+    "server_fn::websocket::flow_specs::expect_the_end_of_a_connection_for_its_client::when_the_client_closed_first::to_sees_the_connection_end_after_the_echo_before_the_closing_wait",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        futures::future::join(closing, handing_over).await;
+"""
+replace = """
+        handing_over.await;
+        closing.await;
+"""

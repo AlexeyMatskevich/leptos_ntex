@@ -2104,3 +2104,164 @@ lets_expect! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// What a WebSocket server function reads of its input once the exchange of
+// its connection ended.
+// ---------------------------------------------------------------------------
+
+/// What `recording_websocket` read from its input, in order; the route
+/// provides it through its context.
+#[derive(Clone, Default)]
+struct ReadByTheFunction(Arc<Mutex<Vec<Result<String, ServerFnError>>>>);
+
+#[server(
+    name = RecordingWebsocket,
+    prefix = "/api",
+    endpoint = "recording_websocket",
+    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
+    server = crate::NtexServerFnBackend
+)]
+async fn recording_websocket(
+    input: server_fn::BoxedStream<String, ServerFnError>,
+) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
+    use futures::StreamExt;
+
+    let read = use_context::<ReadByTheFunction>().expect("the route provides the record");
+    let input: std::pin::Pin<
+        Box<dyn futures::Stream<Item = Result<String, ServerFnError>> + Send>,
+    > = input.into();
+    Ok(input
+        .map(move |item| {
+            read.0.lock().unwrap().push(item.clone());
+            item
+        })
+        .into())
+}
+
+/// The bytes of a final binary frame of a client that carries the message
+/// `value` of the echo: the success marker and `value` as a JSON string.
+fn a_message(value: &str) -> Vec<u8> {
+    support::ws::client_frame(0x82, &encoded(value))
+}
+
+/// What a client writes in one write once its handshake is answered.
+#[derive(Clone, Copy, Debug)]
+enum LastWrite {
+    /// The message `one` and a Close frame with code 1000.
+    AMessageAndAClose,
+    /// The message `one`, after which the client half of the transport is
+    /// dropped, so the server reads the end of the stream after it.
+    AMessageAndTheEndOfTheStream,
+    /// The message `one` and a binary frame with the RSV1 bit set.
+    AMessageAndAnInvalidFrame,
+    /// The messages `one` and `two`, as many as an input with 1 as
+    /// `ws_channel_buffer` holds, and a binary frame with the RSV1 bit set.
+    AsManyMessagesAsTheInputHoldsAndAnInvalidFrame,
+}
+
+impl LastWrite {
+    fn bytes(self) -> Vec<u8> {
+        let invalid = support::ws::client_frame(0xc2, b"x");
+        match self {
+            Self::AMessageAndAClose => [
+                a_message("one"),
+                support::ws::client_frame(0x88, &1000_u16.to_be_bytes()),
+            ]
+            .concat(),
+            Self::AMessageAndTheEndOfTheStream => a_message("one"),
+            Self::AMessageAndAnInvalidFrame => [a_message("one"), invalid].concat(),
+            Self::AsManyMessagesAsTheInputHoldsAndAnInvalidFrame => {
+                [a_message("one"), a_message("two"), invalid].concat()
+            }
+        }
+    }
+}
+
+/// Serves `recording_websocket` through `handle_server_fns_with_context`
+/// with 1 as `ws_channel_buffer`, answers its handshake, writes the bytes of
+/// `last` and returns what the function read from its input once the
+/// context of its request was cleaned up.
+fn read_by_the_function(last: LastWrite) -> Vec<Result<String, ServerFnError>> {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, MemoryPeer, Version};
+        register_explicit::<RecordingWebsocket>();
+        let read = ReadByTheFunction::default();
+        let (cleaned, cleaned_rx) = futures::channel::oneshot::channel();
+        let cleaned = Arc::new(Mutex::new(Some(cleaned)));
+        let context = {
+            let read = read.clone();
+            move || {
+                provide_context(read.clone());
+                let cleaned = cleaned.clone();
+                on_cleanup(move || {
+                    if let Some(cleaned) = cleaned.lock().unwrap().take() {
+                        let _ = cleaned.send(());
+                    }
+                });
+            }
+        };
+        let mut peer = MemoryPeer::serve(
+            NtexApp::new()
+                .state(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1))
+                .route(
+                    "/api/{tail}*",
+                    crate::handle_server_fns_with_context(context),
+                ),
+        )
+        .await;
+        let call = support::ws::handshake(RecordingWebsocket::PATH);
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        let status = peer.response(&call).await.head.status;
+        assert_eq!(status, 101, "the handshake switches protocols");
+        peer.send(&last.bytes());
+        let peer = match last {
+            LastWrite::AMessageAndTheEndOfTheStream => {
+                drop(peer);
+                None
+            }
+            _ => Some(peer),
+        };
+        support::runtime::within("the cleanup of the context of the request", cleaned_rx)
+            .await
+            .expect("the context of the request is cleaned up once");
+        drop(peer);
+        read.0.lock().unwrap().clone()
+    })
+}
+
+lets_expect! {
+    expect(read_by_the_function(last)) as input_at_the_end_of_a_connection {
+        when a_message_and_a_close_arrive_in_one_write {
+            let last = LastWrite::AMessageAndAClose;
+            to reads_the_message { equal(vec![Ok("one".to_owned())]) }
+        }
+        when a_message_and_the_end_of_the_stream_arrive_in_one_write {
+            let last = LastWrite::AMessageAndTheEndOfTheStream;
+            to reads_the_message { equal(vec![Ok("one".to_owned())]) }
+        }
+        when a_frame_is_invalid_after_a_valid_message {
+            let last = LastWrite::AMessageAndAnInvalidFrame;
+            to reads_the_message_then_the_error_of_the_refusal {
+                equal(vec![
+                    Ok("one".to_owned()),
+                    Err(ServerFnError::Args("reserved frame bits without an extension".to_owned())),
+                ])
+            }
+        }
+        when a_frame_is_invalid_after_as_many_messages_as_the_input_holds {
+            let last = LastWrite::AsManyMessagesAsTheInputHoldsAndAnInvalidFrame;
+            to reads_the_messages_then_the_error_of_the_refusal {
+                equal(vec![
+                    Ok("one".to_owned()),
+                    Ok("two".to_owned()),
+                    Err(ServerFnError::Args("reserved frame bits without an extension".to_owned())),
+                ])
+            }
+        }
+    }
+}

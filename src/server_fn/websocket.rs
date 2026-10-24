@@ -294,11 +294,7 @@ fn offered_subprotocols(req: &HttpRequest) -> Option<HashSet<&str>> {
     Some(protocols)
 }
 
-type UpgradedConnection = (
-    mpsc::Receiver<Result<Bytes, Bytes>>,
-    mpsc::Sender<Bytes>,
-    NtexServerResponse,
-);
+type UpgradedConnection = (Input, mpsc::Sender<Bytes>, NtexServerResponse);
 
 /// The default of [`Connection::closing_wait`].
 const CLOSE_DRAIN_TIMEOUT: ntex::time::Millis = ntex::time::Millis(1_000);
@@ -600,17 +596,46 @@ struct Connection {
     /// The sender of the [`ConnectionScope`] of the dispatch that prepared
     /// the connection, when it has one. It is dropped with the [`Upgrade`]
     /// that holds the connection or, once [`serve`] has the connection, when
-    /// its pump ends; the rustdoc of `NtexServerFnBackend` states what that
-    /// cancels.
+    /// [`hand_over`] returns; the rustdoc of `NtexServerFnBackend` states
+    /// what that cancels.
     cancel: Option<oneshot::Sender<()>>,
+    /// The receiver of the `done` of the [`Input`] of the function.
+    done: oneshot::Receiver<()>,
     /// The longest that the task waits, between its Close frame and
-    /// closing the transport, for what [`End::farewell`] tells.
+    /// closing the transport, for what [`End::farewell`] tells, and the
+    /// longest that [`hand_over`] waits once the exchange ended.
     closing_wait: ntex::time::Millis,
 }
 
 /// The ends of the channels of a connection that the function holds: its
 /// input and its output.
-type Channels = (mpsc::Receiver<Result<Bytes, Bytes>>, mpsc::Sender<Bytes>);
+type Channels = (Input, mpsc::Sender<Bytes>);
+
+/// The end of the input channel of a connection that the function holds.
+/// Its `done` is dropped once the channel gave its end, or with the
+/// `Input` itself; that tells [`hand_over`] that the function is done with
+/// its input.
+pub(crate) struct Input {
+    queue: mpsc::Receiver<Result<Bytes, Bytes>>,
+    done: Option<oneshot::Sender<()>>,
+}
+
+impl Stream for Input {
+    type Item = Result<Bytes, Bytes>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let input = self.get_mut();
+        let polled = Pin::new(&mut input.queue).poll_next(cx);
+        if let Poll::Ready(None) = polled {
+            input.done = None;
+        }
+        polled
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.queue.size_hint()
+    }
+}
 
 impl Connection {
     /// The connection that `config` describes for a function whose error
@@ -624,17 +649,23 @@ impl Connection {
         I: FromServerFnError,
     {
         let capacity = ws_channel_capacity(config.ws_channel_buffer);
-        let (input, input_rx) = mpsc::channel(capacity);
+        let (input, queue) = mpsc::channel(capacity);
         let (output_tx, output) = mpsc::channel(capacity);
+        let (done_tx, done) = oneshot::channel();
         let connection = Self {
             limit: config.payload_limit,
             input,
             output,
             terminal_error: terminal_error::<I>,
             cancel,
+            done,
             closing_wait: CLOSE_DRAIN_TIMEOUT,
         };
-        (connection, (input_rx, output_tx))
+        let input = Input {
+            queue,
+            done: Some(done_tx),
+        };
+        (connection, (input, output_tx))
     }
 }
 
@@ -653,16 +684,25 @@ fn serve(io: IoBoxed, connection: Connection) {
         output,
         terminal_error,
         cancel,
+        done,
         closing_wait,
     } = connection;
     ntex::rt::spawn(async move {
-        // Dropping a oneshot sender also signals cancellation on panic/unwind.
-        let cancel = cancel;
         let codec = CheckedCodec::new(limit);
         let (end, remainder) = pump(&io, &codec, limit, input, output).await;
-        hand_over(remainder, &end, limit, terminal_error);
-        drop(cancel);
-        close(&io, &codec, end.farewell(limit), closing_wait).await;
+        let farewell = end.farewell(limit);
+        // The transport is dropped once the connection is closed, while the
+        // function may still read its input.
+        let closing = async move {
+            close(&io, &codec, farewell, closing_wait).await;
+            drop(io);
+        };
+        let handing_over = async {
+            hand_over(remainder, &end, limit, terminal_error, done, closing_wait).await;
+            // Also dropped with the task when the task is dropped before this.
+            drop(cancel);
+        };
+        futures::future::join(closing, handing_over).await;
     });
 }
 
@@ -996,13 +1036,14 @@ impl End {
     }
 }
 
-/// The input of a function, `None` once the function dropped its receiver.
-type Input = Option<mpsc::Sender<Result<Bytes, Bytes>>>;
+/// The sender of the input of a function, `None` once the function dropped
+/// its receiver.
+type InputSender = Option<mpsc::Sender<Result<Bytes, Bytes>>>;
 
 /// Gives `message` to `input` when `input` has room for it, and returns it
 /// when `input` has none. A message for an input whose receiver is dropped
 /// is dropped, and `input` becomes `None`.
-fn offer(input: &mut Input, message: Bytes, cx: &mut Context<'_>) -> Option<Bytes> {
+fn offer(input: &mut InputSender, message: Bytes, cx: &mut Context<'_>) -> Option<Bytes> {
     let sender = input.as_mut()?;
     match sender.poll_ready(cx) {
         Poll::Ready(Ok(())) => {
@@ -1019,19 +1060,21 @@ fn offer(input: &mut Input, message: Bytes, cx: &mut Context<'_>) -> Option<Byte
     }
 }
 
-/// What an exchange leaves of the input of the function once it ended.
+/// What an exchange leaves of the channels of the function once it ended.
 struct Remainder {
     /// The input, `None` once the function dropped its receiver.
-    input: Input,
+    input: InputSender,
     /// The message that the exchange held for the input.
     held: Option<Bytes>,
+    /// The output.
+    output: mpsc::Receiver<Bytes>,
 }
 
 /// Exchanges messages between the peer over `io`, whose frames `codec`
 /// decodes, and the function, through `input` and `output`, until a pass
 /// ends the exchange, and returns why it ended and what it leaves of the
-/// input. The steps of a pass and their order are the rule that the
-/// rustdoc of `NtexRequest::try_into_websocket` states.
+/// channels of the function. The steps of a pass and their order are the
+/// rule that the rustdoc of `NtexRequest::try_into_websocket` states.
 async fn pump(
     io: &IoBoxed,
     codec: &CheckedCodec,
@@ -1125,26 +1168,64 @@ async fn pump(
         Poll::Pending
     })
     .await;
-    (end, Remainder { input, held })
+    (
+        end,
+        Remainder {
+            input,
+            held,
+            output,
+        },
+    )
 }
 
-/// Offers the input of `remainder`, without waiting for room, the message
-/// that the exchange held and, after an exchange that `end` says ended at a
-/// refused frame, the error that `terminal_error` serializes for its
-/// failure; then drops the sender of the input. An offer for which
-/// the input has no room, or whose receiver is dropped, is dropped.
-fn hand_over(remainder: Remainder, end: &End, limit: usize, terminal_error: fn(String) -> Bytes) {
-    let Remainder { input, held } = remainder;
-    let Some(mut input) = input else {
-        return;
+/// Gives the input of `remainder` the message that the exchange held and,
+/// after an exchange that `end` says ended at a refused frame, the error
+/// that `terminal_error` serializes for the description of the refusal,
+/// each once the input has room for it, and then drops the sender of the
+/// input; then waits for `done` to be dropped. Meanwhile it takes the
+/// messages of the output of `remainder` and drops them. It returns once
+/// `done` is dropped, or once `wait` has passed. A message for an input
+/// whose receiver is dropped is dropped, with the messages after it.
+async fn hand_over(
+    remainder: Remainder,
+    end: &End,
+    limit: usize,
+    terminal_error: fn(String) -> Bytes,
+    done: oneshot::Receiver<()>,
+    wait: ntex::time::Millis,
+) {
+    use futures::{SinkExt, StreamExt};
+    let Remainder {
+        input,
+        held,
+        mut output,
+    } = remainder;
+    let error = match end {
+        End::Violation(error) => Some(Err(terminal_error(
+            error.reason(limit).description.unwrap_or_default(),
+        ))),
+        End::Gone | End::PeerClosed(_) | End::OutputFinished => None,
     };
-    if let Some(message) = held {
-        let _ = input.try_send(Ok(message));
-    }
-    if let End::Violation(error) = end {
-        let description = error.reason(limit).description.unwrap_or_default();
-        let _ = input.try_send(Err(terminal_error(description)));
-    }
+    let handing = async move {
+        if let Some(mut input) = input {
+            for message in held.map(Ok).into_iter().chain(error) {
+                if input.send(message).await.is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = done.await;
+    };
+    // An output that ends does not end the wait for the function.
+    let discarding = async move {
+        while output.next().await.is_some() {}
+        std::future::pending::<()>().await
+    };
+    let _ = ntex::time::timeout(
+        wait,
+        futures::future::select(std::pin::pin!(handing), std::pin::pin!(discarding)),
+    )
+    .await;
 }
 
 /// Encodes `goodbye` for the peer over `io`, waits, for at most

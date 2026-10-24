@@ -259,10 +259,22 @@ where
     /// come inside a fragmented message, and the checks of the order of
     /// fragments.
     ///
-    /// When the exchange ends, the task offers the incoming stream, without
-    /// waiting for room, the message that it holds and, when the exchange
-    /// ends at a refused frame, the terminal input error; an offer for which
-    /// the stream has no room is dropped. It then ends the incoming stream.
+    /// When the exchange ends, the task waits for the function until the
+    /// function is done with the incoming stream, by reading it to its end
+    /// or by dropping it, or until one second has passed. While it waits, it
+    /// gives the incoming stream the message that it holds and, when the
+    /// exchange ends at a refused frame, the terminal input error, which the
+    /// input error type builds from `ServerFnErrorErr::Args` with the
+    /// description that the Close frame of the refusal carries, each once
+    /// the stream has room for it, and then ends the stream; and it takes
+    /// the messages that the function gives the outgoing stream and drops
+    /// them. When it stops waiting, it ends the incoming stream after the
+    /// messages that the stream holds, without what it has not given the
+    /// stream yet, and releases the connection, which the rustdoc of
+    /// [`NtexServerFnBackend`](crate::NtexServerFnBackend) says cancels the
+    /// tasks of a dispatch of the handlers of this crate. It closes the
+    /// connection as the next paragraph states without waiting for the
+    /// function.
     ///
     /// After an exchange that ends at a Close frame of the client, the task
     /// sends a Close frame with the code and the reason of that frame and

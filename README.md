@@ -273,7 +273,10 @@ for headers and cleanup, but does not poll its body producer.
 The WebSocket bridge has one I/O task per connection. How far it reads the
 client ahead of the application is given by `try_into_websocket` of
 `NtexRequest` in the [API docs](https://docs.rs/leptos-ntex-unofficial), and it
-waits for transport write capacity before taking more output.
+waits for transport write capacity before taking more output. The same rustdoc
+states what the function still receives from its input stream once the
+exchange of the connection ends, and how long the connection waits for the
+function then.
 `ws_channel_buffer` is a message count, not a connection memory quota:
 `futures` channels also reserve one slot per sender, and memory includes
 fragment assembly, the incoming message that the bridge holds for the input

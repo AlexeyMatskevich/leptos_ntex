@@ -1,0 +1,18 @@
+about = "the output of a WebSocket server function is dropped when the exchange of its connection ends, so the function stops at its next output message before it has read the input that the exchange left"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_input_at_the_end_of_a_connection::when_a_frame_is_invalid_after_a_valid_message::to_reads_the_message_then_the_error_of_the_refusal",
+    "tests::websocket::expect_input_at_the_end_of_a_connection::when_a_frame_is_invalid_after_as_many_messages_as_the_input_holds::to_reads_the_messages_then_the_error_of_the_refusal",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    let discarding = async move {
+        while output.next().await.is_some() {}
+"""
+replace = """
+    drop(output);
+    let discarding = async move {
+"""

@@ -1,0 +1,16 @@
+about = "the hand-over of the input after the exchange of a WebSocket connection ends when the output of the function ends, before the function is done with its input"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_wait_of_a_hand_over::when_the_function_ends_its_output::to_does_not_return_before_the_function_is_done_with_its_input",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        while output.next().await.is_some() {}
+        std::future::pending::<()>().await
+"""
+replace = """
+        while output.next().await.is_some() {}
+"""

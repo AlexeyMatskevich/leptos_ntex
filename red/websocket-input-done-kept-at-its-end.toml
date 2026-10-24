@@ -1,0 +1,19 @@
+about = "the input of a WebSocket server function tells the connection that the function is done with it only when it is dropped, not when the function read it to its end"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_wait_of_a_hand_over::to_returns_once_the_function_read_its_input_to_its_end",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        if let Poll::Ready(None) = polled {
+            input.done = None;
+        }
+"""
+replace = """
+        if let Poll::Ready(None) = polled {
+            let _ = &input.done;
+        }
+"""

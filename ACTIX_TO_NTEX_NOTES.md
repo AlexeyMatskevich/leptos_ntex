@@ -289,10 +289,9 @@ not bounded by the incoming message limit.
 Fragment assembly is private to the pump. Text is validated after complete
 assembly, so a Unicode scalar may span fragments. The rustdoc of
 `NtexRequest::try_into_websocket` states the close code of a frame that the
-exchange of a connection refuses, and what a connection reads and sends after
-its exchange ends.
-Sending a typed input error is best effort during teardown and never waits for
-an application that has stopped reading. A blocked input or transport can delay
+exchange of a connection refuses, what a connection reads and sends after its
+exchange ends, and what it gives the input stream of the function then and how
+long it waits for the function. A blocked input or transport can delay
 a control frame behind queued data; the adapter does not create another
 unbounded control queue to bypass backpressure.
 

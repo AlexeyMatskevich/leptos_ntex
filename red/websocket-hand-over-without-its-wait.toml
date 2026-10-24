@@ -1,0 +1,21 @@
+about = "the hand-over of the input after the exchange of a WebSocket connection waits for the function without a limit, so the tasks of a function that keeps its input without reading it are never cancelled"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_the_input_when_the_wait_of_a_hand_over_passed::to_ends_after_what_it_held_without_the_held_message_and_the_terminal_error",
+    "server_fn::websocket::flow_specs::expect_the_wait_of_a_hand_over::when_the_function_keeps_its_input_without_reading_it::to_returns_once_the_wait_passed",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+    let _ = ntex::time::timeout(
+        wait,
+        futures::future::select(std::pin::pin!(handing), std::pin::pin!(discarding)),
+    )
+    .await;
+"""
+replace = """
+    let _ = wait;
+    let _ = futures::future::select(std::pin::pin!(handing), std::pin::pin!(discarding)).await;
+"""

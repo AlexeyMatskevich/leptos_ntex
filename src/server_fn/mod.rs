@@ -210,9 +210,10 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// that `try_into_websocket` of [`NtexRequest`] prepared for the handshake of
 /// that dispatch is released: for example when the service of the function
 /// drops that connection and returns its response without the upgrade, when the
-/// client leaves before the answer, and when an upgraded connection stops
-/// exchanging messages. Detecting a transport disconnect can be delayed while
-/// the input of the function stays full.
+/// client leaves before the answer, and when the task of an upgraded connection
+/// stops waiting for the function after the exchange of messages ended, which
+/// the rustdoc of `try_into_websocket` states. Detecting a transport disconnect
+/// can be delayed while the input of the function stays full.
 pub struct NtexServerFnBackend;
 
 impl<Error, InputStreamError, OutputStreamError> Server<Error, InputStreamError, OutputStreamError>

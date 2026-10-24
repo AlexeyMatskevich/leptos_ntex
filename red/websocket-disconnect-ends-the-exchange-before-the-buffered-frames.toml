@@ -4,7 +4,7 @@ target = "lib"
 fails = [
     "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::to_delivers_the_message",
     "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_a_frame_is_invalid_after_a_valid_message::to_delivers_the_message_then_the_error",
-    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::to_delivers_what_the_queue_held",
+    "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_the_application_reads_only_after_the_transport_ended::to_delivers_the_queue_and_the_held_message",
     "server_fn::websocket::flow_specs::expect_input_before_the_transport_ends::when_two_messages_and_a_close_precede_the_end::to_delivers_both_messages",
     "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange::when_the_peer_closes_before_its_stream_ends::to_ends_with_the_close_of_the_peer",
 ]

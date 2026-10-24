@@ -1,0 +1,15 @@
+about = "the message that the exchange held and the terminal error are offered to the input of a WebSocket server function without waiting for room, so they are lost when its input is full as the exchange ends"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_input_at_the_end_of_a_connection::when_a_frame_is_invalid_after_as_many_messages_as_the_input_holds::to_reads_the_messages_then_the_error_of_the_refusal",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+                if input.send(message).await.is_err() {
+"""
+replace = """
+                if input.try_send(message).is_err() {
+"""

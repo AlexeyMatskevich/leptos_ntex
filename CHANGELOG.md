@@ -737,6 +737,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ws_channel_buffer` + 1 of them and then paused the reads of its
   transport. The rustdoc of `NtexRequest::try_into_websocket` gives the
   rule.
+- Let a server function served by `handle_server_fns_with_context` over a
+  WebSocket connection, whose output stream maps its input stream, read a
+  message that the client writes together with its Close frame or right
+  before the end of its stream, and read the messages that precede a frame
+  that the connection refuses, followed by the error of the refusal, also
+  when those messages fill its input. 0.8.0 sent that error only when the
+  input had room for it, and cancelled the tasks of the dispatch, among them
+  the task of `Server::spawn` in which `server_fn` 0.8.13 forwards the output
+  stream, as soon as the exchange ended. The rustdoc of
+  `NtexRequest::try_into_websocket` gives what the connection gives the input
+  stream after its exchange ended, how long it waits for the function, and
+  what it does with the output stream meanwhile.
 - Check the path and query of an absolute URI of the origin of the
   connection, in a `Location` value, by the rule of the same-origin check of
   the form redirect of a server function for a path value. In
