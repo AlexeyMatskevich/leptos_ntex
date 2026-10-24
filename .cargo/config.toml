@@ -1,0 +1,8 @@
+# These flags keep the section `__TEXT,__eh_frame` of the lib test binary on
+# aarch64-apple-darwin small: with them, LLVM describes the functions that it
+# compiles for that binary by entries of the compact unwind table of the
+# Mach-O image rather than by DWARF FDEs in that section. The spec in
+# src/tests/unwind_tables.rs says why the section must stay small and fails
+# when it comes within 2 MiB of its limit.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "force-unwind-tables=no", "-C", "llvm-args=--emit-compact-unwind-non-canonical=true"]

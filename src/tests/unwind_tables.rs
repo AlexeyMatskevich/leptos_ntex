@@ -5,15 +5,19 @@
 // finds them by a linear scan of the whole section on every frame of every
 // unwind. A panic that crosses such frames then takes about a second instead
 // of a few milliseconds, and the specs whose application code panics run out
-// of their waits under a parallel run. The profile `test` of Cargo.toml
-// builds the dependencies with `opt-level = 1` to keep the section small;
-// this spec fails first when the section reaches the limit again.
+// of their waits under a parallel run. On aarch64-apple-darwin the rustflags
+// in .cargo/config.toml keep the section small; this spec fails when the
+// section comes within `EH_FRAME_MARGIN` of the limit and when it reaches it.
 
 use lets_expect::lets_expect;
 
 /// The largest `__eh_frame` whose every FDE offset fits the 24 bits of the
 /// compact unwind table.
 const EH_FRAME_LIMIT: u64 = 1 << 24;
+
+/// The room that the section keeps below `EH_FRAME_LIMIT`, so that this spec
+/// fails while the specs that unwind are still fast.
+const EH_FRAME_MARGIN: u64 = 2 << 20;
 
 /// The size of the section `__TEXT,__eh_frame` of the executable of this
 /// process, read from the load commands of its 64-bit Mach-O header; `None`
@@ -71,6 +75,11 @@ lets_expect! {
         }
     }
     expect(eh_frame_size().filter(|size| *size >= EH_FRAME_LIMIT)) as an_eh_frame_of_at_least_16_mib {
+        to is_absent_from_this_test_binary {
+            equal(None),
+        }
+    }
+    expect(eh_frame_size().filter(|size| *size > EH_FRAME_LIMIT - EH_FRAME_MARGIN)) as an_eh_frame_within_2_mib_of_16_mib {
         to is_absent_from_this_test_binary {
             equal(None),
         }
