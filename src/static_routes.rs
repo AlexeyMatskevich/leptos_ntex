@@ -33,7 +33,7 @@ use leptos::{IntoView, config::LeptosOptions, reactive::owner::Owner};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{RouteList, static_routes::RegenerationFn};
 use ntex::http::{StatusCode, header};
-use ntex::web::{ErrorRenderer, HttpResponse, Route};
+use ntex::web::{ErrorRenderer, HttpResponse};
 use or_poisoned::OrPoisoned;
 #[cfg(test)]
 use publication_fixture::{is_stray_entry, publish, static_path};
@@ -1350,7 +1350,7 @@ pub(crate) fn handle_static_route<IV, Err>(
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     regenerate: Vec<RegenerationFn>,
     runtime: Arc<StaticRuntime>,
-) -> Route<Err>
+) -> crate::entry::Bound<Err>
 where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
@@ -1448,16 +1448,7 @@ where
             reply
         }
     };
-    let route = crate::entry::route::<Err, _, _>(move || handler);
-    match method {
-        leptos_router::Method::Get => {
-            route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
-        }
-        leptos_router::Method::Post => route.guard(ntex::web::guard::Post()),
-        leptos_router::Method::Put => route.guard(ntex::web::guard::Put()),
-        leptos_router::Method::Delete => route.guard(ntex::web::guard::Delete()),
-        leptos_router::Method::Patch => route.guard(ntex::web::guard::Patch()),
-    }
+    crate::entry::route::<Err, _, _>(crate::entry::Methods::of(method), move || handler)
 }
 
 /// What a read of the stored page of a static route found.

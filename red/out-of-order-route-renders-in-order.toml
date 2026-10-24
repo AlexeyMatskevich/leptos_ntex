@@ -1,4 +1,4 @@
-about = "routes in out-of-order mode render with the in-order builder"
+about = "the arm for out-of-order mode of the route of a listing builds the route with the in-order builder"
 spec = "src/tests/rendering.rs"
 target = "lib"
 fails = [
@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "            render_app_to_stream_with_context(additional_context_and_method, app_fn, method)\n"
-replace = "            render_app_to_stream_in_order_with_context(additional_context_and_method, app_fn, method)\n"
+find = "        SsrMode::OutOfOrder => stream_route(additional_context_and_method, app_fn, method),\n"
+replace = "        SsrMode::OutOfOrder => in_order_route(additional_context_and_method, app_fn, method),\n"

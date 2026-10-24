@@ -1,4 +1,4 @@
-about = "the registration of LeptosRoutes and register_leptos_routes builds the route of the path of a server function for the method POST alone, so a request with another method passes to the routes after it"
+about = "the route of server functions is built for the method POST alone, and the resource that the registration of LeptosRoutes and register_leptos_routes builds for the path of a server function passes a request with another method on"
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
@@ -12,6 +12,11 @@ fails = [
 ]
 
 [[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    crate::entry::route(Methods::Any, move || {\n"
+replace = "    crate::entry::route(Methods::Only(ntex::http::Method::POST), move || {\n"
+
+[[edit]]
 file = "src/leptos_routes.rs"
-find = "                    server_fn_route(ServerFnKey::Registered(path), additional_context.clone()),\n"
-replace = "                    server_fn_route(ServerFnKey::Registered(path), additional_context.clone())\n                        .method(ntex::http::Method::POST),\n"
+find = "                    )],\n                    Unlisted::MethodNotAllowed,\n"
+replace = "                    )],\n                    Unlisted::NextResource,\n"

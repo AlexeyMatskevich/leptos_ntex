@@ -76,9 +76,10 @@ where
     // as `ntex_files::Files::new`, which canonicalizes its base at
     // construction: a deploy that swaps the root symlink needs a restart.
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
-    ntex::web::scope(prefix.clone()).route(
-        "/{tail}*",
-        crate::entry::plain_route::<Err, _, _>(move |req: HttpRequest, payload| {
+    let scope = ntex::web::scope(prefix.clone());
+    let route = crate::entry::plain_route::<Err, _, _>(
+        crate::entry::Methods::GetAndHead,
+        move |req: HttpRequest, payload| {
             let dir = dir.clone();
             let prefix = prefix.clone();
             let canon_root = canon_root.clone();
@@ -116,9 +117,13 @@ where
                 drop(payload);
                 reply
             }
-        })
-        .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head())),
-    )
+        },
+    );
+    scope.service(crate::entry::resource(
+        "/{tail}*",
+        vec![route],
+        crate::entry::Unlisted::NextResource,
+    ))
 }
 
 /// A [`Route`] for `GET` and `HEAD` requests that first tries to serve a file
@@ -924,12 +929,8 @@ where
             reply
         }
     };
-    // HEAD mirrors GET: same handler, ntex's h1 writer strips the body.
-    // Using a union guard instead of `.method()` because `take_guards`
-    // turns `.method()` into AND-combined guards — incompatible with
-    // multi-method routes.
-    crate::entry::route::<Err, _, _>(move || handler)
-        .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
+    crate::entry::route::<Err, _, _>(crate::entry::Methods::GetAndHead, move || handler)
+        .into_route()
 }
 
 #[cfg(test)]

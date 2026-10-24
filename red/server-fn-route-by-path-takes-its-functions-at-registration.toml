@@ -1,4 +1,4 @@
-about = "the route that LeptosRoutes and register_leptos_routes build for the path of a server function takes the functions registered at that path, and their methods, when it is built, so it answers with the function that a later call of register_explicit replaced, answers a method that such a call added at that path as one that no function takes, and leaves that method out of its Allow field"
+about = "the route that LeptosRoutes and register_leptos_routes build for the path of a server function takes the functions registered at that path, and their methods, once when it is built, in place of looking them up for each request"
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
@@ -8,8 +8,8 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    crate::entry::route(move || {\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, additional_context.clone())\n        }\n    })\n"
-replace = "    crate::entry::route(move || {\n        let built = match key {\n            ServerFnKey::Registered(path) => server_fn_methods(path)\n                .into_iter()\n                .filter_map(|method| lookup_server_fn(path, &method).map(|f| (method, f)))\n                .collect::<Vec<_>>(),\n            ServerFnKey::RequestPath => Vec::new(),\n        };\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, built.clone(), additional_context.clone())\n        }\n    })\n"
+find = "    crate::entry::route(Methods::Any, move || {\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, additional_context.clone())\n        }\n    })\n"
+replace = "    crate::entry::route(Methods::Any, move || {\n        let built = match key {\n            ServerFnKey::Registered(path) => server_fn_methods(path)\n                .into_iter()\n                .filter_map(|method| lookup_server_fn(path, &method).map(|f| (method, f)))\n                .collect::<Vec<_>>(),\n            ServerFnKey::RequestPath => Vec::new(),\n        };\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, built.clone(), additional_context.clone())\n        }\n    })\n"
 
 [[edit]]
 file = "src/server_fn/handlers.rs"

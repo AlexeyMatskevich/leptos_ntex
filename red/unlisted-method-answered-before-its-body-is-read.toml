@@ -1,0 +1,11 @@
+about = "the route that entry::resource adds for Unlisted::MethodNotAllowed answers with 405 without reading the body of the request"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::to_is_read_to_its_end_before_the_405",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "            crate::server_fn::handlers::drain_payload(payload, limit).await;\n"
+replace = "            let _ = (payload, limit);\n"

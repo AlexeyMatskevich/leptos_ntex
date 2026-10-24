@@ -11,7 +11,9 @@
 //! against what a new macro declares.
 //!
 //! The public functions among them that take a handler or a service that
-//! answers requests are compared with the `disallowed-methods` of
+//! answers requests, and the public functions among them whose body calls
+//! `take_guards`, a private method of `Route` ([`calls_take_guards`] gives
+//! the area of that reading), are compared with the `disallowed-methods` of
 //! ci/clippy-production/clippy.toml, which [`disallowed_methods`] reads with
 //! `toml`.
 //!
@@ -446,12 +448,20 @@ impl Function {
     }
 }
 
-/// Each function of `items` in `file` that takes `kind`.
-fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<Function>) {
+/// A selection of the functions of a walk: by the generics in scope, the
+/// signature and the body of a function.
+type Select<'a> = &'a dyn Fn(&[&Generics], &syn::Signature, Option<&syn::Block>) -> bool;
+
+/// Each function of `items` in `file` that `select` selects.
+fn walk(file: &str, items: &[Item], select: Select<'_>, found: &mut Vec<Function>) {
     for item in items {
         match item {
             Item::Fn(function) => {
-                if takes(&[&function.sig.generics], &function.sig.inputs).contains(&kind) {
+                if select(
+                    &[&function.sig.generics],
+                    &function.sig,
+                    Some(&function.block),
+                ) {
                     found.push(Function {
                         file: file.to_owned(),
                         owner: None,
@@ -470,7 +480,7 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<Function>) {
                 for item in &block.items {
                     if let ImplItem::Fn(function) = item {
                         let generics = [&block.generics, &function.sig.generics];
-                        if takes(&generics, &function.sig.inputs).contains(&kind) {
+                        if select(&generics, &function.sig, Some(&function.block)) {
                             found.push(Function {
                                 file: file.to_owned(),
                                 owner: Some(owner.clone()),
@@ -485,7 +495,7 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<Function>) {
                 for item in &definition.items {
                     if let TraitItem::Fn(function) = item {
                         let generics = [&definition.generics, &function.sig.generics];
-                        if takes(&generics, &function.sig.inputs).contains(&kind) {
+                        if select(&generics, &function.sig, function.default.as_ref()) {
                             found.push(Function {
                                 file: file.to_owned(),
                                 owner: Some(definition.ident.to_string()),
@@ -498,12 +508,17 @@ fn walk(file: &str, items: &[Item], kind: Takes, found: &mut Vec<Function>) {
             }
             Item::Mod(module) => {
                 if let Some((_, items)) = &module.content {
-                    walk(file, items, kind, found);
+                    walk(file, items, select, found);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// The selection of the functions that take `kind`.
+fn taking(kind: Takes) -> impl Fn(&[&Generics], &syn::Signature, Option<&syn::Block>) -> bool {
+    move |generics, signature, _| takes(generics, &signature.inputs).contains(&kind)
 }
 
 /// Each function declared in src/web of the resolved `ntex` that takes
@@ -520,11 +535,94 @@ fn functions_taking(kind: Takes) -> Vec<String> {
 /// Each function declared in src/web of the resolved `ntex` that takes
 /// `kind`.
 fn declared_functions_taking(kind: Takes) -> Vec<Function> {
+    declared_functions(&taking(kind))
+}
+
+/// Each function declared in src/web of the resolved `ntex` that `select`
+/// selects.
+fn declared_functions(select: Select<'_>) -> Vec<Function> {
     let mut found = Vec::new();
     for (file, source) in web_sources() {
-        walk(&file, &source.items, kind, &mut found);
+        walk(&file, &source.items, select, &mut found);
     }
     found
+}
+
+/// The calls of `take_guards` in a body.
+struct GuardsTaken {
+    calls: usize,
+}
+
+impl<'ast> Visit<'ast> for GuardsTaken {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if call.method == "take_guards" {
+            self.calls += 1;
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        assert!(
+            last(&path.path) != "take_guards",
+            "the rule reads the calls of take_guards written as method calls; revisit it for a \
+             call by path"
+        );
+        syn::visit::visit_expr_path(self, path);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        assert!(
+            !mac.tokens.to_string().contains("take_guards"),
+            "the rule reads the calls of take_guards outside macros; revisit it for a call in \
+             the macro {}!",
+            last(&mac.path)
+        );
+        syn::visit::visit_macro(self, mac);
+    }
+}
+
+/// Whether `body` calls `take_guards`, a private method of `Route`.
+///
+/// The area of this reading: the calls written in `body` as method calls,
+/// `.take_guards(..)`. It panics for a path that names `take_guards`, such
+/// as `Route::take_guards(..)`, and for a macro whose tokens name it, so that
+/// the rule is revisited.
+fn calls_take_guards(body: &syn::Block) -> bool {
+    let mut taken = GuardsTaken { calls: 0 };
+    taken.visit_block(body);
+    taken.calls > 0
+}
+
+/// Each function declared in src/web of the resolved `ntex` whose body
+/// calls `take_guards`, which [`calls_take_guards`] reads, as
+/// `<file> <owner>::<name> (<visibility>)`, in the order of the files and of
+/// the declarations.
+fn functions_taking_route_guards() -> Vec<String> {
+    declared_functions_taking_route_guards()
+        .iter()
+        .map(Function::listed)
+        .collect()
+}
+
+/// Each function declared in src/web of the resolved `ntex` whose body
+/// calls `take_guards`.
+fn declared_functions_taking_route_guards() -> Vec<Function> {
+    declared_functions(&|_, _, body| body.is_some_and(calls_take_guards))
+}
+
+/// The functions of `source`, the text of a file, whose body calls
+/// `take_guards`, as [`functions_taking_route_guards`] lists them for a file
+/// named `declared.rs`.
+fn functions_of_taking_route_guards(source: &str) -> Vec<String> {
+    let file = syn::parse_file(source).expect("syn parses the source");
+    let mut found = Vec::new();
+    walk(
+        "declared.rs",
+        &file.items,
+        &|_, _, body| body.is_some_and(calls_take_guards),
+        &mut found,
+    );
+    found.iter().map(Function::listed).collect()
 }
 
 /// The functions of `source`, the text of a file, that take `kind`, as
@@ -532,7 +630,7 @@ fn declared_functions_taking(kind: Takes) -> Vec<Function> {
 fn functions_of(source: &str, kind: Takes) -> Vec<String> {
     let file = syn::parse_file(source).expect("syn parses the source");
     let mut found = Vec::new();
-    walk("declared.rs", &file.items, kind, &mut found);
+    walk("declared.rs", &file.items, &taking(kind), &mut found);
     found.iter().map(Function::listed).collect()
 }
 
@@ -952,13 +1050,33 @@ fn binding_functions_allowed() -> Vec<String> {
         .collect()
 }
 
-/// The `disallowed-methods` entries that name no function of
-/// [`public_binding_functions`].
-fn disallowed_methods_binding_nothing() -> Vec<String> {
-    disallowed_methods()
-        .difference(&public_binding_functions())
+/// The public functions declared in src/web of the resolved `ntex` whose
+/// body calls `take_guards`, as [`Function::path`] writes them.
+fn public_functions_taking_route_guards() -> BTreeSet<String> {
+    declared_functions_taking_route_guards()
+        .into_iter()
+        .filter(|function| function.visibility == "pub")
+        .map(|function| function.path())
+        .collect()
+}
+
+/// The public functions of [`public_functions_taking_route_guards`] that no
+/// `disallowed-methods` entry names.
+fn functions_taking_route_guards_allowed() -> Vec<String> {
+    public_functions_taking_route_guards()
+        .difference(&disallowed_methods())
         .cloned()
         .collect()
+}
+
+/// The `disallowed-methods` entries that name no function of
+/// [`public_binding_functions`] or [`public_functions_taking_route_guards`].
+fn disallowed_methods_binding_nothing() -> Vec<String> {
+    let named: BTreeSet<String> = public_binding_functions()
+        .union(&public_functions_taking_route_guards())
+        .cloned()
+        .collect();
+    disallowed_methods().difference(&named).cloned().collect()
 }
 
 /// The macros written as items in `items` and in the impl blocks, traits and
@@ -1075,8 +1193,45 @@ lets_expect! {
     }
 
     expect(disallowed_methods_binding_nothing()) as the_disallowed_methods_of_the_production_lint {
-        to name_each_a_public_function_of_ntex_web_that_takes_a_handler_or_an_answering_service {
+        to name_each_a_public_function_of_ntex_web_that_takes_a_handler_an_answering_service_or_the_guards_of_a_route {
             equal(Vec::<String>::new())
+        }
+    }
+
+    expect(functions_taking_route_guards()) as the_functions_of_ntex_web_that_call_take_guards {
+        to are_the_route_methods_of_the_app_the_service_config_and_the_scope {
+            equal(vec![
+                "app.rs App::route (pub)".to_owned(),
+                "config.rs ServiceConfig::route (pub)".to_owned(),
+                "scope.rs Scope::route (pub)".to_owned(),
+            ])
+        }
+    }
+
+    expect(functions_taking_route_guards_allowed()) as the_public_functions_of_ntex_web_that_call_take_guards {
+        to are_each_a_disallowed_method_of_the_production_lint { equal(Vec::<String>::new()) }
+    }
+
+    expect(functions_of_taking_route_guards(source)) as a_declared_function_that_calls_take_guards {
+        let source = "impl<Err> App<Err> { pub fn route(self, path: &str, mut route: Route<Err>) -> Self { self.service(Resource::new(path).add_guards(route.take_guards()).route(route)) } }";
+
+        to is_read_through_its_method_call { equal(vec!["declared.rs App::route (pub)".to_owned()]) }
+
+        when the_call_is_nested_in_a_closure {
+            let source = "pub fn route(routes: Vec<Route>) { routes.into_iter().for_each(|mut route| { route.take_guards(); }); }";
+            to is_read_through_that_call { equal(vec!["declared.rs route (pub)".to_owned()]) }
+        }
+        when the_body_calls_another_method {
+            let source = "impl Resource { pub fn route(mut self, route: Route) -> Self { self.routes.push(route); self } }";
+            to calls_no_take_guards { equal(Vec::<String>::new()) }
+        }
+        when the_call_is_written_by_path {
+            let source = "pub fn route(mut route: Route) { Route::take_guards(&mut route); }";
+            to panic
+        }
+        when the_call_is_written_in_a_macro {
+            let source = "pub fn route(mut route: Route) { forward!(route.take_guards()); }";
+            to panic
         }
     }
 

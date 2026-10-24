@@ -194,18 +194,13 @@ coexist. The adapter surfaces this with two idioms:
 
 ## HEAD routing (RFC 9110 §9.3.2)
 
-Dynamic and statically pre-rendered routes bind HEAD to the GET
-handler via `guard::Any(guard::Get()).or(guard::Head())`. ntex's h1
-encoder then strips the body at the wire when the request method is
-HEAD. The response describes the selected representation without sending its
+Dynamic and statically pre-rendered routes for GET also take HEAD and
+answer it with the GET handler. ntex's h1 encoder then strips the body at
+the wire when the request method is HEAD. The response describes the selected representation without sending its
 body. File responses ignore `Range` on HEAD, as required by RFC 9110 §14.2:
 a HEAD can therefore return the full representation's `200` and metadata where
 the corresponding ranged GET returns `206` and `Content-Range`. This is not a
 promise of byte-for-byte identical GET and HEAD headers.
-
-`Route::method()` was intentionally not used for this: `take_guards()`
-turns it into an AND-combined `MethodGuard` on the owning Resource,
-which would prevent multi-method matching on a single route.
 
 A HEAD on a path that isn't registered falls through to the app's
 configured 404 instead of returning a synthetic 200 — that keeps

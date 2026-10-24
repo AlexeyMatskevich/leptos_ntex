@@ -1,0 +1,11 @@
+about = "the production clippy configuration does not disallow App::route, which calls take_guards"
+spec = "tests/ntex_handler_binding.rs"
+target = "ntex_handler_binding"
+fails = [
+    "expect_the_public_functions_of_ntex_web_that_call_take_guards::to_are_each_a_disallowed_method_of_the_production_lint",
+]
+
+[[edit]]
+file = "ci/clippy-production/clippy.toml"
+find = "    { path = \"ntex::web::App::route\", reason = \"the library registers its routes with entry::resource in src/entry.rs\" },\n"
+replace = ""

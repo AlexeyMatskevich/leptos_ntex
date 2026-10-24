@@ -1,0 +1,12 @@
+about = "entry::resource leaves a route of Methods::Any out of the methods of a resource when another of its routes lists its methods"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_passes_the_resource_by::when_its_routes_are_of_any_method_and_of_get::to_is_its_route_of_any_method_for_every_method",
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_passes_the_resource_by::when_its_routes_are_of_get_and_of_any_method::to_is_its_first_route_for_get_and_head_and_its_route_of_any_method_otherwise",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    let listed = routes\n        .iter()\n        .map(|bound| bound.methods.listed())\n        .collect::<Option<Vec<_>>>()\n        .map(|lists| {\n"
+replace = "    let lists = routes\n        .iter()\n        .filter_map(|bound| bound.methods.listed())\n        .collect::<Vec<_>>();\n    let listed = (!lists.is_empty())\n        .then_some(lists)\n        .map(|lists| {\n"

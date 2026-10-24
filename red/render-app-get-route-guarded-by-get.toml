@@ -1,9 +1,9 @@
-about = "a GET route of the render_app_* builders is registered with a GET method guard and no longer answers HEAD"
+about = "handle_response builds the route of a page for GET for GET alone in place of GET and HEAD"
 spec = "src/tests/head_containment.rs"
 target = "lib"
 fails = ["tests::head_containment::expect_the_streamed_route::to_answers_head_without_running_deferred_work"]
 
 [[edit]]
 file = "src/render.rs"
-find = "    // on one route need `Any(..).or(..)`.\n    if matches!(method, Method::Get) {\n        route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))\n"
-replace = "    // on one route need `Any(..).or(..)`.\n    if matches!(method, Method::Get) {\n        route.method(ntex::http::Method::GET)\n"
+find = "    crate::entry::route::<Err, _, _>(Methods::of(method), move || handler)\n"
+replace = "    crate::entry::route::<Err, _, _>(Methods::Only(ntex_method(method)), move || handler)\n"

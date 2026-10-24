@@ -1,4 +1,4 @@
-about = "a GET route of the render_app_* builders is registered for its own method alone and no longer answers HEAD"
+about = "handle_response builds the route of a page for GET for GET alone in place of GET and HEAD"
 spec = "src/tests/rendering.rs"
 target = "lib"
 fails = [
@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/render.rs"
-find = "    // on one route need `Any(..).or(..)`.\n    if matches!(method, Method::Get) {\n"
-replace = "    // on one route need `Any(..).or(..)`.\n    if false {\n"
+find = "    crate::entry::route::<Err, _, _>(Methods::of(method), move || handler)\n"
+replace = "    crate::entry::route::<Err, _, _>(Methods::Only(ntex_method(method)), move || handler)\n"

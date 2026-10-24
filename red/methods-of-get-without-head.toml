@@ -1,0 +1,13 @@
+about = "Methods::GetAndHead lists GET alone, leaving out HEAD"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_is_not_allowed::when_its_route_is_of_get::to_is_its_route_for_get_and_head_and_a_405_that_allows_them_otherwise",
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_passes_the_resource_by::when_its_route_is_of_get::to_is_its_route_for_get_and_head_and_the_route_or_default_service_after_it_otherwise",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_get::to_is_the_page_for_get_and_head_and_the_default_service_otherwise",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "            Self::GetAndHead => Some(vec![Method::GET, Method::HEAD]),\n"
+replace = "            Self::GetAndHead => Some(vec![Method::GET]),\n"

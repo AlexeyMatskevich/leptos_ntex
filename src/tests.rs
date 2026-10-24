@@ -724,6 +724,7 @@ mod answer_destruction;
 mod connection_lifetime;
 mod executor;
 mod file_fallback;
+mod method_ownership;
 mod owner_lifecycle;
 mod panic_boundary;
 mod rendering;

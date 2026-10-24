@@ -1,0 +1,38 @@
+about = "the resource of each listing that LeptosRoutes and register_leptos_routes register answers a method that the listing does not take with 405 instead of passing the request on"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_get::to_is_the_page_for_get_and_head_and_the_default_service_otherwise",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_get::when_the_application_routes_put_at_a_parameter_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_get::when_the_application_routes_put_at_a_parameter_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_get::when_the_application_routes_put_at_a_tail_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_get::when_the_application_routes_put_at_a_tail_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_get::when_the_application_routes_put_at_the_same_path_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_get::when_the_application_routes_put_at_the_same_path_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_post::to_is_the_page_for_post_and_the_default_service_otherwise",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_post::when_the_application_routes_put_at_a_parameter_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_post::when_the_application_routes_put_at_a_parameter_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_post::when_the_application_routes_put_at_a_tail_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_post::when_the_application_routes_put_at_a_tail_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_post::when_the_application_routes_put_at_the_same_path_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_page_of_post::when_the_application_routes_put_at_the_same_path_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_get::to_is_the_static_page_for_get_and_head_and_the_default_service_otherwise",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_get::when_the_application_routes_put_at_a_parameter_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_get::when_the_application_routes_put_at_a_parameter_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_get::when_the_application_routes_put_at_a_tail_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_get::when_the_application_routes_put_at_a_tail_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_get::when_the_application_routes_put_at_the_same_path_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_get::when_the_application_routes_put_at_the_same_path_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_post::to_is_the_static_page_for_post_and_the_default_service_otherwise",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_post::when_the_application_routes_put_at_a_parameter_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_post::when_the_application_routes_put_at_a_parameter_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_post::when_the_application_routes_put_at_a_tail_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_post::when_the_application_routes_put_at_a_tail_before_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_post::when_the_application_routes_put_at_the_same_path_after_the_page::to_is_the_route_of_the_application_for_put",
+    "tests::method_ownership::expect_the_route_that_answers_each_method::when_the_path_is_a_static_page_of_post::when_the_application_routes_put_at_the_same_path_before_the_page::to_is_the_route_of_the_application_for_put",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "                routes,\n                Unlisted::NextResource,\n"
+replace = "                routes,\n                Unlisted::MethodNotAllowed,\n"

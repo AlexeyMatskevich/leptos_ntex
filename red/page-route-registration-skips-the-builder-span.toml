@@ -1,0 +1,16 @@
+about = "the route of a listing of SsrMode::Async that LeptosRoutes registers is built by the route constructor without the builder of render_app_async_with_context, so its registration opens no span of that builder"
+spec = "tests/registration_spans.rs"
+target = "registration_spans"
+fails = [
+    "expect_the_spans_of_the_registration_of_a_page_route::when_the_page_renders_async::to_is_the_span_of_the_async_builder",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "fn handle_response<IV, Err>(\n"
+replace = "pub(crate) fn handle_response<IV, Err>(\n"
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "        SsrMode::Async => async_route(additional_context_and_method, app_fn, method),\n"
+replace = "        SsrMode::Async => crate::render::handle_response(\n            method,\n            additional_context_and_method,\n            app_fn,\n            crate::render::async_stream_builder,\n        ),\n"

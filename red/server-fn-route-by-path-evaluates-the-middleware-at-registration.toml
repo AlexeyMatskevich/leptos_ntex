@@ -7,8 +7,8 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    crate::entry::route(move || {\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, additional_context.clone())\n        }\n    })\n"
-replace = "    crate::entry::route(move || {\n        let layers = match key {\n            ServerFnKey::Registered(path) => server_fn_methods(path)\n                .into_iter()\n                .filter_map(|method| lookup_server_fn(path, &method).map(|f| (method, f.middleware())))\n                .collect::<Vec<_>>(),\n            ServerFnKey::RequestPath => Vec::new(),\n        };\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, layers.clone(), additional_context.clone())\n        }\n    })\n"
+find = "    crate::entry::route(Methods::Any, move || {\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, additional_context.clone())\n        }\n    })\n"
+replace = "    crate::entry::route(Methods::Any, move || {\n        let layers = match key {\n            ServerFnKey::Registered(path) => server_fn_methods(path)\n                .into_iter()\n                .filter_map(|method| lookup_server_fn(path, &method).map(|f| (method, f.middleware())))\n                .collect::<Vec<_>>(),\n            ServerFnKey::RequestPath => Vec::new(),\n        };\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, layers.clone(), additional_context.clone())\n        }\n    })\n"
 
 [[edit]]
 file = "src/server_fn/handlers.rs"

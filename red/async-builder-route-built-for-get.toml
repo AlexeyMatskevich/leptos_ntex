@@ -1,0 +1,14 @@
+about = "render_app_async_with_context builds its route for GET, whatever method it is given"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_route_of_each_builder_registered_with_app_route::when_it_is_built_for_delete::to_is_the_route_for_delete_and_the_default_service_otherwise",
+    "tests::method_ownership::expect_the_route_of_each_builder_registered_with_app_route::when_it_is_built_for_patch::to_is_the_route_for_patch_and_the_default_service_otherwise",
+    "tests::method_ownership::expect_the_route_of_each_builder_registered_with_app_route::when_it_is_built_for_post::to_is_the_route_for_post_and_the_default_service_otherwise",
+    "tests::method_ownership::expect_the_route_of_each_builder_registered_with_app_route::when_it_is_built_for_put::to_is_the_route_for_put_and_the_default_service_otherwise",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "    async_route(additional_context, app_fn, method).into_route()\n"
+replace = "    async_route(additional_context, app_fn, Method::Get).into_route()\n"

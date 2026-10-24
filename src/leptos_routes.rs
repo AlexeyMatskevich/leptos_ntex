@@ -4,12 +4,12 @@
 
 use leptos::{IntoView, context::provide_context};
 use leptos_router::{Method, SsrMode};
-use ntex::web::{App, ErrorRenderer, Route, ServiceConfig};
+use ntex::web::{App, ErrorRenderer, ServiceConfig};
 use std::collections::HashSet;
 
+use crate::entry::{Bound, Unlisted};
 use crate::render::{
-    render_app_async_with_context, render_app_to_stream_in_order_with_context,
-    render_app_to_stream_with_context, render_app_to_stream_with_context_and_replace_blocks,
+    async_route, in_order_route, stream_route, stream_route_replacing_blocks,
     unsupported_ssr_mode_route,
 };
 use crate::routes::NtexRouteListing;
@@ -160,27 +160,29 @@ fn mount<IV, Err>(
         let mut mounted = HashSet::new();
         for (path, _) in server_fn_paths() {
             if !excluded.contains(path) && mounted.insert(path) {
-                cfg.route(
+                cfg.service(crate::entry::resource(
                     path,
-                    server_fn_route(ServerFnKey::Registered(path), additional_context.clone()),
-                );
+                    vec![server_fn_route(
+                        ServerFnKey::Registered(path),
+                        additional_context.clone(),
+                    )],
+                    Unlisted::MethodNotAllowed,
+                ));
             }
         }
 
         for listing in paths.iter().filter(|p| !p.exclude) {
-            // HEAD is routed through the GET handlers (`handle_static_route`
-            // and `handle_response`), both of which register themselves for
-            // GET + HEAD. ntex's h1 writer then strips the body at the
-            // wire, giving RFC 9110 §9.3.2-compliant headers/status with
-            // no body. Listings that only register POST/PUT/etc. will
-            // fall through to the app default (404 by default) on HEAD instead of returning a bogus 200.
-
-            for method in listing.methods() {
-                cfg.route(
-                    listing.path(),
-                    listing_route(listing, method, additional_context.clone(), app_fn.clone()),
-                );
-            }
+            let routes = listing
+                .methods()
+                .map(|method| {
+                    listing_route(listing, method, additional_context.clone(), app_fn.clone())
+                })
+                .collect();
+            cfg.service(crate::entry::resource(
+                listing.path(),
+                routes,
+                Unlisted::NextResource,
+            ));
         }
     });
 }
@@ -192,7 +194,7 @@ fn listing_route<IV, Err>(
     method: Method,
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
-) -> Route<Err>
+) -> Bound<Err>
 where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
@@ -212,23 +214,12 @@ where
         );
     }
     match mode {
-        SsrMode::OutOfOrder => {
-            render_app_to_stream_with_context(additional_context_and_method, app_fn, method)
+        SsrMode::OutOfOrder => stream_route(additional_context_and_method, app_fn, method),
+        SsrMode::PartiallyBlocked => {
+            stream_route_replacing_blocks(additional_context_and_method, app_fn, method, true)
         }
-        SsrMode::PartiallyBlocked => render_app_to_stream_with_context_and_replace_blocks(
-            additional_context_and_method,
-            app_fn,
-            method,
-            true,
-        ),
-        SsrMode::InOrder => render_app_to_stream_in_order_with_context(
-            additional_context_and_method,
-            app_fn,
-            method,
-        ),
-        SsrMode::Async => {
-            render_app_async_with_context(additional_context_and_method, app_fn, method)
-        }
+        SsrMode::InOrder => in_order_route(additional_context_and_method, app_fn, method),
+        SsrMode::Async => async_route(additional_context_and_method, app_fn, method),
         // Static modes are handled above. This catch-all
         // also returns a typed 500 if a future dependency
         // adds a mode this integration cannot render.

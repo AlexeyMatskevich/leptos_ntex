@@ -1,0 +1,12 @@
+about = "entry::resource takes the methods of a resource whose routes list their methods from its first route alone"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_is_not_allowed::when_its_routes_are_of_get_and_of_post::to_is_its_routes_for_get_head_and_post_and_a_405_that_allows_them_otherwise",
+    "tests::method_ownership::expect_the_answer_of_a_resource_to_each_method::when_a_method_that_no_route_takes_passes_the_resource_by::when_its_routes_are_of_get_and_of_post::to_is_its_routes_for_get_head_and_post_and_the_route_or_default_service_after_it_otherwise",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "            for method in lists.into_iter().flatten() {\n"
+replace = "            for method in lists.into_iter().take(1).flatten() {\n"

@@ -1,4 +1,4 @@
-about = "a route of the adapter holds its handler without the gate of the route walks, so ntex destroys the values of the application that the handler holds, as it drops the service of the route, while a walk on another thread runs its app, and a resource that such a destructor creates never loads"
+about = "plain_route holds the handler of a route of the adapter without AppHeld, so the handler is destroyed outside the gate of the route walks"
 spec = "src/tests/route_walks.rs"
 target = "lib"
 fails = [
@@ -20,8 +20,8 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    held(Rc::new(crate::owner::AppHeld::new(handler)))\n"
-replace = "    held(Rc::new(handler))\n"
+find = "        route: held(Rc::new(crate::owner::AppHeld::new(handler))),\n"
+replace = "        route: held(Rc::new(handler)),\n"
 
 [[edit]]
 file = "src/entry.rs"

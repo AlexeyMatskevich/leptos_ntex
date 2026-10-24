@@ -1,4 +1,4 @@
-about = "the route of file_and_error_handler takes requests of every method, so its handler answers a POST, PUT, DELETE, PATCH or OPTIONS request in place of the default service of the App"
+about = "the route of file_and_error_handler is built for every method in place of GET and HEAD"
 spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
@@ -11,5 +11,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    crate::entry::route::<Err, _, _>(move || handler)\n        .guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))\n"
-replace = "    crate::entry::route::<Err, _, _>(move || handler)\n"
+find = "    crate::entry::route::<Err, _, _>(crate::entry::Methods::GetAndHead, move || handler)"
+replace = "    crate::entry::route::<Err, _, _>(crate::entry::Methods::Any, move || handler)"

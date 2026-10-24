@@ -1213,7 +1213,8 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
                 },
                 Vec::new(),
                 probe.static_runtime.clone(),
-            ),
+            )
+            .into_route(),
             "/s".to_owned(),
         ),
     }

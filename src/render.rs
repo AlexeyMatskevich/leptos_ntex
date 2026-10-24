@@ -13,7 +13,7 @@ use ntex::http::Payload;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
-use crate::entry::{Admission, Entered, Refusal, Reply};
+use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply};
 use crate::request::Request;
 use crate::response::{ResponseOptions, redirect};
 
@@ -73,7 +73,7 @@ pub(crate) fn ntex_method(method: Method) -> ntex::http::Method {
     }
 }
 
-/// Builds an ntex [`Route`] that serves `500 Internal Server Error` for an
+/// Builds a route that serves `500 Internal Server Error` for an
 /// [`SsrMode`] this integration does not know how to render.
 ///
 /// [`SsrMode`] is `#[non_exhaustive]`, so the rendering `match` in
@@ -83,12 +83,11 @@ pub(crate) fn ntex_method(method: Method) -> ntex::http::Method {
 /// log and serve a typed 500. Mirrors `unsupported_ssr_mode_route` in
 /// `leptos_actix` (leptos-rs/leptos#4755).
 ///
-/// HEAD is bound alongside GET (as the render routes are, via the
-/// AND-combining-`.method()` caveat documented in [`handle_response`]), so a
-/// HEAD to such a route also 500s rather than 404ing — a small, intentional
-/// divergence from the PR's GET-only registration that keeps HEAD handling
-/// uniform across this integration.
-pub(crate) fn unsupported_ssr_mode_route<Err>(method: Method, mode: &SsrMode) -> Route<Err>
+/// The route takes the methods of [`Methods::of`] for `method`, as the
+/// render routes do, so a HEAD to such a route for `GET` also 500s rather
+/// than passing the route by — a small, intentional divergence from the PR's
+/// GET-only registration.
+pub(crate) fn unsupported_ssr_mode_route<Err>(method: Method, mode: &SsrMode) -> Bound<Err>
 where
     Err: ErrorRenderer,
 {
@@ -97,18 +96,15 @@ where
     #[cfg(not(feature = "tracing"))]
     eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
 
-    let route = crate::entry::plain_route(|_, payload| async move {
+    crate::entry::plain_route(Methods::of(method), |_, payload| async move {
         let response = Reply::refused(Refusal::UnsupportedSsrMode, None);
         drop(payload);
         response
-    });
-    if matches!(method, Method::Get) {
-        route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
-    } else {
-        route.method(ntex_method(method))
-    }
+    })
 }
 
+/// The route of a page for `method`: its handler renders `app_fn` with
+/// `additional_context` through `stream_builder`.
 #[allow(clippy::type_complexity)]
 fn handle_response<IV, Err>(
     method: Method,
@@ -119,7 +115,7 @@ fn handle_response<IV, Err>(
         BoxedFnOnce<PinnedStream<String>>,
         bool,
     ) -> PinnedFuture<PinnedStream<String>>,
-) -> Route<Err>
+) -> Bound<Err>
 where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
@@ -134,20 +130,7 @@ where
             reply
         }
     };
-    let route = crate::entry::route::<Err, _, _>(move || handler);
-    // RFC 9110 §9.3.2: HEAD == GET without body. ntex's h1 encoder
-    // unconditionally strips the body when the request method is HEAD
-    // (ntex-3.12.3/src/http/h1/encoder.rs forces
-    // `TransferEncoding::empty()`), so binding the same handler to
-    // both methods produces the correct status and headers with no
-    // body on the wire. In ntex 3.12.3, `Route::method()` adds a guard
-    // that ntex combines with AND on the owning resource, so two methods
-    // on one route need `Any(..).or(..)`.
-    if matches!(method, Method::Get) {
-        route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))
-    } else {
-        route.method(ntex_method(method))
-    }
+    crate::entry::route::<Err, _, _>(Methods::of(method), move || handler)
 }
 
 /// Low-level building block: runs the SSR pipeline for a single request
@@ -345,10 +328,6 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn render_app_to_stream_with_context<IV, Err>(
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
@@ -358,7 +337,29 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    render_app_to_stream_with_context_and_replace_blocks(additional_context, app_fn, method, false)
+    stream_route(additional_context, app_fn, method).into_route()
+}
+
+/// The route of [`render_app_to_stream_with_context`].
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(
+        name = "render_app_to_stream_with_context",
+        level = "trace",
+        fields(error),
+        skip_all
+    )
+)]
+pub(crate) fn stream_route<IV, Err>(
+    additional_context: impl Fn() + 'static + Clone + Send,
+    app_fn: impl Fn() -> IV + Clone + Send + 'static,
+    method: Method,
+) -> Bound<Err>
+where
+    Err: ErrorRenderer,
+    IV: IntoView + 'static,
+{
+    stream_route_replacing_blocks(additional_context, app_fn, method, false)
 }
 
 /// Variant of [`render_app_to_stream_with_context`] that additionally
@@ -377,16 +378,35 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn render_app_to_stream_with_context_and_replace_blocks<IV, Err>(
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
     replace_blocks: bool,
 ) -> Route<Err>
+where
+    Err: ErrorRenderer,
+    IV: IntoView + 'static,
+{
+    stream_route_replacing_blocks(additional_context, app_fn, method, replace_blocks).into_route()
+}
+
+/// The route of [`render_app_to_stream_with_context_and_replace_blocks`].
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(
+        name = "render_app_to_stream_with_context_and_replace_blocks",
+        level = "trace",
+        fields(error),
+        skip_all
+    )
+)]
+pub(crate) fn stream_route_replacing_blocks<IV, Err>(
+    additional_context: impl Fn() + 'static + Clone + Send,
+    app_fn: impl Fn() -> IV + Clone + Send + 'static,
+    method: Method,
+    replace_blocks: bool,
+) -> Bound<Err>
 where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
@@ -404,23 +424,34 @@ where
         method,
         additional_context,
         app_fn,
-        |app, chunks, supports_ooo| {
-            Box::pin(async move {
-                let app = if cfg!(feature = "islands-router") {
-                    if supports_ooo {
-                        app.to_html_stream_out_of_order_branching()
-                    } else {
-                        app.to_html_stream_in_order_branching()
-                    }
-                } else if supports_ooo {
-                    app.to_html_stream_out_of_order()
-                } else {
-                    app.to_html_stream_in_order()
-                };
-                Box::pin(app.chain(chunks())) as PinnedStream<String>
-            })
-        },
+        out_of_order_stream_builder,
     )
+}
+
+/// The stream of a page rendered out of order when `supports_ooo`, and in
+/// order otherwise.
+fn out_of_order_stream_builder<IV>(
+    app: IV,
+    chunks: BoxedFnOnce<PinnedStream<String>>,
+    supports_ooo: bool,
+) -> PinnedFuture<PinnedStream<String>>
+where
+    IV: IntoView + 'static,
+{
+    Box::pin(async move {
+        let app = if cfg!(feature = "islands-router") {
+            if supports_ooo {
+                app.to_html_stream_out_of_order_branching()
+            } else {
+                app.to_html_stream_in_order_branching()
+            }
+        } else if supports_ooo {
+            app.to_html_stream_out_of_order()
+        } else {
+            app.to_html_stream_in_order()
+        };
+        Box::pin(app.chain(chunks())) as PinnedStream<String>
+    })
 }
 
 /// Variant of [`render_app_to_stream_in_order`] that lets you inject
@@ -430,10 +461,6 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn render_app_to_stream_in_order_with_context<IV, Err>(
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
@@ -443,21 +470,48 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    handle_response(
-        method,
-        additional_context,
-        app_fn,
-        |app, chunks, _supports_ooo| {
-            Box::pin(async move {
-                let app = if cfg!(feature = "islands-router") {
-                    app.to_html_stream_in_order_branching()
-                } else {
-                    app.to_html_stream_in_order()
-                };
-                Box::pin(app.chain(chunks())) as PinnedStream<String>
-            })
-        },
+    in_order_route(additional_context, app_fn, method).into_route()
+}
+
+/// The route of [`render_app_to_stream_in_order_with_context`].
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(
+        name = "render_app_to_stream_in_order_with_context",
+        level = "trace",
+        fields(error),
+        skip_all
     )
+)]
+pub(crate) fn in_order_route<IV, Err>(
+    additional_context: impl Fn() + 'static + Clone + Send,
+    app_fn: impl Fn() -> IV + Clone + Send + 'static,
+    method: Method,
+) -> Bound<Err>
+where
+    Err: ErrorRenderer,
+    IV: IntoView + 'static,
+{
+    handle_response(method, additional_context, app_fn, in_order_stream_builder)
+}
+
+/// The stream of a page rendered in order.
+fn in_order_stream_builder<IV>(
+    app: IV,
+    chunks: BoxedFnOnce<PinnedStream<String>>,
+    _supports_ooo: bool,
+) -> PinnedFuture<PinnedStream<String>>
+where
+    IV: IntoView + 'static,
+{
+    Box::pin(async move {
+        let app = if cfg!(feature = "islands-router") {
+            app.to_html_stream_in_order_branching()
+        } else {
+            app.to_html_stream_in_order()
+        };
+        Box::pin(app.chain(chunks())) as PinnedStream<String>
+    })
 }
 
 /// Variant of [`render_app_async`] that lets you inject additional values
@@ -467,15 +521,33 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn render_app_async_with_context<IV, Err>(
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
 ) -> Route<Err>
+where
+    Err: ErrorRenderer,
+    IV: IntoView + 'static,
+{
+    async_route(additional_context, app_fn, method).into_route()
+}
+
+/// The route of [`render_app_async_with_context`].
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(
+        name = "render_app_async_with_context",
+        level = "trace",
+        fields(error),
+        skip_all
+    )
+)]
+pub(crate) fn async_route<IV, Err>(
+    additional_context: impl Fn() + 'static + Clone + Send,
+    app_fn: impl Fn() -> IV + Clone + Send + 'static,
+    method: Method,
+) -> Bound<Err>
 where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
@@ -511,9 +583,10 @@ mod tests {
             };
             // Async is merely a diagnostic argument when invoking this private
             // fallback directly. Normal dispatch supports Async.
-            let app = test::init_service(
-                App::new().route("/", unsupported_ssr_mode_route(configured, &SsrMode::Async)),
-            )
+            let app = test::init_service(App::new().route(
+                "/",
+                unsupported_ssr_mode_route(configured, &SsrMode::Async).into_route(),
+            ))
             .await;
             let response = test::call_service(
                 &app,

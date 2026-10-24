@@ -14,7 +14,7 @@ use or_poisoned::OrPoisoned;
 use server_fn::{ServerFnTraitObj, middleware::BoxedService};
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
-use crate::entry::{Admission, Refusal, Reply};
+use crate::entry::{Admission, Bound, Methods, Refusal, Reply};
 use crate::response::ResponseOptions;
 use crate::server_fn::registry::{dispatched, lookup_server_fn, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
@@ -314,25 +314,26 @@ async fn serve_server_fn(
     Reply::refused(refusal, None)
 }
 
-/// The route of server functions: built by [`entry::route`](crate::entry::route),
-/// it answers each request with [`serve_server_fn`] under `key`, with a clone
-/// of `additional_context`. The route takes every method.
+/// The route of server functions: built by [`entry::route`](crate::entry::route)
+/// for [`Methods::Any`](crate::entry::Methods::Any), it answers each request
+/// with [`serve_server_fn`] under `key`, with a clone of
+/// `additional_context`.
 pub(crate) fn server_fn_route<Err>(
     key: ServerFnKey,
     additional_context: impl Fn() + 'static + Clone + Send,
-) -> Route<Err>
+) -> Bound<Err>
 where
     Err: ErrorRenderer,
 {
-    crate::entry::route(move || {
+    crate::entry::route(Methods::Any, move || {
         move |admission: Admission, payload| {
             serve_server_fn(admission, payload, key, additional_context.clone())
         }
     })
 }
 
-/// Consumes a request body that no server function will read, bounded by the
-/// configured payload limit.
+/// Consumes a request body that no handler will read, bounded by `limit`,
+/// the payload limit of server functions.
 ///
 /// ntex closes the connection after a response whose request body was left
 /// unread. Bytes the client is still sending then sit unread in the socket,
@@ -340,7 +341,7 @@ where
 /// posting to an unknown endpoint would never see its `400`. Draining first
 /// lets the connection close in order. A body beyond the limit is abandoned
 /// and ntex closes the connection as for any oversized request.
-async fn drain_payload(mut payload: Payload, limit: usize) {
+pub(crate) async fn drain_payload(mut payload: Payload, limit: usize) {
     use futures::StreamExt;
     let mut seen = 0usize;
     while let Some(chunk) = payload.next().await {
@@ -482,7 +483,7 @@ pub fn handle_server_fns_with_context<Err>(
 where
     Err: ErrorRenderer,
 {
-    server_fn_route(ServerFnKey::RequestPath, additional_context)
+    server_fn_route(ServerFnKey::RequestPath, additional_context).into_route()
 }
 
 #[cfg(test)]

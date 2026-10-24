@@ -1,9 +1,9 @@
-about = "the route that LeptosRoutes and register_leptos_routes build for the path of a server function looks the function up by the path of the request, so below the prefix of a scope it finds no function"
+about = "the route that LeptosRoutes and register_leptos_routes build for the path of a server function looks the function up by the path of the request in place of the path at which the function is registered"
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = ["tests::server_fn_http::expect_a_function_registered_by_path_inside_a_scope::to_answer_under_the_prefix_of_the_scope"]
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "ServerFnKey::Registered(path), additional_context.clone()"
-replace = "ServerFnKey::RequestPath, additional_context.clone()"
+find = "                        ServerFnKey::Registered(path),\n"
+replace = "                        ServerFnKey::RequestPath,\n"

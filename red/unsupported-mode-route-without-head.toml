@@ -1,9 +1,9 @@
-about = "the GET route of an SsrMode that the adapter does not render is guarded by GET alone, so HEAD to it is not answered by its handler"
+about = "unsupported_ssr_mode_route builds its route for GET for GET alone in place of GET and HEAD"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get"]
 
 [[edit]]
 file = "src/render.rs"
-find = "        drop(payload);\n        response\n    });\n    if matches!(method, Method::Get) {\n        route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))\n"
-replace = "        drop(payload);\n        response\n    });\n    if matches!(method, Method::Get) {\n        route.guard(ntex::web::guard::Get())\n"
+find = "    crate::entry::plain_route(Methods::of(method), |_, payload| async move {\n"
+replace = "    crate::entry::plain_route(Methods::Only(ntex_method(method)), |_, payload| async move {\n"

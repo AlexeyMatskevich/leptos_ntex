@@ -714,7 +714,8 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         Entry::UnsupportedMode => {
             cfg.route(
                 "/",
-                crate::render::unsupported_ssr_mode_route(Method::Get, &SsrMode::Async),
+                crate::render::unsupported_ssr_mode_route(Method::Get, &SsrMode::Async)
+                    .into_route(),
             );
         }
         Entry::FallbackShell
@@ -2795,6 +2796,9 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
         ),
         RefusalKind::UnknownServerFn => Provocation::Wire(Entry::CatchAllWithoutFunction),
         RefusalKind::MethodNotAllowed => Provocation::Wire(Entry::CatchAllWrongMethod),
+        RefusalKind::UnlistedMethod => Provocation::UnitOnly(
+            "no resource of the entries answers a method that its routes do not take",
+        ),
         RefusalKind::PayloadTooLarge => Provocation::Wire(Entry::DeclaredTooLarge),
         RefusalKind::Handshake => Provocation::Wire(Entry::RefusedHandshake),
         RefusalKind::Capacity => Provocation::UnitOnly(

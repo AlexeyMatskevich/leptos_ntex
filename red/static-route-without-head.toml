@@ -1,4 +1,4 @@
-about = "a static GET route is guarded by GET alone and no longer answers HEAD"
+about = "the route of a static listing for GET is built for GET alone in place of GET and HEAD"
 spec = "src/tests/static_routes.rs"
 target = "lib"
 fails = [
@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            route.guard(ntex::web::guard::Any(ntex::web::guard::Get()).or(ntex::web::guard::Head()))\n"
-replace = "            route.guard(ntex::web::guard::Any(ntex::web::guard::Get()))\n"
+find = "    crate::entry::route::<Err, _, _>(crate::entry::Methods::of(method), move || handler)\n"
+replace = "    crate::entry::route::<Err, _, _>(\n        crate::entry::Methods::Only(crate::render::ntex_method(method)),\n        move || handler,\n    )\n"

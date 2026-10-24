@@ -1,7 +1,8 @@
 //! What the adapter does around application code: the installation of
 //! `NtexExecutor` on `any_spawner`, the start of application work that
 //! does not arrive through a route, the admission of a request to
-//! application code, the binding of the handlers of its routes, the way
+//! application code, the binding of the handlers of its routes, the methods
+//! that its routes take and the resources that hold them, the way
 //! from the answer of a handler to the response that ntex sends, and the
 //! rule of the header fields that the application sets through
 //! `ResponseOptions`.
@@ -44,8 +45,8 @@ use crate::server_fn::websocket::Requirement;
 use futures::future::LocalBoxFuture;
 use hydration_context::SsrSharedContext;
 use leptos::config::LeptosOptions;
-use ntex::http::{Method, Payload, header};
-use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
+use ntex::http::{Method, Payload, RequestHead, header};
+use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Resource, Route};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -173,6 +174,9 @@ pub(crate) enum Refusal {
         method: Method,
         allow: Vec<Method>,
     },
+    /// The routes of the resource of the path take the methods of `allow`,
+    /// and not the method of the request.
+    UnlistedMethod { allow: Vec<Method> },
     /// The body of the request exceeds `limit`, the payload limit of
     /// server functions.
     PayloadTooLarge { limit: usize },
@@ -234,18 +238,14 @@ impl Refusal {
                 path,
                 method,
                 allow,
-            } => {
-                let allow = allow
-                    .iter()
-                    .map(Method::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                HttpResponse::MethodNotAllowed()
-                    .header(header::ALLOW, allow)
-                    .body(format!(
-                        "Server function at route {path} does not accept method {method}."
-                    ))
-            }
+            } => HttpResponse::MethodNotAllowed()
+                .header(header::ALLOW, allow_field(allow))
+                .body(format!(
+                    "Server function at route {path} does not accept method {method}."
+                )),
+            Self::UnlistedMethod { allow } => HttpResponse::MethodNotAllowed()
+                .header(header::ALLOW, allow_field(allow))
+                .finish(),
             Self::PayloadTooLarge { limit } => HttpResponse::PayloadTooLarge()
                 .content_type("text/plain; charset=utf-8")
                 .body(format!("payload exceeds limit of {limit} bytes")),
@@ -272,6 +272,7 @@ enumerated! {
         Unreadable,
         UnknownServerFn,
         MethodNotAllowed,
+        UnlistedMethod,
         PayloadTooLarge,
         Handshake,
         Capacity,
@@ -299,6 +300,7 @@ impl Refusal {
             },
             Self::UnknownServerFn { .. } => RefusalKind::UnknownServerFn,
             Self::MethodNotAllowed { .. } => RefusalKind::MethodNotAllowed,
+            Self::UnlistedMethod { .. } => RefusalKind::UnlistedMethod,
             Self::PayloadTooLarge { .. } => RefusalKind::PayloadTooLarge,
             Self::Handshake(_) => RefusalKind::Handshake,
             Self::Capacity => RefusalKind::Capacity,
@@ -310,7 +312,8 @@ impl Refusal {
 #[cfg(test)]
 impl RefusalKind {
     /// A refusal of this variant: `/api/f` for a path, `PUT` for a method,
-    /// `GET, POST` for the allowed methods, `64` for a limit,
+    /// `GET, POST` for the allowed methods of a server function, `GET, HEAD`
+    /// for the allowed methods of a resource, `64` for a limit,
     /// [`Requirement::VersionSupported`] for a requirement, `6` for the size
     /// of a file and [`Coding::NotNegotiated`] for its coding.
     pub(crate) fn sample(self) -> Refusal {
@@ -338,12 +341,25 @@ impl RefusalKind {
                 method: Method::PUT,
                 allow: vec![Method::GET, Method::POST],
             },
+            Self::UnlistedMethod => Refusal::UnlistedMethod {
+                allow: vec![Method::GET, Method::HEAD],
+            },
             Self::PayloadTooLarge => Refusal::PayloadTooLarge { limit: 64 },
             Self::Handshake => Refusal::Handshake(Requirement::VersionSupported),
             Self::Capacity => Refusal::Capacity,
             Self::StaticUnavailable => Refusal::StaticUnavailable,
         }
     }
+}
+
+/// The value of the `Allow` field of a response that allows `allow`: the
+/// methods, in their order, separated by `, `.
+fn allow_field(allow: &[Method]) -> String {
+    allow
+        .iter()
+        .map(Method::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The mark, in the extensions of a response, of the response of
@@ -531,14 +547,143 @@ pub(crate) fn enter_synthetic(
     Ok((request, url))
 }
 
-/// Builds a route of the adapter whose handler runs application code.
+/// The methods of a request that a route of the adapter takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Methods {
+    /// `GET` and `HEAD`, which the same handler answers.
+    GetAndHead,
+    /// The one method.
+    Only(Method),
+    /// Every method: the handler answers each method itself.
+    Any,
+}
+
+impl Methods {
+    /// The methods of the route of a Leptos route listed for `method`:
+    /// [`Methods::GetAndHead`] for `GET`, and [`Methods::Only`] the method
+    /// otherwise.
+    pub(crate) fn of(method: leptos_router::Method) -> Self {
+        match method {
+            leptos_router::Method::Get => Self::GetAndHead,
+            method => Self::Only(crate::render::ntex_method(method)),
+        }
+    }
+
+    /// The methods listed by this value, in their order; `None` for
+    /// [`Methods::Any`].
+    fn listed(&self) -> Option<Vec<Method>> {
+        match self {
+            Self::GetAndHead => Some(vec![Method::GET, Method::HEAD]),
+            Self::Only(method) => Some(vec![method.clone()]),
+            Self::Any => None,
+        }
+    }
+}
+
+/// The guard of a route or a resource of the adapter: it takes a request
+/// whose method is one of its methods.
+struct Listed(Vec<Method>);
+
+impl ntex::web::guard::Guard for Listed {
+    fn check(&self, request: &RequestHead) -> bool {
+        self.0.contains(&request.method)
+    }
+}
+
+/// A route of the adapter and the methods of a request that it takes.
+pub(crate) struct Bound<Err: ErrorRenderer> {
+    methods: Methods,
+    route: Route<Err>,
+}
+
+impl<Err: ErrorRenderer> Bound<Err> {
+    /// The route, with a guard that takes the methods of
+    /// [`Methods::listed`], or without a guard of a method for
+    /// [`Methods::Any`].
+    pub(crate) fn into_route(self) -> Route<Err> {
+        match self.methods.listed() {
+            Some(listed) => self.route.guard(Listed(listed)),
+            None => self.route,
+        }
+    }
+}
+
+/// What a resource of [`resource`] does with a request whose method no
+/// route of the resource takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unlisted {
+    /// The resource does not take the request: the router that holds the
+    /// resource goes on as though its pattern did not match the path of the
+    /// request.
+    NextResource,
+    /// The resource answers the request with [`Refusal::UnlistedMethod`],
+    /// whose `allow` holds the methods that its routes take, after
+    /// [`drain_payload`](crate::server_fn::handlers::drain_payload) read the
+    /// body of the request within the payload limit of server functions.
+    MethodNotAllowed,
+}
+
+/// A resource of `pattern` whose routes are `routes`, each with the guard
+/// of [`Bound::into_route`], in their order, and which does with a request
+/// whose method no route takes what `unlisted` says. When a route of
+/// `routes` is of [`Methods::Any`], the resource takes a request of every
+/// method, whatever `unlisted` says.
+pub(crate) fn resource<Err: ErrorRenderer>(
+    pattern: &str,
+    routes: Vec<Bound<Err>>,
+    unlisted: Unlisted,
+) -> Resource<Err> {
+    let listed = routes
+        .iter()
+        .map(|bound| bound.methods.listed())
+        .collect::<Option<Vec<_>>>()
+        .map(|lists| {
+            let mut allow = Vec::new();
+            for method in lists.into_iter().flatten() {
+                if !allow.contains(&method) {
+                    allow.push(method);
+                }
+            }
+            allow
+        });
+    let resource = routes
+        .into_iter()
+        .fold(Resource::new(pattern), |resource, bound| {
+            resource.route(bound.into_route())
+        });
+    match (listed, unlisted) {
+        (None, _) => resource,
+        (Some(listed), Unlisted::NextResource) => resource.guard(Listed(listed)),
+        (Some(allow), Unlisted::MethodNotAllowed) => {
+            resource.route(unlisted_method(allow).into_route())
+        }
+    }
+}
+
+/// The route that answers each request with [`Refusal::UnlistedMethod`]
+/// of `allow`, after
+/// [`drain_payload`](crate::server_fn::handlers::drain_payload) read its
+/// body within the payload limit of server functions.
+fn unlisted_method<Err: ErrorRenderer>(allow: Vec<Method>) -> Bound<Err> {
+    plain_route(Methods::Any, move |req, payload| {
+        let allow = allow.clone();
+        async move {
+            let limit = crate::config::server_fn_config(&req).payload_limit;
+            crate::server_fn::handlers::drain_payload(payload, limit).await;
+            Reply::refused(Refusal::UnlistedMethod { allow }, None)
+        }
+    })
+}
+
+/// Builds a route of the adapter for `methods` whose handler runs
+/// application code.
 ///
 /// When the route is built, [`process`] runs, then
 /// [`registration_scope`](crate::request::registration_scope), which panics
 /// as its rustdoc says, then `setup`, which gives the handler. Each request
 /// is answered through [`plain_route`]: the handler receives it as an
 /// [`Admission`], with its body.
-pub(crate) fn route<Err, H, Fut>(setup: impl FnOnce() -> H) -> Route<Err>
+pub(crate) fn route<Err, H, Fut>(methods: Methods, setup: impl FnOnce() -> H) -> Bound<Err>
 where
     Err: ErrorRenderer,
     H: Fn(Admission, Payload) -> Fut + 'static,
@@ -547,27 +692,32 @@ where
     process();
     crate::request::registration_scope();
     let handler = setup();
-    plain_route(move |http, payload| handler(Admission { http }, payload))
+    plain_route(methods, move |http, payload| {
+        handler(Admission { http }, payload)
+    })
 }
 
 /// The handler of a route of the adapter, with the type of its future erased.
 type Handler = Box<dyn Fn(HttpRequest, Payload) -> LocalBoxFuture<'static, Reply>>;
 
-/// Builds a route of the adapter that answers each request with `handler`,
-/// through [`serve`].
+/// Builds a route of the adapter for `methods` that answers each request
+/// with `handler`, through [`serve`].
 ///
 /// The handler receives the request and its body. A handler that does not
 /// read the body is to hold it until its reply is ready; `plain_route` does
 /// not hold the body for it. The route holds the handler in an
 /// [`AppHeld`](crate::owner::AppHeld).
-pub(crate) fn plain_route<Err, H, Fut>(handler: H) -> Route<Err>
+pub(crate) fn plain_route<Err, H, Fut>(methods: Methods, handler: H) -> Bound<Err>
 where
     Err: ErrorRenderer,
     H: Fn(HttpRequest, Payload) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
 {
     let handler: Handler = Box::new(move |req, payload| Box::pin(handler(req, payload)));
-    held(Rc::new(crate::owner::AppHeld::new(handler)))
+    Bound {
+        methods,
+        route: held(Rc::new(crate::owner::AppHeld::new(handler))),
+    }
 }
 
 /// The route of [`plain_route`] for `handler`; one function for each
