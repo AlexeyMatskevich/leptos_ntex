@@ -38,8 +38,8 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// [`unknown_paths`] reads as repository paths. Declared rather than read
 /// from the index, so that a span under a directory whose last tracked file
 /// is removed is still checked.
-const DIRECTORIES: [&str; 7] = [
-    ".github", "ci", "examples", "red", "scripts", "src", "tests",
+const DIRECTORIES: [&str; 8] = [
+    ".cargo", ".github", "ci", "examples", "red", "scripts", "src", "tests",
 ];
 
 /// The extensions of the file positions that [`names_a_position`]
