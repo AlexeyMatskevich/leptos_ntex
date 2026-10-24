@@ -13,8 +13,8 @@ use crate::render::{
     unsupported_ssr_mode_route,
 };
 use crate::routes::NtexRouteListing;
-use crate::server_fn::handlers::handle_specific_server_fn_with_context;
-use crate::server_fn::registry::{lookup_server_fn, server_fn_paths};
+use crate::server_fn::handlers::{ServerFnKey, server_fn_route};
+use crate::server_fn::registry::server_fn_paths;
 use crate::static_routes::handle_static_route;
 
 /// Adds a list of [`NtexRouteListing`]s and a Leptos app to an ntex router,
@@ -23,6 +23,21 @@ use crate::static_routes::handle_static_route;
 /// The route of a listing whose mode is `SsrMode::Static` reads
 /// `LeptosOptions` from the application state, and answers without them as
 /// described for [`file_and_error_handler`](crate::file_and_error_handler).
+///
+/// The route that both methods of both implementations register for the
+/// path of a server function is the route of
+/// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context),
+/// with the `additional_context` of the call, except that it looks the
+/// function up by the path that it was registered for, not by the path of the
+/// request, so it also serves that path below the prefix of a scope. Each
+/// path of these routes is a path that [`server_fn_paths`] returned when the
+/// routes were registered: a function registered later at another path has
+/// no route of these. The route takes every method of its path. A route that
+/// the application registers with `App::route` for another method at that
+/// path, or at the pattern that puts a parameter (`{name}`) or a tail match
+/// (`{tail}*`) in place of the last segment of that path, is reached by a
+/// request to that path when the application registers it before these
+/// routes, and not when it registers it after them.
 ///
 /// # Panics
 ///
@@ -142,14 +157,12 @@ fn mount<IV, Err>(
             .map(|p| p.path.as_str())
             .collect::<HashSet<_>>();
 
-        for (path, method) in server_fn_paths() {
-            if !excluded.contains(path)
-                && let Some(server_fn) = lookup_server_fn(path, &method)
-            {
-                let additional_context = additional_context.clone();
+        let mut mounted = HashSet::new();
+        for (path, _) in server_fn_paths() {
+            if !excluded.contains(path) && mounted.insert(path) {
                 cfg.route(
                     path,
-                    handle_specific_server_fn_with_context(server_fn, additional_context),
+                    server_fn_route(ServerFnKey::Registered(path), additional_context.clone()),
                 );
             }
         }

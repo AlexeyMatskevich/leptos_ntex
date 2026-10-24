@@ -459,7 +459,7 @@ lets_expect! {
         to return_sum { have_status(StatusCode::OK), have_body("7") }
         when method_is_wrong {
             let method = Method::GET;
-            to fall_through_router { have_status(StatusCode::NOT_FOUND) }
+            to report_allowed_method { have_status(StatusCode::METHOD_NOT_ALLOWED), have_header("allow", "POST") }
         }
     }
     // No code in this binary calls register_explicit::<MulTwo>().

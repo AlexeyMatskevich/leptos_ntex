@@ -75,6 +75,105 @@ async fn two_layers() -> Result<String, ServerFnError> {
     Ok("ran".into())
 }
 
+// Two functions at one path with two methods. No other specification calls
+// them.
+#[server(name = TwoMethodsGet, prefix = "/api", endpoint = "two_methods", input = server_fn::codec::GetUrl, server = crate::NtexServerFnBackend)]
+async fn two_methods_get() -> Result<String, ServerFnError> {
+    Ok("get".into())
+}
+
+#[server(name = TwoMethodsPost, prefix = "/api", endpoint = "two_methods", server = crate::NtexServerFnBackend)]
+async fn two_methods_post() -> Result<String, ServerFnError> {
+    Ok("post".into())
+}
+
+thread_local! {
+    /// The runs, on this thread, of the middleware factory of [`Counted`].
+    static FACTORY_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The middleware factory of [`Counted`]: counts its run in [`FACTORY_RUNS`].
+fn counted_factory() -> Mark {
+    FACTORY_RUNS.with(|runs| runs.set(runs.get() + 1));
+    Mark("counted")
+}
+
+/// The runs of the middleware factory of [`Counted`] on this thread so far.
+fn factory_runs() -> usize {
+    FACTORY_RUNS.with(std::cell::Cell::get)
+}
+
+#[server(name = Counted, prefix = "/api", endpoint = "counted", server = crate::NtexServerFnBackend)]
+#[middleware(counted_factory())]
+async fn counted() -> Result<String, ServerFnError> {
+    Ok("ran".into())
+}
+
+// Two functions at one path and method: the registry holds the one registered
+// last. No other specification calls them.
+#[server(name = Replaceable, prefix = "/api", endpoint = "replaceable", server = crate::NtexServerFnBackend)]
+async fn replaceable() -> Result<String, ServerFnError> {
+    Ok("registered first".into())
+}
+
+#[server(name = Replacement, prefix = "/api", endpoint = "replaceable", server = crate::NtexServerFnBackend)]
+async fn replacement() -> Result<String, ServerFnError> {
+    Ok("registered later".into())
+}
+
+// A function at a path of its own that takes `POST`; [`GainedGet`] adds `GET`
+// to that path. No other specification calls it.
+#[server(name = GainsAMethod, prefix = "/api", endpoint = "gains_a_method", server = crate::NtexServerFnBackend)]
+async fn gains_a_method() -> Result<String, ServerFnError> {
+    Ok("post".into())
+}
+
+/// A server function at the path of [`GainsAMethod`] that takes `GET`. The
+/// `#[server]` macro did not declare it, so it is not in the `inventory`
+/// registry: the registry of the adapter holds it only after
+/// `register_explicit::<GainedGet>()`. No other specification registers it.
+#[derive(Clone, server_fn::serde::Serialize, server_fn::serde::Deserialize)]
+#[serde(crate = "server_fn::serde")]
+struct GainedGet {}
+
+impl ServerFn for GainedGet {
+    const PATH: &'static str = "/api/gains_a_method";
+    type Client = <NoLayers as ServerFn>::Client;
+    type Server = <NoLayers as ServerFn>::Server;
+    type Protocol = server_fn::Http<server_fn::codec::GetUrl, server_fn::codec::Json>;
+    type Output = String;
+    type Error = ServerFnError;
+    type InputStreamError = ServerFnError;
+    type OutputStreamError = ServerFnError;
+
+    async fn run_body(self) -> Result<String, ServerFnError> {
+        Ok("gained a method".into())
+    }
+}
+
+/// A server function that the `#[server]` macro did not declare, so it is not
+/// in the `inventory` registry: the registry of the adapter holds it only after
+/// `register_explicit::<RegisteredLate>()`. No other specification registers
+/// it.
+#[derive(Clone, server_fn::serde::Serialize, server_fn::serde::Deserialize)]
+#[serde(crate = "server_fn::serde")]
+struct RegisteredLate {}
+
+impl ServerFn for RegisteredLate {
+    const PATH: &'static str = "/api/registered_late";
+    type Client = <NoLayers as ServerFn>::Client;
+    type Server = <NoLayers as ServerFn>::Server;
+    type Protocol = server_fn::Http<server_fn::codec::PostUrl, server_fn::codec::Json>;
+    type Output = String;
+    type Error = ServerFnError;
+    type InputStreamError = ServerFnError;
+    type OutputStreamError = ServerFnError;
+
+    async fn run_body(self) -> Result<String, ServerFnError> {
+        Ok("registered late".into())
+    }
+}
+
 /// The `Location` of another origin that [`Answer`] sets.
 const IDENTITY_PROVIDER: &str = "https://idp.example/authorize";
 
@@ -264,17 +363,92 @@ struct ResponseSnapshot {
     body: Vec<u8>,
 }
 
+/// How the adapter is mounted to serve the server functions of a
+/// specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mount {
+    /// The route of `handle_server_fns` at `/api/{tail}*`.
+    CatchAll,
+    /// The routes that `register_leptos_routes` registers on the
+    /// `ServiceConfig` of `App::configure` for the path of each function.
+    PerPathConfig,
+    /// The routes that `LeptosRoutes::leptos_routes` registers on the `App`
+    /// for the path of each function.
+    PerPathApp,
+}
+
+impl Mount {
+    /// Every mount.
+    const ALL: [Self; 3] = [Self::CatchAll, Self::PerPathConfig, Self::PerPathApp];
+    /// The mounts that register a route for the path of each function.
+    const BY_PATH: [Self; 2] = [Self::PerPathConfig, Self::PerPathApp];
+
+    /// `app` with the routes of this mount.
+    fn on<M, T>(
+        self,
+        app: NtexApp<M, T, ntex::web::DefaultError>,
+    ) -> NtexApp<M, T, ntex::web::DefaultError>
+    where
+        T: ntex::service::ServiceFactory<
+                ntex::web::WebRequest<ntex::web::DefaultError>,
+                ntex::service::cfg::SharedCfg,
+                Response = ntex::web::WebRequest<ntex::web::DefaultError>,
+                Error = <ntex::web::DefaultError as ntex::web::ErrorRenderer>::Container,
+                InitError = (),
+            >,
+    {
+        use crate::LeptosRoutes;
+        match self {
+            Self::CatchAll => app.route("/api/{tail}*", handle_server_fns()),
+            Self::PerPathConfig => {
+                let routes = crate::generate_route_list(UnitApp);
+                app.configure(move |cfg| register_leptos_routes(cfg, routes, unit_shell))
+            }
+            Self::PerPathApp => app.leptos_routes(crate::generate_route_list(UnitApp), unit_shell),
+        }
+    }
+}
+
 /// What serves the server functions of a specification.
 #[derive(Clone, Copy)]
 enum Registration {
-    /// The route of `handle_server_fns`.
-    CatchAll,
-    /// The routes that `register_leptos_routes` registers for the path of
-    /// each function.
-    ByPath,
+    /// The routes of the mount of the adapter.
+    Mounted(Mount),
     /// A handler of the application that runs the service of
     /// `get_server_fn_service` and returns its response.
     OwnHandler,
+}
+
+/// The responses to `spec` on each mount of [`Mount::ALL`], each from an
+/// application of its own.
+async fn on_every_mount_answer(spec: RequestSpec) -> Vec<(Mount, ResponseSnapshot)> {
+    let mut answers = Vec::new();
+    for mount in Mount::ALL {
+        answers.push((mount, response(spec.clone(), mount).await));
+    }
+    answers
+}
+
+/// `assertion` over the response of each mount, naming the mounts on which
+/// it fails.
+fn on_every_mount(
+    assertion: impl Fn(&ResponseSnapshot) -> AssertionResult,
+) -> impl Fn(&Vec<(Mount, ResponseSnapshot)>) -> AssertionResult {
+    move |answers| {
+        let failures = answers
+            .iter()
+            .filter_map(|(mount, response)| {
+                assertion(response)
+                    .err()
+                    .map(|error| format!("on {mount:?}: {}", error.message.join("; ")))
+            })
+            .collect::<Vec<_>>();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(AssertionError::new(failures))
+        }
+    }
 }
 
 /// The handler of [`Registration::OwnHandler`].
@@ -290,13 +464,8 @@ async fn applications_own_handler(
         .take()
 }
 
-async fn response(spec: RequestSpec, config_registration: bool) -> ResponseSnapshot {
-    let registration = if config_registration {
-        Registration::ByPath
-    } else {
-        Registration::CatchAll
-    };
-    served(spec, registration).await
+async fn response(spec: RequestSpec, mount: Mount) -> ResponseSnapshot {
+    served(spec, Registration::Mounted(mount)).await
 }
 
 async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapshot {
@@ -319,14 +488,8 @@ async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapsh
     let mut app =
         NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(spec.limit));
     match registration {
-        Registration::ByPath => {
-            let routes = crate::generate_route_list(UnitApp);
-            app = app.configure(|cfg| {
-                register_leptos_routes(cfg, routes.clone(), unit_shell);
-            });
-        }
-        Registration::CatchAll => {
-            app = app.route("/api/{tail}*", handle_server_fns());
+        Registration::Mounted(mount) => {
+            app = mount.on(app);
         }
         Registration::OwnHandler => {
             app = app.route(
@@ -529,15 +692,14 @@ enum UnusedBody {
     WrongMethod,
     BeyondLimit,
 }
-async fn unused_body(case: UnusedBody) -> (StatusCode, bool) {
+async fn unused_body(case: UnusedBody, mount: Mount) -> (StatusCode, bool) {
     use futures::StreamExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     register_explicit::<EchoName>();
     let limit = 64;
     let app = test::init_service(
-        NtexApp::new()
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit(limit))
-            .route("/api/{tail}*", handle_server_fns()),
+        mount
+            .on(NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(limit))),
     )
     .await;
     let (uri, method) = match case {
@@ -571,78 +733,483 @@ async fn unused_body(case: UnusedBody) -> (StatusCode, bool) {
     (status, drained.load(Ordering::SeqCst))
 }
 
+/// [`unused_body`] of `case` on each mount of `mounts`.
+async fn unused_body_on(case: UnusedBody, mounts: &[Mount]) -> Vec<(Mount, (StatusCode, bool))> {
+    let mut answers = Vec::new();
+    for mount in mounts {
+        answers.push((*mount, unused_body(case, *mount).await));
+    }
+    answers
+}
+
+/// The responses to `spec` on each mount of [`Mount::BY_PATH`].
+async fn by_path_answer(spec: RequestSpec) -> Vec<(Mount, ResponseSnapshot)> {
+    let mut answers = Vec::new();
+    for mount in Mount::BY_PATH {
+        answers.push((mount, response(spec.clone(), mount).await));
+    }
+    answers
+}
+
+/// A POST without a body to `path`.
+fn bodiless_post(path: &str) -> ntex::http::Request {
+    test::TestRequest::with_uri(path)
+        .method(Method::POST)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "application/json")
+        .to_request()
+}
+
+/// The runs of the middleware factory of [`Counted`] while one application
+/// on each mount answers two calls of [`Counted`], counted after the
+/// application was built.
+async fn factory_runs_for_two_calls() -> Vec<(Mount, usize)> {
+    register_explicit::<Counted>();
+    let mut runs = Vec::new();
+    for mount in Mount::ALL {
+        let app = test::init_service(mount.on(NtexApp::new())).await;
+        let before = factory_runs();
+        for _ in 0..2 {
+            let response = test::call_service(&app, bodiless_post(Counted::PATH)).await;
+            let _ = test::read_body(response).await;
+        }
+        runs.push((mount, factory_runs() - before));
+    }
+    runs
+}
+
+/// On a thread without an ntex System, the status of the answer of an
+/// application on each mount to a call of [`Counted`] after the
+/// `RequestScope` open while the application was built closed, with the runs
+/// of the middleware factory of [`Counted`] during that call.
+fn factory_runs_of_a_call_without_a_scope() -> Vec<(Mount, (StatusCode, usize))> {
+    register_explicit::<Counted>();
+    std::thread::spawn(|| {
+        Mount::ALL
+            .into_iter()
+            .map(|mount| {
+                let scope = crate::RequestScope::new();
+                let app = futures::executor::block_on(test::init_service(mount.on(NtexApp::new())));
+                drop(scope);
+                let before = factory_runs();
+                let status = futures::executor::block_on(async {
+                    let response = test::call_service(&app, bodiless_post(Counted::PATH)).await;
+                    let status = response.status();
+                    let _ = test::read_body(response).await;
+                    status
+                });
+                (mount, (status, factory_runs() - before))
+            })
+            .collect()
+    })
+    .join()
+    .expect("the thread of the calls returns")
+}
+
+/// What a call of `register_explicit` that follows the build of the
+/// applications of [`answers_after_a_late_registration`] does to the
+/// registry, by the outcome of `upsert` and of the entry of its path.
+#[derive(Clone, Copy, Debug)]
+enum LateRegistration {
+    /// [`Replacement`] replaces [`Replaceable`], the function of `POST` at a
+    /// path that has a function.
+    ReplacesTheFunctionOfAMethod,
+    /// [`GainedGet`] adds `GET` to the path of [`GainsAMethod`], whose function
+    /// takes `POST`.
+    AddsAMethodToAPath,
+    /// [`RegisteredLate`] adds a path that had no function.
+    AddsAPath,
+}
+
+/// The answers of an application to a call of the function of a late
+/// registration: its status and body, and the status of a `PUT` to its path
+/// with the methods of its `Allow` field in the order of their names.
+type LateAnswers = ((StatusCode, String), (StatusCode, Vec<String>));
+
+/// The answers, on each mount, of an application built before the one call
+/// of `register_explicit` that `late` names. The applications of all mounts
+/// are built before that call, since a method that the call adds stays in the
+/// registry for the rest of the process.
+///
+/// # Panics
+///
+/// When the registry holds the method that `late` adds before the call, so
+/// that the answers would not show what the call changed.
+async fn answers_after_a_late_registration(late: LateRegistration) -> Vec<(Mount, LateAnswers)> {
+    use crate::server_fn::registry::server_fn_methods;
+    match late {
+        LateRegistration::ReplacesTheFunctionOfAMethod => register_explicit::<Replaceable>(),
+        LateRegistration::AddsAMethodToAPath => register_explicit::<GainsAMethod>(),
+        LateRegistration::AddsAPath => {}
+    }
+    let mut apps = Vec::new();
+    for mount in Mount::ALL {
+        apps.push((mount, test::init_service(mount.on(NtexApp::new())).await));
+    }
+    let (path, method) = match late {
+        LateRegistration::ReplacesTheFunctionOfAMethod => {
+            register_explicit::<Replacement>();
+            (Replaceable::PATH, Method::POST)
+        }
+        LateRegistration::AddsAMethodToAPath => {
+            assert!(
+                !server_fn_methods(GainedGet::PATH).contains(&Method::GET),
+                "GET is registered at {} before the late registration",
+                GainedGet::PATH,
+            );
+            register_explicit::<GainedGet>();
+            (GainedGet::PATH, Method::GET)
+        }
+        LateRegistration::AddsAPath => {
+            assert!(
+                server_fn_methods(RegisteredLate::PATH).is_empty(),
+                "a function is registered at {} before the late registration",
+                RegisteredLate::PATH,
+            );
+            register_explicit::<RegisteredLate>();
+            (RegisteredLate::PATH, Method::POST)
+        }
+    };
+    let mut answers = Vec::new();
+    for (mount, app) in apps {
+        let call = test::TestRequest::with_uri(path)
+            .method(method.clone())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::ACCEPT, "application/json")
+            .to_request();
+        let response = test::call_service(&app, call).await;
+        let status = response.status();
+        let body = test::read_body(response).await.to_vec();
+        let called = (status, String::from_utf8_lossy(&body).into_owned());
+        let put = test::TestRequest::with_uri(path)
+            .method(Method::PUT)
+            .to_request();
+        let response = test::call_service(&app, put).await;
+        let mut allow = response
+            .headers()
+            .get(header::ALLOW)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.split(", ").map(str::to_owned).collect::<Vec<_>>())
+            .unwrap_or_default();
+        allow.sort();
+        let refused = (response.status(), allow);
+        let _ = test::read_body(response).await;
+        answers.push((mount, (called, refused)));
+    }
+    answers
+}
+
+/// The answer to a call of [`EchoName`] under the prefix `/v1` of an
+/// application whose `web::scope("/v1")` registers the routes of
+/// `register_leptos_routes`.
+async fn answer_inside_a_scope() -> ResponseSnapshot {
+    register_explicit::<EchoName>();
+    let routes = crate::generate_route_list(UnitApp);
+    let app = test::init_service(NtexApp::new().service(ntex::web::scope("/v1").configure(
+        move |cfg| {
+            register_leptos_routes(cfg, routes, unit_shell);
+        },
+    )))
+    .await;
+    let request = test::TestRequest::with_uri(&format!("/v1{}", EchoName::PATH))
+        .method(Method::POST)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "application/json")
+        .set_payload("name=Bob")
+        .to_request();
+    let response = test::call_service(&app, request).await;
+    ResponseSnapshot {
+        status: response.status(),
+        headers: response.headers().clone(),
+        body: test::read_body(response).await.to_vec(),
+    }
+}
+
+/// The status of the answer of an application on each mount to a `PUT` to
+/// the path of [`TwoMethodsGet`] and [`TwoMethodsPost`], with the methods of
+/// its `Allow` field in the order of their names.
+async fn allowed_at_a_path_of_two_methods() -> Vec<(Mount, (StatusCode, Vec<String>))> {
+    register_explicit::<TwoMethodsGet>();
+    register_explicit::<TwoMethodsPost>();
+    let mut answers = Vec::new();
+    for mount in Mount::ALL {
+        let app = test::init_service(mount.on(NtexApp::new())).await;
+        let request = test::TestRequest::with_uri(TwoMethodsPost::PATH)
+            .method(Method::PUT)
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        let mut allow = response
+            .headers()
+            .get(header::ALLOW)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.split(", ").map(str::to_owned).collect::<Vec<_>>())
+            .unwrap_or_default();
+        allow.sort();
+        answers.push((mount, (response.status(), allow)));
+        let _ = test::read_body(response).await;
+    }
+    answers
+}
+
+/// The status of the answer of a handler of the application in
+/// [`handled_alongside`].
+const APPLICATION_STATUS: u16 = 299;
+
+/// Where a handler of the application in [`handled_alongside`] is
+/// registered, and which request it is to answer.
+#[derive(Clone, Copy, Debug)]
+enum Alongside {
+    /// `GET` at the path of [`EchoName`], whose function takes `POST`.
+    TheSamePath,
+    /// `OPTIONS` at the pattern `/api/{tail}*`, which matches the path of
+    /// [`EchoName`].
+    ATailPattern,
+    /// `PUT` at the pattern `/api/{name}`, which matches the path of
+    /// [`EchoName`].
+    AParameterPattern,
+}
+
+/// The status of the answer of an application on each mount of
+/// [`Mount::BY_PATH`] to the request of `alongside`, when the application
+/// registers a handler of its own that answers [`APPLICATION_STATUS`] for
+/// it, at the place `alongside` names, after the routes of the mount when
+/// `after` holds, and before them otherwise.
+async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16)> {
+    register_explicit::<EchoName>();
+    let (path, method) = match alongside {
+        Alongside::TheSamePath => (EchoName::PATH, Method::GET),
+        Alongside::ATailPattern => ("/api/{tail}*", Method::OPTIONS),
+        Alongside::AParameterPattern => ("/api/{name}", Method::PUT),
+    };
+    let own = || {
+        ntex::web::route().method(method.clone()).to(|| async {
+            ntex::web::HttpResponse::build(StatusCode::from_u16(APPLICATION_STATUS).unwrap())
+                .finish()
+        })
+    };
+    let mut answers = Vec::new();
+    for mount in Mount::BY_PATH {
+        let app = if after {
+            mount.on(NtexApp::new()).route(path, own())
+        } else {
+            mount.on(NtexApp::new().route(path, own()))
+        };
+        let app = test::init_service(app).await;
+        let request = test::TestRequest::with_uri(EchoName::PATH)
+            .method(method.clone())
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        answers.push((mount, response.status().as_u16()));
+        let _ = test::read_body(response).await;
+    }
+    answers
+}
+
 const MISSING_DIAGNOSTIC: &str = "Could not find a server function at the route /api/does_not_exist. \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.";
 
 lets_expect! {
-    expect(run_ntex(response(spec, false))) as server_function_dispatch {
-        let spec = RequestSpec::default();
-        to dispatch_post { have_status(StatusCode::OK), have_body("\"Hello, Alice\"") }
+    expect(run_ntex(on_every_mount_answer(spec))) as server_function_dispatch {
+        let method = Method::POST;
+        let spec = RequestSpec { method: method.clone(), ..Default::default() };
+        to dispatch_post { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Alice\"")) }
         when registered_function_uses_get {
-            let spec = RequestSpec { uri: format!("{}?name=Carol", EchoNameGet::PATH), method: Method::GET, body: String::new(), ..Default::default() };
-            to dispatch_query { have_status(StatusCode::OK), have_body("\"Hello, Carol\"") }
+            let method = Method::GET;
+            let spec = RequestSpec { uri: format!("{}?name=Carol", EchoNameGet::PATH), method: method.clone(), body: String::new(), ..Default::default() };
+            to dispatch_query { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Carol\"")) }
         }
         when method_is_wrong {
-            let spec = RequestSpec { method: Method::GET, ..Default::default() };
-            to report_allowed_method { have_status(StatusCode::METHOD_NOT_ALLOWED), have_header("allow", Some("POST")) }
-        }
-        when function_is_missing {
-            let spec = RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() };
-            to explain_missing_registration { have_status(StatusCode::BAD_REQUEST), have_body(MISSING_DIAGNOSTIC) }
+            let method = Method::GET;
+            to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            when the_method_is_head {
+                let method = Method::HEAD;
+                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            }
+            when the_method_is_put {
+                let method = Method::PUT;
+                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            }
+            when the_method_is_delete {
+                let method = Method::DELETE;
+                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            }
+            when the_method_is_patch {
+                let method = Method::PATCH;
+                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            }
+            when the_method_is_options {
+                let method = Method::OPTIONS;
+                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            }
+            when the_method_is_trace {
+                let method = Method::TRACE;
+                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            }
+            when the_method_is_connect {
+                let method = Method::CONNECT;
+                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            }
+            when the_method_is_an_extension_method {
+                let method = Method::from_bytes(b"PURGE").unwrap();
+                to report_allowed_method { on_every_mount(have_status(StatusCode::METHOD_NOT_ALLOWED)), on_every_mount(have_header("allow", Some("POST"))) }
+            }
         }
     }
-    expect(run_ntex(unused_body(case))) as unused_request_body {
+    expect(run_ntex(response(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }, Mount::CatchAll))) as a_call_of_a_path_without_a_function_to_the_catch_all {
+        to explain_missing_registration { have_status(StatusCode::BAD_REQUEST), have_body(MISSING_DIAGNOSTIC) }
+    }
+    // The default service of an application without one of its own answers
+    // a path that no route of the application takes with an empty 404.
+    expect(run_ntex(by_path_answer(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }))) as a_call_of_a_path_without_a_function_on_a_mount_by_path {
+        to reach_the_default_service_of_the_application { on_every_mount(have_status(StatusCode::NOT_FOUND)), on_every_mount(have_body("")) }
+    }
+    expect(run_ntex(unused_body(case, Mount::CatchAll))) as unused_request_body {
         let case = UnusedBody::UnknownEndpoint;
         to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, true)) }
-        when the_method_is_wrong {
-            let case = UnusedBody::WrongMethod;
-            to is_consumed_before_the_rejection { equal((StatusCode::METHOD_NOT_ALLOWED, true)) }
-        }
         when the_body_exceeds_the_limit {
             let case = UnusedBody::BeyondLimit;
             to is_abandoned_at_the_limit { equal((StatusCode::BAD_REQUEST, false)) }
         }
     }
-    expect(run_ntex(response(RequestSpec { body: "name=Bob".into(), ..Default::default() }, true))) as service_config_registration {
-        to dispatch_without_catchall { have_status(StatusCode::OK), have_body("\"Hello, Bob\"") }
+    expect(run_ntex(unused_body_on(UnusedBody::WrongMethod, &Mount::ALL))) as unused_request_body_of_a_wrong_method {
+        to is_consumed_before_the_rejection_on_every_mount {
+            equal(vec![
+                (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, true)),
+                (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, true)),
+                (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, true)),
+            ])
+        }
     }
-    expect(run_ntex(response(payload_spec(false, length, limit), false))) as buffered_payload {
+    expect(run_ntex(allowed_at_a_path_of_two_methods())) as a_wrong_method_at_a_path_of_two_functions {
+        to is_answered_405_with_both_methods_on_every_mount {
+            equal(vec![
+                (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
+                (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
+                (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()])),
+            ])
+        }
+    }
+    expect(run_ntex(factory_runs_for_two_calls())) as a_middleware_factory {
+        to runs_for_every_request_on_every_mount {
+            equal(vec![(Mount::CatchAll, 2), (Mount::PerPathConfig, 2), (Mount::PerPathApp, 2)])
+        }
+    }
+    expect(factory_runs_of_a_call_without_a_scope()) as a_call_without_a_request_scope {
+        to is_answered_500_without_running_the_middleware_factory_on_every_mount {
+            equal(vec![
+                (Mount::CatchAll, (StatusCode::INTERNAL_SERVER_ERROR, 0)),
+                (Mount::PerPathConfig, (StatusCode::INTERNAL_SERVER_ERROR, 0)),
+                (Mount::PerPathApp, (StatusCode::INTERNAL_SERVER_ERROR, 0)),
+            ])
+        }
+    }
+    expect(run_ntex(answers_after_a_late_registration(late))) as a_function_registered_after_the_build {
+        let late = LateRegistration::ReplacesTheFunctionOfAMethod;
+        to is_the_function_that_answers_on_every_mount {
+            equal(vec![
+                (Mount::CatchAll, ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()]))),
+                (Mount::PerPathConfig, ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()]))),
+                (Mount::PerPathApp, ((StatusCode::OK, "\"registered later\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()]))),
+            ])
+        }
+        when it_adds_a_method_to_the_path_of_a_function {
+            let late = LateRegistration::AddsAMethodToAPath;
+            to is_served_and_allowed_on_every_mount {
+                equal(vec![
+                    (Mount::CatchAll, ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()]))),
+                    (Mount::PerPathConfig, ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()]))),
+                    (Mount::PerPathApp, ((StatusCode::OK, "\"gained a method\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["GET".to_owned(), "POST".to_owned()]))),
+                ])
+            }
+        }
+        when it_adds_a_path {
+            let late = LateRegistration::AddsAPath;
+            to is_served_by_the_catch_all_alone {
+                equal(vec![
+                    (Mount::CatchAll, ((StatusCode::OK, "\"registered late\"".to_owned()), (StatusCode::METHOD_NOT_ALLOWED, vec!["POST".to_owned()]))),
+                    (Mount::PerPathConfig, ((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new()))),
+                    (Mount::PerPathApp, ((StatusCode::NOT_FOUND, String::new()), (StatusCode::NOT_FOUND, Vec::new()))),
+                ])
+            }
+        }
+    }
+    expect(run_ntex(answer_inside_a_scope())) as a_function_registered_by_path_inside_a_scope {
+        to answer_under_the_prefix_of_the_scope { have_status(StatusCode::OK), have_body("\"Hello, Bob\"") }
+    }
+    expect(run_ntex(handled_alongside(alongside, after))) as a_handler_of_the_application_for_another_method_of_the_path_of_a_function {
+        let alongside = Alongside::TheSamePath;
+        let after = true;
+        to is_not_reached_when_registered_after_the_routes {
+            equal(vec![(Mount::PerPathConfig, 405), (Mount::PerPathApp, 405)])
+        }
+        when it_is_registered_before_the_routes {
+            let after = false;
+            to answers_its_request {
+                equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS), (Mount::PerPathApp, APPLICATION_STATUS)])
+            }
+        }
+        when it_is_registered_at_a_tail_pattern {
+            let alongside = Alongside::ATailPattern;
+            to is_not_reached_when_registered_after_the_routes {
+                equal(vec![(Mount::PerPathConfig, 405), (Mount::PerPathApp, 405)])
+            }
+            when it_is_registered_before_the_routes {
+                let after = false;
+                to answers_its_request {
+                    equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS), (Mount::PerPathApp, APPLICATION_STATUS)])
+                }
+            }
+        }
+        when it_is_registered_at_a_parameter_pattern {
+            let alongside = Alongside::AParameterPattern;
+            to is_not_reached_when_registered_after_the_routes {
+                equal(vec![(Mount::PerPathConfig, 405), (Mount::PerPathApp, 405)])
+            }
+            when it_is_registered_before_the_routes {
+                let after = false;
+                to answers_its_request {
+                    equal(vec![(Mount::PerPathConfig, APPLICATION_STATUS), (Mount::PerPathApp, APPLICATION_STATUS)])
+                }
+            }
+        }
+    }
+    expect(run_ntex(on_every_mount_answer(payload_spec(false, length, limit)))) as buffered_payload {
         let length = 8usize;
         let limit = 32usize;
-        to accept_small_body { have_status(StatusCode::OK), have_body("\"Hello, AAA\"") }
+        to accept_small_body { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, AAA\"")) }
         when size_equals_limit {
             let length = 32usize;
-            to accept_inclusive_limit { have_status(StatusCode::OK), have_body(format!("\"Hello, {}\"", "A".repeat(27))) }
+            to accept_inclusive_limit { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body(format!("\"Hello, {}\"", "A".repeat(27)))) }
         }
         when size_is_one_above_limit {
             let length = 33usize;
-            to reject_body { have_status(StatusCode::PAYLOAD_TOO_LARGE), have_body("payload exceeds limit of 32 bytes") }
+            to reject_body { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
         }
         when size_is_far_above_limit {
             let length = 105usize;
-            to report_configured_limit { have_status(StatusCode::PAYLOAD_TOO_LARGE), have_body("payload exceeds limit of 32 bytes") }
+            to report_configured_limit { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)), on_every_mount(have_body("payload exceeds limit of 32 bytes")) }
         }
     }
-    expect(run_ntex(response(payload_spec(true, length, 16), false))) as drained_stream_payload {
+    expect(run_ntex(on_every_mount_answer(payload_spec(true, length, 16)))) as drained_stream_payload {
         let length = 8usize;
-        to drain_all_bytes { have_status(StatusCode::OK), have_body("8") }
-        when size_equals_limit { let length = 16usize; to accept_inclusive_limit { have_status(StatusCode::OK), have_body("16") } }
-        when size_is_one_above_limit { let length = 17usize; to reject_before_response { have_status(StatusCode::PAYLOAD_TOO_LARGE) } }
-        when size_is_far_above_limit { let length = 100usize; to reject_before_response { have_status(StatusCode::PAYLOAD_TOO_LARGE) } }
+        to drain_all_bytes { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("8")) }
+        when size_equals_limit { let length = 16usize; to accept_inclusive_limit { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("16")) } }
+        when size_is_one_above_limit { let length = 17usize; to reject_before_response { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
+        when size_is_far_above_limit { let length = 100usize; to reject_before_response { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
     }
-    expect(run_ntex(response(RequestSpec { body: "name=Bob".into(), limit: 32, declared, ..Default::default() }, false))) as declared_payload {
+    expect(run_ntex(on_every_mount_answer(RequestSpec { body: "name=Bob".into(), limit: 32, declared, ..Default::default() }))) as declared_payload {
         let declared = None;
-        to accept_small_actual_body { have_status(StatusCode::OK), have_body("\"Hello, Bob\"") }
-        when declared_size_exceeds_limit { let declared = Some("999999"); to reject_before_reading { have_status(StatusCode::PAYLOAD_TOO_LARGE) } }
+        to accept_small_actual_body { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Bob\"")) }
+        when declared_size_exceeds_limit { let declared = Some("999999"); to reject_before_reading { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
     }
-    expect(run_ntex(response(RequestSpec { uri: RedirectToAbout::PATH.into(), body: String::new(), accept: Some(accept), ..Default::default() }, false))) as explicit_redirect {
+    expect(run_ntex(response(RequestSpec { uri: RedirectToAbout::PATH.into(), body: String::new(), accept: Some(accept), ..Default::default() }, Mount::CatchAll))) as explicit_redirect {
         let accept = "text/html";
         to redirect_html_client { have_status(StatusCode::FOUND), have_header("location", Some("/about")) }
         when client_accepts_json { let accept = "application/json"; to signal_client_navigation { have_status(StatusCode::OK), have_header("location", Some("/about")), have_client_redirect } }
     }
-    expect(run_ntex(response(form_spec(accept, referer, false), per_path))) as successful_form_fallback {
+    expect(run_ntex(response(form_spec(accept, referer, false), mount))) as successful_form_fallback {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
-        let per_path = false;
+        let mount = Mount::CatchAll;
         to normalize_same_origin { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
         when referer_is_missing { let referer = None; to use_root { have_status(StatusCode::FOUND), have_header("location", Some("/")) } }
         when referer_has_a_query { let referer = Some("http://example.test:8080/form?step=2"); to keep_the_query { have_status(StatusCode::FOUND), have_header("location", Some("/form?step=2")) } }
@@ -658,18 +1225,18 @@ lets_expect! {
             when referer_uses_other_port { let referer = Some("http://example.test:9090/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         }
         when registration_is_per_path {
-            let per_path = true;
+            let mount = Mount::PerPathConfig;
             when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
             when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         }
     }
-    expect(run_ntex(response(RequestSpec { scheme: Some("https"), ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, false))) as different_scheme_form {
+    expect(run_ntex(response(RequestSpec { scheme: Some("https"), ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as different_scheme_form {
         to omit_location { have_status(StatusCode::OK), have_header("location", None) }
     }
-    expect(run_ntex(response(form_spec(accept, referer, true), per_path))) as failed_form_fallback {
+    expect(run_ntex(response(form_spec(accept, referer, true), mount))) as failed_form_fallback {
         let accept = "text/html";
         let referer = Some("http://example.test:8080/form");
-        let per_path = false;
+        let mount = Mount::CatchAll;
         to preserve_form_error { have_status(StatusCode::FOUND), carry_form_error }
         when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
         when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
@@ -681,42 +1248,32 @@ lets_expect! {
             when referer_has_other_origin { let referer = Some("http://other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
         }
         when registration_is_per_path {
-            let per_path = true;
+            let mount = Mount::PerPathConfig;
             when referer_path_begins_with_two_slashes { let referer = Some("http://example.test:8080//other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
             when referer_has_a_tab_before_a_second_slash { let referer = Some("/\t/other.test/form"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
             when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
         }
     }
-    expect(run_ntex(response(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: Some(accept), referer, ..Default::default() }, per_path))) as middleware_redirect {
+    expect(run_ntex(on_every_mount_answer(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: Some(accept), referer, ..Default::default() }))) as middleware_redirect {
         let accept = "application/json";
         let referer = None;
-        let per_path = false;
-        to preserve_middleware_response { have_status(StatusCode::FOUND), have_header("location", Some("/login")) }
-        when registration_is_per_path {
-            let per_path = true;
-            to preserve_middleware_response { have_status(StatusCode::FOUND), have_header("location", Some("/login")) }
-        }
+        to preserve_middleware_response { on_every_mount(have_status(StatusCode::FOUND)), on_every_mount(have_header("location", Some("/login"))) }
         when client_is_html_q_zero_form {
             let accept = "text/html;q=0";
             let referer = Some("http://example.test:8080/dashboard");
-            to preserve_middleware_response { have_status(StatusCode::FOUND), have_header("location", Some("/login")) }
+            to preserve_middleware_response { on_every_mount(have_status(StatusCode::FOUND)), on_every_mount(have_header("location", Some("/login"))) }
         }
     }
-    expect(run_ntex(response(RequestSpec { uri: GuardedByNotModified::PATH.into(), body: String::new(), ..Default::default() }, per_path))) as middleware_not_modified {
-        let per_path = false;
-        to preserve_middleware_response { have_status(StatusCode::NOT_MODIFIED), have_header("location", None) }
-        when registration_is_per_path {
-            let per_path = true;
-            to preserve_middleware_response { have_status(StatusCode::NOT_MODIFIED), have_header("location", None) }
-        }
+    expect(run_ntex(on_every_mount_answer(RequestSpec { uri: GuardedByNotModified::PATH.into(), body: String::new(), ..Default::default() }))) as middleware_not_modified {
+        to preserve_middleware_response { on_every_mount(have_status(StatusCode::NOT_MODIFIED)), on_every_mount(have_header("location", None)) }
     }
     expect(run_ntex(served(answered_spec(answer, form), registration))) as middleware_answers {
         let answer = Answer::RedirectsToAnotherOrigin;
         let form: Option<&'static str> = None;
-        let registration = Registration::CatchAll;
+        let registration = Registration::Mounted(Mount::CatchAll);
         to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
         when registration_is_per_path {
-            let registration = Registration::ByPath;
+            let registration = Registration::Mounted(Mount::PerPathConfig);
             to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
         }
         when the_service_is_run_by_the_applications_own_handler {
@@ -734,7 +1291,7 @@ lets_expect! {
                 let form = Some("http://example.test:8080/form");
                 to answer_with_that_response { have_status(StatusCode::OK), have_header("location", None), have_body("replaced") }
                 when registration_is_per_path {
-                    let registration = Registration::ByPath;
+                    let registration = Registration::Mounted(Mount::PerPathConfig);
                     to answer_with_that_response { have_status(StatusCode::OK), have_header("location", None), have_body("replaced") }
                 }
             }
@@ -746,7 +1303,7 @@ lets_expect! {
                 let form = Some("http://other.test/form");
                 to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
                 when registration_is_per_path {
-                    let registration = Registration::ByPath;
+                    let registration = Registration::Mounted(Mount::PerPathConfig);
                     to keep_its_location { have_status(StatusCode::FOUND), have_header("location", Some(IDENTITY_PROVIDER)) }
                 }
                 when the_service_is_run_by_the_applications_own_handler {
@@ -769,9 +1326,9 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(response(layered_spec(layers), per_path))) as middleware_layers {
+    expect(run_ntex(response(layered_spec(layers), mount))) as middleware_layers {
         let layers = Layers::None;
-        let per_path = false;
+        let mount = Mount::CatchAll;
         to answer_from_the_function_alone { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&[]) }
         when the_function_lists_one_middleware {
             let layers = Layers::One;
@@ -782,7 +1339,7 @@ lets_expect! {
             to answer_through_the_second_around_the_first { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&["first", "second"]) }
         }
         when registration_is_per_path {
-            let per_path = true;
+            let mount = Mount::PerPathConfig;
             to answer_from_the_function_alone { have_status(StatusCode::OK), have_body("\"ran\""), have_layer_marks(&[]) }
             when the_function_lists_one_middleware {
                 let layers = Layers::One;
@@ -794,13 +1351,13 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: None, ..Default::default() }, false))) as raw_function_error {
+    expect(run_ntex(response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: None, ..Default::default() }, Mount::CatchAll))) as raw_function_error {
         to report_error_encoding { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("content-type", Some("text/plain")) }
     }
-    expect(run_ntex(response(RequestSpec { uri: MultiLocation::PATH.into(), body: String::new(), ..Default::default() }, false))) as response_options_location {
+    expect(run_ntex(response(RequestSpec { uri: MultiLocation::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as response_options_location {
         to replace_singleton { have_status(StatusCode::OK), have_single_location }
     }
-    expect(run_ntex(response(RequestSpec { uri: ProbePath::PATH.into(), body: String::new(), ..Default::default() }, false))) as request_path_extraction {
+    expect(run_ntex(response(RequestSpec { uri: ProbePath::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as request_path_extraction {
         to return_request_path { have_status(StatusCode::OK), have_body("\"/api/probe_path\"") }
     }
     expect(run_ntex(async move { redirect_parts(path) })) as redirect_options {

@@ -7,10 +7,8 @@ fails = [
     "tests::server_fn_http::expect_middleware_layers::when_the_function_lists_one_middleware::to_answer_through_that_middleware",
     "tests::server_fn_http::expect_middleware_layers::when_the_function_lists_two_middleware::to_answer_through_the_second_around_the_first",
     "tests::server_fn_http::expect_middleware_not_modified::to_preserve_middleware_response",
-    "tests::server_fn_http::expect_middleware_not_modified::when_registration_is_per_path::to_preserve_middleware_response",
     "tests::server_fn_http::expect_middleware_redirect::to_preserve_middleware_response",
     "tests::server_fn_http::expect_middleware_redirect::when_client_is_html_q_zero_form::to_preserve_middleware_response",
-    "tests::server_fn_http::expect_middleware_redirect::when_registration_is_per_path::to_preserve_middleware_response",
 ]
 
 [[edit]]

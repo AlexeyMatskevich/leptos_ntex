@@ -114,13 +114,6 @@ The public API of this crate that has no counterpart in either `leptos_actix` or
   requests of a thread for a bounded lifetime, and the optional ntex runner that
   adds such a scope to a runtime backend; "Managed request lifetime" below
   describes them.
-- **Per-method server-fn routing.** When registered through
-  `leptos_routes*`, every `(path, method)` gets its own `Route` with
-  a method filter so a wrong method is rejected at the router level
-  (ntex 3.12.3 returns 404 for an unmatched generated route method).
-  The catch-all `handle_server_fns()` returns `405 Method Not Allowed`
-  with `Allow` when the path is known but the method is wrong; unknown
-  paths still return 400 with the migration-oriented diagnostic.
 
 ## What had to change for ntex
 
@@ -220,28 +213,14 @@ monitoring honest.
 
 ## Server-fn dispatch
 
-Two paths, chosen at registration time:
-
-- **Catch-all.** `handle_server_fns()` / `handle_server_fns_with_context()`
-  mount at a single wildcard route and look the target up in
-  `REGISTERED_SERVER_FUNCTIONS` per request. Mount it at the ntex tail
-  pattern `/api/{tail}*` — **not** actix's `/api/{tail:.*}`, which matches
-  only a single segment in ntex-router and would 404 any server-fn endpoint
-  containing a slash. Useful for prefix-style mounting and migration from the
-  actix shape.
-- **Per-path.** When you register via `LeptosRoutes::leptos_routes*`,
-  each `(path, method)` gets its own handler closing over a
-  pre-resolved `ServerFnTraitObj` with a cached
-  `Arc<[Arc<dyn Layer>]>` middleware list. No `HashMap` lookup, no
-  per-request `Vec` allocation for the layer list — just one atomic
-  increment per request.
-
-Both paths share `dispatch_server_fn(...)`, which sets up the reactive
-`Owner`, provided contexts (`Request`, `ResponseOptions`), and the
-`Location` header merge from `ResponseOptions` (singleton response
-headers replace earlier values; list overrides such as `Cache-Control`
-replace the old set while preserving all new values; `Set-Cookie` and
-other append-policy fields retain earlier values).
+`handle_server_fns()` / `handle_server_fns_with_context()` mount at a single
+wildcard route and look the target up in `REGISTERED_SERVER_FUNCTIONS` per
+request. Mount it at the ntex tail pattern `/api/{tail}*` — **not** actix's
+`/api/{tail:.*}`, which matches only a single segment in ntex-router and would
+404 any server-fn endpoint containing a slash. Useful for prefix-style mounting
+and migration from the actix shape. The rustdoc of `LeptosRoutes` gives how the
+route that `LeptosRoutes::leptos_routes*` and `register_leptos_routes` register
+for the path of a server function relates to this route.
 
 The redirect that `server_fn` gives an HTML form post is settled inside
 the service of the function, in a service that sits directly around the

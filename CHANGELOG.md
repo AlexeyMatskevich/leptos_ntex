@@ -189,6 +189,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported the missing scope once. The rustdoc of `RequestScope` gives the
   rule. Migration: register the route inside an ntex System, or open a
   `RequestScope` on that thread before registering it.
+- Stop passing a request to the path of a server function on to a route that
+  the application registers with `App::route` after the routes of
+  `LeptosRoutes::leptos_routes`, `LeptosRoutes::leptos_routes_with_context`
+  or `register_leptos_routes`, for a method that no server function at that
+  path takes, at that path or at the pattern that puts a parameter (`{name}`)
+  or a tail match (`{tail}*`) in place of the last segment of that path. The
+  route that these register for the path of a server function takes every
+  method of its path; the rustdoc of `LeptosRoutes` gives which routes of the
+  application a request to that path reaches. The route that 0.8.0 registered
+  for a path and method of a server function took that method alone, so such
+  a request reached the route of the application. Migration: register the
+  route of the application before the routes of `leptos_routes*` or
+  `register_leptos_routes`.
 
 ### Security
 
@@ -1096,6 +1109,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installed first, is written at that point too. In 0.8.0 the routes of the
   `render_app_*` functions made the attempt, and wrote the warning, when they
   answered a request.
+- Make the route that `LeptosRoutes::leptos_routes`,
+  `LeptosRoutes::leptos_routes_with_context` and `register_leptos_routes`
+  register for the path of a server function the route of
+  `handle_server_fns_with_context`, as the rustdoc of `LeptosRoutes` says.
+  The route that 0.8.0 registered for a path and method of a server function
+  took that method alone, held the function registered at that path and
+  method when the route was registered, and evaluated the `#[middleware]`
+  expressions of the function once, when the route was registered. The route
+  now takes every method of its path; a request whose method no function at
+  that path takes and that declares no body longer than the payload limit is
+  answered with `405` and `Allow`, as the rustdoc of
+  `handle_server_fns_with_context` says. The route serves a function that
+  `register_explicit` registers at its path after the route was registered,
+  whether that function replaces the function of its method at that path or
+  adds a method to that path, and it evaluates the `#[middleware]`
+  expressions of a function for each request that it dispatches to the
+  function.
+- Stop evaluating the `#[middleware]` expressions of a server function in the
+  route of `handle_server_fns_with_context` for a request that the route
+  answers with `500` because no request scope is open on its thread. In 0.8.0
+  the route evaluated them before it answered such a request.
 
 ### Removed
 

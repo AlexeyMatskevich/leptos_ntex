@@ -40,9 +40,9 @@ pub(crate) static REGISTERED_SERVER_FUNCTIONS: LazyServerFnMap<NtexRequest, Ntex
             // Dedup the inventory pass on `(path, method)` too — NOT just
             // `register_explicit`. Two inventory entries colliding on the same
             // path+method (a duplicate `submit!`, an aliased endpoint) would
-            // otherwise accumulate as duplicate `server_fn_paths()` rows and
-            // duplicate route registrations, and a later `register_explicit`
-            // would replace only the first slot, orphaning the rest.
+            // otherwise accumulate as duplicate `server_fn_paths()` rows, and
+            // a later `register_explicit` would replace only the first slot,
+            // orphaning the rest.
             upsert(entries, obj.method(), obj.clone());
         }
         RwLock::new(map)
@@ -371,16 +371,14 @@ pub fn get_server_fn_service(
     ))
 }
 
-/// The service that the handlers of this crate dispatch for the server
-/// function registered at `path` and `method`: [`chain`] of the function and
-/// its middleware.
+/// The service that the handlers of this crate dispatch for `server_fn`:
+/// [`chain`] of the function and the middleware that its middleware factory
+/// gives at this call.
 pub(crate) fn dispatched(
-    path: &str,
-    method: &HttpMethod,
-) -> Option<BoxedService<NtexRequest, NtexServerResponse>> {
-    let server_fn = lookup_server_fn(path, method)?;
+    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
+) -> BoxedService<NtexRequest, NtexServerResponse> {
     let middleware = server_fn.middleware();
-    Some(chain(server_fn, &middleware))
+    chain(server_fn, &middleware)
 }
 
 /// The service of [`get_server_fn_service`]: [`chain`] of `server_fn` and its

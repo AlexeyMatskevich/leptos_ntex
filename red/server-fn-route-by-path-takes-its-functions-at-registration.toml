@@ -1,0 +1,27 @@
+about = "the route that LeptosRoutes and register_leptos_routes build for the path of a server function takes the functions registered at that path, and their methods, when it is built, so it answers with the function that a later call of register_explicit replaced, answers a method that such a call added at that path as one that no function takes, and leaves that method out of its Allow field"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::to_is_the_function_that_answers_on_every_mount",
+    "tests::server_fn_http::expect_a_function_registered_after_the_build::when_it_adds_a_method_to_the_path_of_a_function::to_is_served_and_allowed_on_every_mount",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    crate::entry::route(move || {\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, additional_context.clone())\n        }\n    })\n"
+replace = "    crate::entry::route(move || {\n        let built = match key {\n            ServerFnKey::Registered(path) => server_fn_methods(path)\n                .into_iter()\n                .filter_map(|method| lookup_server_fn(path, &method).map(|f| (method, f)))\n                .collect::<Vec<_>>(),\n            ServerFnKey::RequestPath => Vec::new(),\n        };\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, built.clone(), additional_context.clone())\n        }\n    })\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    key: ServerFnKey,\n    additional_context: impl FnOnce() + 'static + Send,\n) -> Reply {\n"
+replace = "    key: ServerFnKey,\n    built: Vec<(ntex::http::Method, ServerFnTraitObj<NtexRequest, NtexServerResponse>)>,\n    additional_context: impl FnOnce() + 'static + Send,\n) -> Reply {\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    if let Some(server_fn) = lookup_server_fn(path, req.method()) {\n"
+replace = "    let at_build = matches!(key, ServerFnKey::Registered(_));\n    let found = if at_build {\n        built.iter().find(|(m, _)| m == req.method()).map(|(_, f)| f.clone())\n    } else {\n        lookup_server_fn(path, req.method())\n    };\n    if let Some(server_fn) = found {\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let allow = server_fn_methods(&path);\n"
+replace = "    let allow = if at_build {\n        built.iter().map(|(m, _)| m.clone()).collect()\n    } else {\n        server_fn_methods(&path)\n    };\n"

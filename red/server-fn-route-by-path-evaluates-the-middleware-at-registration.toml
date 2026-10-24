@@ -1,0 +1,31 @@
+about = "the route that LeptosRoutes and register_leptos_routes build for the path of a server function evaluates the #[middleware] expressions of each function at that path once, when the route is built, and dispatches every request to the function with that middleware"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_a_middleware_factory::to_runs_for_every_request_on_every_mount",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    crate::entry::route(move || {\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, additional_context.clone())\n        }\n    })\n"
+replace = "    crate::entry::route(move || {\n        let layers = match key {\n            ServerFnKey::Registered(path) => server_fn_methods(path)\n                .into_iter()\n                .filter_map(|method| lookup_server_fn(path, &method).map(|f| (method, f.middleware())))\n                .collect::<Vec<_>>(),\n            ServerFnKey::RequestPath => Vec::new(),\n        };\n        move |admission: Admission, payload| {\n            serve_server_fn(admission, payload, key, layers.clone(), additional_context.clone())\n        }\n    })\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    key: ServerFnKey,\n    additional_context: impl FnOnce() + 'static + Send,\n) -> Reply {\n"
+replace = "    key: ServerFnKey,\n    layers: Vec<(ntex::http::Method, Vec<std::sync::Arc<dyn server_fn::middleware::Layer<NtexRequest, NtexServerResponse>>>)>,\n    additional_context: impl FnOnce() + 'static + Send,\n) -> Reply {\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "        return dispatch_server_fn(server_fn, admission, payload, additional_context).await;\n"
+replace = "        let built = layers.into_iter().find(|(m, _)| m == req.method()).map(|(_, l)| l);\n        return dispatch_server_fn(server_fn, admission, payload, built, additional_context).await;\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,\n    admission: Admission,\n    payload: Payload,\n"
+replace = "    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,\n    admission: Admission,\n    payload: Payload,\n    built: Option<Vec<std::sync::Arc<dyn server_fn::middleware::Layer<NtexRequest, NtexServerResponse>>>>,\n"
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let mut service = dispatched(server_fn);\n"
+replace = "    let mut service = match built {\n        Some(layers) => crate::server_fn::registry::chain(server_fn, &layers),\n        None => dispatched(server_fn),\n    };\n"

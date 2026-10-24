@@ -1,7 +1,8 @@
-//! Server-function request dispatch: the per-path handler factory, the
-//! catch-all [`handle_server_fns`] / [`handle_server_fns_with_context`]
-//! entry points, and the settlement of the form redirect of a server
-//! function.
+//! Server-function request dispatch: the one builder of the routes of server
+//! functions, [`server_fn_route`], behind the catch-all
+//! [`handle_server_fns`] / [`handle_server_fns_with_context`] entry points
+//! and the routes that `LeptosRoutes` registers for the path of each
+//! function, and the settlement of the form redirect of a server function.
 
 use leptos::context::provide_context;
 use ntex::http::{
@@ -10,16 +11,12 @@ use ntex::http::{
 };
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use or_poisoned::OrPoisoned;
-use server_fn::{
-    ServerFnTraitObj,
-    middleware::{BoxedService, Layer},
-};
-use std::sync::Arc;
+use server_fn::{ServerFnTraitObj, middleware::BoxedService};
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::entry::{Admission, Refusal, Reply};
 use crate::response::ResponseOptions;
-use crate::server_fn::registry::{chain, dispatched, server_fn_methods};
+use crate::server_fn::registry::{dispatched, lookup_server_fn, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::{NtexServerResponse, Redirected};
 use crate::server_fn::websocket::Requirement;
@@ -111,14 +108,14 @@ impl Marks {
 }
 
 /// Admits the request of `admission`, whose body is `payload`, to
-/// application code, then runs a prepared [`BoxedService`] for a server
-/// function for it, setting up the reactive Owner, provided contexts and
+/// application code, then runs the service of [`dispatched`] for
+/// `server_fn` for it, setting up the reactive Owner, provided contexts and
 /// `ResponseOptions`, and answers as [`Marks::tail`] says; when the admission
-/// is refused, answers with the reply of that refusal. Shared between the
-/// catchall [`handle_server_fns_with_context`] handler and the per-path
-/// [`handle_specific_server_fn_with_context`] handler.
-pub(crate) async fn dispatch_server_fn(
-    mut service: BoxedService<NtexRequest, NtexServerResponse>,
+/// is refused, answers with the reply of that refusal. The service is built
+/// after the admission, so the middleware factory of the function runs only
+/// for an admitted request.
+async fn dispatch_server_fn(
+    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
     admission: Admission,
     payload: Payload,
     additional_context: impl FnOnce() + 'static + Send,
@@ -127,6 +124,7 @@ pub(crate) async fn dispatch_server_fn(
         Ok(entered) => entered,
         Err(refusal) => return Reply::refused(refusal, None),
     };
+    let mut service = dispatched(server_fn);
     let request = entered.request();
     let req = entered.http().clone();
     let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
@@ -141,8 +139,8 @@ pub(crate) async fn dispatch_server_fn(
             let handshake_request = req.clone();
             let output = run_chain(&mut service, req, payload).await;
             let parts = || std::mem::take(&mut *res_options.0.write().or_poisoned());
-            // Both registration paths share this tail, including an
-            // overflow detected while the server function consumed input.
+            // This tail also answers an overflow detected while the server
+            // function consumed input.
             match Marks::of(&handshake_request, &output).tail() {
                 Tail::Detached => Reply::detached(),
                 Tail::PanicAnswer => Reply::server_fn(output, None),
@@ -254,47 +252,83 @@ fn origin_relative(reference: &str) -> Option<HeaderValue> {
     }
 }
 
-/// Returns an ntex [`Route`] bound to a single, pre-resolved server
-/// function — skipping the per-request `HashMap` lookup that
-/// [`handle_server_fns_with_context`] performs. Used by
-/// [`LeptosRoutes::leptos_routes_with_context`](crate::LeptosRoutes::leptos_routes_with_context)
-/// at registration time so every server-fn endpoint closes over its own
-/// [`ServerFnTraitObj`] and middleware list.
+/// The registry path by which a route of [`server_fn_route`] looks up the
+/// server function of a request.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ServerFnKey {
+    /// The path that the route was registered for, whatever the path of the
+    /// request, so the route also serves below the prefix of a scope.
+    Registered(&'static str),
+    /// The path of the request.
+    RequestPath,
+}
+
+impl ServerFnKey {
+    /// The registry path of `request` under this key.
+    fn path(self, request: &HttpRequest) -> &str {
+        match self {
+            Self::Registered(path) => path,
+            Self::RequestPath => request.path(),
+        }
+    }
+}
+
+/// Answers the request of `admission`, whose body is `payload`, for the
+/// server function that the path of `key` and the method of the request
+/// name in the registry, read for this request.
 ///
-/// The middleware factory is invoked once at registration, in the `setup`
-/// of [`entry::route`](crate::entry::route), and the result is cached behind
-/// an [`Arc`] — cheap to clone per request (one atomic
-/// increment), no per-request `Vec` allocation for the layer list.
-pub(crate) fn handle_specific_server_fn_with_context<Err>(
-    server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
+/// Before the admission: `413` when the declared length of the body exceeds
+/// the payload limit; when no function is registered at that path and
+/// method, the body is consumed by [`drain_payload`] and the answer is
+/// [`Refusal::MethodNotAllowed`] with the methods of the functions at that
+/// path, or [`Refusal::UnknownServerFn`] when there are none. Otherwise the
+/// answer is that of [`dispatch_server_fn`].
+async fn serve_server_fn(
+    admission: Admission,
+    payload: Payload,
+    key: ServerFnKey,
+    additional_context: impl FnOnce() + 'static + Send,
+) -> Reply {
+    let req = admission.http();
+    let limit = server_fn_config(req).payload_limit;
+    if content_length_exceeds(req, limit) {
+        return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
+    }
+    let path = key.path(req);
+    if let Some(server_fn) = lookup_server_fn(path, req.method()) {
+        return dispatch_server_fn(server_fn, admission, payload, additional_context).await;
+    }
+    let path = path.to_owned();
+    let method = req.method().clone();
+    drain_payload(payload, limit).await;
+    let allow = server_fn_methods(&path);
+    let refusal = if allow.is_empty() {
+        Refusal::UnknownServerFn { path }
+    } else {
+        Refusal::MethodNotAllowed {
+            path,
+            method,
+            allow,
+        }
+    };
+    Reply::refused(refusal, None)
+}
+
+/// The route of server functions: built by [`entry::route`](crate::entry::route),
+/// it answers each request with [`serve_server_fn`] under `key`, with a clone
+/// of `additional_context`. The route takes every method.
+pub(crate) fn server_fn_route<Err>(
+    key: ServerFnKey,
     additional_context: impl Fn() + 'static + Clone + Send,
 ) -> Route<Err>
 where
     Err: ErrorRenderer,
 {
-    let method = server_fn.method();
-
-    crate::entry::route::<Err, _, _>(move || {
-        let middleware: Arc<[Arc<dyn Layer<NtexRequest, NtexServerResponse>>]> =
-            server_fn.middleware().into();
-        let server_fn = Arc::new(server_fn);
+    crate::entry::route(move || {
         move |admission: Admission, payload| {
-            let server_fn = server_fn.clone();
-            let middleware = middleware.clone();
-            let additional_context = additional_context.clone();
-            async move {
-                let limit = server_fn_config(admission.http()).payload_limit;
-                // Preflight: reject oversize bodies declared up-front
-                // via Content-Length without reading any of the body.
-                if content_length_exceeds(admission.http(), limit) {
-                    return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
-                }
-                let service = chain((*server_fn).clone(), &middleware);
-                dispatch_server_fn(service, admission, payload, additional_context).await
-            }
+            serve_server_fn(admission, payload, key, additional_context.clone())
         }
     })
-    .method(method)
 }
 
 /// Consumes a request body that no server function will read, bounded by the
@@ -381,6 +415,17 @@ where
 /// before dispatch (including a declared oversized `Content-Length`) do not run
 /// `additional_context`.
 ///
+/// The route takes every method. When a request declares no body longer than
+/// the payload limit of [`LeptosServerFnConfig`](crate::LeptosServerFnConfig)
+/// and no server function is registered at its path and its method, the
+/// handler consumes the body of the request, as far as that limit, and answers
+/// `405 Method Not Allowed` with an `Allow` field that lists the methods of
+/// the functions registered at that path, or, when there is none,
+/// `400 Bad Request` with a diagnostic. The handler evaluates the
+/// `#[middleware]` expressions of a function anew for each request that it
+/// dispatches to the function, and not for a request that it answers with
+/// `500` because no request scope is open on its thread.
+///
 /// The handler gives no response for a request whose connection switched
 /// protocols, or for a request that ntex flagged as an upgrade and whose
 /// connection ntex reported disconnected before the service of the function
@@ -437,34 +482,7 @@ pub fn handle_server_fns_with_context<Err>(
 where
     Err: ErrorRenderer,
 {
-    let handler = move |admission: Admission, payload| {
-        let additional_context = additional_context.clone();
-        async move {
-            let req = admission.http().clone();
-            let limit = server_fn_config(&req).payload_limit;
-            if content_length_exceeds(&req, limit) {
-                return Reply::refused(Refusal::PayloadTooLarge { limit }, None);
-            }
-            if let Some(service) = dispatched(req.path(), req.method()) {
-                dispatch_server_fn(service, admission, payload, additional_context).await
-            } else {
-                drain_payload(payload, limit).await;
-                let allow = server_fn_methods(req.path());
-                let path = req.path().to_owned();
-                let refusal = if allow.is_empty() {
-                    Refusal::UnknownServerFn { path }
-                } else {
-                    Refusal::MethodNotAllowed {
-                        path,
-                        method: req.method().clone(),
-                        allow,
-                    }
-                };
-                Reply::refused(refusal, None)
-            }
-        }
-    };
-    crate::entry::route(move || handler)
+    server_fn_route(ServerFnKey::RequestPath, additional_context)
 }
 
 #[cfg(test)]

@@ -720,6 +720,7 @@ fn asks_of(name: &str) -> Option<&'static [Ask]> {
         "LeptosRoutes" | "register_leptos_routes" => &[
             Ask::Application,
             Ask::OversizedBody,
+            Ask::MethodNotAllowed,
             Ask::OtherSpelling,
             Ask::StoredPage,
             Ask::MissingOptions,
