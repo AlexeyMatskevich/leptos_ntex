@@ -11,15 +11,16 @@
 //! parent reads the child's stderr.
 
 use leptos::prelude::*;
-use leptos_ntex_unofficial::{NtexRouteListing, generate_route_list, register_leptos_routes};
+use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
+use leptos_ntex_unofficial::generate_route_list;
 use leptos_router::{
-    Method, SsrMode,
+    SsrMode,
     components::{Route, Router, Routes},
     path,
     static_routes::StaticRoute,
 };
 use lets_expect::*;
-use ntex::web::{App, test};
+use ntex::web::test;
 use std::{
     io::{BufRead, Read, Write},
     process::{Command, Stdio},
@@ -41,9 +42,11 @@ const NEVER_ADMITTED: &str = "static generation of /docs/index failed";
 /// What the child process does that reaches a report.
 #[derive(Clone, Copy, Debug)]
 enum Start {
-    /// Registers a page without a request scope and requests it twice.
+    /// Answers two requests with `handle_response_inner` without a System
+    /// and without a request scope.
     PageHandler,
-    /// Renders two static paths without a request scope.
+    /// Renders two static paths without a System and without a request
+    /// scope.
     StaticGenerator,
     /// Installs an executor first, then lists the routes twice.
     RouteListingAfterForeignExecutor,
@@ -220,35 +223,29 @@ fn site_root(name: &str) -> String {
     root.to_string_lossy().into_owned()
 }
 
+fn no_stream(
+    _: &'static str,
+    _: BoxedFnOnce<PinnedStream<String>>,
+    _: bool,
+) -> PinnedFuture<PinnedStream<String>> {
+    Box::pin(async { Box::pin(futures::stream::empty()) as PinnedStream<String> })
+}
+
 fn page_handler() -> String {
-    ntex::rt::System::new("no-scope", ntex::rt::DefaultRuntime).block_on(async {
-        let root = site_root("page");
-        let options = LeptosOptions::builder()
-            .output_name("diag")
-            .site_root(root.clone())
-            .build();
-        let routes = vec![NtexRouteListing::new(
-            "/".to_owned(),
-            SsrMode::Async,
-            [Method::Get],
-            vec![],
-        )];
-        let app = test::init_service(
-            App::new()
-                .state(options)
-                .configure(|cfg| register_leptos_routes(cfg, routes, || view! { <p>"page"</p> })),
-        )
-        .await;
-        let mut statuses = Vec::new();
-        for _ in 0..2 {
-            let response =
-                test::call_service(&app, test::TestRequest::with_uri("/").to_request()).await;
-            statuses.push(response.status().as_u16().to_string());
-            let _ = test::read_body(response).await;
-        }
-        let _ = std::fs::remove_dir_all(root);
-        statuses.join(" ")
-    })
+    (0..2)
+        .map(|_| {
+            futures::executor::block_on(leptos_ntex_unofficial::handle_response_inner(
+                || {},
+                || "page",
+                test::TestRequest::with_uri("/").to_http_request(),
+                no_stream,
+            ))
+            .status()
+            .as_u16()
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn two_static_paths() -> impl IntoView {
@@ -263,7 +260,7 @@ fn two_static_paths() -> impl IntoView {
 }
 
 fn static_generator() -> String {
-    ntex::rt::System::new("no-scope", ntex::rt::DefaultRuntime).block_on(async {
+    futures::executor::block_on(async {
         let root = site_root("static");
         let options = LeptosOptions::builder()
             .output_name("diag")

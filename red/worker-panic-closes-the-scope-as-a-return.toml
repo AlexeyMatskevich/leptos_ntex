@@ -1,0 +1,9 @@
+about = "the request scope that the adapter opens on a worker is told that its thread returned when the runner of the worker returned a panic"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = ["request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_a_worker::when_a_task_of_the_worker_panics::to_is_told_as_the_runtime_backend_ends_the_worker"]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let end = if ntex::rt::get_item::<WorkerRunning>().is_some() {\n"
+replace = "    let end = if ntex::rt::get_item::<WorkerRunning>().is_some() && false {\n"

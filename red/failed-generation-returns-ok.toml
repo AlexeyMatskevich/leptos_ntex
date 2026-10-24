@@ -2,9 +2,9 @@ about = "try_generate returns Ok when paths fail"
 spec = "tests/request_runtime_absent.rs"
 target = "request_runtime_absent"
 fails = [
-    "expect_static_generation_without_request_runtime::when_no_request_scope_is_open::to_refuses_every_path",
-    "expect_static_generation_without_request_runtime::when_no_request_scope_is_open::when_the_application_has_only_a_root_page::to_refuses_every_path",
-    "expect_static_generation_without_request_runtime::when_no_request_scope_is_open::when_a_page_is_prerendered_for_several_parameters::to_refuses_every_path",
+    "expect_static_generation_without_request_runtime::when_it_runs_without_a_system_and_without_a_request_scope::to_refuses_every_path_and_publishes_nothing",
+    "expect_static_generation_without_request_runtime::when_it_runs_without_a_system_and_without_a_request_scope::when_the_application_has_only_a_root_page::to_refuses_every_path_and_publishes_nothing",
+    "expect_static_generation_without_request_runtime::when_it_runs_without_a_system_and_without_a_request_scope::when_a_page_is_prerendered_for_several_parameters::to_refuses_every_path_and_publishes_nothing",
 ]
 
 [[edit]]

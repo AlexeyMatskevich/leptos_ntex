@@ -1,0 +1,13 @@
+about = "the request scope that the adapter opens on the thread of a System destroys its native requests and the tasks of its static generations while the ntex storage of that thread holds the borrow of its cell"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::to_is_told_its_thread_returned_and_its_values_left",
+    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::when_the_system_runs_until_it_is_stopped::to_is_told_its_thread_returned_and_its_values_left",
+    "request::scope_specs::expect_the_native_request_of_a_request_of_the_scope_the_adapter_opens::when_the_scope_is_on_the_thread_of_the_system::to_is_left_when_the_scope_closes",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        crate::owner::contained(close(&lazy.registry, end, Teardown::Forget));\n    }\n}\n"
+replace = "        crate::owner::contained(close(&lazy.registry, end, Teardown::Destroy));\n    }\n}\n"

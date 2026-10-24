@@ -1,9 +1,26 @@
-//! Handlers built on a System without `RequestRuntime` answer 500, not panic,
-//! and static generation on such a System, with no generation of its pages
-//! open, publishes nothing unless a `RequestScope` is open on its thread.
+//! The adapter on threads that `RequestRuntime` does not wrap.
+//!
+//! Inside an ntex System the adapter opens the request scope of a thread
+//! itself, so the routes of each name of the classes `ApplicationRoute` and
+//! `PlainRoute` of `support::surface` answer their requests in each form in
+//! which this specification starts a System, and static generation publishes
+//! its pages. Without a System and without a `RequestScope`, registering a
+//! route of the class `ApplicationRoute` panics, a request that needs a
+//! scope is answered `500`, and static generation publishes nothing; the
+//! last two report the missing scope once.
+//!
+//! The report is made at most once per process, so each observation runs in
+//! a fresh child process: the parent re-executes this binary with the role
+//! [`process_role`] and the name of a case, the child runs the case and
+//! prints what it observed, and the parent reads the child's stderr.
 
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
+use adapter::LeptosRoutes;
 use leptos::prelude::*;
-use leptos_ntex_unofficial::{NtexRouteListing, file_and_error_handler, register_leptos_routes};
+use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_router::{
     Method, SsrMode,
     components::{Route, Router, Routes},
@@ -11,115 +28,640 @@ use leptos_router::{
     static_routes::{StaticParamsMap, StaticRoute},
 };
 use lets_expect::*;
-use ntex::{
-    http::StatusCode,
-    web::{App, test},
-};
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-};
+use ntex::web::{self, App, DefaultError, HttpRequest, ServiceConfig, test};
+use std::{collections::HashMap, path::Path};
+use support::surface::{Runs, SURFACE};
 
-#[derive(Clone, Copy)]
-enum Handler {
-    Rendered,
-    /// A static route whose page is not published yet.
-    StaticRoute,
-    FileFallback,
-    ServerFunction,
+/// The message of the panic of a registration without a System and without
+/// a `RequestScope`.
+const RECIPE: &str = "leptos_ntex: a route that runs the application was registered on a \
+     thread without a running ntex System and without a `RequestScope`; register it inside \
+     an ntex System, where the adapter opens the request scope itself, or open a \
+     `RequestScope` on this thread before registering it and keep it open while the route \
+     serves requests";
+
+/// Opening words of the report about a missing request scope.
+const MISSING_SCOPE: &str = "leptos_ntex cannot serve requests";
+
+/// The names of the class `ApplicationRoute` of the surface that build no
+/// route: an application handler calls them for a request.
+const WITHOUT_REGISTRATION: &[&str] = &["handle_response_inner"];
+
+#[component]
+fn Page() -> impl IntoView {
+    view! { <p>"page"</p> }
 }
 
-fn without_scope(handler: Handler) -> (StatusCode, StatusCode) {
-    ntex::rt::System::new("plain", ntex::rt::DefaultRuntime).block_on(async move {
-        let root = std::env::temp_dir().join(format!(
-            "leptos_ntex_no_scope_{}_{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("main")
-        ));
-        let _ = std::fs::create_dir_all(&root);
-        let options = LeptosOptions::builder()
-            .output_name("no_scope")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let routes = vec![
-            NtexRouteListing::new("/".to_owned(), SsrMode::Async, [Method::Get], vec![]),
-            NtexRouteListing::new(
-                "/static".to_owned(),
-                SsrMode::Static(StaticRoute::new()),
-                [Method::Get],
-                vec![],
-            ),
-        ];
-        let app = test::init_service(
-            App::new()
-                .state(options)
-                .configure(|cfg| register_leptos_routes(cfg, routes, || view! { <p>"page"</p> }))
-                .route(
-                    "/api/{tail}*",
-                    leptos_ntex_unofficial::handle_server_fns::<ntex::web::DefaultError>(),
-                )
-                .route(
-                    "/{tail}*",
-                    file_and_error_handler(|_: LeptosOptions| view! { <p>"missing"</p> }),
-                ),
-        )
-        .await;
-        let uri = match handler {
-            Handler::Rendered => "/",
-            Handler::StaticRoute => "/static",
-            Handler::FileFallback => "/missing.txt",
-            Handler::ServerFunction => "/api/unknown",
-        };
-        let first = test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
-        let first_status = first.status();
-        let _ = test::read_body(first).await;
-        // The worker survives: the next request is answered the same way.
-        let second = test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
-        let second_status = second.status();
-        let _ = test::read_body(second).await;
-        let _ = std::fs::remove_dir_all(&root);
-        (first_status, second_status)
-    })
+#[server(name = First, prefix = "/runtime_absent_first", endpoint = "first", server = adapter::NtexServerFnBackend)]
+async fn first() -> Result<(), ServerFnError> {
+    Ok(())
 }
 
-lets_expect! {
-    expect(without_scope(handler)) as a_handler_without_a_request_scope {
-        let handler = Handler::Rendered;
-        to answers_every_request_with_500 { equal((StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR)) }
-        when a_static_route_misses_its_page {
-            let handler = Handler::StaticRoute;
-            to answers_every_request_with_500 { equal((StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR)) }
-        }
-        when the_file_fallback_renders_the_shell {
-            let handler = Handler::FileFallback;
-            to answers_every_request_with_500 { equal((StatusCode::INTERNAL_SERVER_ERROR, StatusCode::INTERNAL_SERVER_ERROR)) }
-        }
-        when a_server_function_is_dispatched {
-            let handler = Handler::ServerFunction;
-            to answers_the_lookup_before_needing_a_scope { equal((StatusCode::BAD_REQUEST, StatusCode::BAD_REQUEST)) }
+#[server(name = Second, prefix = "/runtime_absent_second", endpoint = "second", server = adapter::NtexServerFnBackend)]
+async fn second() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
+fn no_stream(
+    _: &'static str,
+    _: BoxedFnOnce<PinnedStream<String>>,
+    _: bool,
+) -> PinnedFuture<PinnedStream<String>> {
+    Box::pin(async { Box::pin(futures::stream::empty()) as PinnedStream<String> })
+}
+
+/// The page `path` in a route list built without the route walk.
+fn listing(path: &str) -> Vec<adapter::NtexRouteListing> {
+    vec![adapter::NtexRouteListing::new(
+        path.to_owned(),
+        SsrMode::Async,
+        [Method::Get],
+        vec![],
+    )]
+}
+
+/// The request of a row: a GET of a path, or a POST that calls a server
+/// function at it.
+#[derive(Clone, Copy, Debug)]
+enum Call {
+    Get(&'static str),
+    Post(&'static str),
+}
+
+impl Call {
+    fn to_request(self) -> test::TestRequest {
+        match self {
+            Self::Get(uri) => test::TestRequest::get().uri(uri),
+            Self::Post(uri) => test::TestRequest::post()
+                .uri(uri)
+                .header("content-type", "application/x-www-form-urlencoded"),
         }
     }
 }
 
-const CHILD_SCOPE: &str = "LEPTOS_NTEX_PREBUILD_SCOPE";
-const CHILD_ROUTES: &str = "LEPTOS_NTEX_PREBUILD_ROUTES";
-const REFUSED: &str = "refused: ";
-const ENTRIES: &str = "entries: ";
-const PAGES: &str = "pages: ";
-/// Opening words of the report about a missing request scope.
-const MISSING_SCOPE: &str = "leptos_ntex cannot serve requests";
-
-/// The request scope open on the thread that runs the generation.
-#[derive(Clone, Copy, Debug)]
-enum Scope {
-    /// Nothing opens one.
-    Absent,
-    /// A `RequestScope` opened by hand inside the System, before generation.
-    OpenedByHand,
+/// How the route of a name of the surface is mounted, and the request that
+/// runs it.
+struct Row {
+    mount: fn(&mut ServiceConfig<DefaultError>, &LeptosOptions),
+    call: Call,
 }
 
-/// The static routes of the application being prebuilt.
+/// The row of `name`; `None` for a name that this specification does not
+/// know. Each row answers its request with `200` when its route serves it.
+fn row(name: &str) -> Option<Row> {
+    Some(match name {
+        "render_app_async" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/render_app_async",
+                    adapter::render_app_async(Page, Method::Get),
+                );
+            },
+            call: Call::Get("/render_app_async"),
+        },
+        "render_app_async_with_context" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/render_app_async_with_context",
+                    adapter::render_app_async_with_context(|| {}, Page, Method::Get),
+                );
+            },
+            call: Call::Get("/render_app_async_with_context"),
+        },
+        "render_app_to_stream" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/render_app_to_stream",
+                    adapter::render_app_to_stream(Page, Method::Get),
+                );
+            },
+            call: Call::Get("/render_app_to_stream"),
+        },
+        "render_app_to_stream_in_order" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/render_app_to_stream_in_order",
+                    adapter::render_app_to_stream_in_order(Page, Method::Get),
+                );
+            },
+            call: Call::Get("/render_app_to_stream_in_order"),
+        },
+        "render_app_to_stream_in_order_with_context" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/render_app_to_stream_in_order_with_context",
+                    adapter::render_app_to_stream_in_order_with_context(|| {}, Page, Method::Get),
+                );
+            },
+            call: Call::Get("/render_app_to_stream_in_order_with_context"),
+        },
+        "render_app_to_stream_with_context" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/render_app_to_stream_with_context",
+                    adapter::render_app_to_stream_with_context(|| {}, Page, Method::Get),
+                );
+            },
+            call: Call::Get("/render_app_to_stream_with_context"),
+        },
+        "render_app_to_stream_with_context_and_replace_blocks" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/render_app_to_stream_with_context_and_replace_blocks",
+                    adapter::render_app_to_stream_with_context_and_replace_blocks(
+                        || {},
+                        Page,
+                        Method::Get,
+                        true,
+                    ),
+                );
+            },
+            call: Call::Get("/render_app_to_stream_with_context_and_replace_blocks"),
+        },
+        "file_and_error_handler" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/first/{tail}*",
+                    adapter::file_and_error_handler(|_: LeptosOptions| Page()),
+                );
+            },
+            call: Call::Get("/first/file.txt"),
+        },
+        "file_and_error_handler_with_context" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/second/{tail}*",
+                    adapter::file_and_error_handler_with_context(|| {}, |_: LeptosOptions| Page()),
+                );
+            },
+            call: Call::Get("/second/file.txt"),
+        },
+        "handle_server_fns" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/runtime_absent_first/{tail}*",
+                    adapter::handle_server_fns(),
+                );
+            },
+            call: Call::Post(<First as server_fn::ServerFn>::PATH),
+        },
+        "handle_server_fns_with_context" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/runtime_absent_second/{tail}*",
+                    adapter::handle_server_fns_with_context(|| {}),
+                );
+            },
+            call: Call::Post(<Second as server_fn::ServerFn>::PATH),
+        },
+        "LeptosRoutes" => Row {
+            mount: |cfg, _| {
+                let _ = cfg.leptos_routes(listing("/leptos_routes"), Page);
+            },
+            call: Call::Get("/leptos_routes"),
+        },
+        "register_leptos_routes" => Row {
+            mount: |cfg, _| {
+                adapter::register_leptos_routes(cfg, listing("/register_leptos_routes"), Page);
+            },
+            call: Call::Get("/register_leptos_routes"),
+        },
+        "handle_response_inner" => Row {
+            mount: |cfg, _| {
+                cfg.route(
+                    "/handle_response_inner",
+                    web::get().to(|req: HttpRequest| {
+                        adapter::handle_response_inner(|| {}, || "page", req, no_stream)
+                    }),
+                );
+            },
+            call: Call::Get("/handle_response_inner"),
+        },
+        "site_pkg_dir_service" => Row {
+            mount: |cfg, options| {
+                cfg.service(adapter::site_pkg_dir_service(options));
+            },
+            call: Call::Get("/pkg/app.js"),
+        },
+        _ => return None,
+    })
+}
+
+/// The names of the classes `ApplicationRoute` and `PlainRoute` of the
+/// surface.
+fn routes_of_the_surface() -> Vec<&'static str> {
+    SURFACE
+        .iter()
+        .filter(|(_, runs)| matches!(runs, Runs::ApplicationRoute | Runs::PlainRoute))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// A site root with the files that the rows request.
+fn site() -> (support::root::TempRoot, LeptosOptions) {
+    let root = support::root::TempRoot::new("runtime_absent");
+    for file in ["first/file.txt", "second/file.txt", "pkg/app.js"] {
+        let path = root.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "file").unwrap();
+    }
+    let options = LeptosOptions::builder()
+        .output_name("runtime_absent")
+        .site_root(root.path().to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build();
+    (root, options)
+}
+
+/// Mounts the route of each name of `names` that has a row.
+fn mount_rows(cfg: &mut ServiceConfig<DefaultError>, options: &LeptosOptions, names: &[&str]) {
+    for name in names {
+        if let Some(row) = row(name) {
+            (row.mount)(cfg, options);
+        }
+    }
+}
+
+/// Each name of `names` without a row, and each name whose two requests,
+/// whose statuses `statuses` holds by name, were not both answered `200`.
+fn unserved(names: &[&str], statuses: &HashMap<&str, Vec<u16>>) -> Vec<String> {
+    names
+        .iter()
+        .filter_map(|name| match statuses.get(name) {
+            None => Some(format!("{name}: no row in this spec")),
+            Some(statuses) => (statuses != &[200, 200]).then(|| format!("{name}: {statuses:?}")),
+        })
+        .collect()
+}
+
+/// The form in which the application starts the System that serves the
+/// routes.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    /// `System::new(.., DefaultRuntime).block_on`, whose future serves the
+    /// routes with `test::init_service` on the thread of the System.
+    BlockOnInitService,
+    /// A function under `#[ntex::main]` without a runtime argument, as in
+    /// the quick start of the README, that runs `web::server` with one
+    /// worker.
+    NtexMain,
+    /// `System::new(.., DefaultRuntime).run`, which spawns `web::server`
+    /// with one worker.
+    RunServer,
+    /// A test function under `#[ntex::test]` that serves the routes with
+    /// `test::init_service`.
+    NtexTest,
+}
+
+/// What a child observed of the routes of the surface on a System without
+/// `RequestRuntime`.
+#[derive(Debug, PartialEq)]
+struct Served {
+    /// [`unserved`] over the names of [`routes_of_the_surface`].
+    unserved: String,
+    /// The lines on the stderr of the child that report a missing scope.
+    reports: usize,
+}
+
+fn served(form: Form) -> Served {
+    let report = match form {
+        Form::NtexTest => process::fresh("served_under_ntex_test", "NtexTest"),
+        other => process::fresh("process_role", &format!("{other:?}")),
+    };
+    Served {
+        reports: report.reports(),
+        unserved: report.observation,
+    }
+}
+
+/// Serves the rows of the surface with `test::init_service` and returns
+/// [`unserved`] over them.
+async fn unserved_in_process() -> Vec<String> {
+    let names = routes_of_the_surface();
+    let (_root, options) = site();
+    let app = test::init_service(App::new().state(options.clone()).configure({
+        let names = names.clone();
+        move |cfg| mount_rows(cfg, &options, &names)
+    }))
+    .await;
+    let mut statuses = HashMap::new();
+    for name in &names {
+        if let Some(row) = row(name) {
+            let mut answered = Vec::new();
+            for _ in 0..2 {
+                let response = test::call_service(&app, row.call.to_request().to_request()).await;
+                answered.push(response.status().as_u16());
+                let _ = test::read_body(response).await;
+            }
+            statuses.insert(*name, answered);
+        }
+    }
+    unserved(&names, &statuses)
+}
+
+/// Serves the rows of the surface with `web::server` and one worker, and
+/// returns [`unserved`] over them, as a client over TCP sees the answers.
+async fn unserved_by_a_server() -> Vec<String> {
+    let names = routes_of_the_surface();
+    let (root, options) = site();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = web::server({
+        let names = names.clone();
+        move || {
+            let options = options.clone();
+            let names = names.clone();
+            async move {
+                App::new()
+                    .state(options.clone())
+                    .configure(move |cfg| mount_rows(cfg, &options, &names))
+            }
+        }
+    })
+    .workers(1)
+    .disable_signals()
+    .listen(listener)
+    .unwrap()
+    .run();
+    let mut statuses = HashMap::new();
+    for name in &names {
+        if let Some(row) = row(name) {
+            let answered = ntex::rt::spawn_blocking(move || {
+                (0..2)
+                    .map(|_| status_over_tcp(address, row.call))
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .expect("the client thread answers");
+            statuses.insert(*name, answered);
+        }
+    }
+    server.stop(true).await;
+    drop(root);
+    unserved(&names, &statuses)
+}
+
+/// The status of the response to `call`, sent to `address` over a new TCP
+/// connection that the server closes after the response.
+fn status_over_tcp(address: std::net::SocketAddr, call: Call) -> u16 {
+    use std::io::{Read, Write};
+    let call = match call {
+        Call::Get(uri) => support::http::Call::get(uri),
+        Call::Post(uri) => support::http::Call::post(uri)
+            .header("content-type", "application/x-www-form-urlencoded"),
+    }
+    .header("host", "localhost")
+    .header("connection", "close");
+    let mut stream = std::net::TcpStream::connect(address).expect("connect to the server");
+    stream
+        .write_all(&support::wire::request(
+            &call,
+            support::wire::Version::Http11,
+            support::wire::Framing::ContentLength,
+        ))
+        .expect("send the request");
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).expect("read the response");
+    let mut headers = [httparse::EMPTY_HEADER; 32];
+    let mut response = httparse::Response::new(&mut headers);
+    response.parse(&bytes).expect("a response head");
+    response.code.expect("a complete status line")
+}
+
+/// The child of the forms other than [`Form::NtexTest`].
+fn serve_in(form: &str) -> Vec<String> {
+    let system = || ntex::rt::System::new("plain", ntex::rt::DefaultRuntime);
+    match form {
+        "BlockOnInitService" => system().block_on(unserved_in_process()),
+        "NtexMain" => served_under_ntex_main(),
+        "RunServer" => {
+            let (sent, received) = std::sync::mpsc::channel();
+            system()
+                .run(move || {
+                    ntex::rt::spawn(async move {
+                        let _ = sent.send(unserved_by_a_server().await);
+                        ntex::rt::System::current().stop();
+                    });
+                    Ok(())
+                })
+                .expect("the System stops with code 0");
+            received.recv().expect("the server future sent its outcome")
+        }
+        other => panic!("this spec has no form named {other}"),
+    }
+}
+
+/// The child of [`Form::NtexMain`].
+#[ntex::main]
+async fn served_under_ntex_main() -> Vec<String> {
+    unserved_by_a_server().await
+}
+
+/// The child of [`Form::NtexTest`]; a no-op in the parent.
+#[ntex::test]
+async fn served_under_ntex_test() {
+    if process::case().is_some() {
+        process::observed(unserved_in_process().await);
+        process::exit();
+    }
+}
+
+/// Registers the route of `name` on a thread without a System, through the
+/// receiver that its row names, or through an ntex `App` for the trait
+/// `LeptosRoutes`.
+fn register(name: &str) -> Option<fn()> {
+    Some(match name {
+        "render_app_async" => || {
+            drop(adapter::render_app_async::<_, DefaultError>(
+                Page,
+                Method::Get,
+            ))
+        },
+        "render_app_async_with_context" => || {
+            drop(adapter::render_app_async_with_context::<_, DefaultError>(
+                || {},
+                Page,
+                Method::Get,
+            ))
+        },
+        "render_app_to_stream" => || {
+            drop(adapter::render_app_to_stream::<_, DefaultError>(
+                Page,
+                Method::Get,
+            ))
+        },
+        "render_app_to_stream_in_order" => || {
+            drop(adapter::render_app_to_stream_in_order::<_, DefaultError>(
+                Page,
+                Method::Get,
+            ))
+        },
+        "render_app_to_stream_in_order_with_context" => || {
+            drop(adapter::render_app_to_stream_in_order_with_context::<
+                _,
+                DefaultError,
+            >(|| {}, Page, Method::Get))
+        },
+        "render_app_to_stream_with_context" => || {
+            drop(
+                adapter::render_app_to_stream_with_context::<_, DefaultError>(
+                    || {},
+                    Page,
+                    Method::Get,
+                ),
+            )
+        },
+        "render_app_to_stream_with_context_and_replace_blocks" => || {
+            drop(
+                adapter::render_app_to_stream_with_context_and_replace_blocks::<_, DefaultError>(
+                    || {},
+                    Page,
+                    Method::Get,
+                    true,
+                ),
+            )
+        },
+        "file_and_error_handler" => || {
+            drop(adapter::file_and_error_handler::<_, DefaultError>(
+                |_: LeptosOptions| Page(),
+            ))
+        },
+        "file_and_error_handler_with_context" => || {
+            drop(adapter::file_and_error_handler_with_context::<
+                _,
+                DefaultError,
+            >(|| {}, |_: LeptosOptions| Page()))
+        },
+        "handle_server_fns" => || drop(adapter::handle_server_fns::<DefaultError>()),
+        "handle_server_fns_with_context" => || {
+            drop(adapter::handle_server_fns_with_context::<DefaultError>(
+                || {},
+            ))
+        },
+        "LeptosRoutes" => || {
+            drop(App::new().leptos_routes(listing("/leptos_routes"), Page));
+        },
+        "register_leptos_routes" => || {
+            drop(App::new().configure(|cfg| {
+                adapter::register_leptos_routes(cfg, listing("/register_leptos_routes"), Page)
+            }));
+        },
+        "site_pkg_dir_service" => || {
+            let (_root, options) = site();
+            drop(adapter::site_pkg_dir_service::<DefaultError>(&options));
+        },
+        _ => return None,
+    })
+}
+
+/// Whether a `RequestScope` is open on the thread of a registration.
+#[derive(Clone, Copy, Debug)]
+enum ScopeByHand {
+    Absent,
+    Open,
+}
+
+/// How the registration of `name` ended: `None` when it returned, the
+/// message of its panic otherwise.
+fn registration_outcome(name: &str, scope: ScopeByHand) -> Result<Option<String>, String> {
+    let register = register(name).ok_or_else(|| "no registration in this spec".to_owned())?;
+    let _scope = match scope {
+        ScopeByHand::Absent => None,
+        ScopeByHand::Open => Some(adapter::RequestScope::new()),
+    };
+    Ok(std::panic::catch_unwind(register).err().map(|payload| {
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .unwrap_or_default()
+    }))
+}
+
+/// Each route of the surface whose registration on a thread without a
+/// System ends otherwise than its class gives under `scope`, with how it
+/// ended, and each name of [`WITHOUT_REGISTRATION`] that is not a name of
+/// the class `ApplicationRoute`. Without a scope, a name of the class
+/// `ApplicationRoute` panics with [`RECIPE`]; a name of the class
+/// `PlainRoute`, and every name under an open scope, returns.
+fn registrations_against_their_class(scope: ScopeByHand) -> Vec<String> {
+    let misfiled = WITHOUT_REGISTRATION.iter().filter_map(|name| {
+        match SURFACE.iter().find(|(row, _)| row == name) {
+            Some((_, Runs::ApplicationRoute)) => None,
+            row => Some(format!(
+                "{name}: listed as building no route, but its row is {row:?}"
+            )),
+        }
+    });
+    let ended = SURFACE
+        .iter()
+        .filter(|(name, runs)| {
+            matches!(runs, Runs::ApplicationRoute | Runs::PlainRoute)
+                && !WITHOUT_REGISTRATION.contains(name)
+        })
+        .filter_map(|(name, runs)| {
+            let expected = match (runs, scope) {
+                (Runs::ApplicationRoute, ScopeByHand::Absent) => Some(RECIPE.to_owned()),
+                _ => None,
+            };
+            match registration_outcome(name, scope) {
+                Ok(ended) if ended == expected => None,
+                ended => Some(format!("{name}: {ended:?}")),
+            }
+        });
+    misfiled.chain(ended).collect()
+}
+
+/// What a child observed of requests answered without a System.
+#[derive(Debug, PartialEq)]
+struct Refused {
+    /// The statuses of two requests that `handle_response_inner` answers.
+    statuses: String,
+    /// The lines on the stderr of the child that report a missing scope.
+    reports: usize,
+}
+
+fn answered_without_a_system() -> Refused {
+    let report = process::fresh("process_role", "WithoutASystem");
+    Refused {
+        statuses: report.observation.clone(),
+        reports: report.reports(),
+    }
+}
+
+/// The child of [`answered_without_a_system`]: two requests that
+/// `handle_response_inner` answers, polled by an executor that is not ntex.
+fn answer_without_a_system() -> Vec<u16> {
+    (0..2)
+        .map(|_| {
+            futures::executor::block_on(adapter::handle_response_inner(
+                || {},
+                || "page",
+                test::TestRequest::get().uri("/").to_http_request(),
+                no_stream,
+            ))
+            .status()
+            .as_u16()
+        })
+        .collect()
+}
+
+/// Where static generation runs.
+#[derive(Clone, Copy, Debug)]
+enum Generation {
+    /// On the thread of `System::new(.., DefaultRuntime).block_on`.
+    OnASystem,
+    /// On the thread of that System, inside a `RequestScope` opened by hand.
+    OnASystemInAScopeOpenedByHand,
+    /// On an executor that is not ntex, without a System.
+    WithoutASystem,
+}
+
+/// The static routes of the application being generated.
 #[derive(Clone, Copy, Debug)]
 enum StaticRoutes {
     /// `/one` and `/two`.
@@ -132,58 +674,19 @@ enum StaticRoutes {
 
 #[derive(Debug, PartialEq)]
 struct Prebuild {
-    /// Paths listed by the error of `try_generate`, sorted; `None` when it
-    /// returned `Ok`.
-    refused: Option<Vec<String>>,
-    /// Entries under the site root after generation, at any depth.
-    entries: usize,
-    /// HTML pages under the site root after generation; see [`pages`].
-    pages: Vec<String>,
-    /// Report lines on stderr, each cut after the report's opening words.
-    report: Vec<String>,
+    /// What the child printed: the sorted paths listed by the error of
+    /// `try_generate`, or `None` when it returned `Ok`, then the pages under
+    /// the site root after generation; see [`pages`].
+    outcome: String,
+    /// The lines on the stderr of the child that report a missing scope.
+    reports: usize,
 }
 
-/// Runs one static generation on a System built without `RequestRuntime`.
-///
-/// The report about a missing scope is made at most once per process, so the
-/// generation runs in a fresh child process: the subject re-executes this
-/// binary for the selected leaf, the child generates and prints its outcome on
-/// stdout, and the parent reads the child's stderr.
-fn prebuild(scope: Scope, routes: StaticRoutes) -> Prebuild {
-    if std::env::var_os(CHILD_ROUTES).is_some() {
-        prebuild_child();
-    }
-    let leaf = std::thread::current()
-        .name()
-        .expect("libtest names the selected leaf")
-        .to_owned();
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
-        .env(CHILD_SCOPE, format!("{scope:?}"))
-        .env(CHILD_ROUTES, format!("{routes:?}"))
-        .stdin(Stdio::null())
-        .output()
-        .expect("run the prebuild process");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let field = |prefix: &str| {
-        stdout
-            .lines()
-            .find_map(|line| line.strip_prefix(prefix))
-            .unwrap_or_else(|| panic!("the prebuild process did not finish; its stderr:\n{stderr}"))
-            .to_owned()
-    };
+fn prebuild(generation: Generation, routes: StaticRoutes) -> Prebuild {
+    let report = process::fresh("process_role", &format!("{generation:?} {routes:?}"));
     Prebuild {
-        refused: serde_json::from_str(&field(REFUSED)).expect("refused paths are JSON"),
-        entries: field(ENTRIES).parse().unwrap(),
-        pages: serde_json::from_str(&field(PAGES)).expect("pages are JSON"),
-        report: stderr
-            .lines()
-            .filter_map(|line| {
-                line.find(MISSING_SCOPE)
-                    .map(|at| line[..at + MISSING_SCOPE.len()].to_owned())
-            })
-            .collect(),
+        outcome: report.observation.clone(),
+        reports: report.reports(),
     }
 }
 
@@ -223,32 +726,6 @@ fn parameterized_page() -> impl IntoView {
     }
 }
 
-/// A site root created by this run, so that it is empty before generation.
-fn fresh_site_root() -> PathBuf {
-    for attempt in 0usize.. {
-        let root = std::env::temp_dir().join(format!(
-            "leptos_ntex_prebuild_{}_{attempt}",
-            std::process::id()
-        ));
-        match std::fs::create_dir(&root) {
-            Ok(()) => return root,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => panic!("create the site root: {error}"),
-        }
-    }
-    unreachable!("the attempts are unbounded")
-}
-
-fn entries(dir: &Path) -> usize {
-    std::fs::read_dir(dir)
-        .expect("the site root exists")
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            1 + if path.is_dir() { entries(&path) } else { 0 }
-        })
-        .sum()
-}
-
 /// Paths of the pages under `dir`, relative to it with `/` between segments,
 /// sorted.
 ///
@@ -284,39 +761,22 @@ fn pages(dir: &Path) -> Vec<String> {
     found
 }
 
-fn prebuild_child() -> ! {
-    // A technical deadline for a broken child, not a synchronization point.
-    let (finished, finished_rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-            finished_rx.recv_timeout(std::time::Duration::from_secs(60))
-        {
-            std::process::exit(2);
-        }
-    });
-    let scope = std::env::var(CHILD_SCOPE).unwrap();
-    let routes = std::env::var(CHILD_ROUTES).unwrap();
-    let (refused, entries, pages) = ntex::rt::System::new("plain", ntex::rt::DefaultRuntime)
-        .block_on(async move {
-            let _scope = match scope.as_str() {
-                "Absent" => None,
-                "OpenedByHand" => Some(leptos_ntex_unofficial::RequestScope::new()),
-                other => panic!("this spec has no scope named {other}"),
-            };
-            let root = fresh_site_root();
-            let options = LeptosOptions::builder()
-                .output_name("prebuild")
-                .site_root(root.to_string_lossy().into_owned())
-                .build();
-            let generator = match routes.as_str() {
-                "TwoPages" => leptos_ntex_unofficial::generate_route_list_with_ssg(two_pages).1,
-                "RootPage" => leptos_ntex_unofficial::generate_route_list_with_ssg(root_page).1,
-                "ParameterizedPage" => {
-                    leptos_ntex_unofficial::generate_route_list_with_ssg(parameterized_page).1
-                }
-                other => panic!("this spec has no static routes named {other}"),
-            };
-            let refused = generator.try_generate(&options).await.err().map(|error| {
+/// The child of [`prebuild`].
+fn generate(generation: &str, routes: &str) -> (Option<Vec<String>>, Vec<String>) {
+    let root = support::root::TempRoot::new("runtime_absent_prebuild");
+    let options = LeptosOptions::builder()
+        .output_name("prebuild")
+        .site_root(root.path().to_string_lossy().into_owned())
+        .build();
+    let generator = match routes {
+        "TwoPages" => adapter::generate_route_list_with_ssg(two_pages).1,
+        "RootPage" => adapter::generate_route_list_with_ssg(root_page).1,
+        "ParameterizedPage" => adapter::generate_route_list_with_ssg(parameterized_page).1,
+        other => panic!("this spec has no static routes named {other}"),
+    };
+    let refused =
+        |outcome: Result<adapter::StaticGenerationReport, adapter::StaticGenerationError>| {
+            outcome.err().map(|error| {
                 let mut paths: Vec<String> = error
                     .failures()
                     .iter()
@@ -324,92 +784,243 @@ fn prebuild_child() -> ! {
                     .collect();
                 paths.sort();
                 paths
-            });
-            let outcome = (refused, entries(&root), pages(&root));
-            let _ = std::fs::remove_dir_all(&root);
-            outcome
-        });
-    let mut stdout = std::io::stdout().lock();
-    // libtest has already written this leaf's name without a line break.
-    let _ = writeln!(stdout);
-    let _ = writeln!(
-        stdout,
-        "{REFUSED}{}",
-        serde_json::to_string(&refused).unwrap()
-    );
-    let _ = writeln!(stdout, "{ENTRIES}{entries}");
-    let _ = writeln!(stdout, "{PAGES}{}", serde_json::to_string(&pages).unwrap());
-    let _ = stdout.flush();
-    let _ = finished.send(());
-    std::process::exit(0)
+            })
+        };
+    let system = || ntex::rt::System::new("plain", ntex::rt::DefaultRuntime);
+    let refused =
+        match generation {
+            "OnASystem" => {
+                system().block_on(async move { refused(generator.try_generate(&options).await) })
+            }
+            "OnASystemInAScopeOpenedByHand" => system().block_on(async move {
+                let _scope = adapter::RequestScope::new();
+                refused(generator.try_generate(&options).await)
+            }),
+            "WithoutASystem" => futures::executor::block_on(async move {
+                refused(generator.try_generate(&options).await)
+            }),
+            other => panic!("this spec has no generation named {other}"),
+        };
+    (refused, pages(root.path()))
+}
+
+fn scenario(case: &str) {
+    match case.split_once(' ') {
+        Some((generation, routes)) => process::observed(generate(generation, routes)),
+        None if case == "WithoutASystem" => process::observed(answer_without_a_system()),
+        None => process::observed(serve_in(case)),
+    }
+}
+
+/// The role of a child process.
+#[test]
+fn process_role() {
+    process::play(scenario);
 }
 
 lets_expect! {
-    expect(prebuild(scope, routes)) as static_generation_without_request_runtime {
+    expect(served(form)) as the_routes_of_the_surface_on_a_system_without_request_runtime {
+        let form = Form::BlockOnInitService;
+
+        to answer_each_request { have(unserved) equal("[]".to_owned()) }
+        to report_no_missing_scope { have(reports) equal(0) }
+
+        when a_worker_of_web_server_serves_them_under_ntex_main {
+            let form = Form::NtexMain;
+            to answer_each_request { have(unserved) equal("[]".to_owned()) }
+            to report_no_missing_scope { have(reports) equal(0) }
+        }
+
+        when a_worker_of_web_server_serves_them_under_run {
+            let form = Form::RunServer;
+            to answer_each_request { have(unserved) equal("[]".to_owned()) }
+            to report_no_missing_scope { have(reports) equal(0) }
+        }
+
+        when a_test_under_ntex_test_serves_them {
+            let form = Form::NtexTest;
+            to answer_each_request { have(unserved) equal("[]".to_owned()) }
+            to report_no_missing_scope { have(reports) equal(0) }
+        }
+    }
+
+    expect(registrations_against_their_class(scope)) as each_route_of_the_surface_registered_without_a_system {
+        let scope = ScopeByHand::Absent;
+        to panics_with_the_recipe_when_it_runs_the_application { equal(Vec::<String>::new()) }
+
+        when a_request_scope_is_open_on_its_thread {
+            let scope = ScopeByHand::Open;
+            to returns { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(answered_without_a_system()) as a_request_answered_without_a_system_and_without_a_scope {
+        to is_answered_with_500 { have(statuses) equal("[500, 500]".to_owned()) }
+        to reports_the_missing_scope_once { have(reports) equal(1) }
+    }
+
+    expect(prebuild(generation, routes)) as static_generation_without_request_runtime {
         let routes = StaticRoutes::TwoPages;
 
-        when no_request_scope_is_open {
-            let scope = Scope::Absent;
+        when it_runs_on_a_system {
+            let generation = Generation::OnASystem;
 
-            to refuses_every_path {
-                have(refused) equal(Some(vec!["/one".to_owned(), "/two".to_owned()]))
-            }
-            to publishes_nothing { have(entries) equal(0) }
-            to names_the_missing_scope_on_one_stderr_line {
-                have(report) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
-            }
-
-            when the_application_has_only_a_root_page {
-                let routes = StaticRoutes::RootPage;
-                to refuses_every_path { have(refused) equal(Some(vec![String::new()])) }
-                to publishes_nothing { have(entries) equal(0) }
-                to names_the_missing_scope_on_one_stderr_line {
-                    have(report) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
-                }
-            }
-
-            when a_page_is_prerendered_for_several_parameters {
-                let routes = StaticRoutes::ParameterizedPage;
-                to refuses_every_path {
-                    have(refused) equal(Some(vec![
-                        "/item/a".to_owned(),
-                        "/item/b".to_owned(),
-                        "/item/c".to_owned(),
-                    ]))
-                }
-                to publishes_nothing { have(entries) equal(0) }
-                to names_the_missing_scope_on_one_stderr_line {
-                    have(report) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
-                }
-            }
-        }
-
-        when a_request_scope_is_opened_by_hand {
-            let scope = Scope::OpenedByHand;
-
-            to refuses_no_path { have(refused) equal(None) }
             to publishes_every_page {
-                have(pages) equal(vec!["one.html".to_owned(), "two.html".to_owned()])
+                have(outcome) equal(r#"(None, ["one.html", "two.html"])"#.to_owned())
             }
-            to reports_no_missing_scope { have(report) equal(Vec::<String>::new()) }
+            to reports_no_missing_scope { have(reports) equal(0) }
 
             when the_application_has_only_a_root_page {
                 let routes = StaticRoutes::RootPage;
-                to refuses_no_path { have(refused) equal(None) }
-                to publishes_every_page { have(pages) equal(vec!["index.html".to_owned()]) }
+                to publishes_every_page { have(outcome) equal(r#"(None, ["index.html"])"#.to_owned()) }
             }
 
             when a_page_is_prerendered_for_several_parameters {
                 let routes = StaticRoutes::ParameterizedPage;
-                to refuses_no_path { have(refused) equal(None) }
                 to publishes_every_page {
-                    have(pages) equal(vec![
-                        "item/a.html".to_owned(),
-                        "item/b.html".to_owned(),
-                        "item/c.html".to_owned(),
-                    ])
+                    have(outcome) equal(r#"(None, ["item/a.html", "item/b.html", "item/c.html"])"#.to_owned())
                 }
             }
         }
+
+        when it_runs_on_a_system_inside_a_request_scope_opened_by_hand {
+            let generation = Generation::OnASystemInAScopeOpenedByHand;
+            to publishes_every_page {
+                have(outcome) equal(r#"(None, ["one.html", "two.html"])"#.to_owned())
+            }
+            to reports_no_missing_scope { have(reports) equal(0) }
+        }
+
+        when it_runs_without_a_system_and_without_a_request_scope {
+            let generation = Generation::WithoutASystem;
+
+            to refuses_every_path_and_publishes_nothing {
+                have(outcome) equal(r#"(Some(["/one", "/two"]), [])"#.to_owned())
+            }
+            to reports_the_missing_scope_once { have(reports) equal(1) }
+
+            when the_application_has_only_a_root_page {
+                let routes = StaticRoutes::RootPage;
+                to refuses_every_path_and_publishes_nothing {
+                    have(outcome) equal(r#"(Some([""]), [])"#.to_owned())
+                }
+            }
+
+            when a_page_is_prerendered_for_several_parameters {
+                let routes = StaticRoutes::ParameterizedPage;
+                to refuses_every_path_and_publishes_nothing {
+                    have(outcome) equal(r#"(Some(["/item/a", "/item/b", "/item/c"]), [])"#.to_owned())
+                }
+            }
+        }
+    }
+}
+
+/// Child processes of this binary, one fresh process for each case.
+mod process {
+    use super::support::runtime::{DEADLINE_VARIABLE, limits_from};
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
+    /// The environment variable that carries the case to the child.
+    const CASE: &str = "LEPTOS_NTEX_PROCESS_CASE";
+    /// The prefix of the line that carries the observation of the child.
+    const OBSERVED: &str = "OBSERVED ";
+
+    /// What a child process reported.
+    #[derive(Debug)]
+    pub struct Report {
+        /// The value of the `OBSERVED` line that the child printed; empty when
+        /// it printed none.
+        pub observation: String,
+        /// The lines that the child wrote to stderr.
+        pub stderr_lines: Vec<String>,
+    }
+
+    impl Report {
+        /// The lines of [`Report::stderr_lines`] that report a missing scope.
+        pub fn reports(&self) -> usize {
+            self.stderr_lines
+                .iter()
+                .filter(|line| line.contains(super::MISSING_SCOPE))
+                .count()
+        }
+    }
+
+    /// Re-executes this test binary as a child that plays `case` in the test
+    /// `role_test_path`, and kills it when its output is not closed within
+    /// the limit of a run of `support::runtime`.
+    pub fn fresh(role_test_path: &str, case: &str) -> Report {
+        let mut child = Command::new(std::env::current_exe().expect("the path of this binary"))
+            .args(["--exact", role_test_path, "--nocapture", "--test-threads=1"])
+            .env(CASE, case)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn a child process");
+        let (closed, closed_rx) = mpsc::channel();
+        let read = |mut pipe: Box<dyn Read + Send>| {
+            let closed = closed.clone();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = pipe.read_to_string(&mut text);
+                let _ = closed.send(());
+                text
+            })
+        };
+        let stdout = read(Box::new(child.stdout.take().unwrap()));
+        let stderr = read(Box::new(child.stderr.take().unwrap()));
+        let limit = limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref()).run_ms;
+        let deadline = Instant::now() + Duration::from_millis(limit);
+        for _pipe in 0..2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if closed_rx.recv_timeout(left).is_err() {
+                let _ = child.kill();
+                break;
+            }
+        }
+        let _ = child.wait().expect("wait for the child process");
+        let stdout = stdout.join().expect("read the stdout of the child");
+        let stderr = stderr.join().expect("read the stderr of the child");
+        Report {
+            observation: stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(OBSERVED))
+                .unwrap_or_default()
+                .to_owned(),
+            stderr_lines: stderr.lines().map(str::to_owned).collect(),
+        }
+    }
+
+    /// The case of this process when it is a child.
+    pub fn case() -> Option<String> {
+        std::env::var(CASE).ok()
+    }
+
+    /// In the child: runs `scenario` for the requested case and exits. A
+    /// no-op in the parent.
+    pub fn play(scenario: impl FnOnce(&str)) {
+        if let Some(case) = case() {
+            scenario(&case);
+            exit();
+        }
+    }
+
+    /// Ends the child.
+    pub fn exit() -> ! {
+        let _ = std::io::stdout().flush();
+        std::process::exit(0)
+    }
+
+    /// Prints the `OBSERVED` line of the child.
+    pub fn observed(value: impl std::fmt::Debug) {
+        // libtest has already written the name of the role without a line
+        // break.
+        println!("\n{OBSERVED}{value:?}");
     }
 }

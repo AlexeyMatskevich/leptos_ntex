@@ -377,7 +377,12 @@ struct ScopeWitness {
 }
 
 impl crate::request::ScopeBound for ScopeWitness {
-    fn scope_closed(&self, _: crate::request::ScopeId, _: crate::request::ScopeEnd) {
+    fn scope_closed(
+        &self,
+        _: crate::request::ScopeId,
+        _: crate::request::ScopeEnd,
+        _: crate::request::Teardown,
+    ) {
         let reports = self
             .runtime
             .upgrade()
@@ -1053,8 +1058,9 @@ impl UsedUp {
     }
 }
 
-/// Three cache misses of a page on a System without a request scope, at the
-/// point that cache misses and the pages of `try_generate` share.
+/// Three cache misses of a page on a thread without a System and without a
+/// request scope, at the point that cache misses and the pages of
+/// `try_generate` share.
 #[derive(Debug)]
 struct Unowned {
     /// What each miss received.
@@ -1105,25 +1111,25 @@ fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
         "the page declares one regeneration stream"
     );
     let held = used_up.hold(&site.policy);
-    let answers = ntex::rt::System::new("plain", ntex::rt::DefaultRuntime).block_on({
+    // Without a System, the timer of `within` does not run: the misses are
+    // awaited on an executor that is not ntex, on the thread of the leaf.
+    let answers = futures::executor::block_on({
         let runtime = runtime.clone();
         let site = site.clone();
         async move {
             let mut answers = Vec::new();
             for _ in 0..3 {
                 let app_fn = site.app_fn.clone();
-                let answer = within(
-                    "a cache miss without a request scope is answered",
-                    runtime.render(
+                let answer = runtime
+                    .render(
                         Demand::Request,
                         options(&site),
                         ArtifactPath::from(PAGE),
                         move || app_fn(),
                         || {},
                         regenerate.clone(),
-                    ),
-                )
-                .await;
+                    )
+                    .await;
                 answers.push(answer.map(drop).map_err(|failure| failure.error));
             }
             answers

@@ -180,6 +180,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the future. In 0.8.0 the future was `Send`.
   Migration: await the future on the thread that created it instead of
   passing it where `Send` is required.
+- Panic when a route of the adapter that runs the application is registered
+  on a thread without a running ntex System and without an open
+  `RequestScope`: a route of `render_app_*`, `file_and_error_handler*` or
+  `handle_server_fns*`, or the routes of `LeptosRoutes` and
+  `register_leptos_routes`. In 0.8.0 such a registration returned; the
+  registration of a page, a static route or `file_and_error_handler*`
+  reported the missing scope once. The rustdoc of `RequestScope` gives the
+  rule. Migration: register the route inside an ntex System, or open a
+  `RequestScope` on that thread before registering it.
 
 ### Security
 
@@ -278,7 +287,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the policy of its own `site_root`.
 - End a static generation when the request scope that owns it closes: the
   outermost open `RequestScope` of the thread that started the generation,
-  which on a worker is the scope that `RequestRuntime` opens. Closing a
+  which on a worker is the scope that the adapter or `RequestRuntime` opens. Closing a
   nested scope does not end it. When the owning scope closes, a cache miss
   that waits for the generation on another worker is answered with `500`,
   the render slot and the waiting and regeneration-stream units of the
@@ -307,7 +316,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Drop what a static generation holds of the application when the request
   scope that owns it closes: its rendering callbacks, the app function and
   `additional_context`, its regeneration streams, and the reactive scopes of
-  its renders, whose `on_cleanup` callbacks run then. With ntex's default
+  its renders, whose `on_cleanup` callbacks run then. A scope that the
+  adapter opens leaves them instead where the rustdoc of `RequestScope` says
+  that it leaves what its static generations hold. With ntex's default
   Neon backend on ntex-rt 3.17.2, 0.8.0 kept them, with the task of the
   generation, after the worker that ran the generation stopped or panicked
   while that task waited: that runtime does not destroy a waiting task when
@@ -879,8 +890,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scope that ran them, which a panic closed: <n>`, or when a caller waited for
   one of them as it ended, `static generations ended with the request scope that
   ran them while callers waited: <n>`. A panic closes the scope when the scope
-  closes while its thread unwinds, or after the runner of `RequestRuntime`
-  returned the panic of its thread. A scope that no panic closes reports nothing
+  closes while its thread unwinds, after the runner of `RequestRuntime`
+  returned the panic of its thread, or, for a scope that the adapter opens,
+  when the runner of its worker returned a panic or its thread ended with the
+  scope still open. A scope that no panic closes reports nothing
   when no caller waited for any of them as it ended. The count includes the
   generations whose task the runtime destroyed before the scope closed. A static
   generation whose task panics while it is polled, or takes a step out of turn,
@@ -1060,6 +1073,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also before its first poll, in its list of the calls, polls and
   destructions of application code that, as it says, a walk of the
   `generate_route_list*` functions does not overlap.
+- Open the request scope of a thread in the adapter itself inside a running
+  ntex System, so that an application no longer needs `RequestRuntime`: on a
+  System built on `DefaultRuntime`, as `#[ntex::main]` without a runtime
+  argument and `#[ntex::test]` build it, the routes of the adapter answer their
+  requests and `StaticRouteGenerator::try_generate` publishes its pages. In 0.8.0 such
+  a System needed `RequestRuntime`: without it, the handlers of the adapter
+  answered the requests that they register in a request scope with `500`,
+  and static generation published nothing. The rustdoc of `RequestScope`
+  says when the adapter opens and closes such a scope, and what it leaves
+  undestroyed on the thread of the System; `RequestRuntime` stays optional,
+  as its rustdoc says.
 
 ### Removed
 

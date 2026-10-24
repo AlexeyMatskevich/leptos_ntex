@@ -22,7 +22,8 @@
 //! on other threads enter it through [`StaticWork::visit`], which cannot end
 //! it, so [`WhileOpen`] sees the end of a work before the next poll of its
 //! task. The task of a work is held on that thread too, as [`WhileOpen`]
-//! says, so that the scope closing destroys it there.
+//! says, so that the scope closing destroys it there, or leaves it as
+//! [`StaticRuntime::scope_closed`] says.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -53,7 +54,7 @@ use super::{
     Failure, Permit, RenderTemplate, StaticOutcome, StaticPolicyError, StaticResult,
     StaticRoutePolicy, StaticRuntime, StaticWorkKey,
 };
-use crate::request::{RequestAccessError, ScopeBound, ScopeEnd, ScopeId};
+use crate::request::{RequestAccessError, ScopeBound, ScopeEnd, ScopeId, Teardown};
 use ntex::http::StatusCode;
 
 /// The open works of one runtime.
@@ -839,12 +840,18 @@ impl StaticWork {
 
     /// Ends the work as stopped with its owner and wakes its task, so that
     /// a runtime that still runs completes [`WhileOpen`]; the owner scope
-    /// destroys the task itself, as [`StaticRuntime::scope_closed`] says.
-    fn owner_stopped(&self) {
-        let _ = self.step(|_, out| {
+    /// destroys or leaves the task itself, as [`StaticRuntime::scope_closed`]
+    /// says. With [`Teardown::Forget`] the application callbacks that the
+    /// work leaves when it ends are left undestroyed.
+    fn owner_stopped(&self, teardown: Teardown) {
+        let (_, mut outbox) = self.locked(|_, out| {
             out.wake_task = true;
             Step::<()>::Close(Ended::OwnerStopped)
         });
+        if teardown == Teardown::Forget {
+            std::mem::forget(std::mem::take(&mut outbox.discarded));
+        }
+        self.flush(outbox);
     }
 }
 
@@ -1087,14 +1094,17 @@ impl StaticRuntime {
 }
 
 impl ScopeBound for StaticRuntime {
-    /// Ends the open works `scope` owns, then reports the works it owned
-    /// that ended with nothing reported, as [`scope_report`] says. Each work
-    /// ends, and the report is made, in one batch under the destructor policy
-    /// of [`crate::owner::finish_all`], the report last: a panic while one
-    /// work ends neither keeps the others open nor skips the report. The task
-    /// of each work is destroyed on this thread once the work ended, as
-    /// [`WhileOpen`] says, in a step of its own in the same batch.
-    fn scope_closed(&self, scope: ScopeId, end: ScopeEnd) {
+    /// Ends the open works `scope` owns, as [`StaticWork::owner_stopped`]
+    /// says with `teardown`, then reports the works it owned that ended with
+    /// nothing reported, as [`scope_report`] says. Each work ends, and the
+    /// report is made, in one batch under the destructor policy of
+    /// [`crate::owner::finish_all`], the report last: a panic while one work
+    /// ends neither keeps the others open nor skips the report. Once a work
+    /// ended, a step of its own in the same batch destroys its task on this
+    /// thread, as [`WhileOpen`] says, with [`Teardown::Destroy`], and leaves
+    /// it undestroyed, out of the slots of this thread, with
+    /// [`Teardown::Forget`].
+    fn scope_closed(&self, scope: ScopeId, end: ScopeEnd, teardown: Teardown) {
         let owned = self.registry().by_owner.remove(&scope).unwrap_or_default();
         let report = move || {
             let ended = self.registry().ended.remove(&scope).unwrap_or_default();
@@ -1109,8 +1119,11 @@ impl ScopeBound for StaticRuntime {
                 .flat_map(|work| {
                     let task_of = work.clone();
                     [
-                        Box::new(move || work.owner_stopped()) as Box<dyn FnOnce() + '_>,
-                        Box::new(move || TaskSlot::end_task_of(&task_of)),
+                        Box::new(move || work.owner_stopped(teardown)) as Box<dyn FnOnce() + '_>,
+                        Box::new(move || match teardown {
+                            Teardown::Destroy => TaskSlot::end_task_of(&task_of),
+                            Teardown::Forget => TaskSlot::forget_task_of(&task_of),
+                        }),
                     ]
                 })
                 .chain([Box::new(report) as Box<dyn FnOnce() + '_>]),
@@ -1155,6 +1168,18 @@ impl TaskSlot {
         }
     }
 
+    /// Removes the slot of `work` from the slots of this thread, if this
+    /// thread holds it, and leaves its task undestroyed.
+    fn forget_task_of(work: &Arc<StaticWork>) {
+        let slot = TASK_SLOTS
+            .try_with(|slots| slots.0.borrow_mut().remove(&Arc::as_ptr(work)))
+            .ok()
+            .flatten();
+        if let Some(slot) = slot {
+            std::mem::forget(slot.task.borrow_mut().take());
+        }
+    }
+
     /// Removes this slot from the slots of its thread, then destroys the
     /// task it holds under the destructor policy of
     /// [`crate::owner::finish_all`].
@@ -1196,10 +1221,12 @@ impl Drop for Polling {
 /// future holds only a weak handle on it, so that the task is destroyed on
 /// that thread whether or not the runtime that runs this future still runs:
 /// by the poll in which the task or its work ends, by the drop of this
-/// future, and by the owner scope of the work when it closes, as
-/// [`StaticRuntime::scope_closed`] says. Each destroys it under the
-/// destructor policy of [`crate::owner::finish_all`]. A runtime that stops
-/// without destroying this future keeps only the handle.
+/// future, and by the owner scope of the work when it closes with
+/// [`Teardown::Destroy`], as [`StaticRuntime::scope_closed`] says. Each
+/// destroys it under the destructor policy of [`crate::owner::finish_all`].
+/// An owner scope that closes with [`Teardown::Forget`] leaves the task
+/// undestroyed. A runtime that stops without destroying this future keeps
+/// only the handle.
 ///
 /// This is the only poll of the task, and it marks the work as polled while
 /// it polls the task, so that a panic that begins inside that poll ends the

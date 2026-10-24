@@ -1,8 +1,9 @@
-about = "a static cache miss on a thread without a request scope is answered as a capacity refusal, with 503"
-spec = "tests/request_runtime_absent.rs"
-target = "request_runtime_absent"
+about = "a static cache miss on a thread without a request scope is refused with the capacity refusal, which its handler answers with 503, instead of the refusal for the missing scope"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
 fails = [
-    "expect_a_handler_without_a_request_scope::when_a_static_route_misses_its_page::to_answers_every_request_with_500",
+    "static_routes::work_owner_specs::expect_cache_misses_without_a_request_scope::to_are_each_refused_for_the_missing_scope",
+    "static_routes::work_owner_specs::expect_cache_misses_without_a_request_scope_while_a_work_pool_is_used_up::to_are_each_refused_for_the_missing_scope",
 ]
 
 [[edit]]

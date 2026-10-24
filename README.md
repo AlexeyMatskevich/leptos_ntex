@@ -57,15 +57,8 @@ fn shell() -> impl IntoView {
     }
 }
 
-fn main() -> std::io::Result<()> {
-    ntex::rt::System::new(
-        "leptos-ntex",
-        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
-    )
-    .block_on(run())
-}
-
-async fn run() -> std::io::Result<()> {
+#[ntex::main]
+async fn main() -> std::io::Result<()> {
     let routes = generate_route_list(App);
     web::server(move || {
         let routes = routes.clone();
@@ -394,16 +387,16 @@ installs regeneration subscriptions. A separate pre-build process cannot
 transfer its callbacks or reactive contexts into the server.
 
 Static generation renders each path in the request scope of the thread that
-runs it, in a serving process and in a pre-build process alike. Run static
-generation on an ntex System built with `RequestRuntime`, as in the quick
-start, or open a `RequestScope` on that thread before calling `try_generate`.
-Without a scope, a path whose page has no generation open is listed in the
+runs it, in a serving process and in a pre-build process alike. Inside a
+running ntex System, as in the quick start, the adapter opens that scope
+itself; on a thread without one, open a `RequestScope` before calling
+`try_generate`. Without a scope, a path whose page has no generation open is listed in the
 error of `try_generate` and not published, and the missing scope is reported on
 stderr, at most once per process.
 
 A generation belongs to the outermost open request scope of the thread that
-started it: the scope that `RequestRuntime` opens around a worker, or the
-outermost `RequestScope` opened by hand. It ends when that scope closes, as
+started it: the scope that the adapter or `RequestRuntime` opens on that
+thread, or the outermost `RequestScope` opened by hand. It ends when that scope closes, as
 when the worker stops or panics, even while it renders. A cache miss that waits
 for it on another worker is then answered with `500`, the capacity it holds
 returns to the policy, and its regeneration subscriptions end with it and are
@@ -641,14 +634,26 @@ and hashes the HTML again.
 
 ### Runtime and context
 
-Wrap the selected ntex runner in `RequestRuntime`, as in the quick start.
-It creates a local request scope for the system and every worker. Handlers
-registered without such a scope answer every affected request with `500`
-rather than panicking the worker. The misconfiguration is reported at most
-once per process, whether a handler or static generation meets it first. The
-same wrapper supports ntex's default Neon backend and its Tokio backend; enable
-`features = ["tokio"]` on the application's `ntex` dependency to select Tokio.
-`RequestRuntime` preserves that selection and does not install a Tokio executor.
+Inside a running ntex System the adapter opens the request scope of a thread
+itself, on a worker and on the thread of the System alike; the documentation of
+`RequestScope` says when it opens and closes such a scope. On the thread of the
+System, where `test::init_service`, a test under `#[ntex::test]` and a
+`try_generate` in `main` run, that scope closes when the System returns, and
+the native requests that it holds there and what its static generations hold
+of the application, their tasks and callbacks, are left undestroyed until the
+process exits.
+
+`RequestRuntime` is optional. Wrapping the ntex runner in it opens a scope on
+each thread of the System before the adapter would open one; that scope closes
+after the runner returns and destroys what it holds, on the thread of the
+System too. It supports ntex's default Neon backend and its Tokio backend;
+enable `features = ["tokio"]` on the application's `ntex` dependency to select
+Tokio. `RequestRuntime` preserves that selection and does not install a Tokio
+executor.
+
+On a thread without a running ntex System, open a `RequestScope` there, as
+below: registering a route of the adapter that runs the application on such a
+thread without one panics.
 
 A panic of application code while the adapter answers a request does not unwind
 into the ntex runtime. That covers what the handler of a route that a function
@@ -679,23 +684,24 @@ another thread or after scope closure returns `RequestAccessError`. The callback
 must finish before its borrowed request data can be released. Return owned data
 when it is needed later, for example `request.with(|http| http.path().to_owned())`.
 There is no `Deref`/`DerefMut` access. These are breaking changes to the request
-context API and application startup; see the migration example below.
+context API; see the migration example below.
 
 The final handle releases its native entry on the origin thread. A final drop on
-another thread wakes the runner to collect it; scope shutdown releases remaining
+another thread wakes the root future of `RequestRuntime` to collect it, and in
+the scope that the adapter opens the adapter collects it when it next uses that
+scope; scope shutdown releases remaining
 entries even if an application retained handles or the runtime retained a pending
-task. Scope closure makes those handles unavailable. This does not forcibly free
+task, except where the scope that the adapter opens leaves them, as above. Scope
+closure makes those handles unavailable. This does not forcibly free
 native `HttpRequest` clones explicitly obtained by application code.
 
 For synchronous embedding, create a local `RequestScope` before constructing a
 `Request`. Its `collect()` method processes foreign-thread retirements; dropping
 it closes all of its entries. A manual scope must enclose the request's actual
-work. Tokio's `SystemRunner::run_local` bypasses the configured runner, so it also
-needs an explicit scope that lives outside the awaited operation. Scopes are
-thread-wide, so enclose the whole local run, rather than one yielding request
-future that shares the thread with other requests. Such embedding
-must arrange `collect()` calls while running if foreign drops should be reclaimed
-before scope closure.
+work. Scopes are thread-wide, so enclose the whole local run, rather than one
+yielding request future that shares the thread with other requests. Such
+embedding must arrange `collect()` calls while running if foreign drops should be
+reclaimed before scope closure.
 
 Native requests, response bodies and the server-function `SendWrapper` values
 still require polling, access and destruction on their origin thread. In

@@ -1,0 +1,9 @@
+about = "a request scope that closes leaving its values destroys the application callbacks that each static generation it owns leaves when it ends"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = ["static_routes::work::specs::expect_the_owner_scope_closing_over_a_resting_work::when_the_scope_leaves_its_values::to_leaves_the_offered_callbacks"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            std::mem::forget(std::mem::take(&mut outbox.discarded));\n"
+replace = "            let _ = &outbox.discarded;\n"

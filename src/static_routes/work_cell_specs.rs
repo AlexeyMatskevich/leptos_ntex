@@ -1162,6 +1162,66 @@ fn closing_reports(destructor: Destructor) -> Closing {
     closing
 }
 
+/// What the owner scope of a work did with it when it closed.
+#[derive(Debug, PartialEq)]
+struct TornDown {
+    /// The work ended.
+    ended: bool,
+    /// The lines the static runtime wrote while the scope closed.
+    lines: Vec<String>,
+    /// How many captures of application callbacks were destroyed while the
+    /// scope closed.
+    callbacks_destroyed: usize,
+    /// The task of the work was destroyed while the scope closed.
+    task_destroyed: bool,
+}
+
+/// Sends on its channel when it is destroyed.
+struct SendsOnDrop(std::sync::mpsc::Sender<()>);
+impl Drop for SendsOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// The scope of the bench owns a resting work, whose task waits, and at
+/// which a waiting caller offered callbacks. The static runtime is told that
+/// the scope closed as [`ScopeEnd::Returned`] with `teardown`.
+fn torn_down(teardown: Teardown) -> TornDown {
+    let mut bench = Bench::reach(Pool::Free, Standing::Resting);
+    let Admission::Joined { caller, .. } = bench.admit(true, false) else {
+        panic!("a request joins a resting work");
+    };
+    bench.callers.push(caller);
+    let seat = bench.seat.take().unwrap();
+    let (gone, gone_rx) = std::sync::mpsc::channel();
+    let guard = SendsOnDrop(gone);
+    let task = WhileOpen::new(seat, move |seat| async move {
+        let _seat = seat;
+        let _guard = guard;
+        std::future::pending::<Closed>().await
+    });
+    let destroyed = |bench: &Bench| {
+        let log = bench.log.lock().unwrap();
+        log.under_a_lock + log.outside_the_locks
+    };
+    let before = destroyed(&bench);
+    let reports =
+        crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &bench.runtime);
+    let scope = bench.scope.as_ref().unwrap().id();
+    bench
+        .runtime
+        .scope_closed(scope, ScopeEnd::Returned, teardown);
+    let torn_down = TornDown {
+        ended: bench.work.as_ref().unwrap().is_closed(),
+        lines: reports.notes(),
+        callbacks_destroyed: destroyed(&bench) - before,
+        task_destroyed: gone_rx.try_recv().is_ok(),
+    };
+    drop(task);
+    torn_down
+}
+
 const UNWINDING_CHILD: &str = "LEPTOS_NTEX_WHILE_OPEN_UNWINDING_CHILD";
 
 /// A destructor that panics.
@@ -1774,6 +1834,20 @@ lets_expect! {
     }
     expect(scope_closing_over_a_panicking_destructor()) as the_owner_scope_closing_over_a_panicking_destructor {
         to ends_every_work_it_owns { equal((true, 0)) }
+    }
+    expect(torn_down(teardown)) as the_owner_scope_closing_over_a_resting_work {
+        let teardown = Teardown::Destroy;
+        to ends_it { have(ended) equal(true) }
+        to reports_the_generation_that_a_caller_waited_for { have(lines) equal(vec!["static generations ended with the request scope that ran them while callers waited: 1".to_owned()]) }
+        to destroys_the_offered_callbacks { have(callbacks_destroyed) equal(1) }
+        to destroys_its_task { have(task_destroyed) equal(true) }
+        when the_scope_leaves_its_values {
+            let teardown = Teardown::Forget;
+            to ends_it { have(ended) equal(true) }
+            to reports_the_generation_that_a_caller_waited_for { have(lines) equal(vec!["static generations ended with the request scope that ran them while callers waited: 1".to_owned()]) }
+            to leaves_the_offered_callbacks { have(callbacks_destroyed) equal(0) }
+            to leaves_its_task { have(task_destroyed) equal(false) }
+        }
     }
     expect(task_destroyed_while_unwinding()) as a_task_with_a_panicking_destructor_destroyed_during_an_unwind {
         to keeps_the_process_running { equal(Some(0)) }

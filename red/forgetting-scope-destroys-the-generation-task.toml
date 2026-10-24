@@ -1,0 +1,9 @@
+about = "a request scope that closes leaving its values destroys the task of each static generation it owns"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = ["static_routes::work::specs::expect_the_owner_scope_closing_over_a_resting_work::when_the_scope_leaves_its_values::to_leaves_its_task"]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                            Teardown::Forget => TaskSlot::forget_task_of(&task_of),\n"
+replace = "                            Teardown::Forget => TaskSlot::end_task_of(&task_of),\n"

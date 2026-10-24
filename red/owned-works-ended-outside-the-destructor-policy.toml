@@ -1,11 +1,9 @@
 about = "closing a request scope ends the static works it owns one after another outside the batch of finish_all, so a panic while one ends leaves the next open"
 spec = "src/static_routes/work_cell_specs.rs"
 target = "lib"
-fails = [
-    "static_routes::work::specs::expect_the_owner_scope_closing_over_a_panicking_destructor::to_ends_every_work_it_owns",
-]
+fails = ["static_routes::work::specs::expect_the_owner_scope_closing_over_a_panicking_destructor::to_ends_every_work_it_owns"]
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        crate::owner::finish_all(\n            owned\n                .iter()\n                .filter_map(|work| work.upgrade())\n                .flat_map(|work| {\n                    let task_of = work.clone();\n                    [\n                        Box::new(move || work.owner_stopped()) as Box<dyn FnOnce() + '_>,\n                        Box::new(move || TaskSlot::end_task_of(&task_of)),\n                    ]\n                })\n                .chain([Box::new(report) as Box<dyn FnOnce() + '_>]),\n        );\n"
-replace = "        for work in owned.iter().filter_map(|work| work.upgrade()) {\n            work.owner_stopped();\n            TaskSlot::end_task_of(&work);\n        }\n        report();\n"
+find = "        crate::owner::finish_all(\n            owned\n                .iter()\n                .filter_map(|work| work.upgrade())\n                .flat_map(|work| {\n                    let task_of = work.clone();\n                    [\n                        Box::new(move || work.owner_stopped(teardown)) as Box<dyn FnOnce() + '_>,\n                        Box::new(move || match teardown {\n                            Teardown::Destroy => TaskSlot::end_task_of(&task_of),\n                            Teardown::Forget => TaskSlot::forget_task_of(&task_of),\n                        }),\n                    ]\n                })\n                .chain([Box::new(report) as Box<dyn FnOnce() + '_>]),\n        );\n"
+replace = "        for work in owned.iter().filter_map(|work| work.upgrade()) {\n            work.owner_stopped(teardown);\n            match teardown {\n                Teardown::Destroy => TaskSlot::end_task_of(&work),\n                Teardown::Forget => TaskSlot::forget_task_of(&work),\n            }\n        }\n        report();\n"

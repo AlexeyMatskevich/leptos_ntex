@@ -14,5 +14,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "                        Box::new(move || TaskSlot::end_task_of(&task_of)),\n"
-replace = "                        Box::new(move || drop(task_of)),\n"
+find = "                            Teardown::Destroy => TaskSlot::end_task_of(&task_of),\n"
+replace = "                            Teardown::Destroy => drop(task_of),\n"

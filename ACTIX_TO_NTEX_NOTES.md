@@ -111,9 +111,9 @@ The public API of this crate that has no counterpart in either `leptos_actix` or
   `StaticWorkLimits`, to which `with_static_policy` binds a generator; "Optional
   static admission" below describes them.
 - **`RequestScope` and `RequestRuntime`.**  The scope that owns the native
-  requests of a thread for a bounded lifetime, and the ntex runner that adds
-  such a scope to a runtime backend; "Managed request lifetime" below describes
-  them.
+  requests of a thread for a bounded lifetime, and the optional ntex runner that
+  adds such a scope to a runtime backend; "Managed request lifetime" below
+  describes them.
 - **Per-method server-fn routing.** When registered through
   `leptos_routes*`, every `(path, method)` gets its own `Route` with
   a method filter so a wrong method is rejected at the router level
@@ -152,15 +152,20 @@ not stylistic:
   - `extract()` and `handle_response_inner()` wrap their async
     bodies in `SendWrapper` because `PinnedFuture<HttpResponse>`
     requires `Send`.
-- **Managed request lifetime.** `RequestRuntime<DefaultRuntime>` opens a local
-  request scope outside each worker's runtime execution. Origin final-token
-  drops release entries immediately; foreign drops wake the runtime to collect
-  retired entries. Closing the scope releases its remaining native handles and
-  invalidates tokens even if a backend retains pending tasks. The implementation
-  does not rely on TLS destructor order or a keeper task being destroyed.
+- **Managed request lifetime.** Inside a running ntex System the adapter opens
+  a local request scope on a thread itself, as the rustdoc of `RequestScope`
+  says; `RequestRuntime<DefaultRuntime>` opens one outside each worker's runtime
+  execution instead. Origin final-token drops release entries immediately;
+  foreign drops wake the runtime of `RequestRuntime` to collect retired
+  entries, and the adapter collects those of its own scope when it next uses
+  that scope. Closing a scope
+  invalidates its tokens even if a backend retains pending tasks; the rustdoc of
+  `RequestScope` says which closes leave its remaining native handles instead
+  of releasing them. The scope of `RequestRuntime` does not rely on TLS
+  destructor order or a keeper task being destroyed.
   Callback access replaces `Deref`/`DerefMut`, and constructing request contexts
   requires a live scope. This is an intentional public compatibility change;
-  the README explains startup and access migration. A manually managed scope
+  the README explains access migration. A manually managed scope
   needs explicit collection of foreign retirements while it remains open.
   Native clones deliberately extracted by the application retain their own
   origin-thread lifetime requirements.
@@ -439,8 +444,9 @@ islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
   actix; the `register_leptos_routes(cfg, ...)` shortcut is the
   ergonomic escape hatch.
 - The managed `Request` context uses scoped callback access instead of the
-  native request's `Deref` API. `RequestRuntime` is required for automatic worker
-  lifetime and retirement collection; manual scopes cover explicit embedding.
+  native request's `Deref` API. Inside a running ntex System the adapter manages
+  that lifetime and retirement collection itself, and `RequestRuntime` is
+  optional; manual scopes cover threads without a System.
   Other `SendWrapper` values still require origin-thread polling and destruction.
 - `leptos_server` 0.8.7 keeps the flag that suppresses the loading of
   resources during a route walk in one static of the process. The rustdoc of

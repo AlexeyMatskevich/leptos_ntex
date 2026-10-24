@@ -121,8 +121,9 @@ table! {
         /// `handle_server_fns` for a WebSocket handshake that the adapter
         /// refuses.
         RefusedHandshake,
-        /// A rendered route on a System built without `RequestRuntime`.
-        WithoutRequestScope,
+        /// `render_app_to_stream` on GET, on a System built without
+        /// `RequestRuntime`.
+        RenderedWithoutRequestRuntime,
     }
 }
 
@@ -165,7 +166,7 @@ fn method(entry: Entry) -> Methods {
         | Entry::StaticError
         | Entry::StaticWithoutContent
         | Entry::StaticSpelling
-        | Entry::WithoutRequestScope => Methods::GetAndHead,
+        | Entry::RenderedWithoutRequestRuntime => Methods::GetAndHead,
         Entry::RenderedForPost
         | Entry::FunctionResult
         | Entry::FunctionStream
@@ -189,14 +190,14 @@ fn method(entry: Entry) -> Methods {
 enum Stand {
     /// `RequestRuntime` around the default runtime of ntex.
     Scoped,
-    /// The default runtime of ntex alone, without a `RequestScope`.
+    /// The default runtime of ntex alone, without `RequestRuntime`.
     Plain,
 }
 
 /// The runtime of the System that serves `entry`.
 fn stand(entry: Entry) -> Stand {
     match entry {
-        Entry::WithoutRequestScope => Stand::Plain,
+        Entry::RenderedWithoutRequestRuntime => Stand::Plain,
         Entry::RenderedOutOfOrder
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
@@ -249,7 +250,7 @@ fn request(entry: Entry) -> (Call, Framing) {
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
         | Entry::UnsupportedMode
-        | Entry::WithoutRequestScope => (Call::get("/"), Framing::ContentLength),
+        | Entry::RenderedWithoutRequestRuntime => (Call::get("/"), Framing::ContentLength),
         Entry::RenderedForPost => (Call::post("/"), Framing::ContentLength),
         Entry::FallbackShell => (Call::get("/missing"), Framing::ContentLength),
         Entry::FallbackFile => (Call::get("/hello.txt"), Framing::ContentLength),
@@ -334,6 +335,7 @@ fn answer(entry: Entry) -> u16 {
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
         | Entry::RenderedForPost
+        | Entry::RenderedWithoutRequestRuntime
         | Entry::FallbackFile
         | Entry::PackageAsset
         | Entry::StaticHit
@@ -355,7 +357,7 @@ fn answer(entry: Entry) -> u16 {
         Entry::FallbackFailedPrecondition | Entry::StaticFailedPrecondition => 412,
         Entry::FallbackUnsatisfiableRange | Entry::StaticUnsatisfiableRange => 416,
         Entry::DeclaredTooLarge | Entry::ReadTooLarge => 413,
-        Entry::UnsupportedMode | Entry::FunctionError | Entry::WithoutRequestScope => 500,
+        Entry::UnsupportedMode | Entry::FunctionError => 500,
     }
 }
 
@@ -685,7 +687,7 @@ async fn site(entry: Entry) -> Site {
 /// [`context`].
 fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
     match entry {
-        Entry::RenderedOutOfOrder | Entry::WithoutRequestScope => {
+        Entry::RenderedOutOfOrder | Entry::RenderedWithoutRequestRuntime => {
             cfg.route(
                 "/",
                 crate::render_app_to_stream_with_context(context, page, Method::Get),
@@ -972,11 +974,11 @@ fn context_of(entry: Entry) -> Context {
         | Entry::FunctionFormRedirect
         | Entry::FunctionAtItsPath
         | Entry::ReadTooLarge
-        | Entry::RefusedHandshake => Context::Runs,
+        | Entry::RefusedHandshake
+        | Entry::RenderedWithoutRequestRuntime => Context::Runs,
         // `unsupported_ssr_mode_route`, `site_pkg_dir_service` and the
         // static routes of `register_leptos_routes` take no context; the
-        // catch-all answers before it dispatches; a handler without a
-        // `RequestScope` answers before it provides a context.
+        // catch-all answers before it dispatches.
         Entry::UnsupportedMode
         | Entry::PackageAsset
         | Entry::PackageMiss
@@ -991,8 +993,7 @@ fn context_of(entry: Entry) -> Context {
         | Entry::StaticSpelling
         | Entry::CatchAllWithoutFunction
         | Entry::CatchAllWrongMethod
-        | Entry::DeclaredTooLarge
-        | Entry::WithoutRequestScope => Context::Skipped,
+        | Entry::DeclaredTooLarge => Context::Skipped,
     }
 }
 
@@ -1035,7 +1036,7 @@ fn sets_the_file_fields(entry: Entry) -> bool {
         | Entry::DeclaredTooLarge
         | Entry::ReadTooLarge
         | Entry::RefusedHandshake
-        | Entry::WithoutRequestScope => context_of(entry) == Context::Runs,
+        | Entry::RenderedWithoutRequestRuntime => context_of(entry) == Context::Runs,
     }
 }
 
@@ -1065,7 +1066,8 @@ fn author(entry: Entry) -> Author {
         | Entry::FunctionError
         | Entry::FunctionMiddleware
         | Entry::FunctionFormRedirect
-        | Entry::FunctionAtItsPath => Author::Application,
+        | Entry::FunctionAtItsPath
+        | Entry::RenderedWithoutRequestRuntime => Author::Application,
         Entry::FallbackFile
         | Entry::PackageAsset
         | Entry::StaticHit
@@ -1085,8 +1087,7 @@ fn author(entry: Entry) -> Author {
         | Entry::CatchAllWrongMethod
         | Entry::DeclaredTooLarge
         | Entry::ReadTooLarge
-        | Entry::RefusedHandshake
-        | Entry::WithoutRequestScope => Author::Adapter,
+        | Entry::RefusedHandshake => Author::Adapter,
     }
 }
 
@@ -1145,7 +1146,7 @@ fn refuses_a_range(entry: Entry) -> bool {
         | Entry::DeclaredTooLarge
         | Entry::ReadTooLarge
         | Entry::RefusedHandshake
-        | Entry::WithoutRequestScope => false,
+        | Entry::RenderedWithoutRequestRuntime => false,
     }
 }
 
@@ -1361,7 +1362,7 @@ fn content_type_source(entry: Entry) -> Option<ContentTypeSource> {
         | Entry::DeclaredTooLarge
         | Entry::ReadTooLarge
         | Entry::RefusedHandshake
-        | Entry::WithoutRequestScope => None,
+        | Entry::RenderedWithoutRequestRuntime => None,
     }
 }
 
@@ -1742,7 +1743,7 @@ fn pairing(entry: Entry) -> Pairing {
         | Entry::DeclaredTooLarge
         | Entry::ReadTooLarge
         | Entry::RefusedHandshake
-        | Entry::WithoutRequestScope => Pairing::OneConnection,
+        | Entry::RenderedWithoutRequestRuntime => Pairing::OneConnection,
     }
 }
 
@@ -1963,7 +1964,7 @@ fn http_10(entry: Entry) -> Http10 {
         | Entry::CatchAllWithoutFunction
         | Entry::CatchAllWrongMethod
         | Entry::DeclaredTooLarge
-        | Entry::WithoutRequestScope => Http10::Sent,
+        | Entry::RenderedWithoutRequestRuntime => Http10::Sent,
     }
 }
 
@@ -2772,7 +2773,10 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
         RefusalKind::MissingOptions => {
             Provocation::UnitOnly("the applications of the entries register `LeptosOptions`")
         }
-        RefusalKind::MissingScope => Provocation::Wire(Entry::WithoutRequestScope),
+        RefusalKind::MissingScope => Provocation::UnitOnly(
+            "the entries are served inside an ntex System, where the adapter opens the request \
+             scope of the thread itself",
+        ),
         RefusalKind::ApplicationPanic => {
             Provocation::UnitOnly("no application code of the entries panics")
         }

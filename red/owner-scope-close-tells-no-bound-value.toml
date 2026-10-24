@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/request.rs"
-find = "                            bound.scope_closed(scope, end);\n"
-replace = "                            let _ = (&bound, scope, end);\n"
+find = "                    bound.scope_closed(scope, end, teardown);\n"
+replace = "                    let _ = (&bound, scope, end, teardown);\n"

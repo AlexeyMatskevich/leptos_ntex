@@ -1,0 +1,12 @@
+about = "a request scope that the adapter opened and that is still open when its thread destroys its thread-local values is not closed"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_a_worker::when_the_runner_of_the_worker_panics::to_is_told_its_thread_unwound_and_its_values_left",
+    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::when_the_root_future_panics_and_the_thread_ends::to_is_told_its_thread_unwound_and_its_values_left",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        if let Some(lazy) = self.open.get_mut().take() {\n            crate::owner::contained(close(&lazy.registry, ScopeEnd::Unwound, Teardown::Forget));\n        }\n"
+replace = "        let _ = self.open.get_mut().take().map(std::mem::forget);\n"

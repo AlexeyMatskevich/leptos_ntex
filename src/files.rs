@@ -159,6 +159,11 @@ where
 /// registers with [`App::state`](ntex::web::App::state). When they are not
 /// there, it answers `500` with an empty body, and an error about the
 /// missing options is written to stderr once per process.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 pub fn file_and_error_handler<IV, Err>(
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
 ) -> Route<Err>
@@ -814,6 +819,11 @@ fn evaluate(
 /// the sections "Status" and "Header fields" of the rustdoc of
 /// [`ResponseOptions`] give which status and which header fields set there
 /// each of these responses takes.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 pub fn file_and_error_handler_with_context<IV, Err>(
     additional_context: impl Fn() + 'static + Clone + Send,
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
@@ -823,7 +833,7 @@ where
     Err: ErrorRenderer,
 {
     crate::entry::process();
-    crate::request::check_registration_scope();
+    crate::request::registration_scope();
     // Cache the opened site root across requests (see `cached_site_root`).
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
     let handler = move |req: HttpRequest, payload| {

@@ -1,0 +1,13 @@
+about = "the request scope that the adapter opens on a worker leaves its native requests and the tasks of its static generations undestroyed when the worker stops"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_a_worker::to_is_told_its_thread_returned_and_its_values_destroyed",
+    "request::scope_specs::expect_a_value_bound_to_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_a_worker::when_the_system_of_the_worker_is_stopped::to_is_told_its_thread_returned_and_its_values_destroyed",
+    "request::scope_specs::expect_the_native_request_of_a_request_of_the_scope_the_adapter_opens::to_is_destroyed_when_the_scope_closes_on_a_worker",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    crate::owner::contained(close(&lazy.registry, end, Teardown::Destroy));\n}\n"
+replace = "    crate::owner::contained(close(&lazy.registry, end, Teardown::Forget));\n}\n"

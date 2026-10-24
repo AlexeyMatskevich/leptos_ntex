@@ -262,27 +262,52 @@ fn registry(id: usize) -> Option<Rc<Registry>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ScopeId(usize);
 
-/// How a [`RequestScope`] closed.
+/// How a request scope closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScopeEnd {
-    /// No panic closed it: it closed while its thread did not unwind, and
-    /// not after a runner of [`RequestRuntime`] returned a panic.
+    /// No panic closed it: a [`RequestScope`] dropped while its thread did
+    /// not unwind, and not after a runner of [`RequestRuntime`] returned a
+    /// panic; a scope of [`ensure_scope`] on an ntex worker whose runner
+    /// returned, or on the thread of an ntex System when the ntex storage of
+    /// that thread dropped its item while the thread did not unwind.
     Returned,
-    /// A panic closed it: it closed while its thread unwound, or after the
-    /// runner of [`RequestRuntime`] returned the panic of its thread.
+    /// A panic closed it: a [`RequestScope`] dropped while its thread
+    /// unwound, or after the runner of [`RequestRuntime`] returned the panic
+    /// of its thread; a scope of [`ensure_scope`] on an ntex worker whose
+    /// runner returned a panic, on the thread of an ntex System when the
+    /// ntex storage dropped its item while the thread unwound, or when the
+    /// thread destroyed its thread-local values while the scope was open.
     Unwound,
+}
+
+/// What closing a request scope does with the values it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Teardown {
+    /// Destroys them.
+    Destroy,
+    /// Leaves them undestroyed until the process exits: the native requests
+    /// of the scope, and what a value bound to it holds that
+    /// [`ScopeBound::scope_closed`] leaves.
+    Forget,
 }
 
 /// State that ends together with the scope it was bound to.
 pub(crate) trait ScopeBound: Send + Sync {
     /// Runs once on the scope's thread while the scope closes, before the
-    /// scope releases its native requests; `end` says how it closed.
-    fn scope_closed(&self, scope: ScopeId, end: ScopeEnd);
+    /// scope releases its native requests; `end` says how it closed, and
+    /// `teardown` what the scope does with the values it holds.
+    fn scope_closed(&self, scope: ScopeId, end: ScopeEnd, teardown: Teardown);
 }
 
 /// The scope that owns the static work started on this thread: the earliest
-/// opened scope of this thread that is still open.
+/// opened scope of this thread that is still open, after [`ensure_scope`].
+///
+/// # Errors
+///
+/// [`RequestAccessError::MissingScope`] when no scope is open on this thread
+/// after [`ensure_scope`].
 pub(crate) fn executor_scope() -> Result<ScopeId, RequestAccessError> {
+    ensure_scope();
     SCOPES
         .try_with(|scopes| {
             scopes
@@ -325,11 +350,13 @@ fn drop_entries(entries: impl IntoIterator<Item = Entry>) {
     crate::owner::finish_all(entries.into_iter().map(|entry| move || drop(entry)));
 }
 
-/// Registers the request for an adapter handler, or returns
+/// Registers the request for an adapter handler in the scope that is current
+/// on this thread after [`ensure_scope`], or returns
 /// [`Refusal::MissingScope`](crate::entry::Refusal::MissingScope), whose
-/// handler answers with it in place of a panic, when no [`RequestScope`] is
-/// active on this worker. The cause is reported once per process.
+/// handler answers with it in place of a panic, when no scope is open on
+/// this thread after it. The cause is reported once per process.
 pub(crate) fn scoped_request(req: &HttpRequest) -> Result<Request, crate::entry::Refusal> {
+    ensure_scope();
     Request::try_new(req).map_err(|error| {
         report_missing_scope(&error);
         crate::entry::Refusal::MissingScope
@@ -345,24 +372,282 @@ pub(crate) fn report_missing_scope(error: &RequestAccessError) {
     static REPORT: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
     REPORT.report(crate::diag::Level::Error, || {
         format!(
-            "leptos_ntex cannot serve requests: {error}. Build the ntex System with \
-             `RequestRuntime::new(DefaultRuntime)` (see the README quick start) or open a \
-             `RequestScope` around manual embedding; requests that need one are answered \
-             with 500, and static paths are not generated without one"
+            "leptos_ntex cannot serve requests: {error}. Outside a running ntex System the \
+             adapter opens no request scope itself: open a `RequestScope` on this thread around \
+             the work that serves requests or generates static pages; requests that need one \
+             are answered with 500, and static paths are not generated without one"
         )
     });
 }
 
-/// Startup diagnostic for handler registration, which ntex performs on the
-/// same worker threads that later serve requests: a missing scope here means
-/// every request would fail, so say so before the first one arrives.
-pub(crate) fn check_registration_scope() {
-    if current_registry().is_none() {
-        report_missing_scope(&RequestAccessError::MissingScope);
+/// The message of the panic of [`registration_scope`].
+const REGISTRATION_WITHOUT_SCOPE: &str = "leptos_ntex: a route that runs the application was \
+     registered on a thread without a running ntex System and without a `RequestScope`; \
+     register it inside an ntex System, where the adapter opens the request scope itself, or \
+     open a `RequestScope` on this thread before registering it and keep it open while the \
+     route serves requests";
+
+/// Opens the request scope of this thread for the registration of a route
+/// of the adapter that runs application code, as [`ensure_scope`] does.
+///
+/// # Panics
+///
+/// When no scope is open on this thread after [`ensure_scope`]: the thread
+/// has no running ntex System and no [`RequestScope`] is open on it.
+pub(crate) fn registration_scope() {
+    if !ensure_scope() {
+        panic!("{REGISTRATION_WITHOUT_SCOPE}");
     }
 }
 
+/// Opens a request scope on this thread when no scope is open on it and the
+/// thread runs an ntex System, and returns whether a scope is open on this
+/// thread afterwards.
+///
+/// The scope opens when [`current_registry`] finds no open scope, the
+/// thread has a current ntex System, and no scope of this function closed
+/// on this thread under that System. Each call of this function that finds
+/// such a scope as the current scope of its thread reclaims its retired
+/// entries, as [`collect_lazy`] says. Where it closes depends on the arbiter of the thread:
+///
+/// - on an ntex worker, a thread of an arbiter that is not the arbiter of
+///   the System, it closes in the `on_stop` callback of that arbiter, as
+///   [`worker_stopped`] says, with [`Teardown::Destroy`];
+/// - on the thread of the System, it closes when the ntex storage of the
+///   thread drops the item [`SystemThreadEnd`], with [`Teardown::Forget`],
+///   as its `Drop` says;
+/// - on both, when the thread destroys its thread-local values while the
+///   scope is open, it closes in the destructor of [`LAZY`], as
+///   [`ScopeEnd::Unwound`] with [`Teardown::Forget`].
+///
+/// Each of these closes the scope as [`close`] says, with the panic policy
+/// of [`crate::owner::contained`]. A [`RequestScope`] that is open on the
+/// thread keeps this function from opening one; one opened after it takes
+/// the requests of the thread, as the rustdoc of [`RequestScope`] says.
+pub(crate) fn ensure_scope() -> bool {
+    if let Some(current) = current_registry() {
+        collect_lazy(&current);
+        return true;
+    }
+    let Some(system) = ntex::rt::System::try_current() else {
+        return false;
+    };
+    LAZY.try_with(|lazy| {
+        if lazy.closed_in.get() == Some(system.id()) {
+            return false;
+        }
+        let thread = if ntex::rt::Arbiter::current() == system.arbiter() {
+            LazyThread::System
+        } else {
+            LazyThread::Worker
+        };
+        let registry = open();
+        *lazy.open.borrow_mut() = Some(Lazy {
+            registry: registry.clone(),
+            system: system.id(),
+        });
+        match thread {
+            LazyThread::Worker => {
+                ntex::rt::set_item(WorkerRunning);
+                let _ = ntex::rt::Arbiter::current().on_stop(worker_stopped);
+            }
+            LazyThread::System => ntex::rt::set_item(SystemThreadEnd),
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// The thread of a scope of [`ensure_scope`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LazyThread {
+    /// A thread of an ntex arbiter that is not the arbiter of its System.
+    Worker,
+    /// The thread of the arbiter of an ntex System.
+    System,
+}
+
+/// The open scope of [`ensure_scope`] on a thread.
+struct Lazy {
+    registry: Rc<Registry>,
+    /// The System that was current when it opened.
+    system: ntex::rt::Id,
+}
+
+/// The scope of [`ensure_scope`] on this thread, and the System under which
+/// the last such scope of this thread closed.
+struct LazySlot {
+    open: RefCell<Option<Lazy>>,
+    closed_in: Cell<Option<ntex::rt::Id>>,
+}
+
+impl LazySlot {
+    /// Takes the open scope out of this slot, and records its System as the
+    /// one under which a scope of [`ensure_scope`] closed on this thread.
+    fn take(&self) -> Option<Lazy> {
+        let lazy = self.open.borrow_mut().take()?;
+        self.closed_in.set(Some(lazy.system));
+        Some(lazy)
+    }
+}
+
+impl Drop for LazySlot {
+    /// Closes a scope still open while the thread destroys its thread-local
+    /// values, as [`ScopeEnd::Unwound`] with [`Teardown::Forget`].
+    fn drop(&mut self) {
+        if let Some(lazy) = self.open.get_mut().take() {
+            crate::owner::contained(close(&lazy.registry, ScopeEnd::Unwound, Teardown::Forget));
+        }
+    }
+}
+
+thread_local! {
+    static LAZY: LazySlot = const {
+        LazySlot {
+            open: RefCell::new(None),
+            closed_in: Cell::new(None),
+        }
+    };
+}
+
+/// The item of the ntex storage of a worker that says its runner has not
+/// returned: the ntex storage drops its items after the runner returned and
+/// before `on_stop`, and keeps them when the runner returned a panic.
+#[derive(Clone)]
+struct WorkerRunning;
+
+/// The `on_stop` callback of a worker with a scope of [`ensure_scope`]:
+/// closes it with [`Teardown::Destroy`], as [`ScopeEnd::Unwound`] while the
+/// ntex storage of the thread holds [`WorkerRunning`] and as
+/// [`ScopeEnd::Returned`] otherwise.
+fn worker_stopped() {
+    let Some(lazy) = LAZY.try_with(LazySlot::take).ok().flatten() else {
+        return;
+    };
+    let end = if ntex::rt::get_item::<WorkerRunning>().is_some() {
+        ScopeEnd::Unwound
+    } else {
+        ScopeEnd::Returned
+    };
+    crate::owner::contained(close(&lazy.registry, end, Teardown::Destroy));
+}
+
+/// The item of the ntex storage of the thread of a System with a scope of
+/// [`ensure_scope`].
+struct SystemThreadEnd;
+
+impl Drop for SystemThreadEnd {
+    /// Closes the scope with [`Teardown::Forget`], as [`ScopeEnd::Unwound`]
+    /// while the thread unwinds and as [`ScopeEnd::Returned`] otherwise. The
+    /// ntex storage drops its items while it holds the borrow of its cell,
+    /// so the values of the scope that would reach that storage are left.
+    fn drop(&mut self) {
+        let Some(lazy) = LAZY.try_with(LazySlot::take).ok().flatten() else {
+            return;
+        };
+        let end = if std::thread::panicking() {
+            ScopeEnd::Unwound
+        } else {
+            ScopeEnd::Returned
+        };
+        crate::owner::contained(close(&lazy.registry, end, Teardown::Forget));
+    }
+}
+
+/// Reclaims the entries of `registry` whose final [`Request`] token was
+/// dropped on another thread since the last collection, as the root future
+/// of [`RequestRuntime`] does, when `registry` is the open scope of
+/// [`ensure_scope`] on this thread; a panic of a native destructor is
+/// reported as [`crate::owner::contained`] says.
+fn collect_lazy(registry: &Rc<Registry>) {
+    let lazy = LAZY
+        .try_with(|lazy| {
+            lazy.open
+                .borrow()
+                .as_ref()
+                .is_some_and(|open| Rc::ptr_eq(&open.registry, registry))
+        })
+        .unwrap_or(false);
+    if lazy && registry.wake.dirty.swap(false, Ordering::AcqRel) {
+        crate::owner::contained([|| {
+            registry.collect();
+        }]);
+    }
+}
+
+/// Closes the scope of `registry` as `end` says, and returns the steps that
+/// end what it holds, for the panic policy of the caller to run.
+///
+/// It marks the scope closed and removes it from the scopes of this thread
+/// before it returns. The steps tell each value bound to it with `end` and
+/// `teardown`, in the order of binding; with [`Teardown::Destroy`] one
+/// further step for each of its native requests destroys it, and with
+/// [`Teardown::Forget`] they are left. Both lists leave their cells before
+/// the steps run. Each caller runs the steps with [`crate::owner::finish_all`]
+/// or [`crate::owner::contained`], with either teardown, so under the gate of
+/// the route walks that their rustdoc names.
+fn close(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box<dyn FnOnce()>> {
+    registry.closed.set(true);
+    let _ = SCOPES.try_with(|scopes| {
+        scopes
+            .borrow_mut()
+            .retain(|scope| scope.as_ptr() != Rc::as_ptr(registry))
+    });
+    registry.wake.waker.take();
+    let scope = ScopeId(registry.id);
+    let bound = std::mem::take(&mut *registry.bound.borrow_mut());
+    let entries = std::mem::take(&mut *registry.entries.borrow_mut());
+    let mut steps: Vec<Box<dyn FnOnce()>> = bound
+        .into_iter()
+        .map(|bound| {
+            Box::new(move || {
+                if let Some(bound) = bound.upgrade() {
+                    bound.scope_closed(scope, end, teardown);
+                }
+            }) as Box<dyn FnOnce()>
+        })
+        .collect();
+    match teardown {
+        Teardown::Destroy => steps.extend(
+            entries
+                .into_values()
+                .map(|entry| Box::new(move || drop(entry)) as Box<dyn FnOnce()>),
+        ),
+        Teardown::Forget => std::mem::forget(entries),
+    }
+    steps
+}
+
 /// Owns native requests for one explicitly bounded origin-thread lifetime.
+///
+/// # The scope that the adapter opens
+///
+/// On a thread of a running ntex System where no scope is open, the adapter
+/// opens one itself: when a route of the adapter that runs the application
+/// is registered there, when such a route or [`handle_response_inner`]
+/// answers a request there, and when static generation starts its work
+/// there. It closes when the arbiter of the thread stops, on a worker of
+/// the System; on the thread of the System, when the System returns, and
+/// after a panic of the System when that thread starts another System or
+/// ends. On the thread of the System, and on a thread that ends with the
+/// scope still open, the native requests of the scope and what its static
+/// generations hold of the application, their tasks and callbacks, are not
+/// destroyed but left until the process exits.
+/// A scope opened by hand before that, or the scope of [`RequestRuntime`],
+/// takes its place. In a scope that the adapter opened, the entries whose
+/// final [`Request`] handle was dropped on another thread are reclaimed when
+/// the adapter next opens or finds the scope of that thread: when it
+/// registers a route, answers a request or starts static generation there.
+///
+/// On a thread without a running ntex System the adapter opens none. There,
+/// unless a `RequestScope` is open, registering a route of the adapter that
+/// runs the application panics, [`handle_response_inner`] answers `500`,
+/// and static generation publishes nothing; the last two report the missing
+/// scope once per process.
+///
+/// [`handle_response_inner`]: crate::handle_response_inner
+///
+/// # Scopes opened by hand
 ///
 /// A scope is thread-wide, not task-local. Keep a manual guard around an entire
 /// execution boundary (such as `run_local`), not an individual request future
@@ -407,39 +692,7 @@ pub struct RequestScope {
 impl RequestScope {
     /// Opens a local scope, making it current until it is closed.
     pub fn new() -> Self {
-        let mut current = NEXT_SCOPE.load(Ordering::Relaxed);
-        let id = loop {
-            let next = current
-                .checked_add(1)
-                .expect("request scope identifiers exhausted");
-            match NEXT_SCOPE.compare_exchange_weak(
-                current,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(id) => break id,
-                Err(actual) => current = actual,
-            }
-        };
-        let registry = Rc::new(Registry {
-            id,
-            next: Cell::new(0),
-            closed: Cell::new(false),
-            entries: RefCell::new(HashMap::new()),
-            wake: Arc::new(RetirementWake {
-                waker: AtomicWaker::new(),
-                dirty: AtomicBool::new(false),
-            }),
-            bound: RefCell::new(Vec::new()),
-            unwound: Cell::new(false),
-        });
-        SCOPES.with(|scopes| {
-            let mut scopes = scopes.borrow_mut();
-            scopes.retain(|scope| scope.strong_count() != 0);
-            scopes.push(Rc::downgrade(&registry));
-        });
-        Self { registry }
+        Self { registry: open() }
     }
 
     /// Reclaims entries whose final Request token was dropped on another thread.
@@ -448,6 +701,39 @@ impl RequestScope {
     pub fn collect(&self) -> usize {
         self.registry.collect()
     }
+}
+
+/// Opens a scope on this thread, making it current until it is closed.
+fn open() -> Rc<Registry> {
+    let mut current = NEXT_SCOPE.load(Ordering::Relaxed);
+    let id = loop {
+        let next = current
+            .checked_add(1)
+            .expect("request scope identifiers exhausted");
+        match NEXT_SCOPE.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(id) => break id,
+            Err(actual) => current = actual,
+        }
+    };
+    let registry = Rc::new(Registry {
+        id,
+        next: Cell::new(0),
+        closed: Cell::new(false),
+        entries: RefCell::new(HashMap::new()),
+        wake: Arc::new(RetirementWake {
+            waker: AtomicWaker::new(),
+            dirty: AtomicBool::new(false),
+        }),
+        bound: RefCell::new(Vec::new()),
+        unwound: Cell::new(false),
+    });
+    SCOPES.with(|scopes| {
+        let mut scopes = scopes.borrow_mut();
+        scopes.retain(|scope| scope.strong_count() != 0);
+        scopes.push(Rc::downgrade(&registry));
+    });
+    registry
 }
 #[cfg(test)]
 impl RequestScope {
@@ -470,44 +756,23 @@ impl fmt::Debug for RequestScope {
 }
 impl Drop for RequestScope {
     fn drop(&mut self) {
-        self.registry.closed.set(true);
-        let _ = SCOPES.try_with(|scopes| {
-            scopes
-                .borrow_mut()
-                .retain(|scope| scope.as_ptr() != Rc::as_ptr(&self.registry))
-        });
-        self.registry.wake.waker.take();
-        // What was bound to the scope ends first, then the native requests,
-        // in one batch under the panic policy of `crate::owner::finish_all`.
-        // Both lists leave their cells before the batch runs.
-        let scope = ScopeId(self.registry.id);
+        // Closes this scope as `close` says, with `Teardown::Destroy`, under
+        // the panic policy of `crate::owner::finish_all`.
         let end = if self.registry.unwound.get() || std::thread::panicking() {
             ScopeEnd::Unwound
         } else {
             ScopeEnd::Returned
         };
-        let bound = std::mem::take(&mut *self.registry.bound.borrow_mut());
-        let entries = std::mem::take(&mut *self.registry.entries.borrow_mut());
-        crate::owner::finish_all(
-            bound
-                .into_iter()
-                .map(|bound| {
-                    Box::new(move || {
-                        if let Some(bound) = bound.upgrade() {
-                            bound.scope_closed(scope, end);
-                        }
-                    }) as Box<dyn FnOnce()>
-                })
-                .chain(
-                    entries
-                        .into_values()
-                        .map(|entry| Box::new(move || drop(entry)) as Box<dyn FnOnce()>),
-                ),
-        );
+        crate::owner::finish_all(close(&self.registry, end, Teardown::Destroy));
     }
 }
 
 /// Adds an outer [`RequestScope`] to an existing ntex runtime backend.
+///
+/// The adapter does not need it: inside a running ntex System it opens the
+/// request scope of a thread itself, as the rustdoc of [`RequestScope`]
+/// says. On the threads that this Runner runs, its scope is open before the
+/// adapter would open one, so the adapter opens none there.
 ///
 /// Pass this Runner to `ntex::rt::System::build().build(...)`. ntex uses the
 /// configured Runner on the main runtime and on newly created arbiters/workers.
@@ -515,9 +780,11 @@ impl Drop for RequestScope {
 /// this wrapper does not install or replace the Leptos executor.
 ///
 /// The scope closes after the inner Runner returns or unwinds, before normal
-/// thread-local teardown. This guarantees origin-thread cleanup, not an active
-/// inner runtime during arbitrary native destructors. `SystemRunner::run_local`
-/// bypasses its Runner: use a manual RequestScope around that execution instead.
+/// thread-local teardown, and destroys its native requests and what its
+/// static generations hold of the application, also on the thread of the
+/// System. This guarantees origin-thread cleanup, not an active inner runtime
+/// during arbitrary native destructors. `SystemRunner::run_local` bypasses its
+/// Runner.
 #[derive(Clone, Copy, Debug)]
 pub struct RequestRuntime<R> {
     inner: R,

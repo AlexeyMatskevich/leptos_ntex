@@ -1,0 +1,9 @@
+about = "the request scope that the adapter opens reclaims no entry whose final Request handle was dropped on another thread while it is open, also when the adapter finds it again"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = ["request::scope_specs::expect_a_request_of_the_scope_the_adapter_opens_dropped_on_another_thread::to_is_reclaimed_when_the_adapter_finds_the_scope_again"]
+
+[[edit]]
+file = "src/request.rs"
+find = "        collect_lazy(&current);\n"
+replace = "        let _ = &current;\n"

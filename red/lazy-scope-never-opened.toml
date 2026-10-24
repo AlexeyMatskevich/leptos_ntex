@@ -1,0 +1,15 @@
+about = "the adapter opens no request scope on a thread of a running ntex System, so on a System without RequestRuntime its handlers answer the requests that they register in a scope with 500 and static generation publishes nothing"
+spec = "tests/request_runtime_absent.rs"
+target = "request_runtime_absent"
+fails = [
+    "expect_the_routes_of_the_surface_on_a_system_without_request_runtime::to_answer_each_request",
+    "expect_the_routes_of_the_surface_on_a_system_without_request_runtime::when_a_worker_of_web_server_serves_them_under_ntex_main::to_answer_each_request",
+    "expect_the_routes_of_the_surface_on_a_system_without_request_runtime::when_a_worker_of_web_server_serves_them_under_run::to_answer_each_request",
+    "expect_the_routes_of_the_surface_on_a_system_without_request_runtime::when_a_test_under_ntex_test_serves_them::to_answer_each_request",
+    "expect_static_generation_without_request_runtime::when_it_runs_on_a_system::to_publishes_every_page",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let Some(system) = ntex::rt::System::try_current() else {\n        return false;\n    };\n"
+replace = "    let Some(system) = None::<ntex::rt::System> else {\n        return false;\n    };\n"

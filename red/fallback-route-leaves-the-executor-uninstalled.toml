@@ -5,5 +5,5 @@ fails = ["expect_each_start_of_the_surface::to_installs_the_executor_of_the_adap
 
 [[edit]]
 file = "src/files.rs"
-find = "    crate::entry::process();\n    crate::request::check_registration_scope();\n    // Cache the opened site root"
-replace = "    crate::request::check_registration_scope();\n    // Cache the opened site root"
+find = "    crate::entry::process();\n    crate::request::registration_scope();\n    // Cache the opened site root"
+replace = "    crate::request::registration_scope();\n    // Cache the opened site root"

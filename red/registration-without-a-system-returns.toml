@@ -1,0 +1,9 @@
+about = "registering a route of the adapter that runs the application on a thread without a running ntex System and without a request scope returns instead of panicking"
+spec = "tests/request_runtime_absent.rs"
+target = "request_runtime_absent"
+fails = ["expect_each_route_of_the_surface_registered_without_a_system::to_panics_with_the_recipe_when_it_runs_the_application"]
+
+[[edit]]
+file = "src/request.rs"
+find = "        panic!(\"{REGISTRATION_WITHOUT_SCOPE}\");\n"
+replace = "        let _ = REGISTRATION_WITHOUT_SCOPE;\n"

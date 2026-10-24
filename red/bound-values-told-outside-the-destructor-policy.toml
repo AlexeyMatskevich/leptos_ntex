@@ -1,11 +1,9 @@
 about = "closing a request scope tells its bound values outside the batch of finish_all, so the panic of one escapes before the next is told"
 spec = "src/request/scope_specs.rs"
 target = "lib"
-fails = [
-    "request::scope_specs::expect_a_value_bound_to_a_scope::when_it_is_bound_after_a_value_that_panics::to_is_still_told_and_the_panic_leaves_the_close",
-]
+fails = ["request::scope_specs::expect_a_value_bound_to_a_scope::when_it_is_bound_after_a_value_that_panics::to_is_still_told_and_the_panic_leaves_the_close"]
 
 [[edit]]
 file = "src/request.rs"
-find = "                    Box::new(move || {\n                        if let Some(bound) = bound.upgrade() {\n                            bound.scope_closed(scope, end);\n                        }\n                    }) as Box<dyn FnOnce()>\n"
-replace = "                    if let Some(bound) = bound.upgrade() {\n                        bound.scope_closed(scope, end);\n                    }\n                    Box::new(|| {}) as Box<dyn FnOnce()>\n"
+find = "            Box::new(move || {\n                if let Some(bound) = bound.upgrade() {\n                    bound.scope_closed(scope, end, teardown);\n                }\n            }) as Box<dyn FnOnce()>\n"
+replace = "            if let Some(bound) = bound.upgrade() {\n                bound.scope_closed(scope, end, teardown);\n            }\n            Box::new(|| {}) as Box<dyn FnOnce()>\n"

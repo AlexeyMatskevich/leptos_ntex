@@ -124,7 +124,7 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    crate::request::check_registration_scope();
+    crate::request::registration_scope();
     let handler = move |req: HttpRequest, payload| {
         let add_context = additional_context.clone();
         let app_fn = app_fn.clone();
@@ -262,6 +262,11 @@ where
 /// - [`ResponseOptions`]
 /// - [`Request`]
 /// - [`ServerMetaContext`]
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -283,6 +288,11 @@ where
 /// The stream pauses at each `<Suspense/>` node and waits for it to resolve
 /// before sending down its HTML. The app becomes interactive only once it
 /// has fully loaded.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -300,6 +310,11 @@ where
 
 /// Returns an ntex [`Route`] that renders the app asynchronously, emitting a
 /// single HTML body once every `async` resource has loaded.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -317,6 +332,11 @@ where
 
 /// Variant of [`render_app_to_stream`] that lets you inject additional values
 /// into the reactive context when handling a route.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -344,6 +364,11 @@ where
 /// [`SsrMode::PartiallyBlocked`](leptos_router::SsrMode) produces the same
 /// HTML stream as [`SsrMode::OutOfOrder`](leptos_router::SsrMode) across
 /// all three integrations until upstream Leptos wires this through.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -392,6 +417,11 @@ where
 
 /// Variant of [`render_app_to_stream_in_order`] that lets you inject
 /// additional values into the reactive context when handling a route.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -424,6 +454,11 @@ where
 
 /// Variant of [`render_app_async`] that lets you inject additional values
 /// into the reactive context when handling a route.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)

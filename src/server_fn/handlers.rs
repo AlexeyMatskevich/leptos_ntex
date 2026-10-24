@@ -268,6 +268,7 @@ where
     Err: ErrorRenderer,
 {
     crate::entry::process();
+    crate::request::registration_scope();
     let method = server_fn.method();
     let middleware: Arc<[Arc<dyn Layer<NtexRequest, NtexServerResponse>>]> =
         server_fn.middleware().into();
@@ -347,6 +348,11 @@ async fn drain_payload(mut payload: Payload, limit: usize) {
 /// ## Provided Context Types
 /// - [`ResponseOptions`](crate::ResponseOptions)
 /// - [`Request`](crate::Request)
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -411,6 +417,11 @@ where
 /// `X-Forwarded-Host` / `X-Forwarded-Proto`. Behind a reverse proxy, strip any
 /// client-supplied forwarding headers and set trusted values at the proxy
 /// before the request reaches ntex (see the crate-level "Proxy headers" note).
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
 #[cfg_attr(
     feature = "tracing",
     tracing::instrument(level = "trace", fields(error), skip_all)
@@ -422,6 +433,7 @@ where
     Err: ErrorRenderer,
 {
     crate::entry::process();
+    crate::request::registration_scope();
     crate::entry::route(move |req: HttpRequest, payload| {
         let additional_context = additional_context.clone();
         async move {

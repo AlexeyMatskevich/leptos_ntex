@@ -613,9 +613,10 @@ impl StaticRuntime {
 /// reactive contexts live there.
 ///
 /// A separate pre-build process can write static artifacts, but its callbacks
-/// do not survive process exit. A pre-build process, like a serving one, needs
-/// an active request scope from [`RequestRuntime`](crate::RequestRuntime) or
-/// [`RequestScope`](crate::RequestScope); the errors of
+/// do not survive process exit. A pre-build process, like a serving one,
+/// renders in the request scope of its thread, which the adapter opens inside
+/// a running ntex System, as the rustdoc of
+/// [`RequestScope`](crate::RequestScope) says; the errors of
 /// [`try_generate`](Self::try_generate) say what happens without one.
 ///
 /// A read-only SSG deployment serves complete static artifacts without running
@@ -891,11 +892,12 @@ impl StaticRouteGenerator {
     /// HTML alone cannot restore Rust callbacks or their reactive owners. Skip
     /// this step for read-only SSG.
     ///
-    /// Each path is rendered in the request scope active on this thread, as a
-    /// served request is: run the generation on a System built with
-    /// [`RequestRuntime`](crate::RequestRuntime), or open a
-    /// [`RequestScope`](crate::RequestScope) on this thread before calling this
-    /// method, in a serving process and in a separate pre-build process alike.
+    /// Each path is rendered in the request scope of this thread, as a served
+    /// request is: inside a running ntex System the adapter opens it, as the
+    /// rustdoc of [`RequestScope`](crate::RequestScope) says; on a thread
+    /// without one, open a [`RequestScope`](crate::RequestScope) before
+    /// calling this method, in a serving process and in a separate pre-build
+    /// process alike.
     ///
     /// The returned future is not `Send`: it holds the reactive scopes in
     /// which it calls the application, which belong to the thread that polls
@@ -915,10 +917,10 @@ impl StaticRouteGenerator {
     /// # Errors
     ///
     /// Returns [`StaticGenerationError`] when one or more paths have an error;
-    /// its [`failures`](StaticGenerationError::failures) lists them. Without an
-    /// active request scope on this thread, a path whose page has no generation
-    /// open is listed and not published, and the missing scope is also reported
-    /// on stderr, at most once per process. A resolved path that cannot name
+    /// its [`failures`](StaticGenerationError::failures) lists them. Without a
+    /// request scope on this thread after the adapter opened none, a path whose
+    /// page has no generation open is listed and not published, and the missing
+    /// scope is also reported on stderr, at most once per process. A resolved path that cannot name
     /// the file of a static page, such as one whose last segment is `index`, is
     /// listed without being rendered or published; its error does not say what
     /// makes the path invalid. When a panic stops a reactive scope in which
@@ -1358,7 +1360,7 @@ where
     IV: IntoView + 'static,
 {
     crate::entry::process();
-    crate::request::check_registration_scope();
+    crate::request::registration_scope();
     let handler = move |req: HttpRequest, payload| {
         let app_fn = app_fn.clone();
         let additional_context = additional_context.clone();
