@@ -1545,7 +1545,7 @@ fn completed_rejection(rejection: Rejection) -> impl Fn(&ResponseSnapshot) -> As
             header::HeaderName::from_static("x-application"),
         ))?;
         let versions = if matches!(rejection, Rejection::UnsupportedVersion) {
-            vec!["13, 8, 7".to_owned()]
+            vec!["13".to_owned()]
         } else {
             Vec::new()
         };
@@ -1572,10 +1572,10 @@ lets_expect! {
         }
         when the_version_is_unsupported {
             let rejection = Rejection::UnsupportedVersion;
-            to preserves_application_headers_and_supported_versions { completed_rejection(rejection) }
+            to preserves_application_headers_and_the_supported_version { completed_rejection(rejection) }
             when registration_is_per_path {
                 let per_path = true;
-                to preserves_application_headers_and_supported_versions { completed_rejection(rejection) }
+                to preserves_application_headers_and_the_supported_version { completed_rejection(rejection) }
             }
         }
         when the_payload_exceeds_the_budget {

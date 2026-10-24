@@ -3,8 +3,7 @@ spec = "src/tests/protocol_contract.rs"
 target = "lib"
 fails = [
     "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::to_switches_protocols_after_the_function_ran",
-    "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_version_is_legacy_eight::to_switches_protocols_after_the_function_ran",
-    "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_version_is_legacy_seven::to_switches_protocols_after_the_function_ran",
+    "tests::protocol_contract::expect_a_handshake_by_the_value_of_its_version_line::to_switches_protocols_after_the_function_ran",
     "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_upgrade_line_lists_websocket_in_another_case_after_another_protocol::to_switches_protocols_after_the_function_ran",
     "tests::protocol_contract::expect_a_handshake_to_a_websocket_function::when_the_client_offers_a_valid_subprotocol::to_switches_protocols_after_the_function_ran",
 ]

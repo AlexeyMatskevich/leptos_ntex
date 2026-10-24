@@ -855,7 +855,7 @@ lets_expect! {
             to is_the_refusal_of_that_requirement {
                 equal(Answer {
                     reason: Some("Unsupported version"),
-                    fields: vec![("sec-websocket-version".to_owned(), "13, 8, 7".to_owned())],
+                    fields: vec![("sec-websocket-version".to_owned(), "13".to_owned())],
                     ..bare(400)
                 })
             }

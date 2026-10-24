@@ -156,6 +156,22 @@ fn upgrade_refusal(request: TestRequest) -> RefusedUpgrade {
     RefusedUpgrade { marker, error }
 }
 
+/// Each of `versions` with what `try_into_websocket` leaves for
+/// [`HandshakeLines::VALID`] with that value in its `Sec-WebSocket-Version`
+/// line.
+fn upgrade_refusal_for_each(versions: Vec<&'static str>) -> Vec<(&'static str, RefusedUpgrade)> {
+    versions
+        .into_iter()
+        .map(|version| {
+            let lines = HandshakeLines {
+                websocket_version: Some(version),
+                ..HandshakeLines::VALID
+            };
+            (version, upgrade_refusal(lines.request()))
+        })
+        .collect()
+}
+
 /// The lines of a request of the test request builder of ntex that bear on
 /// the requirements of a handshake. [`HandshakeLines::VALID`] satisfies
 /// each requirement but `ConnectionHandedOver`, since the builder attaches
@@ -294,6 +310,44 @@ lets_expect! {
             }
         }
     }
+    expect(upgrade_refusal_for_each(versions)) as the_upgrade_of_a_handshake_by_the_value_of_its_version_field {
+        let versions = vec!["13"];
+        to leaves_only_the_connection_that_the_test_request_lacks {
+            equal(vec![(
+                "13",
+                refused_for(Requirement::ConnectionHandedOver, "Connection upgrade is not available"),
+            )])
+        }
+        when the_value_names_a_draft_version_of_the_protocol {
+            let versions = vec!["0", "7", "8"];
+            to leaves_the_supported_version {
+                equal(vec![
+                    ("0", refused_for(Requirement::VersionSupported, "Unsupported version")),
+                    ("7", refused_for(Requirement::VersionSupported, "Unsupported version")),
+                    ("8", refused_for(Requirement::VersionSupported, "Unsupported version")),
+                ])
+            }
+        }
+        when the_value_names_a_reserved_or_unassigned_version {
+            let versions = vec!["12", "14", "99"];
+            to leaves_the_supported_version {
+                equal(vec![
+                    ("12", refused_for(Requirement::VersionSupported, "Unsupported version")),
+                    ("14", refused_for(Requirement::VersionSupported, "Unsupported version")),
+                    ("99", refused_for(Requirement::VersionSupported, "Unsupported version")),
+                ])
+            }
+        }
+        when the_value_holds_13_with_other_characters {
+            let versions = vec!["013", "13, 8"];
+            to leaves_the_supported_version {
+                equal(vec![
+                    ("013", refused_for(Requirement::VersionSupported, "Unsupported version")),
+                    ("13, 8", refused_for(Requirement::VersionSupported, "Unsupported version")),
+                ])
+            }
+        }
+    }
     expect(refused_upgrade(requirement)) as the_upgrade_of_a_handshake_that_misses_a_requirement {
         when the_method_is_not_get {
             let requirement = Requirement::Get;
@@ -379,11 +433,11 @@ lets_expect! {
         }
         when the_requirement_is_a_supported_version {
             let requirement = Requirement::VersionSupported;
-            to answers_400_with_the_supported_versions {
+            to answers_400_with_the_supported_version {
                 equal(Refusal {
                     status: 400,
                     reason: "Unsupported version".to_owned(),
-                    lines: vec![("sec-websocket-version".to_owned(), "13, 8, 7".to_owned())],
+                    lines: vec![("sec-websocket-version".to_owned(), "13".to_owned())],
                 })
             }
         }

@@ -1,0 +1,11 @@
+about = "a handshake whose Sec-WebSocket-Version field names the draft version 8 or 7 meets the requirement whose refusal is `Unsupported version`, as one that names version 13 does"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_handshake_by_the_value_of_its_version_line::when_the_value_names_a_draft_version_of_the_protocol::to_is_refused_with_the_supported_version_before_the_function_runs",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                    (Some(version), None) => version.as_bytes() == SUPPORTED_VERSION.as_bytes(),\n"
+replace = "                    (Some(version), None) => [SUPPORTED_VERSION, \"8\", \"7\"].iter().any(|supported| version.as_bytes() == supported.as_bytes()),\n"

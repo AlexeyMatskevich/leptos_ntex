@@ -307,8 +307,8 @@ Direct callers of `Req::try_into_websocket` own their own spawned application
 tasks and must manage them themselves.
 
 What a handshake must satisfy, in the order it is checked, and the protocol
-versions it accepts are declared once, by `Requirement` and
-`SUPPORTED_VERSIONS` in `src/server_fn/websocket.rs`, and the reason phrase of
+version it accepts are declared once, by `Requirement` and
+`SUPPORTED_VERSION` in `src/server_fn/websocket.rs`, and the reason phrase of
 the refusal of each requirement by `Requirement::reason`. The configured
 subprotocol is echoed only when offered. The upgrade explicitly disables HTTP
 chunking: removing `Transfer-Encoding` alone does not prevent the HTTP/1

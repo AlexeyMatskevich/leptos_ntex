@@ -296,6 +296,28 @@ fn refused(reason: &str) -> Answer {
     }
 }
 
+/// A `400` answer that refuses the version of the handshake and names
+/// version 13 in its one `sec-websocket-version` line, whose head arrived
+/// while the body of the function had not run.
+fn refused_for_its_version() -> Answer {
+    Answer {
+        status: 400,
+        reason: "Unsupported version".to_owned(),
+        versions: vec!["13".to_owned()],
+        body_ran: false,
+    }
+}
+
+/// Each of `versions` with the answer to the handshake of
+/// `support::ws::handshake` whose one `sec-websocket-version` line holds
+/// that value.
+fn answered_for_each(versions: Vec<&'static str>) -> Vec<(&'static str, Answer)> {
+    versions
+        .into_iter()
+        .map(|version| (version, answered(Handshake::WithVersion(version))))
+        .collect()
+}
+
 /// A request that a handler receives from ntex.
 #[derive(Clone, Copy, Debug)]
 enum Received {
@@ -379,14 +401,6 @@ lets_expect! {
     expect(answered(handshake)) as a_handshake_to_a_websocket_function {
         let handshake = Handshake::Valid;
         to switches_protocols_after_the_function_ran { equal(switched()) }
-        when the_version_is_legacy_eight {
-            let handshake = Handshake::WithVersion("8");
-            to switches_protocols_after_the_function_ran { equal(switched()) }
-        }
-        when the_version_is_legacy_seven {
-            let handshake = Handshake::WithVersion("7");
-            to switches_protocols_after_the_function_ran { equal(switched()) }
-        }
         when the_upgrade_line_lists_websocket_in_another_case_after_another_protocol {
             let handshake = Handshake::WithUpgrade("h2c, WebSocket");
             to switches_protocols_after_the_function_ran { equal(switched()) }
@@ -419,26 +433,10 @@ lets_expect! {
                 equal(refused("Websocket version header is required"))
             }
         }
-        when the_version_is_unsupported {
-            let handshake = Handshake::WithVersion("99");
-            to is_refused_with_the_supported_versions_before_the_function_runs {
-                equal(Answer {
-                    status: 400,
-                    reason: "Unsupported version".to_owned(),
-                    versions: vec!["13, 8, 7".to_owned()],
-                    body_ran: false,
-                })
-            }
-        }
         when the_version_line_is_repeated {
             let handshake = Handshake::WithTwoVersionLines;
-            to is_refused_with_the_supported_versions_before_the_function_runs {
-                equal(Answer {
-                    status: 400,
-                    reason: "Unsupported version".to_owned(),
-                    versions: vec!["13, 8, 7".to_owned()],
-                    body_ran: false,
-                })
+            to is_refused_with_the_supported_version_before_the_function_runs {
+                equal(refused_for_its_version())
             }
         }
         when the_key_is_malformed {
@@ -459,6 +457,39 @@ lets_expect! {
             let handshake = Handshake::ThatNtexDoesNotFlagAsAnUpgrade;
             to is_refused_for_its_connection_before_the_function_runs {
                 equal(refused("Connection upgrade is not available"))
+            }
+        }
+    }
+    expect(answered_for_each(versions)) as a_handshake_by_the_value_of_its_version_line {
+        let versions = vec!["13"];
+        to switches_protocols_after_the_function_ran { equal(vec![("13", switched())]) }
+        when the_value_names_a_draft_version_of_the_protocol {
+            let versions = vec!["0", "7", "8"];
+            to is_refused_with_the_supported_version_before_the_function_runs {
+                equal(vec![
+                    ("0", refused_for_its_version()),
+                    ("7", refused_for_its_version()),
+                    ("8", refused_for_its_version()),
+                ])
+            }
+        }
+        when the_value_names_a_reserved_or_unassigned_version {
+            let versions = vec!["12", "14", "99"];
+            to is_refused_with_the_supported_version_before_the_function_runs {
+                equal(vec![
+                    ("12", refused_for_its_version()),
+                    ("14", refused_for_its_version()),
+                    ("99", refused_for_its_version()),
+                ])
+            }
+        }
+        when the_value_holds_13_with_other_characters {
+            let versions = vec!["013", "13, 8"];
+            to is_refused_with_the_supported_version_before_the_function_runs {
+                equal(vec![
+                    ("013", refused_for_its_version()),
+                    ("13, 8", refused_for_its_version()),
+                ])
             }
         }
     }

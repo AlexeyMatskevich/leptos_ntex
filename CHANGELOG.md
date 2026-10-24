@@ -174,6 +174,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   building the output stream from the input stream. To refuse the handshake in
   the function, for example for a request that is not authenticated, set a
   status through `ResponseOptions` before the function returns.
+- Refuse a WebSocket handshake for the draft versions 8 and 7 of the
+  protocol, which the version check of 0.8.0 accepted besides version 13, the
+  version that RFC 6455 defines. `NtexRequest::try_into_websocket` returns an
+  error for a handshake whose one `Sec-WebSocket-Version` field holds `8` or
+  `7` when the call checks the handshake. The adapter builds the
+  `Unsupported version` refusal as a `400` whose `Sec-WebSocket-Version` field
+  is `13`, in place of `13, 8, 7` in 0.8.0. The rustdoc of
+  `handle_server_fns_with_context` gives when its handler answers a handshake
+  with the refusal of the requirement that the handshake missed.
 - Return a future that is not `Send` from
   `StaticRouteGenerator::try_generate`. The future holds the reactive scopes
   in which it calls the application, which belong to the thread that polls
@@ -965,22 +974,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   write to stderr is ignored; 0.8.0 wrote them without a prefix through
   `eprintln!`, which panics when the write fails.
 - Refuse three kinds of server-function WebSocket handshake with a reason
-  phrase that names the requirement that the handshake missed. 0.8.0 refused
-  them with the reason phrase `No WebSocket UPGRADE header found`, which names
-  another requirement; they are now refused with: `WebSocket
-  requires HTTP/1.1` for an HTTP/1.0 request, `Invalid Sec-WebSocket-Protocol`
-  for `Sec-WebSocket-Protocol` fields that do not hold a non-empty list of
-  unique tokens, and `Connection upgrade is not available` for a request that
-  ntex did not flag as an upgrade, such as one with `Connection: keep-alive,
-  Upgrade` and `Content-Length: 0` after its `Upgrade` field, and for a request
-  that carries no connection, such as a request of the test request builder of
-  ntex. The status codes and the `Allow` and `Sec-WebSocket-Version` fields of
-  the refusals are as in 0.8.0. For a refused handshake,
-  `NtexRequest::try_into_websocket` returns the error that the error type builds
-  from `ServerFnErrorErr::Request` with the reason phrase of the refusal, which
-  is `ServerFnError::Request` for `ServerFnError`; in 0.8.0 the message was the
-  description of the handshake error of ntex, such as `Websocket upgrade is
-  expected`.
+  phrase that names the requirement that the handshake missed first:
+  `WebSocket requires HTTP/1.1`, `Invalid Sec-WebSocket-Protocol` and
+  `Connection upgrade is not available`. The handlers of 0.8.0 refused them
+  with the reason phrase `No WebSocket UPGRADE header found`, which names
+  another requirement. ACTIX_TO_NTEX_NOTES.md names where the requirements,
+  the order in which they are checked and their reason phrases are declared.
+  For such a handshake, `NtexRequest::try_into_websocket` returns the error
+  that the error type builds from `ServerFnErrorErr::Request` with the reason
+  phrase of the refusal, which is `ServerFnError::Request` for
+  `ServerFnError`; in 0.8.0 the message was the description of the handshake
+  error of ntex. For a request whose connection this crate has taken and for
+  a second upgrade in one dispatch, the entry on the refusal of the upgrade of
+  such a request gives what 0.8.0 did instead. A request of the test request
+  builder of ntex carries no connection, so it misses the requirement whose
+  refusal is `Connection upgrade is not available`.
 - Write the error about an optional parameter left in a route path after the
   expansion of optional segments, which the adapter reports before it writes
   the segment into the ntex path as a required parameter, through the

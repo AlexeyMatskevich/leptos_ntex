@@ -101,10 +101,10 @@ impl ScopeStop {
     }
 }
 
-/// The protocol versions that a handshake may name in its
-/// `Sec-WebSocket-Version` field. The refusal of
-/// [`Requirement::VersionSupported`] lists them in this order.
-const SUPPORTED_VERSIONS: &[&str] = &["13", "8", "7"];
+/// The protocol version that a handshake must name in its
+/// `Sec-WebSocket-Version` field, the version that RFC 6455 defines. The
+/// refusal of [`Requirement::VersionSupported`] names it.
+const SUPPORTED_VERSION: &str = "13";
 
 /// What a WebSocket handshake must satisfy. [`Requirement::first_unmet`] checks
 /// the requirements in the order of [`Requirement::ALL`] with
@@ -126,8 +126,8 @@ pub(crate) enum Requirement {
     ConnectionUpgrade,
     /// The request has a `Sec-WebSocket-Version` field.
     VersionPresent,
-    /// The request has one `Sec-WebSocket-Version` field, and it names one
-    /// of [`SUPPORTED_VERSIONS`].
+    /// The request has one `Sec-WebSocket-Version` field, and its value is
+    /// [`SUPPORTED_VERSION`].
     VersionSupported,
     /// The request has one `Sec-WebSocket-Key` field, and it is 16 bytes in
     /// base64.
@@ -176,9 +176,7 @@ impl Requirement {
             Self::VersionSupported => {
                 let mut versions = headers.get_all(header::SEC_WEBSOCKET_VERSION);
                 match (versions.next(), versions.next()) {
-                    (Some(version), None) => SUPPORTED_VERSIONS
-                        .iter()
-                        .any(|supported| version.as_bytes() == supported.as_bytes()),
+                    (Some(version), None) => version.as_bytes() == SUPPORTED_VERSION.as_bytes(),
                     _ => false,
                 }
             }
@@ -227,7 +225,7 @@ impl Requirement {
             }
             Self::VersionSupported => {
                 let mut response = HttpResponse::BadRequest();
-                response.header(header::SEC_WEBSOCKET_VERSION, SUPPORTED_VERSIONS.join(", "));
+                response.header(header::SEC_WEBSOCKET_VERSION, SUPPORTED_VERSION);
                 response
             }
             Self::Http11

@@ -1,0 +1,11 @@
+about = "the upgrade of a handshake whose Sec-WebSocket-Version field names the draft version 8 or 7 passes the requirement whose refusal is `Unsupported version`, as one that names version 13 does"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_upgrade_of_a_handshake_by_the_value_of_its_version_field::when_the_value_names_a_draft_version_of_the_protocol::to_leaves_the_supported_version",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                    (Some(version), None) => version.as_bytes() == SUPPORTED_VERSION.as_bytes(),\n"
+replace = "                    (Some(version), None) => [SUPPORTED_VERSION, \"8\", \"7\"].iter().any(|supported| version.as_bytes() == supported.as_bytes()),\n"
