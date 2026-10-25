@@ -765,6 +765,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other than `GET` and `HEAD`" of the rustdoc of `site_pkg_dir_service`
   gives the paths that the route takes, how it reads the body of such a
   request and how it answers it.
+- Answer a request whose head has the upgrade flag that
+  `RequestHead::upgrade` reads without reading its body first, in the route
+  of `handle_server_fns_with_context` when no server function at its path
+  takes its method; the rustdoc of `handle_server_fns_with_context` gives
+  the answer. ntex 3.12.3 sets that flag for a WebSocket handshake, which
+  declares no body, and gives the rest of the connection to the handler as
+  its body. 0.8.0 read that body before the route answered a handshake to a
+  path without a server function, or to a path whose functions do not take
+  `GET`, so the `400` or `405` came only after the body ended, yielded an
+  error or exceeded the payload limit.
 
 ### Changed
 

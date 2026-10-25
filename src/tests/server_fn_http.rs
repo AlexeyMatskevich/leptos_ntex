@@ -683,16 +683,27 @@ fn listed_paths() -> (bool, bool) {
     )
 }
 
-/// A request body the catch-all cannot hand to any function: the handler must
-/// still consume it (within the limit) so that its error response leaves on an
-/// orderly close rather than a reset racing the response.
+/// A request body the catch-all cannot hand to any function.
 #[derive(Clone, Copy)]
 enum UnusedBody {
     UnknownEndpoint,
     WrongMethod,
     BeyondLimit,
 }
-async fn unused_body(case: UnusedBody, mount: Mount) -> (StatusCode, bool) {
+
+/// Whether the head of the request of [`unused_body`] has the upgrade flag
+/// that `RequestHead::upgrade` reads. The test request builder of ntex sets
+/// it for a `Connection` field whose value holds `upgrade`.
+#[derive(Clone, Copy)]
+enum UpgradeFlag {
+    Clear,
+    Set,
+}
+
+/// The status of the answer to the request of `case` on `mount`, whose body
+/// is a finite stream of 16-byte chunks under a payload limit of 64 bytes,
+/// and whether the stream was polled for its end before the answer.
+async fn unused_body(case: UnusedBody, flag: UpgradeFlag, mount: Mount) -> (StatusCode, bool) {
     use futures::StreamExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     register_explicit::<EchoName>();
@@ -724,8 +735,16 @@ async fn unused_body(case: UnusedBody, mount: Mount) -> (StatusCode, bool) {
     }));
     let mut request = test::TestRequest::with_uri(uri)
         .method(method)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .to_request();
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    if let UpgradeFlag::Set = flag {
+        request = request.header(header::CONNECTION, "upgrade");
+    }
+    let mut request = request.to_request();
+    assert_eq!(
+        request.head().upgrade(),
+        matches!(flag, UpgradeFlag::Set),
+        "the request of unused_body has the upgrade flag exactly for UpgradeFlag::Set"
+    );
     request.replace_payload(ntex::http::Payload::Stream(Box::pin(body)));
     let response = test::call_service(&app, request).await;
     let status = response.status();
@@ -733,11 +752,15 @@ async fn unused_body(case: UnusedBody, mount: Mount) -> (StatusCode, bool) {
     (status, drained.load(Ordering::SeqCst))
 }
 
-/// [`unused_body`] of `case` on each mount of `mounts`.
-async fn unused_body_on(case: UnusedBody, mounts: &[Mount]) -> Vec<(Mount, (StatusCode, bool))> {
+/// [`unused_body`] of `case` and `flag` on each mount of `mounts`.
+async fn unused_body_on(
+    case: UnusedBody,
+    flag: UpgradeFlag,
+    mounts: &[Mount],
+) -> Vec<(Mount, (StatusCode, bool))> {
     let mut answers = Vec::new();
     for mount in mounts {
-        answers.push((*mount, unused_body(case, *mount).await));
+        answers.push((*mount, unused_body(case, flag, *mount).await));
     }
     answers
 }
@@ -1062,21 +1085,37 @@ lets_expect! {
     expect(run_ntex(by_path_answer(RequestSpec { uri: "/api/does_not_exist".into(), ..Default::default() }))) as a_call_of_a_path_without_a_function_on_a_mount_by_path {
         to reach_the_default_service_of_the_application { on_every_mount(have_status(StatusCode::NOT_FOUND)), on_every_mount(have_body("")) }
     }
-    expect(run_ntex(unused_body(case, Mount::CatchAll))) as unused_request_body {
+    expect(run_ntex(unused_body(case, flag, Mount::CatchAll))) as unused_request_body {
         let case = UnusedBody::UnknownEndpoint;
+        let flag = UpgradeFlag::Clear;
         to is_consumed_before_the_rejection { equal((StatusCode::BAD_REQUEST, true)) }
         when the_body_exceeds_the_limit {
             let case = UnusedBody::BeyondLimit;
             to is_abandoned_at_the_limit { equal((StatusCode::BAD_REQUEST, false)) }
         }
+        when the_request_carries_the_connection {
+            let flag = UpgradeFlag::Set;
+            to is_answered_without_reading_the_body { equal((StatusCode::BAD_REQUEST, false)) }
+        }
     }
-    expect(run_ntex(unused_body_on(UnusedBody::WrongMethod, &Mount::ALL))) as unused_request_body_of_a_wrong_method {
+    expect(run_ntex(unused_body_on(UnusedBody::WrongMethod, flag, &Mount::ALL))) as unused_request_body_of_a_wrong_method {
+        let flag = UpgradeFlag::Clear;
         to is_consumed_before_the_rejection_on_every_mount {
             equal(vec![
                 (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, true)),
                 (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, true)),
                 (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, true)),
             ])
+        }
+        when the_request_carries_the_connection {
+            let flag = UpgradeFlag::Set;
+            to is_answered_without_reading_the_body_on_every_mount {
+                equal(vec![
+                    (Mount::CatchAll, (StatusCode::METHOD_NOT_ALLOWED, false)),
+                    (Mount::PerPathConfig, (StatusCode::METHOD_NOT_ALLOWED, false)),
+                    (Mount::PerPathApp, (StatusCode::METHOD_NOT_ALLOWED, false)),
+                ])
+            }
         }
     }
     expect(run_ntex(allowed_at_a_path_of_two_methods())) as a_wrong_method_at_a_path_of_two_functions {

@@ -1,0 +1,12 @@
+about = "drain_payload reads the body of a request whose head has the upgrade flag before the answer, as it reads the body of any other request"
+spec = "src/tests/protocol_contract.rs"
+target = "lib"
+fails = [
+    "tests::protocol_contract::expect_a_handshake_to_a_path_without_a_websocket_function::to_is_answered_400_without_reading_the_connection",
+    "tests::protocol_contract::expect_a_handshake_to_a_path_without_a_websocket_function::when_the_function_at_the_path_does_not_take_get::to_is_answered_405_without_reading_the_connection",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    if carries_connection(request) {\n        return;\n    }\n"
+replace = "    let _ = carries_connection(request);\n"

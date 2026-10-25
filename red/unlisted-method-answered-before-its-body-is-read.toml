@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "            crate::server_fn::handlers::drain_payload(payload, limit).await;\n"
+find = "            crate::server_fn::handlers::drain_payload(&req, payload, limit).await;\n"
 replace = "            let _ = (payload, limit);\n"

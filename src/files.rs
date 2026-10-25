@@ -65,8 +65,11 @@ use or_poisoned::OrPoisoned;
 /// The route of the scope takes a request of every method whose path is
 /// below the served directory: for the `site_pkg_dir` `pkg`, a path that
 /// begins with `/pkg/`. Before it answers such a request whose method is
-/// neither `GET` nor `HEAD`, it reads the body of the request, and it stops
-/// reading once the bytes read exceed the payload limit of server functions
+/// neither `GET` nor `HEAD`, it reads the body of the request, unless the
+/// head of the request has the upgrade flag that
+/// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads, and it
+/// stops reading once the bytes read exceed the payload limit of server
+/// functions
 /// ([`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)).
 /// It then answers `405 Method Not Allowed` with the field
 /// `Allow: GET, HEAD`. Registered with `App::service`, the scope for the
@@ -848,8 +851,10 @@ fn evaluate(
 ///
 /// The route takes a request of every method. Before it answers a request
 /// whose method is neither `GET` nor `HEAD`, it reads the body of the
-/// request, and it stops reading once the bytes read exceed the payload
-/// limit of server functions
+/// request, unless the head of the request has the upgrade flag that
+/// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads, and it
+/// stops reading once the bytes read exceed the payload limit of server
+/// functions
 /// ([`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)).
 /// Without `LeptosOptions` in the application state, it answers as the
 /// section "Application state" of the documentation of
@@ -981,8 +986,9 @@ where
 
 /// The answer of the route of [`file_and_error_handler_with_context`] to
 /// `req`, whose method is neither `GET` nor `HEAD`, after
-/// [`drain_payload`](crate::server_fn::handlers::drain_payload) read
-/// `payload`, its body, within the payload limit of server functions.
+/// [`drain_payload`](crate::server_fn::handlers::drain_payload) returned for
+/// `req` and `payload`, its body, with the payload limit of server
+/// functions.
 ///
 /// Without `LeptosOptions` in the application state, the answer is the
 /// refusal of [`options`](crate::entry::options). Otherwise it is
@@ -997,7 +1003,7 @@ async fn unlisted_method(
     canon_root: &Arc<RootCache>,
 ) -> Reply {
     let limit = crate::config::server_fn_config(req).payload_limit;
-    crate::server_fn::handlers::drain_payload(payload, limit).await;
+    crate::server_fn::handlers::drain_payload(req, payload, limit).await;
     let options = match crate::entry::options(req) {
         Ok(options) => options,
         Err(refusal) => return Reply::refused(refusal, None),

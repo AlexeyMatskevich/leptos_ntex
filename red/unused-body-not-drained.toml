@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    drain_payload(payload, limit).await;\n"
+find = "    drain_payload(req, payload, limit).await;\n"
 replace = ""

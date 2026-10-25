@@ -661,8 +661,9 @@ pub(crate) enum Unlisted {
     ToFallback,
     /// The resource answers the request with [`Refusal::UnlistedMethod`],
     /// whose `allow` holds the methods that its routes take, after
-    /// [`drain_payload`](crate::server_fn::handlers::drain_payload) read the
-    /// body of the request within the payload limit of server functions.
+    /// [`drain_payload`](crate::server_fn::handlers::drain_payload) returned
+    /// for the request and its body, with the payload limit of server
+    /// functions.
     MethodNotAllowed,
 }
 
@@ -705,14 +706,14 @@ pub(crate) fn resource<Err: ErrorRenderer>(
 
 /// The route that answers each request with [`Refusal::UnlistedMethod`]
 /// of `allow`, after
-/// [`drain_payload`](crate::server_fn::handlers::drain_payload) read its
-/// body within the payload limit of server functions.
+/// [`drain_payload`](crate::server_fn::handlers::drain_payload) returned for
+/// the request and its body, with the payload limit of server functions.
 fn unlisted_method<Err: ErrorRenderer>(allow: Vec<Method>) -> Bound<Err> {
     plain_route(Methods::Any, move |req, payload| {
         let allow = allow.clone();
         async move {
             let limit = crate::config::server_fn_config(&req).payload_limit;
-            crate::server_fn::handlers::drain_payload(payload, limit).await;
+            crate::server_fn::handlers::drain_payload(&req, payload, limit).await;
             Reply::refused(Refusal::UnlistedMethod { allow }, None)
         }
     })

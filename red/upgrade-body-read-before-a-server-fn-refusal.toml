@@ -1,0 +1,12 @@
+about = "drain_payload reads the body of a request whose head has the upgrade flag before the answer, as it reads the body of any other request"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_unused_request_body::when_the_request_carries_the_connection::to_is_answered_without_reading_the_body",
+    "tests::server_fn_http::expect_unused_request_body_of_a_wrong_method::when_the_request_carries_the_connection::to_is_answered_without_reading_the_body_on_every_mount",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    if carries_connection(request) {\n        return;\n    }\n"
+replace = "    let _ = carries_connection(request);\n"

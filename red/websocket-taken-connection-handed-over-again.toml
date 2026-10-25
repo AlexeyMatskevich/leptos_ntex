@@ -9,8 +9,8 @@ fails = [
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-        .filter(|_| request.head().upgrade() && !request.extensions().contains::<Taken>())
+        .filter(|_| carries_connection(request) && !request.extensions().contains::<Taken>())
 """
 replace = """
-        .filter(|_| request.head().upgrade())
+        .filter(|_| carries_connection(request))
 """

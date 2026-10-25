@@ -411,10 +411,13 @@ enum Refuser {
 }
 
 /// The status of the answer to a `POST` to the path of `refuser`, whose
-/// body is `chunks` chunks of 16 bytes, from an application whose payload
-/// limit of server functions is 64 bytes and which registers `refuser`,
-/// and whether the body was read to its end before the answer.
-async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize) -> (u16, bool) {
+/// body is `chunks` chunks of 16 bytes and which has a `Connection` field
+/// with the value `upgrade` when `upgrade` holds, from an application whose
+/// payload limit of server functions is 64 bytes and which registers
+/// `refuser`, and whether the body was read to its end before the answer.
+/// The test request builder of ntex sets the upgrade flag of the head that
+/// `RequestHead::upgrade` reads for that field.
+async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize, upgrade: bool) -> (u16, bool) {
     use futures::StreamExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     let app = App::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(64));
@@ -448,9 +451,16 @@ async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize) -> (u16, bo
         observed.store(true, Ordering::SeqCst);
         std::task::Poll::Ready(None)
     }));
-    let mut request = test::TestRequest::with_uri(path)
-        .method(Method::POST)
-        .to_request();
+    let mut request = test::TestRequest::with_uri(path).method(Method::POST);
+    if upgrade {
+        request = request.header(ntex::http::header::CONNECTION, "upgrade");
+    }
+    let mut request = request.to_request();
+    assert_eq!(
+        request.head().upgrade(),
+        upgrade,
+        "the request of body_of_an_unlisted_method has the upgrade flag exactly when `upgrade` holds"
+    );
     request.replace_payload(ntex::http::Payload::Stream(Box::pin(body)));
     let response = test::call_service(&app, request).await;
     let status = response.status().as_u16();
@@ -976,13 +986,18 @@ lets_expect! {
         }
     }
 
-    expect(run_ntex(body_of_an_unlisted_method(refuser, chunks))) as the_body_of_a_request_that_a_resource_does_not_allow {
+    expect(run_ntex(body_of_an_unlisted_method(refuser, chunks, upgrade))) as the_body_of_a_request_that_a_resource_does_not_allow {
         let refuser = Refuser::AResource;
         let chunks = 2;
+        let upgrade = false;
         to is_read_to_its_end_before_the_405 { equal((405, true)) }
         when it_exceeds_the_payload_limit_of_server_functions {
             let chunks = 8;
             to is_left_at_the_limit_before_the_405 { equal((405, false)) }
+        }
+        when the_request_carries_the_connection {
+            let upgrade = true;
+            to is_not_read_before_the_405 { equal((405, false)) }
         }
         when the_package_scope_does_not_allow_it {
             let refuser = Refuser::ThePackageScope;
@@ -990,6 +1005,10 @@ lets_expect! {
             when it_exceeds_the_payload_limit_of_server_functions {
                 let chunks = 8;
                 to is_left_at_the_limit_before_the_405 { equal((405, false)) }
+            }
+            when the_request_carries_the_connection {
+                let upgrade = true;
+                to is_not_read_before_the_405 { equal((405, false)) }
             }
         }
     }

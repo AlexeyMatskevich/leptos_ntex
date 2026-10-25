@@ -1360,6 +1360,11 @@ mod methods {
         WithinTheLimit,
         /// Eight chunks of 16 bytes: beyond [`LIMIT`].
         BeyondTheLimit,
+        /// Two chunks of 16 bytes, in a request with a `Connection` field
+        /// whose value is `upgrade`, for which the test request builder of
+        /// ntex sets the upgrade flag of the head that `RequestHead::upgrade`
+        /// reads.
+        WithinTheLimitWithTheUpgradeFlag,
     }
 
     /// Whether the state of the application holds its `LeptosOptions`.
@@ -1512,10 +1517,21 @@ mod methods {
                 for (name, value) in target.headers() {
                     request = request.header(name, value);
                 }
+                let flagged = matches!(body, RequestBody::WithinTheLimitWithTheUpgradeFlag);
+                if flagged {
+                    request = request.header(header::CONNECTION, "upgrade");
+                }
                 let mut request = request.to_request();
+                assert_eq!(
+                    request.head().upgrade(),
+                    flagged,
+                    "a request of the fallback specifications has the upgrade flag exactly for RequestBody::WithinTheLimitWithTheUpgradeFlag"
+                );
                 let chunks = match body {
                     RequestBody::None => None,
-                    RequestBody::WithinTheLimit => Some(2),
+                    RequestBody::WithinTheLimit | RequestBody::WithinTheLimitWithTheUpgradeFlag => {
+                        Some(2)
+                    }
                     RequestBody::BeyondTheLimit => Some(8),
                 };
                 let read = chunks.map(|chunks| {
@@ -1682,6 +1698,10 @@ mod methods {
                 let body = RequestBody::BeyondTheLimit;
                 to is_an_empty_404_that_leaves_the_rest_of_the_body { each_equal(answer(404, None, Some(false))) }
             }
+            when the_request_carries_the_connection {
+                let body = RequestBody::WithinTheLimitWithTheUpgradeFlag;
+                to is_an_empty_404_without_reading_the_body { each_equal(answer(404, None, Some(false))) }
+            }
             when the_application_state_has_no_leptos_options {
                 let state = State::WithoutLeptosOptions;
                 to is_an_empty_500_after_the_body_is_read { each_equal(answer(500, None, Some(true))) }
@@ -1700,6 +1720,10 @@ mod methods {
                 when the_body_exceeds_the_payload_limit {
                     let body = RequestBody::BeyondTheLimit;
                     to is_a_405_that_leaves_the_rest_of_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(false))) }
+                }
+                when the_request_carries_the_connection {
+                    let body = RequestBody::WithinTheLimitWithTheUpgradeFlag;
+                    to is_a_405_that_allows_get_and_head_without_reading_the_body { each_equal(answer(405, Some("GET, HEAD"), Some(false))) }
                 }
             }
             when the_path_matches_the_template_of_a_page {

@@ -1,0 +1,12 @@
+about = "drain_payload reads the body of a request whose head has the upgrade flag before the answer, as it reads the body of any other request"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_request_carries_the_connection::to_is_an_empty_404_without_reading_the_body",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_a_file::when_the_request_carries_the_connection::to_is_a_405_that_allows_get_and_head_without_reading_the_body",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    if carries_connection(request) {\n        return;\n    }\n"
+replace = "    let _ = carries_connection(request);\n"

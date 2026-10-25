@@ -1,0 +1,12 @@
+about = "drain_payload reads the body of a request whose head has the upgrade flag before the answer, as it reads the body of any other request"
+spec = "src/tests/method_ownership.rs"
+target = "lib"
+fails = [
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_request_carries_the_connection::to_is_not_read_before_the_405",
+    "tests::method_ownership::expect_the_body_of_a_request_that_a_resource_does_not_allow::when_the_package_scope_does_not_allow_it::when_the_request_carries_the_connection::to_is_not_read_before_the_405",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    if carries_connection(request) {\n        return;\n    }\n"
+replace = "    let _ = carries_connection(request);\n"

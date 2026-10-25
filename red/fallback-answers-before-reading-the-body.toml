@@ -11,5 +11,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    crate::server_fn::handlers::drain_payload(payload, limit).await;\n"
+find = "    crate::server_fn::handlers::drain_payload(req, payload, limit).await;\n"
 replace = "    drop((payload, limit));\n"

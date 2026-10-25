@@ -55,6 +55,12 @@ impl From<(HttpRequest, Payload)> for NtexRequest {
     }
 }
 
+/// Whether the head of `request` has the upgrade flag that
+/// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads.
+pub(crate) fn carries_connection(request: &HttpRequest) -> bool {
+    request.head().upgrade()
+}
+
 impl<Error, InputStreamError, OutputStreamError> Req<Error, InputStreamError, OutputStreamError>
     for NtexRequest
 where

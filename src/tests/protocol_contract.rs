@@ -642,6 +642,39 @@ lets_expect! {
     }
 }
 
+/// The status of the response that a client reads while the runtime
+/// settles, after it sent the handshake of `support::ws::handshake` to
+/// `path` and nothing more, in memory, to the route of `handle_server_fns`
+/// at `/api/{tail}*` with [`EchoName`] registered, or `None` when no whole
+/// response arrived. The handshake declares no body, so ntex hands the rest
+/// of the connection to the handler as the body of the request.
+fn answered_while_settling(path: &'static str) -> Option<u16> {
+    support::runtime::run(move || async move {
+        register_explicit::<EchoName>();
+        let mut peer =
+            MemoryPeer::serve(App::new().route("/api/{tail}*", handle_server_fns())).await;
+        let call = support::ws::handshake(path);
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        let written = peer.written_while_settling().await;
+        wire::framed(&written, &call).map(|(framed, _)| framed.head.status)
+    })
+}
+
+lets_expect! {
+    expect(answered_while_settling(path)) as a_handshake_to_a_path_without_a_websocket_function {
+        let path = "/api/does_not_exist";
+        to is_answered_400_without_reading_the_connection { equal(Some(400)) }
+        when the_function_at_the_path_does_not_take_get {
+            let path = EchoName::PATH;
+            to is_answered_405_without_reading_the_connection { equal(Some(405)) }
+        }
+    }
+}
+
 /// How a client reaches the echo function: over a connection to a test
 /// server, or over the in-memory transport of `MemoryPeer`.
 #[derive(Clone, Copy, Debug)]

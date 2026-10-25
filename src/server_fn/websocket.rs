@@ -38,7 +38,7 @@ use crate::{
     diag::{self, Level},
     entry::switching_fields,
     response::ResponseOptions,
-    server_fn::{NtexRequest, NtexServerResponse},
+    server_fn::{NtexRequest, NtexServerResponse, request::carries_connection},
 };
 
 /// Shared only within one dispatch. An upgrade takes the sender into its
@@ -240,13 +240,13 @@ impl Requirement {
     }
 }
 
-/// The connection of `request` when ntex flagged `request` as an upgrade and
-/// attached its connection to it, and no [`Upgrade`] has taken that connection,
-/// which [`take_connection`] marks [`Taken`].
+/// The connection of `request` when [`carries_connection`] holds for
+/// `request`, ntex attached its connection to it, and no [`Upgrade`] has
+/// taken that connection, which [`take_connection`] marks [`Taken`].
 fn carried_connection(request: &HttpRequest) -> Option<&IoRef> {
     request
         .io()
-        .filter(|_| request.head().upgrade() && !request.extensions().contains::<Taken>())
+        .filter(|_| carries_connection(request) && !request.extensions().contains::<Taken>())
 }
 
 /// Marks a request whose connection an [`Upgrade`] has taken from ntex.
