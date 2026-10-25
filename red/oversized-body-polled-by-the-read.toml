@@ -1,0 +1,17 @@
+about = "Finite::poll_drain reads a body in BodyState::Oversized as one within the limit, so a body whose declared length exceeds the limit is polled by RequestBody::poll_unread and RequestBody::poll_discard"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::to_ends_the_read_without_a_poll",
+    "entry::reply::request_body_specs::expect_the_read_of_a_request_body_while_its_handler_works::when_its_declared_length_exceeds_the_limit::to_has_nothing_to_read_and_wakes_its_task",
+    "entry::reply::request_body_specs::expect_the_discard_of_a_request_body::when_its_declared_length_exceeds_the_limit::to_drops_it_without_reading_it",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            if self.state.get() == BodyState::Oversized || self.received.get() > self.limit {
+"""
+replace = """
+            if self.received.get() > self.limit {
+"""

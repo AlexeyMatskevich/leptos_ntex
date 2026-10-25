@@ -4,7 +4,7 @@
 use super::{FieldClass, FieldRule, field_rule, merge};
 use crate::config::content_length_exceeds;
 use crate::files::Served;
-use crate::owner::Life;
+use crate::owner::{Boundary, Caught, Life, Stopped, Unbound};
 use crate::response::{PageBody, ResponseParts};
 use crate::server_fn::handlers::ChainOutput;
 use crate::server_fn::request::carries_connection;
@@ -642,7 +642,10 @@ fn contained(
 ///
 /// When that body ends, and at once for HEAD, it drops that body, then, at
 /// [`Exit::Reply`], polls [`RequestBody::poll_discard`] of `request`, and
-/// ends when that poll is ready; at [`Exit::Service`] it ends then.
+/// ends when that poll is ready with `Ok`; when it is ready with `Err`, the
+/// connection `io`, when present, is terminated and the error is returned,
+/// as for an error of that body. At [`Exit::Service`] it ends once that body
+/// ends.
 ///
 /// When that body answers a poll with `Pending` and `io` is present, the
 /// waker of that poll is registered on the timer of `probe` by
@@ -722,7 +725,16 @@ impl MessageBody for Contained {
             self.body = None;
         }
         match &self.request {
-            Some(request) => request.poll_discard(cx).map(|()| None),
+            Some(request) => match request.poll_discard(cx) {
+                Poll::Ready(Ok(())) => Poll::Ready(None),
+                Poll::Ready(Err(stopped)) => {
+                    if let Some(io) = self.io.as_ref() {
+                        io.terminate();
+                    }
+                    Poll::Ready(Some(Err(Rc::new(stopped))))
+                }
+                Poll::Pending => Poll::Pending,
+            },
             None => Poll::Ready(None),
         }
     }
@@ -753,7 +765,7 @@ enum Kind {
     /// A body of `Payload::H2`, or the body of a request whose head has the
     /// upgrade flag that [`carries_connection`] reads, until the reader
     /// takes it or [`RequestBody::poll_discard`] drops it.
-    Passthrough(Rc<Cell<Option<Payload>>>),
+    Passthrough(Rc<Cell<Option<Unbound<Payload>>>>),
     /// Any other body.
     Finite(Rc<Finite>),
 }
@@ -761,7 +773,8 @@ enum Kind {
 /// A body of [`Kind::Finite`], which the reader of [`RequestBody::reader`]
 /// and [`Finite::poll_drain`] read, never both at once.
 struct Finite {
-    payload: RefCell<Payload>,
+    /// The payload, `Payload::None` once it is dropped.
+    payload: RefCell<Unbound<Payload>>,
     state: Cell<BodyState>,
     /// The bytes that the reader and `poll_drain` took from `payload`.
     received: Cell<usize>,
@@ -774,8 +787,8 @@ struct Finite {
     /// it took any.
     timer: RefCell<Option<Sleep>>,
     /// The waker of the last poll of [`RequestBody::poll_unread`] that found
-    /// the body in [`BodyState::Reading`], which the reader wakes when the
-    /// body leaves that state.
+    /// the body in [`BodyState::Reading`], which the [`Reader`] wakes as its
+    /// rustdoc gives.
     unread: RefCell<Option<Waker>>,
 }
 
@@ -784,6 +797,11 @@ struct Finite {
 enum BodyState {
     /// No reader was handed out, and the body is not dropped.
     Unissued,
+    /// The declared length of the body exceeds the limit: no reader is
+    /// handed out, and the payload is kept, never polled, until
+    /// [`Finite::poll_drain`] drops it or the last handle of the body is
+    /// dropped.
+    Oversized,
     /// The reader holds the body.
     Reading,
     /// The reader was dropped before it took the end of the body or an
@@ -792,14 +810,21 @@ enum BodyState {
     /// The end of the body or an error of it was taken; the body is
     /// dropped.
     Ended,
-    /// The body is dropped before its end, as [`RequestBody::new`] and
-    /// [`Finite::poll_drain`] say.
+    /// The read of the body stopped before its end: the body is dropped, as
+    /// [`Finite::poll_drain`] says, or a poll of the payload panicked, as
+    /// [`Finite::poll_drain`] and the [`Reader`] say.
     Exhausted,
 }
 
-/// The body of a request yielded an error to [`RequestBody::poll_unread`].
+/// Why [`RequestBody::poll_unread`] stopped the read of the body of a
+/// request, as [`Finite::poll_drain`] gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BodyFailed;
+pub(crate) enum BodyFailed {
+    /// The payload yielded an error.
+    Errored,
+    /// The payload panicked.
+    Panicked,
+}
 
 impl RequestBody {
     /// The body `payload` of `req`, under `limit`, the payload limit of
@@ -807,26 +832,29 @@ impl RequestBody {
     /// [`Finite::poll_drain`] for the next piece:
     ///
     /// - [`Kind::None`] for `Payload::None`;
-    /// - [`Kind::Passthrough`] for `Payload::H2`, and for another payload
-    ///   when [`carries_connection`] holds for `req`;
-    /// - otherwise [`Kind::Finite`]: in [`BodyState::Exhausted`], with
-    ///   `payload` dropped, when [`content_length_exceeds`] holds for `req`
-    ///   and `limit`, and in [`BodyState::Unissued`] when it does not.
+    /// - [`Kind::Passthrough`], with `payload` in an [`Unbound`], for
+    ///   `Payload::H2`, and for another payload when [`carries_connection`]
+    ///   holds for `req`;
+    /// - otherwise [`Kind::Finite`], with `payload` in an [`Unbound`]: in
+    ///   [`BodyState::Oversized`] when [`content_length_exceeds`] holds for
+    ///   `req` and `limit`, and in [`BodyState::Unissued`] when it does not.
+    ///
+    /// It neither polls nor drops `payload`.
     pub(super) fn new(req: &HttpRequest, payload: Payload, limit: usize, idle: Millis) -> Self {
-        let passthrough = |payload| Kind::Passthrough(Rc::new(Cell::new(Some(payload))));
+        let passthrough =
+            |payload| Kind::Passthrough(Rc::new(Cell::new(Some(Unbound::new(payload)))));
         let kind = match payload {
             Payload::None => Kind::None,
             payload @ Payload::H2(_) => passthrough(payload),
             payload if carries_connection(req) => passthrough(payload),
             payload => {
-                let (payload, state) = if content_length_exceeds(req, limit) {
-                    drop(payload);
-                    (Payload::None, BodyState::Exhausted)
+                let state = if content_length_exceeds(req, limit) {
+                    BodyState::Oversized
                 } else {
-                    (payload, BodyState::Unissued)
+                    BodyState::Unissued
                 };
                 Kind::Finite(Rc::new(Finite {
-                    payload: RefCell::new(payload),
+                    payload: RefCell::new(Unbound::new(payload)),
                     state: Cell::new(state),
                     received: Cell::new(0),
                     limit,
@@ -859,7 +887,7 @@ impl RequestBody {
     pub(super) fn reader(&self) -> Payload {
         match &self.0 {
             Kind::None => Payload::None,
-            Kind::Passthrough(payload) => payload.take().unwrap_or_default(),
+            Kind::Passthrough(payload) => payload.take().map_or(Payload::None, Unbound::into_inner),
             Kind::Finite(finite) => {
                 if finite.state.get() != BodyState::Unissued {
                     return Payload::None;
@@ -876,12 +904,13 @@ impl RequestBody {
     /// - for [`Kind::None`] and [`Kind::Passthrough`], ready with `Ok`; it
     ///   leaves a payload of [`Kind::Passthrough`] as it is;
     /// - for [`Kind::Finite`] in [`BodyState::Reading`], pending, with the
-    ///   waker of `cx` kept for the reader, which wakes it when the body
-    ///   leaves that state;
+    ///   waker of `cx` kept for the [`Reader`], which wakes it as its rustdoc
+    ///   gives;
     /// - for [`Kind::Finite`] in [`BodyState::Ended`] or
     ///   [`BodyState::Exhausted`], ready with `Ok`;
-    /// - for [`Kind::Finite`] in [`BodyState::Unissued`] or
-    ///   [`BodyState::Released`], what [`Finite::poll_drain`] gives.
+    /// - for [`Kind::Finite`] in [`BodyState::Unissued`],
+    ///   [`BodyState::Oversized`] or [`BodyState::Released`], what
+    ///   [`Finite::poll_drain`] gives.
     ///
     /// When it is ready, it wakes the task of `cx`. The HTTP/1 dispatcher of
     /// ntex 3.12.3 returns `Pending` without a watch of the connection from
@@ -897,7 +926,9 @@ impl RequestBody {
                     Poll::Pending
                 }
                 BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
-                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx),
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released => {
+                    finite.poll_drain(cx)
+                }
             },
         };
         if polled.is_ready() {
@@ -936,57 +967,87 @@ impl RequestBody {
     /// Reads and drops the body when no reader holds it, once the handler
     /// answered; ready when nothing is left to read:
     ///
-    /// - for [`Kind::None`], ready;
+    /// - for [`Kind::None`], ready with `Ok`;
     /// - for [`Kind::Passthrough`], it drops the payload that the reader did
-    ///   not take, without a poll of it, and is ready;
+    ///   not take, without a poll of it, by [`Unbound::end`], and is ready:
+    ///   with `Ok`, and with [`Stopped::Panicked`] when the destructor of the
+    ///   payload panicked, which is reported once, at [`Boundary::Handler`];
     /// - for [`Kind::Finite`] in [`BodyState::Reading`], [`BodyState::Ended`]
-    ///   or [`BodyState::Exhausted`], ready;
-    /// - for [`Kind::Finite`] in [`BodyState::Unissued`] or
-    ///   [`BodyState::Released`], ready once [`Finite::poll_drain`] is.
+    ///   or [`BodyState::Exhausted`], ready with `Ok`;
+    /// - for [`Kind::Finite`] in [`BodyState::Unissued`],
+    ///   [`BodyState::Oversized`] or [`BodyState::Released`], ready once
+    ///   [`Finite::poll_drain`] is: with
+    ///   [`Stopped::Panicked`] when it gives [`BodyFailed::Panicked`], and
+    ///   else with `Ok`.
     ///
     /// The rustdoc of
     /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
     /// says when the routes of the adapter read the body.
-    pub(super) fn poll_discard(&self, cx: &mut Context<'_>) -> Poll<()> {
+    pub(super) fn poll_discard(&self, cx: &mut Context<'_>) -> Poll<Result<(), Stopped>> {
         match &self.0 {
-            Kind::None => Poll::Ready(()),
-            Kind::Passthrough(payload) => {
-                drop(payload.take());
-                Poll::Ready(())
-            }
+            Kind::None => Poll::Ready(Ok(())),
+            Kind::Passthrough(payload) => Poll::Ready(match payload.take().map(Unbound::end) {
+                Some(Err(caught)) => Err(caught.stop(Boundary::Handler)),
+                Some(Ok(())) | None => Ok(()),
+            }),
             Kind::Finite(finite) => match finite.state.get() {
-                BodyState::Reading | BodyState::Ended | BodyState::Exhausted => Poll::Ready(()),
-                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx).map(|_| ()),
+                BodyState::Reading | BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released => {
+                    finite.poll_drain(cx).map(|drained| match drained {
+                        Err(BodyFailed::Panicked) => Err(Stopped::Panicked),
+                        Ok(()) | Err(BodyFailed::Errored) => Ok(()),
+                    })
+                }
             },
         }
     }
 
     /// [`RequestBody::poll_discard`] until it is ready.
-    pub(super) async fn discard(&self) {
-        std::future::poll_fn(|cx| self.poll_discard(cx)).await;
+    pub(super) async fn discard(&self) -> Result<(), Stopped> {
+        std::future::poll_fn(|cx| self.poll_discard(cx)).await
     }
 }
 
 impl Finite {
-    /// Polls the payload of a body that no reader holds and drops each
-    /// piece that it yields, adding its bytes to those that the reader took;
-    /// ready, with the payload dropped, once the first of these holds:
+    /// Polls the payload of a body that no reader holds, by
+    /// [`Unbound::run`], and drops each piece that it yields, adding its
+    /// bytes to those that the reader took; ready, in the state that
+    /// [`Finite::take_in`] sets, once the first of these holds:
     ///
+    /// - the body is in [`BodyState::Oversized`] ([`BodyState::Exhausted`]),
+    ///   with `Ok`, before any poll of the payload;
     /// - the payload ended ([`BodyState::Ended`]), with `Ok`;
-    /// - the payload yielded an error ([`BodyState::Ended`]), with `Err`;
+    /// - the payload yielded an error ([`BodyState::Ended`]), with
+    ///   [`BodyFailed::Errored`];
     /// - the bytes taken exceed the limit, which they may already do before
     ///   the first poll ([`BodyState::Exhausted`]), with `Ok`;
     /// - the payload stayed pending for the wait for the next piece, from
     ///   the first poll that found it pending after the piece that this
     ///   function took last, or before it took any
-    ///   ([`BodyState::Exhausted`]), with `Ok`.
+    ///   ([`BodyState::Exhausted`]), with `Ok`;
+    /// - a poll of the payload panicked ([`BodyState::Exhausted`]), with
+    ///   [`BodyFailed::Panicked`].
+    ///
+    /// In the first five cases it drops the payload by [`Unbound::end`], and
+    /// when the destructor of the payload panics, it is ready with
+    /// [`BodyFailed::Panicked`] instead. Each panic of a poll or of that
+    /// destructor is reported once, at [`Boundary::Handler`].
     fn poll_drain(&self, cx: &mut Context<'_>) -> Poll<Result<(), BodyFailed>> {
         loop {
-            if self.received.get() > self.limit {
-                self.drop_in(BodyState::Exhausted);
-                return Poll::Ready(Ok(()));
+            if self.state.get() == BodyState::Oversized || self.received.get() > self.limit {
+                return Poll::Ready(self.end_in(BodyState::Exhausted, Ok(())));
             }
-            let polled = self.payload.borrow_mut().poll_recv(cx);
+            let polled = self
+                .payload
+                .borrow_mut()
+                .run(|payload| payload.poll_recv(cx));
+            let polled = match polled {
+                Ok(polled) => polled,
+                Err(caught) => {
+                    drop(self.take_in(BodyState::Exhausted));
+                    return Poll::Ready(Err(panicked(caught)));
+                }
+            };
             match polled {
                 Poll::Ready(Some(Ok(piece))) => {
                     self.received
@@ -994,12 +1055,10 @@ impl Finite {
                     *self.timer.borrow_mut() = None;
                 }
                 Poll::Ready(None) => {
-                    self.drop_in(BodyState::Ended);
-                    return Poll::Ready(Ok(()));
+                    return Poll::Ready(self.end_in(BodyState::Ended, Ok(())));
                 }
                 Poll::Ready(Some(Err(_))) => {
-                    self.drop_in(BodyState::Ended);
-                    return Poll::Ready(Err(BodyFailed));
+                    return Poll::Ready(self.end_in(BodyState::Ended, Err(BodyFailed::Errored)));
                 }
                 Poll::Pending => {
                     let elapsed = self
@@ -1009,8 +1068,7 @@ impl Finite {
                         .poll_elapsed(cx)
                         .is_ready();
                     if elapsed {
-                        self.drop_in(BodyState::Exhausted);
-                        return Poll::Ready(Ok(()));
+                        return Poll::Ready(self.end_in(BodyState::Exhausted, Ok(())));
                     }
                     return Poll::Pending;
                 }
@@ -1018,11 +1076,23 @@ impl Finite {
         }
     }
 
-    /// Drops the payload and its timer, and sets `state`.
-    fn drop_in(&self, state: BodyState) {
+    /// Sets `state`, drops the timer, and takes the payload out, which it
+    /// returns, leaving `Payload::None` in its place.
+    fn take_in(&self, state: BodyState) -> Unbound<Payload> {
         self.state.set(state);
-        drop(self.payload.replace(Payload::None));
+        let payload = self.payload.replace(Unbound::new(Payload::None));
         drop(self.timer.borrow_mut().take());
+        payload
+    }
+
+    /// `outcome`, after [`Finite::take_in`] of `state` and [`Unbound::end`]
+    /// of the payload; [`BodyFailed::Panicked`] when the destructor of the
+    /// payload panicked, which is reported once, at [`Boundary::Handler`].
+    fn end_in(&self, state: BodyState, outcome: Result<(), BodyFailed>) -> Result<(), BodyFailed> {
+        match self.take_in(state).end() {
+            Ok(()) => outcome,
+            Err(caught) => Err(panicked(caught)),
+        }
     }
 
     /// Wakes the waker that [`RequestBody::poll_unread`] kept, if any.
@@ -1033,13 +1103,25 @@ impl Finite {
     }
 }
 
+/// Reports the panic of a payload of a [`RequestBody`] that `caught` holds
+/// once, at [`Boundary::Handler`].
+fn panicked(caught: Caught) -> BodyFailed {
+    let Stopped::Panicked = caught.stop(Boundary::Handler);
+    BodyFailed::Panicked
+}
+
 /// The reader of a body of [`Kind::Finite`] that [`RequestBody::reader`]
-/// hands out: it yields what the payload yields, adding the bytes of each
-/// piece to those taken, and, once it yields the end of the payload or an
-/// error, sets [`BodyState::Ended`]. Dropped in [`BodyState::Reading`], it
-/// sets [`BodyState::Released`]; the payload stays with the body. When it
-/// sets either state, it wakes the waker that [`RequestBody::poll_unread`]
-/// kept.
+/// hands out: it yields what the payload yields, from a poll of
+/// [`Unbound::run`], adding the bytes of each piece to those taken, and,
+/// once it yields the end of the payload or an error, sets
+/// [`BodyState::Ended`] and drops the payload by [`Unbound::end`]. When that
+/// poll panics, it sets [`BodyState::Exhausted`]. When that poll or that
+/// destructor panics, the panic is then resumed in the poll of the reader.
+/// Dropped in [`BodyState::Reading`], it sets [`BodyState::Released`]; the
+/// payload stays with the body. Each time it takes the body out of
+/// [`BodyState::Reading`], to [`BodyState::Released`], [`BodyState::Ended`]
+/// or [`BodyState::Exhausted`], it wakes the waker that
+/// [`RequestBody::poll_unread`] kept, before it resumes a panic.
 struct Reader(Rc<Finite>);
 
 impl Stream for Reader {
@@ -1050,14 +1132,28 @@ impl Stream for Reader {
         if finite.state.get() != BodyState::Reading {
             return Poll::Ready(None);
         }
-        let polled = finite.payload.borrow_mut().poll_recv(cx);
+        let polled = finite
+            .payload
+            .borrow_mut()
+            .run(|payload| payload.poll_recv(cx));
+        let polled = match polled {
+            Ok(polled) => polled,
+            Err(caught) => {
+                drop(finite.take_in(BodyState::Exhausted));
+                finite.wake_unread();
+                caught.resume();
+            }
+        };
         match &polled {
             Poll::Ready(Some(Ok(piece))) => finite
                 .received
                 .set(finite.received.get().saturating_add(piece.len())),
             Poll::Ready(Some(Err(_)) | None) => {
-                finite.drop_in(BodyState::Ended);
+                let ended = finite.take_in(BodyState::Ended).end();
                 finite.wake_unread();
+                if let Err(caught) = ended {
+                    caught.resume();
+                }
             }
             Poll::Pending => {}
         }

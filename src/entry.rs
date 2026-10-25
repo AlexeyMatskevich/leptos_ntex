@@ -149,8 +149,9 @@ pub(crate) enum Refusal {
     MissingOptions,
     /// The thread of the handler has no open `RequestScope`.
     MissingScope,
-    /// Application code, or the handler itself, panicked before the
-    /// response existed; the panic was reported where it was stopped.
+    /// Application code, or the handler itself, panicked before the adapter
+    /// returned the response of the request; the panic was reported where
+    /// it was stopped.
     ApplicationPanic,
     /// The route of an `SsrMode` that the adapter does not render.
     UnsupportedSsrMode,
@@ -814,10 +815,14 @@ fn held<Err: ErrorRenderer, B: BodyUse>(
 /// [`Reply::finish`] makes the response that ntex sends, with `body`.
 /// `handler` and [`Reply::finish`] run in
 /// [`guarded`](crate::owner::guarded), inside
-/// [`RequestBody::while_unread`] of `body`: when they panic, the answer is
-/// the reply of [`Refusal::ApplicationPanic`], and when that function gives
-/// [`BodyFailed`], it is the reply of [`Refusal::BodyFailed`]. The response
-/// is returned once [`RequestBody::discard`] of `body` returned.
+/// [`RequestBody::while_unread`] of `body`, and then
+/// [`RequestBody::discard`] of `body` runs; the response is returned once it
+/// returned. The answer is the reply of [`Refusal::ApplicationPanic`] when
+/// `handler` or [`Reply::finish`] panic, when
+/// [`RequestBody::while_unread`] gives [`BodyFailed::Panicked`], or when
+/// [`RequestBody::discard`] returns `Err`; otherwise, when
+/// [`RequestBody::while_unread`] gives [`BodyFailed::Errored`], it is the
+/// reply of [`Refusal::BodyFailed`].
 pub(crate) fn serve<B, Fut>(
     req: HttpRequest,
     body: RequestBody,
@@ -835,14 +840,16 @@ where
         reply.finish(&req, body)
     });
     async move {
-        let refused = |refusal| Reply::refused(refusal, None).finish(&request, exit.clone());
-        let response = match exit.while_unread(answer).await {
-            Ok(Ok(response)) => response,
-            Ok(Err(crate::owner::Stopped::Panicked)) => refused(Refusal::ApplicationPanic),
-            Err(BodyFailed) => refused(Refusal::BodyFailed),
+        let answered = exit.while_unread(answer).await;
+        let discarded = exit.discard().await;
+        let refusal = match (answered, discarded) {
+            (Ok(Ok(response)), Ok(())) => return response,
+            (Ok(Err(crate::owner::Stopped::Panicked)), _)
+            | (Err(BodyFailed::Panicked), _)
+            | (_, Err(crate::owner::Stopped::Panicked)) => Refusal::ApplicationPanic,
+            (Err(BodyFailed::Errored), Ok(())) => Refusal::BodyFailed,
         };
-        exit.discard().await;
-        response
+        Reply::refused(refusal, None).finish(&request, exit)
     }
 }
 

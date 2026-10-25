@@ -9,7 +9,7 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-            Kind::Passthrough(payload) => payload.take().unwrap_or_default(),
+            Kind::Passthrough(payload) => payload.take().map_or(Payload::None, Unbound::into_inner),
 """
 replace = """
             Kind::Passthrough(_) => Payload::None,

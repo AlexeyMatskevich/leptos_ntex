@@ -1,6 +1,7 @@
 about = "entry::serve polls the work of the handler without RequestBody::while_unread, so no route of the adapter reads the body of its request while its handler works"
 spec = "src/tests/waiting_work.rs"
 target = "lib"
+timeout = 450
 fails = [
     "tests::waiting_work::expect_the_work_of_the_routes_when_the_client_leaves::when_the_body_is_within_what_ntex_decodes_ahead::to_ends",
     "tests::waiting_work::expect_the_work_of_the_routes_when_the_client_leaves::when_the_body_runs_beyond_what_ntex_decodes_ahead::to_ends",
@@ -13,8 +14,8 @@ fails = [
 [[edit]]
 file = "src/entry.rs"
 find = """
-        let response = match exit.while_unread(answer).await {
+        let answered = exit.while_unread(answer).await;
 """
 replace = """
-        let response = match Ok::<_, BodyFailed>(answer.await) {
+        let answered = Ok::<_, BodyFailed>(answer.await);
 """

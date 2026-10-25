@@ -10,8 +10,8 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-            if self.received.get() > self.limit {
+            if self.state.get() == BodyState::Oversized || self.received.get() > self.limit {
 """
 replace = """
-            if self.received.get() > usize::MAX {
+            if self.state.get() == BodyState::Oversized || self.received.get() > usize::MAX {
 """

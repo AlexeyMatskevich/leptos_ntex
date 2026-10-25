@@ -13,8 +13,13 @@ fails = [
 file = "src/entry/reply.rs"
 find = """
             Kind::Finite(finite) => match finite.state.get() {
-                BodyState::Reading | BodyState::Ended | BodyState::Exhausted => Poll::Ready(()),
-                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx).map(|_| ()),
+                BodyState::Reading | BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released => {
+                    finite.poll_drain(cx).map(|drained| match drained {
+                        Err(BodyFailed::Panicked) => Err(Stopped::Panicked),
+                        Ok(()) | Err(BodyFailed::Errored) => Ok(()),
+                    })
+                }
             },
 """
 replace = """
@@ -23,9 +28,10 @@ replace = """
                 | BodyState::Ended
                 | BodyState::Exhausted
                 | BodyState::Unissued
+                | BodyState::Oversized
                 | BodyState::Released => {
                     let _ = finite;
-                    Poll::Ready(())
+                    Poll::Ready(Ok(()))
                 }
             },
 """
@@ -33,8 +39,10 @@ replace = """
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx),
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released => {
+                    finite.poll_drain(cx)
+                }
 """
 replace = """
-                BodyState::Unissued | BodyState::Released => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released => Poll::Ready(Ok(())),
 """

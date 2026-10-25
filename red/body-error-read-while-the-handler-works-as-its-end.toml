@@ -10,13 +10,11 @@ fails = [
 file = "src/entry/reply.rs"
 find = """
                 Poll::Ready(Some(Err(_))) => {
-                    self.drop_in(BodyState::Ended);
-                    return Poll::Ready(Err(BodyFailed));
+                    return Poll::Ready(self.end_in(BodyState::Ended, Err(BodyFailed::Errored)));
                 }
 """
 replace = """
                 Poll::Ready(Some(Err(_))) => {
-                    self.drop_in(BodyState::Ended);
-                    return Poll::Ready(Ok(()));
+                    return Poll::Ready(self.end_in(BodyState::Ended, Ok(())));
                 }
 """

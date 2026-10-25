@@ -8,11 +8,11 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-            Kind::Passthrough(payload) => {
-                drop(payload.take());
-                Poll::Ready(())
-            }
+            Kind::Passthrough(payload) => Poll::Ready(match payload.take().map(Unbound::end) {
+                Some(Err(caught)) => Err(caught.stop(Boundary::Handler)),
+                Some(Ok(())) | None => Ok(()),
+            }),
 """
 replace = """
-            Kind::Passthrough(_) => Poll::Ready(()),
+            Kind::Passthrough(_) => Poll::Ready(Ok(())),
 """

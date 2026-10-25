@@ -9,6 +9,8 @@ fails = [
 [[edit]]
 file = "src/entry.rs"
 find = """
-        exit.discard().await;
+        let discarded = exit.discard().await;
 """
-replace = ""
+replace = """
+        let discarded = Ok::<(), crate::owner::Stopped>(());
+"""

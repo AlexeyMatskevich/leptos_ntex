@@ -1,0 +1,29 @@
+about = "Unbound::run calls its work outside run_app, so a panic of a poll of the payload that a RequestBody holds leaves RequestBody::poll_unread, RequestBody::poll_discard or the poll of the Reader without setting the body to BodyState::Exhausted"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_it_panics_after_a_piece::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_let_go_of_it::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_let_go_of_it::when_it_panics_after_a_piece::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_after_a_piece::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_after_a_piece::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_it_panics_after_a_piece::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_reads_it::to_leaves_the_panic_to_the_caller_of_the_reader",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_reads_it::when_it_panics_after_a_piece::to_leaves_the_panic_to_the_caller_of_the_reader",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_the_response_is_to_head::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_the_response_is_to_head::when_it_panics_after_a_piece::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = """
+        self.0.run(|value| work(value.get_mut()))
+"""
+replace = """
+        let value = self.0.inner.as_mut().expect("present until it is destroyed");
+        Ok(work(value.as_mut().get_mut()))
+"""

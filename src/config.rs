@@ -184,8 +184,9 @@ impl Default for LeptosServerFnConfig {
     }
 }
 
-/// The response that the adapter sends for a request in place of a
-/// response that application code panicked before the adapter built it.
+/// The response that the adapter sends for a request in place of the
+/// response of that request when application code panicked before the
+/// adapter returned that response.
 ///
 /// Register it with [`App::state`](ntex::web::App::state). Without one, the
 /// adapter answers such a request with `500 Internal Server Error` and an

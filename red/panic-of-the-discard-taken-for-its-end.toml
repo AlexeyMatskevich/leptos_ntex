@@ -1,0 +1,42 @@
+about = "RequestBody::poll_discard reports a panic of the payload and is then ready with Ok, so RequestBody::discard ends as for a payload that did not panic"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_after_a_piece::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_in_its_drop_at_its_end::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_in_its_drop_after_an_error::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_in_its_drop_beyond_the_limit::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_in_its_drop_after_the_wait::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_after_a_piece::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_at_its_end::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_after_an_error::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_beyond_the_limit::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_after_the_wait::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_handler_answered::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_handler_answered::when_the_reader_let_go_of_it::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_head_has_the_upgrade_flag::when_the_handler_answered::to_stops_the_discard_and_reports_the_panic",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                Some(Err(caught)) => Err(caught.stop(Boundary::Handler)),
+"""
+replace = """
+                Some(Err(caught)) => {
+                    let Stopped::Panicked = caught.stop(Boundary::Handler);
+                    Ok(())
+                }
+"""
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                        Err(BodyFailed::Panicked) => Err(Stopped::Panicked),
+                        Ok(()) | Err(BodyFailed::Errored) => Ok(()),
+"""
+replace = """
+                        Ok(()) | Err(BodyFailed::Errored | BodyFailed::Panicked) => Ok(()),
+"""

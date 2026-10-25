@@ -8,12 +8,12 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-                BodyState::Reading | BodyState::Ended | BodyState::Exhausted => Poll::Ready(()),
-                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx).map(|_| ()),
+                BodyState::Reading | BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released => {
+                    finite.poll_drain(cx).map(|drained| match drained {
 """
 replace = """
-                BodyState::Ended | BodyState::Exhausted => Poll::Ready(()),
-                BodyState::Unissued | BodyState::Released | BodyState::Reading => {
-                    finite.poll_drain(cx).map(|_| ())
-                }
+                BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released | BodyState::Reading => {
+                    finite.poll_drain(cx).map(|drained| match drained {
 """

@@ -1,0 +1,32 @@
+about = "RequestBody::new drops the payload of a body whose declared length exceeds the limit itself, so a panic of its destructor is reported as that of a destructor and the read of the body ends as for a payload that did not panic"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_reader_let_go_of_it::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_handler_answered::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_handler_answered::when_the_reader_let_go_of_it::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_response_ends::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_response_ends::when_the_response_is_over_http_2::to_ends_the_response_with_an_error_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_response_ends::when_the_response_is_to_head::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_reader_reads_it::to_has_nothing_to_read_and_keeps_the_payload",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_its_last_handle_drops_unread::to_reports_the_panic_of_its_drop_as_a_destructor",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                let state = if content_length_exceeds(req, limit) {
+                    BodyState::Oversized
+                } else {
+                    BodyState::Unissued
+                };
+"""
+replace = """
+                let (payload, state) = if content_length_exceeds(req, limit) {
+                    drop(Unbound::new(payload));
+                    (Payload::None, BodyState::Exhausted)
+                } else {
+                    (payload, BodyState::Unissued)
+                };
+"""

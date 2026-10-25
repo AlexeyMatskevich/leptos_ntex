@@ -9,8 +9,8 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-                let (payload, state) = if content_length_exceeds(req, limit) {
+                let state = if content_length_exceeds(req, limit) {
 """
 replace = """
-                let (payload, state) = if content_length_exceeds(req, usize::MAX) {
+                let state = if content_length_exceeds(req, usize::MAX) {
 """

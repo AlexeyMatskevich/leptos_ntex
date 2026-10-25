@@ -1,16 +1,19 @@
-about = "the reader of a body does not wake the read of RequestBody::poll_unread when it takes the end of the body"
+about = "the reader of a body does not wake the read of RequestBody::poll_unread when it takes the end of the body or an error of it"
 spec = "src/entry/request_body_specs.rs"
 target = "lib"
 fails = [
     "entry::reply::request_body_specs::expect_the_wait_of_the_read_for_the_reader_of_a_request_body::when_the_reader_takes_the_end::to_ends_with_nothing_left_to_read",
+    "entry::reply::request_body_specs::expect_the_wait_of_the_read_for_the_reader_of_a_request_body::when_the_reader_takes_an_error::to_ends_with_nothing_left_to_read",
+    "entry::reply::request_body_specs::expect_the_read_that_waits_for_a_reader_whose_payload_panics::when_it_panics_in_its_drop_at_its_end::to_is_woken",
+    "entry::reply::request_body_specs::expect_the_read_that_waits_for_a_reader_whose_payload_panics::when_it_panics_in_its_drop_after_an_error::to_is_woken",
 ]
 
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-                finite.drop_in(BodyState::Ended);
+                let ended = finite.take_in(BodyState::Ended).end();
                 finite.wake_unread();
 """
 replace = """
-                finite.drop_in(BodyState::Ended);
+                let ended = finite.take_in(BodyState::Ended).end();
 """

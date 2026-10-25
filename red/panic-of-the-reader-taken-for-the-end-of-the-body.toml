@@ -1,0 +1,25 @@
+about = "the reader of a body yields the end of the body in place of resuming the panic of a poll of its payload"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_reads_it::to_leaves_the_panic_to_the_caller_of_the_reader",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_reads_it::when_it_panics_after_a_piece::to_leaves_the_panic_to_the_caller_of_the_reader",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            Err(caught) => {
+                drop(finite.take_in(BodyState::Exhausted));
+                finite.wake_unread();
+                caught.resume();
+            }
+"""
+replace = """
+            Err(caught) => {
+                drop(finite.take_in(BodyState::Exhausted));
+                finite.wake_unread();
+                drop(caught);
+                return Poll::Ready(None);
+            }
+"""

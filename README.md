@@ -191,7 +191,7 @@ carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 | `redirect(path)` | Issue a redirect from inside a server function |
 | `ResponseOptions` | Mutate response headers/status from inside a server function |
 | `LeptosServerFnConfig` | Configure payload limit, WebSocket buffer, WS subprotocol |
-| `PanicResponse` | Set the response to a request whose application code panicked before the adapter built its response |
+| `PanicResponse` | Set the response to a request whose application code panicked before the adapter returned its response |
 | `try_init_executor` | Eagerly install the ntex-backed Leptos executor |
 | `register_explicit` | Manually register server functions when `inventory` is unavailable |
 | `server_fn_paths`, `get_server_fn_service` | Advanced hooks for custom server-fn routing |
@@ -676,6 +676,20 @@ documentation of `PanicResponse` says. A panic of an `on_cleanup` hook that the
 `additional_context` callback of a route built by
 `render_app_async_with_context` registers leaves the answer as it is and is
 reported once. Another request in progress on the same worker is still answered.
+A panic in a poll or in the destructor of the body of the request to such a route
+or to that future, such as a stream that a middleware of the application puts in
+place of that body, does not unwind into the ntex runtime when that route or that
+future reads or drops that body at one of the times that the documentation of
+`LeptosServerFnConfig::payload_limit` lists: the panic is reported once, and the
+request is answered as the documentation of `PanicResponse` says. A panic in the
+destructor of that body when it is dropped unread otherwise, while that route or
+that future still holds it, is reported once and does not unwind into the ntex
+runtime either. The reader of the body of a request over HTTP/1 whose head does
+not have the upgrade flag, which the route of a server function hands to its
+service as the documentation of `LeptosServerFnConfig::payload_limit` says,
+reports nothing of a panic in a poll of that body, or in the destructor of that
+body at its end or at an error of it: it resumes the panic in the poll of the
+reader in which it happened, and the route reads nothing more of that body.
 State that the application shares between requests may be left inconsistent by
 the panic; report the failure from the application's own code if the process
 must stop. The documentation of `NtexExecutor` says under which reactive Owner

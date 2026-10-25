@@ -1,0 +1,28 @@
+about = "Unbound::end drops its value outside run_app, so a panic of the destructor of the payload that a RequestBody drops in a read of the body leaves that read"
+spec = "src/tests/request_body_panics.rs"
+target = "lib"
+fails = [
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_page::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_that_answers_with_handle_response_inner::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_server_function_without_body_input::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_file_of_the_fallback::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_shell_of_the_fallback::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_static_page::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_file_of_the_package_directory::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_package_directory_with_a_method_that_it_does_not_take::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_of_a_mode_that_the_adapter_does_not_render::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = """
+    pub(crate) fn end(mut self) -> Result<(), Caught> {
+        self.0.end()
+    }
+"""
+replace = """
+    pub(crate) fn end(mut self) -> Result<(), Caught> {
+        drop(self.0.inner.take());
+        Ok(())
+    }
+"""

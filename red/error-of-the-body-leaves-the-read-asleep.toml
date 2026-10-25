@@ -1,0 +1,33 @@
+about = "the reader of a body wakes the read of RequestBody::poll_unread at an error of the body only when the destructor of the payload then panics, so a read that waits for the reader stays asleep after the reader took an error of the body"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_wait_of_the_read_for_the_reader_of_a_request_body::when_the_reader_takes_an_error::to_ends_with_nothing_left_to_read",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            Poll::Ready(Some(Err(_)) | None) => {
+                let ended = finite.take_in(BodyState::Ended).end();
+                finite.wake_unread();
+                if let Err(caught) = ended {
+                    caught.resume();
+                }
+            }
+"""
+replace = """
+            Poll::Ready(None) => {
+                let ended = finite.take_in(BodyState::Ended).end();
+                finite.wake_unread();
+                if let Err(caught) = ended {
+                    caught.resume();
+                }
+            }
+            Poll::Ready(Some(Err(_))) => {
+                if let Err(caught) = finite.take_in(BodyState::Ended).end() {
+                    finite.wake_unread();
+                    caught.resume();
+                }
+            }
+"""

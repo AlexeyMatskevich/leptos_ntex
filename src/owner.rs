@@ -65,7 +65,10 @@ pub(crate) enum Boundary {
     Life,
     /// A poll of a task that [`spawn`] spawned on the ntex runtime.
     Task,
-    /// The handler of a route of the adapter, in [`guarded`].
+    /// The handler of a route of the adapter, in [`guarded`], and the polls
+    /// of the payload of the body of its request, and the destructions of
+    /// that payload by [`Unbound::end`], that `RequestBody::poll_unread` and
+    /// `RequestBody::poll_discard` of `crate::entry` make outside it.
     Handler,
     /// A step of a batch that [`contained`] runs, or the destructor of the
     /// payload that a [`Caught`] drops.
@@ -808,6 +811,12 @@ impl Caught {
             .expect("present until it is resumed or dropped");
         std::panic::resume_unwind(payload)
     }
+
+    /// Reports the panic once, at `boundary`.
+    pub(crate) fn stop(self, boundary: Boundary) -> Stopped {
+        report_panic(boundary, &*self);
+        Stopped::Panicked
+    }
 }
 
 impl std::ops::Deref for Caught {
@@ -1029,6 +1038,38 @@ impl<F: Future + ?Sized> Unowned<F> {
 impl<F: ?Sized> Drop for Unowned<F> {
     fn drop(&mut self) {
         self.destroy();
+    }
+}
+
+/// A value that the adapter holds outside a [`Life`] and calls into itself
+/// as application code: [`Unbound::run`] and [`Unbound::end`] run in
+/// [`run_app`], where [`Bare::Caller`] says, and return the panic of their
+/// work as a [`Caught`]. Dropped, it destroys the value there as a
+/// [`contained`] step; [`Unbound::into_inner`] takes the value out instead.
+pub(crate) struct Unbound<T>(Unowned<T>);
+
+impl<T> Unbound<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(Unowned::new(Bare::Caller, Box::pin(value)))
+    }
+
+    /// Destroys the value; `Err` of the payload of the panic of its
+    /// destructor.
+    pub(crate) fn end(mut self) -> Result<(), Caught> {
+        self.0.end()
+    }
+}
+
+impl<T: Unpin> Unbound<T> {
+    /// Calls `work` with the value; `Err` of the payload of its panic.
+    pub(crate) fn run<R>(&mut self, work: impl FnOnce(&mut T) -> R) -> Result<R, Caught> {
+        self.0.run(|value| work(value.get_mut()))
+    }
+
+    /// The value, which this handle then no longer destroys.
+    pub(crate) fn into_inner(mut self) -> T {
+        let inner = self.0.inner.take().expect("present until it is taken");
+        *Pin::into_inner(inner)
     }
 }
 

@@ -13,11 +13,13 @@ find = """
                     Poll::Pending
                 }
                 BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
-                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx),
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released => {
+                    finite.poll_drain(cx)
+                }
 """
 replace = """
                 BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
-                BodyState::Unissued | BodyState::Released | BodyState::Reading => {
+                BodyState::Unissued | BodyState::Oversized | BodyState::Released | BodyState::Reading => {
                     finite.poll_drain(cx)
                 }
 """

@@ -20,8 +20,8 @@ replace = "    head_only: bool,\n    closes: bool,\n    probe: Probe,\n    /// T
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "        match &self.request {\n            Some(request) => request.poll_discard(cx).map(|()| None),\n"
-replace = "        if self.closes\n            && let Some(io) = &self.io\n        {\n            io.close();\n        }\n        match &self.request {\n            Some(request) => request.poll_discard(cx).map(|()| None),\n"
+find = "        match &self.request {\n            Some(request) => match request.poll_discard(cx) {\n"
+replace = "        if self.closes\n            && let Some(io) = &self.io\n        {\n            io.close();\n        }\n        match &self.request {\n            Some(request) => match request.poll_discard(cx) {\n"
 
 [[edit]]
 file = "src/entry/reply.rs"

@@ -90,7 +90,7 @@ The public API of this crate that has no counterpart in either `leptos_actix` or
   `ws_channel_buffer`, `ws_subprotocol`) registered via
   `App::state`.
 - **`PanicResponse`.**  The response to a request whose application code
-  panicked before the adapter built its response, registered via
+  panicked before the adapter returned its response, registered via
   `App::state`.
 - **`register_explicit::<T>()`.**  Manual server-function registration
   for platforms where `inventory` auto-collection doesn't work

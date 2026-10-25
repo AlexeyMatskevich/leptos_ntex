@@ -728,6 +728,7 @@ mod method_ownership;
 mod owner_lifecycle;
 mod panic_boundary;
 mod rendering;
+mod request_body_panics;
 mod response_fields;
 mod route_walks;
 mod server_fn_http;

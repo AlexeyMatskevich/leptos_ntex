@@ -1,0 +1,26 @@
+about = "entry::serve answers BodyFailed::Panicked of RequestBody::while_unread as BodyFailed::Errored, so the routes of request_body_panics for a page of render_app_async_with_context, for handle_response_inner and for the shell of file_and_error_handler_with_context answer a request whose payload panics while their handler works with 400 in place of the response of the PanicResponse that the application registers"
+spec = "src/tests/request_body_panics.rs"
+target = "lib"
+fails = [
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_page::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_page::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_page::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_that_answers_with_handle_response_inner::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_that_answers_with_handle_response_inner::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_that_answers_with_handle_response_inner::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_shell_of_the_fallback::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_shell_of_the_fallback::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_shell_of_the_fallback::when_the_payload_panics_in_its_drop::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+            | (Err(BodyFailed::Panicked), _)
+            | (_, Err(crate::owner::Stopped::Panicked)) => Refusal::ApplicationPanic,
+            (Err(BodyFailed::Errored), Ok(())) => Refusal::BodyFailed,
+"""
+replace = """
+            | (_, Err(crate::owner::Stopped::Panicked)) => Refusal::ApplicationPanic,
+            (Err(BodyFailed::Errored | BodyFailed::Panicked), Ok(())) => Refusal::BodyFailed,
+"""

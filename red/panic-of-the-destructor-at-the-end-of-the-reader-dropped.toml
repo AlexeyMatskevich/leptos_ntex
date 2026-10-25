@@ -1,0 +1,20 @@
+about = "the reader of a body drops the panic of the destructor of its payload at the end of the body or at an error of it, in place of resuming it"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_reads_it::when_it_panics_in_its_drop_at_its_end::to_leaves_the_panic_to_the_caller_of_the_reader",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_reads_it::when_it_panics_in_its_drop_after_an_error::to_leaves_the_panic_to_the_caller_of_the_reader",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                finite.wake_unread();
+                if let Err(caught) = ended {
+                    caught.resume();
+                }
+"""
+replace = """
+                finite.wake_unread();
+                drop(ended);
+"""

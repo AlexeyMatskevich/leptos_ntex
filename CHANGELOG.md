@@ -250,7 +250,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add `PanicResponse`. An application registers it with `App::state` to set
   the response to a request whose application code panicked before the
-  adapter built the response of that request; without it, that response
+  adapter returned the response of that request; without it, that response
   stays `500 Internal Server Error` with an empty body. The documentation of
   `PanicResponse` gives when the adapter calls it, what a panic in it does
   and what the adapter does with a response of it whose status is
@@ -1129,6 +1129,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   destroys that future after it ended, is reported once as well, and the runtime
   goes on. In 0.8.0 the panic of a task that `leptos::task::spawn_local` or
   `Server::spawn` started unwound out of the task into the ntex runtime.
+- Keep a panic in a poll or in the destructor of the body of the request to a
+  route of the adapter or to the future of `handle_response_inner`, such as a
+  stream that a middleware of the application puts in place of that body, from
+  unwinding into the ntex runtime in the cases that [README.md](README.md)
+  lists.
 - Contain a panic of a server function or of its server-function middleware in
   the service that `get_server_fn_service` returns, and terminate the HTTP/1
   connection of its request when the body of its response yields an error, as

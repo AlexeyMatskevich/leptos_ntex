@@ -1,0 +1,35 @@
+about = "Unbound::run calls its work outside run_app, so a panic of a poll of the payload that a RequestBody holds leaves the read of the body"
+spec = "src/tests/request_body_panics.rs"
+target = "lib"
+fails = [
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_page::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_page::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_that_answers_with_handle_response_inner::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_that_answers_with_handle_response_inner::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_server_function_that_reads_its_body::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_server_function_that_reads_its_body::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_server_function_without_body_input::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_server_function_without_body_input::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_file_of_the_fallback::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_file_of_the_fallback::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_shell_of_the_fallback::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_shell_of_the_fallback::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_static_page::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_static_page::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_file_of_the_package_directory::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_file_of_the_package_directory::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_package_directory_with_a_method_that_it_does_not_take::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_package_directory_with_a_method_that_it_does_not_take::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_of_a_mode_that_the_adapter_does_not_render::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_of_a_mode_that_the_adapter_does_not_render::when_the_payload_panics_after_a_piece::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = """
+        self.0.run(|value| work(value.get_mut()))
+"""
+replace = """
+        let value = self.0.inner.as_mut().expect("present until it is destroyed");
+        Ok(work(value.as_mut().get_mut()))
+"""

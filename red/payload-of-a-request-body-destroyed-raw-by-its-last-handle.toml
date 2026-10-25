@@ -1,0 +1,23 @@
+about = "an Unbound drops its value outside run_app and contained when it is dropped, so a panic of the destructor of the payload that the last handle of a RequestBody holds leaves the drop of that handle"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_last_handle_drops_unread::to_reports_the_panic_of_its_drop_as_a_destructor",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_its_last_handle_drops_unread::to_reports_the_panic_of_its_drop_as_a_destructor",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_head_has_the_upgrade_flag::when_its_last_handle_drops_unread::to_reports_the_panic_of_its_drop_as_a_destructor",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = """
+pub(crate) struct Unbound<T>(Unowned<T>);
+"""
+replace = """
+pub(crate) struct Unbound<T>(Unowned<T>);
+
+impl<T> Drop for Unbound<T> {
+    fn drop(&mut self) {
+        drop(self.0.inner.take());
+    }
+}
+"""

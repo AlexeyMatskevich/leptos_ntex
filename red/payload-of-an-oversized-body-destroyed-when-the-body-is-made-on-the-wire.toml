@@ -1,0 +1,33 @@
+about = "RequestBody::new drops the payload of a body whose declared length exceeds the limit itself, so a panic of its destructor is reported as that of a destructor and the routes of request_body_panics send the answer of their handler"
+spec = "src/tests/request_body_panics.rs"
+target = "lib"
+fails = [
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_page::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_that_answers_with_handle_response_inner::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_server_function_that_reads_its_body::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_server_function_without_body_input::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_file_of_the_fallback::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_shell_of_the_fallback::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_static_page::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_file_of_the_package_directory::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_the_package_directory_with_a_method_that_it_does_not_take::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+    "tests::request_body_panics::expect_a_request_whose_payload_from_a_middleware_panics::when_it_goes_to_a_route_of_a_mode_that_the_adapter_does_not_render::when_the_request_declares_a_length_beyond_the_payload_limit::to_is_answered_with_the_panic_response_and_the_next_request_is_answered",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                let state = if content_length_exceeds(req, limit) {
+                    BodyState::Oversized
+                } else {
+                    BodyState::Unissued
+                };
+"""
+replace = """
+                let (payload, state) = if content_length_exceeds(req, limit) {
+                    drop(Unbound::new(payload));
+                    (Payload::None, BodyState::Exhausted)
+                } else {
+                    (payload, BodyState::Unissued)
+                };
+"""

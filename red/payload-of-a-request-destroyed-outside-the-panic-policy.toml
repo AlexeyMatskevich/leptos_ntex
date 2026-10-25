@@ -1,0 +1,53 @@
+about = "Unbound::end drops its value outside run_app, so a panic of the destructor of the payload that a RequestBody drops in a read of the body leaves that read"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_it_panics_in_its_drop_at_its_end::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_it_panics_in_its_drop_after_an_error::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_it_panics_in_its_drop_beyond_the_limit::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_it_panics_in_its_drop_after_the_wait::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_at_its_end::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_after_an_error::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_beyond_the_limit::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_after_the_wait::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_in_its_drop_at_its_end::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_in_its_drop_after_an_error::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_in_its_drop_beyond_the_limit::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_it_panics_in_its_drop_after_the_wait::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_at_its_end::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_after_an_error::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_beyond_the_limit::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_handler_answered::when_the_reader_let_go_of_it::when_it_panics_in_its_drop_after_the_wait::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_it_panics_in_its_drop_at_its_end::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_it_panics_in_its_drop_after_an_error::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_it_panics_in_its_drop_beyond_the_limit::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_it_panics_in_its_drop_after_the_wait::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_head_has_the_upgrade_flag::when_the_handler_answered::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_the_response_is_to_head::when_it_panics_in_its_drop_at_its_end::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_the_response_is_to_head::when_it_panics_in_its_drop_after_an_error::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_the_response_is_to_head::when_it_panics_in_its_drop_beyond_the_limit::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_response_ends::when_the_response_is_to_head::when_it_panics_in_its_drop_after_the_wait::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_reader_let_go_of_it::to_stops_the_read_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_handler_answered::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_handler_answered::when_the_reader_let_go_of_it::to_stops_the_discard_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_response_ends::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_response_ends::when_the_response_is_over_http_2::to_ends_the_response_with_an_error_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_its_declared_length_exceeds_the_limit::when_it_panics_in_its_drop::when_the_response_ends::when_the_response_is_to_head::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_head_has_the_upgrade_flag::when_the_response_ends_with_no_reader_handed_out::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+    "entry::reply::request_body_specs::expect_a_request_body_whose_payload_panics::when_the_head_has_the_upgrade_flag::when_the_response_ends_with_no_reader_handed_out::when_the_response_is_to_head::to_ends_the_response_with_an_error_terminates_the_connection_and_reports_the_panic",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = """
+    pub(crate) fn end(mut self) -> Result<(), Caught> {
+        self.0.end()
+    }
+"""
+replace = """
+    pub(crate) fn end(mut self) -> Result<(), Caught> {
+        drop(self.0.inner.take());
+        Ok(())
+    }
+"""
