@@ -363,7 +363,7 @@ fn seen(held: Held, destroyed: Destroyed, effect: Effect) -> Seen {
                 destroy_future(
                     Box::pin(crate::entry::serve(
                         request,
-                        ntex::http::Payload::None,
+                        crate::entry::RequestBody::foreign(),
                         move |_, _| holding,
                     )),
                     destroyed,

@@ -1,0 +1,11 @@
+about = "the wait of RequestBody::poll_discard for the next piece of a body is one second on the routes of an application whose state holds no UnreadBodyIdle"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_wait_of_a_route_for_the_next_piece_of_a_body::to_is_five_seconds",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "const UNREAD_BODY_IDLE: Millis = Millis(5_000);"
+replace = "const UNREAD_BODY_IDLE: Millis = Millis(1_000);"

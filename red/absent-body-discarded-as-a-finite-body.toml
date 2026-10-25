@@ -1,0 +1,30 @@
+about = "RequestBody::new takes Payload::None as a body of Kind::Finite, and RequestBody::foreign makes a body of Kind::Finite without a payload, so a body that is absent or not held here is discarded as a body that ended"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_discard_of_a_request_body::when_the_request_has_no_body::to_has_nothing_to_read",
+    "entry::reply::request_body_specs::expect_the_discard_of_a_request_body::when_it_is_not_held_by_the_adapter::to_has_nothing_to_read",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            Payload::None => Kind::None,
+"""
+replace = ""
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+        Self(Kind::Foreign)
+"""
+replace = """
+        Self(Kind::Finite(Rc::new(Finite {
+            payload: RefCell::new(Payload::None),
+            state: Cell::new(BodyState::Unissued),
+            received: Cell::new(0),
+            limit: 0,
+            idle: Millis(0),
+            timer: RefCell::new(None),
+        })))
+"""

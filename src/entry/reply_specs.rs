@@ -57,6 +57,7 @@ async fn scope(version: Version, fails: bool) -> Observation {
         response,
         Exit::Service,
         PROBE_PERIOD,
+        RequestBody::foreign(),
     );
     let mut body = response.take_body();
     let original_size = body.size() == BodySize::Stream;
@@ -126,7 +127,8 @@ struct Lifetime {
     eof: bool,
     size: BodySize,
     polls: usize,
-    retained_until_drop: bool,
+    /// The producer was not dropped before the body was.
+    held_until_the_body_is_dropped: bool,
     drop_context: Option<u8>,
     cleaned: usize,
     caller: Option<u8>,
@@ -159,7 +161,7 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
         .to_http_request();
     let mut response = Reply::page(body, ResponseParts::default())
         .owned_by(life)
-        .finish(&request);
+        .finish(&request, RequestBody::foreign());
     let mut body = response.take_body();
     let size = body.size();
     let eof = if poll {
@@ -167,14 +169,14 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     } else {
         true
     };
-    let retained_until_drop = dropped.borrow().is_none();
+    let held_until_the_body_is_dropped = dropped.borrow().is_none();
     drop(body);
     drop(response);
     let result = Lifetime {
         eof,
         size,
         polls: polls.get(),
-        retained_until_drop,
+        held_until_the_body_is_dropped,
         drop_context: *dropped.borrow(),
         cleaned: cleaned.load(Ordering::SeqCst),
         caller: use_context::<Marker>().map(|v| v.0),
@@ -182,24 +184,32 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     caller.unset_with_forced_cleanup();
     result
 }
-fn preserves_lifetime(observed: &Lifetime) -> AssertionResult {
-    equal(Lifetime {
-        eof: true,
-        size: BodySize::Stream,
-        polls: 0,
-        retained_until_drop: true,
-        drop_context: Some(42),
-        cleaned: 1,
-        caller: Some(7),
-    })(observed)
+/// The [`Lifetime`] of a producer that was never polled, was dropped inside
+/// the life with its context and after its cleanup ran once, with the
+/// context of the caller current again, and that was held until the body
+/// was dropped when `held_until_the_body_is_dropped`.
+fn unpolled_inside_the_life(
+    held_until_the_body_is_dropped: bool,
+) -> impl Fn(&Lifetime) -> AssertionResult {
+    move |observed| {
+        equal(Lifetime {
+            eof: true,
+            size: BodySize::Stream,
+            polls: 0,
+            held_until_the_body_is_dropped,
+            drop_context: Some(42),
+            cleaned: 1,
+            caller: Some(7),
+        })(observed)
+    }
 }
 lets_expect! {
     expect(crate::tests::run_ntex(head_reply_of_a_life(poll))) as the_head_page_body_of_a_life {
         let poll = true;
-        to skips_producer_poll_and_preserves_its_lifetime { preserves_lifetime }
+        to skips_producer_poll_and_drops_it_inside_the_life_at_its_end { unpolled_inside_the_life(false) }
         when dropped_without_poll {
             let poll = false;
-            to preserves_the_unpolled_producer_lifetime { preserves_lifetime }
+            to preserves_the_unpolled_producer_lifetime { unpolled_inside_the_life(true) }
         }
     }
 }
@@ -570,8 +580,8 @@ fn language_of_a_page_file(
         ..Default::default()
     };
     parts.insert_header(header::CONTENT_LANGUAGE, HeaderValue::from_static("de"));
-    let response =
-        crate::files::serve(open(), Coding::NotNegotiated, &request, Some(parts)).finish(&request);
+    let response = crate::files::serve(open(), Coding::NotNegotiated, &request, Some(parts))
+        .finish(&request, RequestBody::foreign());
     (
         response.status().as_u16(),
         response
@@ -895,7 +905,7 @@ fn refused_file(refusal: FileRefusal, coding: Coding) -> (u16, Vec<(String, Stri
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response = Reply::refused(super::super::Refusal::File { refusal, coding }, Some(parts))
-        .finish(&request);
+        .finish(&request, RequestBody::foreign());
     let mut fields = response
         .headers()
         .iter()
@@ -1019,9 +1029,11 @@ fn kinds_varied_by_accept_encoding() -> Vec<RefusalKind> {
         .iter()
         .copied()
         .filter(|kind| {
-            vary_members(&Reply::refused(kind.sample(), None).finish(&request))
-                .iter()
-                .any(|member| member.eq_ignore_ascii_case("Accept-Encoding"))
+            vary_members(
+                &Reply::refused(kind.sample(), None).finish(&request, RequestBody::foreign()),
+            )
+            .iter()
+            .any(|member| member.eq_ignore_ascii_case("Accept-Encoding"))
         })
         .collect()
 }
@@ -1036,8 +1048,8 @@ fn vary_of_a_406(context: Option<&'static str>) -> Vec<String> {
         parts.insert_header(header::VARY, HeaderValue::from_static(context));
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response =
-        Reply::refused(super::super::Refusal::NotAcceptable, Some(parts)).finish(&request);
+    let response = Reply::refused(super::super::Refusal::NotAcceptable, Some(parts))
+        .finish(&request, RequestBody::foreign());
     vary_members(&response)
 }
 
@@ -1077,7 +1089,7 @@ lets_expect! {
 /// response that [`Reply::finish`] gives for [`Reply::detached`].
 fn detached_response() -> (u16, usize, BodySize) {
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::detached().finish(&request);
+    let response = Reply::detached().finish(&request, RequestBody::foreign());
     (
         response.status().as_u16(),
         response.headers().len(),
@@ -1238,7 +1250,9 @@ async fn finished_page(status: Option<u16>) -> Finished {
         ..Default::default()
     };
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::page(body, parts).owned_by(life).finish(&request);
+    let response = Reply::page(body, parts)
+        .owned_by(life)
+        .finish(&request, RequestBody::foreign());
     let finished = Finished {
         status: response.status().as_u16(),
         body: handed(response.body()),
@@ -1278,7 +1292,8 @@ fn finished_file(
         status: Some(StatusCode::from_u16(status).unwrap()),
         ..Default::default()
     };
-    let response = crate::files::serve(file, coding, &request, Some(parts)).finish(&request);
+    let response = crate::files::serve(file, coding, &request, Some(parts))
+        .finish(&request, RequestBody::foreign());
     (response.status().as_u16(), handed(response.body()))
 }
 
@@ -1286,7 +1301,7 @@ fn finished_file(
 /// [`RefusalKind::sample`] of `kind`.
 fn finished_refusal(kind: RefusalKind) -> (u16, Handed) {
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::refused(kind.sample(), None).finish(&request);
+    let response = Reply::refused(kind.sample(), None).finish(&request, RequestBody::foreign());
     (response.status().as_u16(), handed(response.body()))
 }
 
@@ -1307,7 +1322,7 @@ fn finished_with_fields(status: u16) -> Applied {
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let page = PageBody::of(futures::stream::empty());
-    let response = Reply::page(page, parts).finish(&request);
+    let response = Reply::page(page, parts).finish(&request, RequestBody::foreign());
     Applied {
         status: response.status().as_u16(),
         fields: names
@@ -1597,7 +1612,7 @@ async fn handed_out(
     response: HttpResponse,
 ) -> HttpResponse {
     match producer {
-        HandedOutBy::Handler => sent(&request, response, PROBE_PERIOD),
+        HandedOutBy::Handler => sent(&request, response, PROBE_PERIOD, RequestBody::foreign()),
         HandedOutBy::Service => {
             PREPARED.with(|prepared| *prepared.borrow_mut() = Some(response));
             let mut service = crate::get_server_fn_service(
@@ -2414,7 +2429,7 @@ async fn waiting_body(
     );
     Reply::page(PageBody::of(body), ResponseParts::default())
         .owned_by(life)
-        .finish_with(&req, PERIOD)
+        .finish_with(&req, PERIOD, RequestBody::foreign())
 }
 
 /// Serves `earlier` responses whose bodies wait once and then end, and one

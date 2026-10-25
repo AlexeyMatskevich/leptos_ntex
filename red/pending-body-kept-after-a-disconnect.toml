@@ -14,5 +14,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "                Poll::Pending => self.probe.arm(cx),\n"
-replace = "                Poll::Pending => {}\n"
+find = "                    if self.io.is_some() {\n                        self.probe.arm(cx);\n                    }\n"
+replace = ""

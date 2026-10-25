@@ -64,15 +64,13 @@ use or_poisoned::OrPoisoned;
 ///
 /// The route of the scope takes a request of every method whose path is
 /// below the served directory: for the `site_pkg_dir` `pkg`, a path that
-/// begins with `/pkg/`. Before it answers such a request whose method is
-/// neither `GET` nor `HEAD`, it reads the body of the request, unless the
-/// head of the request has the upgrade flag that
-/// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads, and it
-/// stops reading once the bytes read exceed the payload limit of server
-/// functions
-/// ([`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)).
-/// It then answers `405 Method Not Allowed` with the field
-/// `Allow: GET, HEAD`. Registered with `App::service`, the scope for the
+/// begins with `/pkg/`. It answers such a request whose method is neither
+/// `GET` nor `HEAD` with `405 Method Not Allowed` and the field
+/// `Allow: GET, HEAD`. The rustdoc of
+/// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
+/// says what the route does with the body of an HTTP/1 request that nothing
+/// reads.
+/// Registered with `App::service`, the scope for the
 /// `site_pkg_dir` `pkg` hands a request of each method for `/pkg`, the path
 /// of the directory without a trailing `/`, to the `default_service` of the
 /// `App`.
@@ -98,43 +96,38 @@ where
     let scope = ntex::web::scope(prefix.clone());
     let route = crate::entry::plain_route::<Err, _, _>(
         crate::entry::Methods::GetAndHead,
-        move |req: HttpRequest, payload| {
+        move |req: HttpRequest, _| {
             let dir = dir.clone();
             let prefix = prefix.clone();
             let canon_root = canon_root.clone();
             async move {
-                let reply = async {
-                    let raw_path = req
-                        .uri()
-                        .path()
-                        .strip_prefix(&prefix)
-                        .unwrap_or("/")
-                        .to_owned();
-                    let encodings = accepted_encodings(&req);
-                    let opened = ntex::rt::spawn_blocking(move || {
-                        let asset = crate::path::AssetPath::parse(&raw_path, depth).ok()?;
-                        let root = cached_site_root(&canon_root, &dir)?;
-                        open_static_file(&root, &asset, encodings)
-                    })
-                    .await
-                    .unwrap_or_else(|join_err| {
-                        warn_blocking_join_failed("static asset open task", &join_err);
-                        None
-                    });
+                let raw_path = req
+                    .uri()
+                    .path()
+                    .strip_prefix(&prefix)
+                    .unwrap_or("/")
+                    .to_owned();
+                let encodings = accepted_encodings(&req);
+                let opened = ntex::rt::spawn_blocking(move || {
+                    let asset = crate::path::AssetPath::parse(&raw_path, depth).ok()?;
+                    let root = cached_site_root(&canon_root, &dir)?;
+                    open_static_file(&root, &asset, encodings)
+                })
+                .await
+                .unwrap_or_else(|join_err| {
+                    warn_blocking_join_failed("static asset open task", &join_err);
+                    None
+                });
 
-                    if let Some(opened) = opened {
-                        let opened = match opened {
-                            Ok(opened) => opened,
-                            Err(()) => return Reply::refused(Refusal::NotAcceptable, None),
-                        };
-                        serve(opened.file, opened.coding, &req, None)
-                    } else {
-                        Reply::refused(Refusal::NotFound, None)
-                    }
+                if let Some(opened) = opened {
+                    let opened = match opened {
+                        Ok(opened) => opened,
+                        Err(()) => return Reply::refused(Refusal::NotAcceptable, None),
+                    };
+                    serve(opened.file, opened.coding, &req, None)
+                } else {
+                    Reply::refused(Refusal::NotFound, None)
                 }
-                .await;
-                drop(payload);
-                reply
             }
         },
     );
@@ -849,14 +842,12 @@ fn evaluate(
 ///
 /// # Methods other than `GET` and `HEAD`
 ///
-/// The route takes a request of every method. Before it answers a request
-/// whose method is neither `GET` nor `HEAD`, it reads the body of the
-/// request, unless the head of the request has the upgrade flag that
-/// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads, and it
-/// stops reading once the bytes read exceed the payload limit of server
-/// functions
-/// ([`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)).
-/// Without `LeptosOptions` in the application state, it answers as the
+/// The route takes a request of every method. The rustdoc of
+/// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
+/// says what the route does with the body of an HTTP/1 request that nothing
+/// reads.
+/// To a request whose method is neither `GET` nor `HEAD`, without
+/// `LeptosOptions` in the application state, it answers as the
 /// section "Application state" of the documentation of
 /// [`file_and_error_handler`] says. Otherwise it answers
 /// `405 Method Not Allowed` with an `Allow` field when that field names
@@ -892,17 +883,15 @@ where
 {
     // Cache the opened site root across requests (see `cached_site_root`).
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
-    let handler = move |admission: Admission, payload: Payload| {
+    let handler = move |admission: Admission, _: Payload| {
         let shell = shell.clone();
         let additional_context = additional_context.clone();
         let canon_root = canon_root.clone();
         async move {
             if !matches!(*admission.http().method(), Method::GET | Method::HEAD) {
-                return unlisted_method(admission.http(), payload, &canon_root).await;
+                return unlisted_method(admission.http(), &canon_root).await;
             }
-            let reply = serve_get_or_head(admission, canon_root, additional_context, shell).await;
-            drop(payload);
-            reply
+            serve_get_or_head(admission, canon_root, additional_context, shell).await
         }
     };
     crate::entry::route::<Err, _, _>(crate::entry::Methods::Any, move || handler).into_route()
@@ -985,10 +974,7 @@ where
 }
 
 /// The answer of the route of [`file_and_error_handler_with_context`] to
-/// `req`, whose method is neither `GET` nor `HEAD`, after
-/// [`drain_payload`](crate::server_fn::handlers::drain_payload) returned for
-/// `req` and `payload`, its body, with the payload limit of server
-/// functions.
+/// `req`, whose method is neither `GET` nor `HEAD`.
 ///
 /// Without `LeptosOptions` in the application state, the answer is the
 /// refusal of [`options`](crate::entry::options). Otherwise it is
@@ -997,13 +983,7 @@ where
 /// [`site_file`] finds a file at the path of `req`, then the methods of
 /// [`passed`](crate::entry::passed) for `req` that it does not hold yet, in
 /// their order.
-async fn unlisted_method(
-    req: &HttpRequest,
-    payload: Payload,
-    canon_root: &Arc<RootCache>,
-) -> Reply {
-    let limit = crate::config::server_fn_config(req).payload_limit;
-    crate::server_fn::handlers::drain_payload(req, payload, limit).await;
+async fn unlisted_method(req: &HttpRequest, canon_root: &Arc<RootCache>) -> Reply {
     let options = match crate::entry::options(req) {
         Ok(options) => options,
         Err(refusal) => return Reply::refused(refusal, None),

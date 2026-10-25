@@ -1,0 +1,16 @@
+about = "RequestBody::reader hands out Payload::None for a body of Kind::Passthrough, so the payload stays with the body and its discard drops it under a reader"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_discard_of_a_request_body::when_the_head_has_the_upgrade_flag::when_a_reader_holds_it::to_leaves_it_to_the_reader",
+    "entry::reply::request_body_specs::expect_the_readers_of_a_request_body::when_the_head_has_the_upgrade_flag::to_are_the_first_that_takes_it_as_it_is_and_none_other",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            Kind::Passthrough(payload) => payload.take().unwrap_or_default(),
+"""
+replace = """
+            Kind::Passthrough(_) => Payload::None,
+"""

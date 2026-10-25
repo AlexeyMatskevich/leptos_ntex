@@ -10,20 +10,20 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        body,\n        io,\n        head_only,\n        probe: Probe {\n"
-replace = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n) -> ResponseBody<Body> {\n    closing(body, io, head_only, period, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        body,\n        io,\n        head_only,\n        closes,\n        probe: Probe {\n"
+find = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: RequestBody,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        head_only,\n"
+replace = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: RequestBody,\n) -> ResponseBody<Body> {\n    closing(body, io, head_only, period, request, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: RequestBody,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        head_only,\n        closes,\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    head_only: bool,\n    probe: Probe,\n}\n"
-replace = "    head_only: bool,\n    closes: bool,\n    probe: Probe,\n}\n"
+find = "    head_only: bool,\n    probe: Probe,\n    /// The body of the request.\n"
+replace = "    head_only: bool,\n    closes: bool,\n    probe: Probe,\n    /// The body of the request.\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "        if self.head_only {\n            return Poll::Ready(None);\n        }\n        let result = self.body.poll_next_chunk(cx);\n"
-replace = "        let result = if self.head_only {\n            Poll::Ready(None)\n        } else {\n            self.body.poll_next_chunk(cx)\n        };\n        if matches!(result, Poll::Ready(None))\n            && self.closes\n            && let Some(io) = &self.io\n        {\n            io.close();\n        }\n"
+find = "        self.request.poll_discard(cx).map(|()| None)\n"
+replace = "        if self.closes\n            && let Some(io) = &self.io\n        {\n            io.close();\n        }\n        self.request.poll_discard(cx).map(|()| None)\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "            None => contained(body, io, head_only, period),\n"
-replace = "            None => {\n                let closes = delimited_by_close(version, body.size());\n                closing(body, io, head_only, period, closes)\n            }\n"
+find = "            None => contained(body, io, head_only, period, request),\n"
+replace = "            None => {\n                let closes = delimited_by_close(version, body.size());\n                closing(body, io, head_only, period, request, closes)\n            }\n"

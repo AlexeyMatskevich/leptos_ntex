@@ -65,6 +65,32 @@ pub struct LeptosServerFnConfig {
     /// frame, or a reassembled fragmented message); the rustdoc of
     /// `NtexRequest::try_into_websocket` states the close code of a frame
     /// that the exchange refuses.
+    ///
+    /// The routes that the functions of this crate build use the same limit
+    /// for the body of a request over HTTP/1 whose head does not have the
+    /// upgrade flag that
+    /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads. The
+    /// reader of that body is what such a route hands to the service of a
+    /// server function, with what that service makes of it. While a reader
+    /// holds the body, the route does not read it. Otherwise the route reads
+    /// what is left of the body and drops it:
+    ///
+    /// - before it hands the head of its response to ntex, when no reader
+    ///   holds the body once its handler answered;
+    /// - before the body of its response ends, after that body is dropped,
+    ///   when a reader held the body when its handler answered and none holds
+    ///   it then.
+    ///
+    /// It stops at the end of the body or at an error of it; once the bytes of
+    /// the body that the reader and the route took exceed this limit; and once
+    /// no piece of the body has reached the connection for 5 seconds after the
+    /// route found none waiting. It does not read a body whose declared
+    /// `Content-Length` exceeds this limit.
+    ///
+    /// The routes that the functions of this crate build hand out the body
+    /// of a request over HTTP/1 whose head has the upgrade flag as its
+    /// reader, as it is, and drop that body without a poll of it when no
+    /// reader took it.
     pub payload_limit: usize,
     /// Buffer size for the WebSocket mpsc channels used by streaming
     /// server functions. Larger values allow bursts at the cost of

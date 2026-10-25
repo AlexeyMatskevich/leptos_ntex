@@ -1,0 +1,15 @@
+about = "the Reader sets BodyState::Ended at the end or an error of the payload without dropping the payload, so the payload stays with the body after it ended"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_discard_of_a_request_body::when_a_reader_took_its_end::to_has_nothing_to_read",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            Poll::Ready(Some(Err(_)) | None) => finite.drop_in(BodyState::Ended),
+"""
+replace = """
+            Poll::Ready(Some(Err(_)) | None) => finite.state.set(BodyState::Ended),
+"""

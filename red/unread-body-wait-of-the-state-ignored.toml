@@ -1,0 +1,11 @@
+about = "RequestBody::of_route takes the default wait for the next piece of a body whatever UnreadBodyIdle the state of the application holds"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_wait_of_a_route_for_the_next_piece_of_a_body::when_the_state_of_the_application_holds_a_wait::to_is_that_wait",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = ".map_or(UNREAD_BODY_IDLE, |idle| idle.0);"
+replace = ".map_or(UNREAD_BODY_IDLE, |_| UNREAD_BODY_IDLE);"

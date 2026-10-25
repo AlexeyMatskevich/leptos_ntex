@@ -5,5 +5,5 @@ fails = ["tests::head_containment::expect_the_streamed_route::to_answers_head_wi
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "        if self.head_only {\n            return Poll::Ready(None);\n        }\n"
+find = "        if self.head_only {\n            self.body = None;\n        }\n"
 replace = ""

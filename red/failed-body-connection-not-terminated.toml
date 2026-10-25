@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "                Poll::Ready(Some(Err(_))) => io.terminate(),\n"
-replace = "                Poll::Ready(Some(Err(_))) => {}\n"
+find = "                    if let Some(io) = &self.io {\n                        io.terminate();\n                    }\n"
+replace = ""

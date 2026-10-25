@@ -1,0 +1,18 @@
+about = "RequestBody::poll_discard leaves the payload of a request whose head has the upgrade flag in the body when no reader took it, so the payload is dropped only with the last clone of the body"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_discard_of_a_request_body::when_the_head_has_the_upgrade_flag::to_drops_it_without_reading_it",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            Kind::Passthrough(payload) => {
+                drop(payload.take());
+                Poll::Ready(())
+            }
+"""
+replace = """
+            Kind::Passthrough(_) => Poll::Ready(()),
+"""

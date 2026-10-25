@@ -34,7 +34,9 @@ mod fields;
 mod reply;
 
 use fields::{FieldClass, FieldRule, field_rule, merge};
-pub(crate) use reply::{Reply, forbids_content, switching_fields, terminating};
+#[cfg(test)]
+pub(crate) use reply::UnreadBodyIdle;
+pub(crate) use reply::{Reply, RequestBody, forbids_content, switching_fields, terminating};
 
 use crate::files::{Coding, FileRefusal};
 use crate::owner::{Life, OwnerContextFuture, Tasks};
@@ -660,10 +662,7 @@ pub(crate) enum Unlisted {
     /// reads.
     ToFallback,
     /// The resource answers the request with [`Refusal::UnlistedMethod`],
-    /// whose `allow` holds the methods that its routes take, after
-    /// [`drain_payload`](crate::server_fn::handlers::drain_payload) returned
-    /// for the request and its body, with the payload limit of server
-    /// functions.
+    /// whose `allow` holds the methods that its routes take.
     MethodNotAllowed,
 }
 
@@ -705,17 +704,11 @@ pub(crate) fn resource<Err: ErrorRenderer>(
 }
 
 /// The route that answers each request with [`Refusal::UnlistedMethod`]
-/// of `allow`, after
-/// [`drain_payload`](crate::server_fn::handlers::drain_payload) returned for
-/// the request and its body, with the payload limit of server functions.
+/// of `allow`.
 fn unlisted_method<Err: ErrorRenderer>(allow: Vec<Method>) -> Bound<Err> {
-    plain_route(Methods::Any, move |req, payload| {
+    plain_route(Methods::Any, move |_, _| {
         let allow = allow.clone();
-        async move {
-            let limit = crate::config::server_fn_config(&req).payload_limit;
-            crate::server_fn::handlers::drain_payload(&req, payload, limit).await;
-            Reply::refused(Refusal::UnlistedMethod { allow }, None)
-        }
+        async move { Reply::refused(Refusal::UnlistedMethod { allow }, None) }
     })
 }
 
@@ -726,7 +719,7 @@ fn unlisted_method<Err: ErrorRenderer>(allow: Vec<Method>) -> Bound<Err> {
 /// [`registration_scope`](crate::request::registration_scope), which panics
 /// as its rustdoc says, then `setup`, which gives the handler. Each request
 /// is answered through [`plain_route`]: the handler receives it as an
-/// [`Admission`], with its body.
+/// [`Admission`], with the reader of its body.
 pub(crate) fn route<Err, H, Fut>(methods: Methods, setup: impl FnOnce() -> H) -> Bound<Err>
 where
     Err: ErrorRenderer,
@@ -745,12 +738,11 @@ where
 type Handler = Box<dyn Fn(HttpRequest, Payload) -> LocalBoxFuture<'static, Reply>>;
 
 /// Builds a route of the adapter for `methods` that answers each request
-/// with `handler`, through [`serve`].
+/// with `handler`, through [`serve`], with the body of the request of
+/// [`RequestBody::of_route`].
 ///
-/// The handler receives the request and its body. A handler that does not
-/// read the body is to hold it until its reply is ready; `plain_route` does
-/// not hold the body for it. The route holds the handler in an
-/// [`AppHeld`](crate::owner::AppHeld).
+/// The handler receives the request and the reader of its body. The route
+/// holds the handler in an [`AppHeld`](crate::owner::AppHeld).
 pub(crate) fn plain_route<Err, H, Fut>(methods: Methods, handler: H) -> Bound<Err>
 where
     Err: ErrorRenderer,
@@ -769,33 +761,40 @@ where
 fn held<Err: ErrorRenderer>(handler: Rc<crate::owner::AppHeld<Handler>>) -> Route<Err> {
     bind(move |req, payload| {
         let handler = Rc::clone(&handler);
-        serve(req, payload, move |req, payload| handler(req, payload))
+        let body = RequestBody::of_route(&req, payload);
+        serve(req, body, move |req, payload| handler(req, payload))
     })
 }
 
-/// Answers `req`, whose body is `payload`, with the reply of `handler`,
-/// which [`Reply::finish`] makes the response that ntex sends. `handler`
-/// and [`Reply::finish`] run in [`guarded`](crate::owner::guarded): when
-/// they panic, the answer is the reply of [`Refusal::ApplicationPanic`].
+/// Answers `req`, whose body is `body`, with the reply of `handler`, called
+/// with `req` and the reader of [`RequestBody::reader`], which
+/// [`Reply::finish`] makes the response that ntex sends, with `body`.
+/// `handler` and [`Reply::finish`] run in
+/// [`guarded`](crate::owner::guarded): when they panic, the answer is the
+/// reply of [`Refusal::ApplicationPanic`]. Either response is returned once
+/// [`RequestBody::discard`] of `body` returned.
 pub(crate) fn serve<Fut>(
     req: HttpRequest,
-    payload: Payload,
+    body: RequestBody,
     handler: impl FnOnce(HttpRequest, Payload) -> Fut,
 ) -> impl Future<Output = HttpResponse>
 where
     Fut: Future<Output = Reply>,
 {
     let request = req.clone();
+    let exit = body.clone();
     let answer = crate::owner::guarded(move || async move {
-        let reply = handler(req.clone(), payload).await;
-        reply.finish(&req)
+        let reply = handler(req.clone(), body.reader()).await;
+        reply.finish(&req, body)
     });
     async move {
-        answer
+        let response = answer
             .await
             .unwrap_or_else(|crate::owner::Stopped::Panicked| {
-                Reply::refused(Refusal::ApplicationPanic, None).finish(&request)
-            })
+                Reply::refused(Refusal::ApplicationPanic, None).finish(&request, exit.clone())
+            });
+        exit.discard().await;
+        response
     }
 }
 

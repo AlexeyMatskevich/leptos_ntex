@@ -1,0 +1,16 @@
+about = "RequestBody::new checks the declared length of a body against usize::MAX in place of the payload limit, so a body declared beyond the limit is handed to the reader and read by RequestBody::poll_discard"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_discard_of_a_request_body::when_its_declared_length_exceeds_the_limit::to_drops_it_without_reading_it",
+    "entry::reply::request_body_specs::expect_the_readers_of_a_request_body::when_its_declared_length_exceeds_the_limit::to_take_nothing",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                let (payload, state) = if content_length_exceeds(req, limit) {
+"""
+replace = """
+                let (payload, state) = if content_length_exceeds(req, usize::MAX) {
+"""

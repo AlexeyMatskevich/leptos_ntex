@@ -1490,14 +1490,17 @@ fn stored_fields_not_of_the_file(entries: &[Entry]) -> Vec<(Entry, Form, String)
 /// The application of an entry over its `Site`: the options of the site,
 /// the payload limit [`LIMIT`], the routes of the entry, and `421
 /// Misdirected Request`, a status that no entry names, for a request that
-/// no route takes.
+/// no route takes; with a base `App` and a payload limit, those added to
+/// that `App` in place of [`LIMIT`].
 macro_rules! application {
-    ($entry:expr, $site:expr) => {{
+    ($entry:expr, $site:expr) => {
+        application!(App::new(), $entry, $site, LIMIT)
+    };
+    ($app:expr, $entry:expr, $site:expr, $limit:expr) => {{
         let entry: Entry = $entry;
         let site: Site = $site;
-        App::new()
-            .state(site.options.clone())
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit(LIMIT))
+        $app.state(site.options.clone())
+            .state(crate::LeptosServerFnConfig::new().with_payload_limit($limit))
             .default_service(ntex::web::to(|| async {
                 HttpResponse::build(StatusCode::MISDIRECTED_REQUEST).finish()
             }))
@@ -2844,6 +2847,319 @@ fn provocations_answered_otherwise() -> Vec<(RefusalKind, Entry)> {
         .collect()
 }
 
+/// The payload limit of server functions in the applications of
+/// [`responses_after`]: above [`GIVEN`], so that a body of [`GIVEN`] bytes
+/// is within it.
+const BODY_LIMIT: usize = 512 * 1024;
+
+/// The length of a body within [`BODY_LIMIT`] that a request of
+/// [`responses_after`] carries: far above what ntex 3.12.3 decodes of a body
+/// ahead of a handler that does not read it. While the stream of the body
+/// holds fewer than 32 768 bytes (`MAX_BUFFER_SIZE` and `feed_data` of
+/// `ntex_util::channel::bstream` in ntex-util 3.6.1), the dispatcher decodes
+/// every item that its read buffer holds (`poll_request_payload_inner` of
+/// `ntex::http::h1::dispatcher` in ntex 3.12.3). Once it decoded the end of
+/// the body, its arm of `PayloadItem::Eof` drops the side of the stream that
+/// the dispatcher holds, and neither the `ConnectionType::Close` of
+/// `send_response` nor the `PayloadDropped` of `poll_request_payload_inner`
+/// follows from a handler that dropped the body.
+const GIVEN: usize = 256 * 1024;
+
+/// The length of the body of [`GivenBody::Short`]: within what ntex decodes
+/// ahead, as [`GIVEN`] gives.
+const SHORT: usize = 1024;
+
+/// The bytes of its input that [`TakesAPartOfItsInput`] takes at least.
+const PART: usize = 128 * 1024;
+
+/// The bytes of a body of [`GivenBody::Stalled`] that are sent: [`PART`]
+/// and 1 KiB more.
+const SENT_BEFORE_THE_STALL: usize = PART + 1024;
+
+/// The length of the last chunk of a body of [`GivenBody::ReadBeyond`]:
+/// above what ntex decodes ahead, as [`GIVEN`] gives, so that the end of the
+/// body has not been decoded when the adapter stops at the limit.
+const LAST_CHUNK: usize = 64 * 1024;
+
+/// The wait of the adapter for the next piece of a body that nothing reads,
+/// in the applications of [`responses_after`].
+const IDLE: ntex::time::Millis = ntex::time::Millis(100);
+
+/// A body that a request of [`responses_after`] carries. The classes
+/// within [`BODY_LIMIT`] carry the framing of the request: a body whose
+/// length `content-length` declares, or a body in chunked coding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GivenBody {
+    /// [`SHORT`] bytes in one chunk of the framing, sent whole, then the
+    /// request of [`next_request`] on the same connection.
+    Short(Framing),
+    /// [`GIVEN`] bytes in one chunk of the framing, sent whole, then the
+    /// request of [`next_request`] on the same connection.
+    Within(Framing),
+    /// [`GIVEN`] bytes in one chunk of the framing, of which the first
+    /// [`SENT_BEFORE_THE_STALL`] are sent, after the size line of the chunk
+    /// in chunked coding, and nothing after them.
+    Stalled(Framing),
+    /// [`BODY_LIMIT`] + [`GIVEN`] bytes, which `content-length` declares,
+    /// sent whole, then the request of [`next_request`]: far above what ntex
+    /// decodes ahead, as [`GIVEN`] gives, so that the end of the body has not
+    /// been decoded when the adapter drops the body unread.
+    DeclaredBeyond,
+    /// Two chunks of [`GIVEN`] bytes and one of [`LAST_CHUNK`] bytes in
+    /// chunked coding, [`LAST_CHUNK`] bytes more than [`BODY_LIMIT`], sent
+    /// whole, then the request of [`next_request`]. Without the first
+    /// [`PART`] bytes, they are within [`BODY_LIMIT`].
+    ReadBeyond,
+}
+
+/// The method of a request of [`responses_after`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AskedBy {
+    /// The method of the request of the entry.
+    ItsMethod,
+    /// HEAD.
+    Head,
+    /// PUT.
+    Put,
+}
+
+/// Whether the server function of `entry` reads the body of its request:
+/// the functions whose arguments are read from the body, which read it also
+/// when they have none.
+fn reads_its_body(entry: Entry) -> bool {
+    matches!(
+        entry,
+        Entry::FunctionResult
+            | Entry::FunctionStream
+            | Entry::FunctionError
+            | Entry::FunctionFormRedirect
+            | Entry::FunctionAtItsPath
+    )
+}
+
+/// The requests of the table of `body`: each entry of [`Entry::ALL`] by its
+/// method, by HEAD when [`method`] gives [`Methods::GetAndHead`] for it, and
+/// by PUT when its route is the route of `file_and_error_handler`, except:
+///
+/// - [`Entry::DeclaredTooLarge`] and [`Entry::ReadTooLarge`]: with the body of
+///   [`responses_after`] in place of theirs, under [`BODY_LIMIT`], their
+///   requests are those of [`Entry::FunctionResult`]; the bodies beyond the
+///   limit are [`GivenBody::DeclaredBeyond`] and [`GivenBody::ReadBeyond`];
+/// - [`Entry::RefusedHandshake`]: the head of its request has the upgrade
+///   flag, and the adapter does not read the body of such a request (the arm
+///   of `Kind::Passthrough` in `RequestBody::new`, which the leaves of the
+///   upgrade flag in `server_fn_http`, `method_ownership`, `file_fallback`
+///   and `protocol_contract` hold);
+/// - for [`GivenBody::Stalled`], the entries for which [`reads_its_body`]
+///   holds: their function holds the reader of the body while it waits for
+///   the rest, and a body whose reader is held is not read by the adapter.
+fn asked(body: GivenBody) -> Vec<(Entry, AskedBy)> {
+    let mut asked = Vec::new();
+    for &entry in Entry::ALL {
+        let excluded = matches!(
+            entry,
+            Entry::DeclaredTooLarge | Entry::ReadTooLarge | Entry::RefusedHandshake
+        ) || (matches!(body, GivenBody::Stalled(_)) && reads_its_body(entry));
+        if excluded {
+            continue;
+        }
+        asked.push((entry, AskedBy::ItsMethod));
+        if method(entry) == Methods::GetAndHead {
+            asked.push((entry, AskedBy::Head));
+        }
+        if matches!(
+            entry,
+            Entry::FallbackShell
+                | Entry::FallbackFile
+                | Entry::FallbackRefusedCoding
+                | Entry::FallbackFailedPrecondition
+                | Entry::FallbackUnsatisfiableRange
+                | Entry::FallbackMalformedRange
+        ) {
+            asked.push((entry, AskedBy::Put));
+        }
+    }
+    asked
+}
+
+/// `GET /next` with `connection: close`, which the applications of
+/// [`responses_after`] answer with `200` and [`NEXT_BODY`].
+fn next_request() -> Call {
+    Call::get("/next")
+        .header("host", "example.test")
+        .header("connection", "close")
+}
+
+/// The bytes on the wire of `call`, whose body is replaced, with `body`, and
+/// of the request of [`next_request`] after it, unless `body` is
+/// [`GivenBody::Stalled`].
+fn sent_with(call: Call, body: GivenBody) -> Vec<u8> {
+    let given = vec![b'a'; GIVEN];
+    let mut bytes = match body {
+        GivenBody::Short(framing) => {
+            wire::request(&call.body([vec![b'a'; SHORT]]), Version::Http11, framing)
+        }
+        GivenBody::Within(framing) => wire::request(&call.body([given]), Version::Http11, framing),
+        GivenBody::Stalled(framing) => {
+            let mut bytes = wire::request(&call.body([given]), Version::Http11, framing);
+            let head = bytes
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .map_or(0, |at| at + 4);
+            let size_line = match framing {
+                Framing::ContentLength => 0,
+                Framing::Chunked => format!("{GIVEN:x}\r\n").len(),
+            };
+            bytes.truncate(head + size_line + SENT_BEFORE_THE_STALL);
+            return bytes;
+        }
+        GivenBody::DeclaredBeyond => wire::request(
+            &call.body([vec![b'a'; BODY_LIMIT + GIVEN]]),
+            Version::Http11,
+            Framing::ContentLength,
+        ),
+        GivenBody::ReadBeyond => wire::request(
+            &call.body([given.clone(), given, vec![b'a'; LAST_CHUNK]]),
+            Version::Http11,
+            Framing::Chunked,
+        ),
+    };
+    bytes.extend(wire::request(
+        &next_request(),
+        Version::Http11,
+        Framing::ContentLength,
+    ));
+    bytes
+}
+
+/// The number of responses that a client of HTTP/1.1 reads until the server
+/// ends the connection, after it sent the bytes of [`sent_with`] for `call`
+/// and `body` to the application of `entry` under [`BODY_LIMIT`], with
+/// [`IDLE`] as the wait of the adapter for the next piece of a body, and
+/// with a route at `/next` that answers [`next_request`].
+fn responses_after(entry: Entry, call: Call, body: GivenBody) -> Result<usize, String> {
+    responses_under(None, entry, call, body)
+}
+
+/// [`responses_after`], with the application under [`BodyLayer`] of `layer`
+/// when there is one.
+fn responses_under(
+    layer: Option<Layer>,
+    entry: Entry,
+    call: Call,
+    body: GivenBody,
+) -> Result<usize, String> {
+    let bytes = sent_with(call, body);
+    on_stand(entry, move || async move {
+        let site = site(entry).await;
+        let root = site.root.clone();
+        let app = App::new().state(crate::entry::UnreadBodyIdle(IDLE)).route(
+            "/next",
+            ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
+        );
+        let app = application!(app, entry, site, BODY_LIMIT);
+        let mut peer = match layer {
+            None => MemoryPeer::serve(app).await,
+            Some(layer) => MemoryPeer::serve(app.middleware(BodyLayer(layer))).await,
+        };
+        peer.send(&bytes);
+        let ended = peer.read_to_end().await;
+        drop(root);
+        ended.status_lines
+    })
+}
+
+/// The requests of [`asked`] for each of `bodies` after which a client reads
+/// another number of responses than `expected` by [`responses_after`], each
+/// with its body and what it read.
+fn answered_otherwise(
+    bodies: &[GivenBody],
+    expected: usize,
+) -> Vec<(Entry, AskedBy, GivenBody, String)> {
+    bodies
+        .iter()
+        .flat_map(|&body| asked(body).into_iter().map(move |asked| (body, asked)))
+        .filter_map(|(body, (entry, asked))| {
+            let (call, _) = request(entry);
+            let call = match asked {
+                AskedBy::ItsMethod => call,
+                AskedBy::Head => Call {
+                    method: "HEAD",
+                    ..call
+                },
+                AskedBy::Put => Call {
+                    method: "PUT",
+                    ..call
+                },
+            };
+            match responses_after(entry, call, body) {
+                Ok(read) if read == expected => None,
+                Ok(read) => Some((
+                    entry,
+                    asked,
+                    body,
+                    format!("{read} responses, not {expected}"),
+                )),
+                Err(failure) => Some((entry, asked, body, failure)),
+            }
+        })
+        .collect()
+}
+
+#[server(
+    name = TakesAPartOfItsInput,
+    prefix = "/api",
+    endpoint = "takes_a_part_of_its_input",
+    input = server_fn::codec::StreamingText,
+    output = server_fn::codec::StreamingText,
+    server = crate::NtexServerFnBackend
+)]
+async fn takes_a_part_of_its_input(
+    input: server_fn::codec::TextStream,
+) -> Result<server_fn::codec::TextStream, ServerFnError> {
+    use futures::StreamExt;
+    let mut input = input.into_inner();
+    let mut taken = 0;
+    while taken < PART {
+        match input.next().await.transpose()? {
+            Some(piece) => taken += piece.len(),
+            None => break,
+        }
+    }
+    let taken = taken.to_string();
+    Ok(server_fn::codec::TextStream::new(
+        futures::stream::once(async move { Ok(taken) }).chain(futures::stream::poll_fn(
+            move |_| {
+                let _held = &input;
+                std::task::Poll::Ready(None)
+            },
+        )),
+    ))
+}
+
+/// Each of `bodies` with [`responses_under`] `layer` for a request of
+/// [`TakesAPartOfItsInput`] with that body: the function takes the pieces
+/// of its input until it took [`PART`] bytes or the input ended, and the
+/// stream of its output, which holds that input until it is dropped, yields
+/// the number of bytes taken and ends.
+fn responses_after_a_function_that_took_a_part(
+    bodies: &[GivenBody],
+    layer: Option<Layer>,
+) -> Vec<(GivenBody, Result<usize, String>)> {
+    crate::register_explicit::<TakesAPartOfItsInput>();
+    let call = Call::post(TakesAPartOfItsInput::PATH)
+        .header("host", "example.test")
+        .header("content-type", "text/plain")
+        .header("accept", "text/plain");
+    bodies
+        .iter()
+        .map(|&body| {
+            let responses = responses_under(layer, Entry::FunctionStream, call.clone(), body);
+            (body, responses)
+        })
+        .collect()
+}
+
 lets_expect! {
     expect(misanswered(Entry::ALL)) as the_entries_of_the_adapter {
         to are_each_answered_by_their_own_handler { equal(Vec::<(Entry, String)>::new()) }
@@ -3300,5 +3616,128 @@ lets_expect! {
     }
     expect(provocations_answered_otherwise()) as the_entries_provoking_the_refusals {
         to are_answered_by_the_adapter_with_the_status_of_the_refusal { equal(Vec::<(RefusalKind, Entry)>::new()) }
+    }
+}
+
+/// `framing` with the number of responses that a client of HTTP/1.1 reads
+/// until the server ends the connection, after it sent a POST to `/` with
+/// a body of [`GIVEN`] bytes in one chunk of `framing` and then the request
+/// of [`next_request`], to an
+/// application under [`BODY_LIMIT`] whose route at `/` is a route of the
+/// adapter whose handler unwinds, as a panic does, with
+/// `std::panic::resume_unwind`, which does not call the panic hook, and
+/// whose route at `/next` answers [`next_request`].
+fn responses_after_a_handler_that_panicked(framing: Framing) -> (Framing, usize) {
+    let bytes = sent_with(
+        Call::post("/").header("host", "example.test"),
+        GivenBody::Within(framing),
+    );
+    crate::tests::run_ntex(async move {
+        let app = App::new()
+            .state(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
+            .route(
+                "/next",
+                ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
+            )
+            .route(
+                "/",
+                crate::entry::plain_route::<DefaultError, _, _>(
+                    crate::entry::Methods::Any,
+                    |_, _| async {
+                        std::panic::resume_unwind(Box::new("the handler of the route unwinds"))
+                    },
+                )
+                .into_route(),
+            );
+        let mut peer = MemoryPeer::serve(app).await;
+        peer.send(&bytes);
+        (framing, peer.read_to_end().await.status_lines)
+    })
+}
+
+lets_expect! {
+    expect(answered_otherwise(&bodies, responses)) as the_entries_given_a_request_body {
+        let bodies = [
+            GivenBody::Short(Framing::ContentLength),
+            GivenBody::Short(Framing::Chunked),
+            GivenBody::Within(Framing::ContentLength),
+            GivenBody::Within(Framing::Chunked),
+        ];
+        let responses = 2;
+
+        to answer_the_next_request_on_the_connection {
+            equal(Vec::<(Entry, AskedBy, GivenBody, String)>::new())
+        }
+        when it_stalls_after_its_first_piece {
+            let bodies = [GivenBody::Stalled(Framing::ContentLength), GivenBody::Stalled(Framing::Chunked)];
+            let responses = 1;
+            to end_the_connection_after_their_answer {
+                equal(Vec::<(Entry, AskedBy, GivenBody, String)>::new())
+            }
+        }
+        when its_declared_length_exceeds_the_limit_and_it_runs_beyond_what_ntex_decodes_ahead {
+            let bodies = [GivenBody::DeclaredBeyond];
+            let responses = 1;
+            to end_the_connection_after_their_answer {
+                equal(Vec::<(Entry, AskedBy, GivenBody, String)>::new())
+            }
+        }
+        when it_exceeds_the_limit_once_read_by_more_than_ntex_decodes_ahead {
+            let bodies = [GivenBody::ReadBeyond];
+            let responses = 1;
+            to end_the_connection_after_their_answer {
+                equal(Vec::<(Entry, AskedBy, GivenBody, String)>::new())
+            }
+        }
+    }
+    expect(responses_after_a_function_that_took_a_part(&bodies, layer)) as the_streamed_answer_of_a_function_that_took_a_part_of_its_input {
+        let bodies = [GivenBody::Within(Framing::ContentLength), GivenBody::Within(Framing::Chunked)];
+        let layer = None;
+
+        to leaves_the_connection_to_the_next_request {
+            equal(vec![
+                (GivenBody::Within(Framing::ContentLength), Ok(2)),
+                (GivenBody::Within(Framing::Chunked), Ok(2)),
+            ])
+        }
+        when a_layer_of_the_application_reencodes_the_body_of_the_answer {
+            let bodies = [GivenBody::Within(Framing::ContentLength)];
+            let layer = Some(Layer::Reencoding);
+            to leaves_the_connection_to_the_next_request {
+                equal(vec![(GivenBody::Within(Framing::ContentLength), Ok(2))])
+            }
+        }
+        when a_layer_of_the_application_appends_to_the_body_of_the_answer {
+            let bodies = [GivenBody::Within(Framing::ContentLength)];
+            let layer = Some(Layer::Appending);
+            to leaves_the_connection_to_the_next_request {
+                equal(vec![(GivenBody::Within(Framing::ContentLength), Ok(2))])
+            }
+        }
+        when a_layer_of_the_application_reads_the_body_of_the_answer_before_its_head {
+            let bodies = [GivenBody::Within(Framing::ContentLength)];
+            let layer = Some(Layer::Buffering);
+            to leaves_the_connection_to_the_next_request {
+                equal(vec![(GivenBody::Within(Framing::ContentLength), Ok(2))])
+            }
+        }
+        when the_rest_stalls {
+            let bodies = [GivenBody::Stalled(Framing::ContentLength), GivenBody::Stalled(Framing::Chunked)];
+            to ends_the_connection_after_the_answer {
+                equal(vec![
+                    (GivenBody::Stalled(Framing::ContentLength), Ok(1)),
+                    (GivenBody::Stalled(Framing::Chunked), Ok(1)),
+                ])
+            }
+        }
+        when the_rest_exceeds_the_limit_only_with_that_part_by_more_than_ntex_decodes_ahead {
+            let bodies = [GivenBody::ReadBeyond];
+            to ends_the_connection_after_the_answer { equal(vec![(GivenBody::ReadBeyond, Ok(1))]) }
+        }
+    }
+    expect([Framing::ContentLength, Framing::Chunked].map(responses_after_a_handler_that_panicked)) as the_answer_to_a_panic_of_a_handler_given_a_request_body {
+        to leaves_the_connection_to_the_next_request {
+            equal([(Framing::ContentLength, 2), (Framing::Chunked, 2)])
+        }
     }
 }

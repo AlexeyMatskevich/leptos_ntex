@@ -1,0 +1,17 @@
+about = "RequestBody::of_route takes usize::MAX as the limit in place of the payload limit of server functions that the state of the application gives, so a route reads a body that nothing reads past that limit, and reads a body whose declared length exceeds it"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_given_a_request_body::when_its_declared_length_exceeds_the_limit_and_it_runs_beyond_what_ntex_decodes_ahead::to_end_the_connection_after_their_answer",
+    "tests::reply_contract::expect_the_entries_given_a_request_body::when_it_exceeds_the_limit_once_read_by_more_than_ntex_decodes_ahead::to_end_the_connection_after_their_answer",
+    "tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::when_the_rest_exceeds_the_limit_only_with_that_part_by_more_than_ntex_decodes_ahead::to_ends_the_connection_after_the_answer",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+        let limit = crate::config::server_fn_config(req).payload_limit;
+"""
+replace = """
+        let limit = usize::MAX;
+"""

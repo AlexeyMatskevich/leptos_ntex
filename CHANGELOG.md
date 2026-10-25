@@ -214,15 +214,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Take a request of every method in the route of `file_and_error_handler`
   and `file_and_error_handler_with_context`, which in 0.8.0 took `GET` and
   `HEAD` alone. The section "Methods other than `GET` and `HEAD`" of the
-  rustdoc of `file_and_error_handler_with_context` gives how the route reads
-  the body of a request of another method and answers it. Such a request no
-  longer passes the route by; the section "Recommended ntex wiring" of the
-  README says what the `default_service` of an `App` of ntex 3.12.3 does with
-  a request that it receives. With the route of `file_and_error_handler*`
-  registered at `/{tail}*`, a route that the application registers with
-  `App::route` after it receives a request whose method is neither `GET` nor
-  `HEAD` only as the section "Methods other than `GET` and `HEAD`" of the
-  rustdoc of `file_and_error_handler_with_context` says. Migration: register
+  rustdoc of `file_and_error_handler_with_context` gives how the route
+  answers a request of another method, and the rustdoc of
+  `LeptosServerFnConfig::payload_limit` what it does with the body of an
+  HTTP/1 request that nothing reads. Such a request no longer passes the
+  route by; the section "Recommended ntex wiring" of the README says what
+  the `default_service` of an `App` of ntex 3.12.3 does with a request that
+  it receives. With the route of `file_and_error_handler*` registered at
+  `/{tail}*`, a route that
+  the application registers with `App::route` after it receives a request
+  whose method is neither `GET` nor `HEAD` only as the section "Methods
+  other than `GET` and `HEAD`" of the rustdoc of
+  `file_and_error_handler_with_context` says. Migration: register
   the route of the application before the route of
   `file_and_error_handler*`.
 
@@ -763,8 +766,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and with ntex 3.12.3 its scope, registered with `App::service`, handed such
   a request to the `default_service` of the `App`. The section "Methods
   other than `GET` and `HEAD`" of the rustdoc of `site_pkg_dir_service`
-  gives the paths that the route takes, how it reads the body of such a
-  request and how it answers it.
+  gives the paths that the route takes and how it answers such a request,
+  and the rustdoc of `LeptosServerFnConfig::payload_limit` what it does with
+  the body of an HTTP/1 request that nothing reads.
 - Answer a request whose head has the upgrade flag that
   `RequestHead::upgrade` reads without reading its body first, in the route
   of `handle_server_fns_with_context` when no server function at its path
@@ -775,6 +779,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   path without a server function, or to a path whose functions do not take
   `GET`, so the `400` or `405` came only after the body ended, yielded an
   error or exceeded the payload limit.
+- Read and drop, in the routes that this crate builds and as the rustdoc of
+  `LeptosServerFnConfig::payload_limit` gives, the body of a request over
+  HTTP/1 whose head does not have the upgrade flag that
+  `RequestHead::upgrade` reads, when nothing else reads it. In 0.8.0 only
+  the route of `handle_server_fns_with_context` read such a body, for a
+  request that no server function at its path took by its method, as far
+  as the payload limit and with no bound on the wait for its next piece.
 
 ### Changed
 

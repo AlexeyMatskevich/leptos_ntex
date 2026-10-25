@@ -1,4 +1,4 @@
-about = "the route of file_and_error_handler answers a request whose method is neither GET nor HEAD without reading its body"
+about = "RequestBody::poll_discard returns without reading a body that no reader holds, so the exit of a route leaves such a body unread"
 spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
@@ -10,6 +10,19 @@ fails = [
 ]
 
 [[edit]]
-file = "src/files.rs"
-find = "    crate::server_fn::handlers::drain_payload(req, payload, limit).await;\n"
-replace = "    drop((payload, limit));\n"
+file = "src/entry/reply.rs"
+find = """
+            BodyState::Reading | BodyState::Ended | BodyState::Exhausted => {
+                return Poll::Ready(());
+            }
+            BodyState::Unissued | BodyState::Released => {}
+"""
+replace = """
+            BodyState::Reading
+            | BodyState::Ended
+            | BodyState::Exhausted
+            | BodyState::Unissued
+            | BodyState::Released => {
+                return Poll::Ready(());
+            }
+"""

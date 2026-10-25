@@ -1,4 +1,4 @@
-about = "drain_payload reads the body of a request whose head has the upgrade flag before the answer, as it reads the body of any other request"
+about = "RequestBody::new makes the body of a request whose head has the upgrade flag a finite body, which the exit of a route reads before its answer"
 spec = "src/tests/protocol_contract.rs"
 target = "lib"
 fails = [
@@ -7,6 +7,8 @@ fails = [
 ]
 
 [[edit]]
-file = "src/server_fn/handlers.rs"
-find = "    if carries_connection(request) {\n        return;\n    }\n"
-replace = "    let _ = carries_connection(request);\n"
+file = "src/entry/reply.rs"
+find = """
+            payload if carries_connection(req) => passthrough(payload),
+"""
+replace = ""

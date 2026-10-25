@@ -17,7 +17,7 @@ use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::entry::{Admission, Bound, Methods, Refusal, Reply};
 use crate::response::ResponseOptions;
 use crate::server_fn::registry::{dispatched, lookup_server_fn, server_fn_methods};
-use crate::server_fn::request::{NtexRequest, carries_connection};
+use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::{NtexServerResponse, Redirected};
 use crate::server_fn::websocket::Requirement;
 
@@ -32,8 +32,8 @@ impl ChainOutput {
     }
 }
 
-/// Runs `service`, the chain of a server function, for `req`, whose body is
-/// `payload`.
+/// Runs `service`, the chain of a server function, for `req`, with
+/// `payload`, the reader of its body.
 async fn run_chain(
     service: &mut BoxedService<NtexRequest, NtexServerResponse>,
     req: HttpRequest,
@@ -107,8 +107,8 @@ impl Marks {
     }
 }
 
-/// Admits the request of `admission`, whose body is `payload`, to
-/// application code, then runs the service of [`dispatched`] for
+/// Admits the request of `admission`, with `payload`, the reader of its
+/// body, to application code, then runs the service of [`dispatched`] for
 /// `server_fn` for it, setting up the reactive Owner, provided contexts and
 /// `ResponseOptions`, and answers as [`Marks::tail`] says; when the admission
 /// is refused, answers with the reply of that refusal. The service is built
@@ -273,16 +273,15 @@ impl ServerFnKey {
     }
 }
 
-/// Answers the request of `admission`, whose body is `payload`, for the
-/// server function that the path of `key` and the method of the request
-/// name in the registry, read for this request.
+/// Answers the request of `admission`, with `payload`, the reader of its
+/// body, for the server function that the path of `key` and the method of
+/// the request name in the registry, read for this request.
 ///
 /// Before the admission: `413` when the declared length of the body exceeds
 /// the payload limit; when no function is registered at that path and
-/// method, the answer, after [`drain_payload`] returned for the request and
-/// its body, is [`Refusal::MethodNotAllowed`] with the methods of the
-/// functions at that path, or [`Refusal::UnknownServerFn`] when there are
-/// none. Otherwise the answer is that of [`dispatch_server_fn`].
+/// method, the answer is [`Refusal::MethodNotAllowed`] with the methods of
+/// the functions at that path, or [`Refusal::UnknownServerFn`] when there
+/// are none. Otherwise the answer is that of [`dispatch_server_fn`].
 async fn serve_server_fn(
     admission: Admission,
     payload: Payload,
@@ -300,7 +299,7 @@ async fn serve_server_fn(
     }
     let path = path.to_owned();
     let method = req.method().clone();
-    drain_payload(req, payload, limit).await;
+    drop(payload);
     let allow = server_fn_methods(&path);
     let refusal = if allow.is_empty() {
         Refusal::UnknownServerFn { path }
@@ -330,43 +329,6 @@ where
             serve_server_fn(admission, payload, key, additional_context.clone())
         }
     })
-}
-
-/// Disposes of `payload`, the body of `request` that no handler will read.
-///
-/// When [`carries_connection`] holds for `request`, it returns without
-/// polling `payload`. Otherwise it reads `payload`, drops what it reads, and
-/// returns once `payload` ends, once it yields an error, or once the bytes it
-/// yielded exceed `limit`, the payload limit of server functions.
-///
-/// ntex closes the connection after a response whose request body was left
-/// unread. Bytes the client is still sending then sit unread in the socket,
-/// so that close becomes a reset which can overtake the response; a client
-/// posting to an unknown endpoint would never see its `400`. Draining first
-/// lets the connection close in order. A body beyond the limit is abandoned
-/// and ntex closes the connection as for any oversized request.
-///
-/// ntex 3.12.3 sets the upgrade flag of the head of a WebSocket handshake,
-/// which declares no body, and gives the rest of the connection to the
-/// handler as its body; reading that body would hold the answer until the
-/// body ends, yields an error or exceeds `limit`.
-pub(crate) async fn drain_payload(request: &HttpRequest, mut payload: Payload, limit: usize) {
-    use futures::StreamExt;
-    if carries_connection(request) {
-        return;
-    }
-    let mut seen = 0usize;
-    while let Some(chunk) = payload.next().await {
-        match chunk {
-            Ok(bytes) => {
-                seen = seen.saturating_add(bytes.len());
-                if seen > limit {
-                    break;
-                }
-            }
-            Err(_) => break,
-        }
-    }
 }
 
 /// Returns an ntex [`Route`] that dispatches requests to the registered
@@ -431,12 +393,13 @@ where
 /// The route takes every method. When a request declares no body longer than
 /// the payload limit of [`LeptosServerFnConfig`](crate::LeptosServerFnConfig)
 /// and no server function is registered at its path and its method, the
-/// handler consumes the body of the request, as far as that limit, unless the
-/// head of the request has the upgrade flag that
-/// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads, and answers
-/// `405 Method Not Allowed` with an `Allow` field that lists the methods of
-/// the functions registered at that path, or, when there is none,
-/// `400 Bad Request` with a diagnostic. The handler evaluates the
+/// handler answers `405 Method Not Allowed` with an `Allow` field that lists
+/// the methods of the functions registered at that path, or, when there is
+/// none, `400 Bad Request` with a diagnostic. The rustdoc of
+/// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
+/// says what the route does with the body of an HTTP/1 request that nothing
+/// reads.
+/// The handler evaluates the
 /// `#[middleware]` expressions of a function anew for each request that it
 /// dispatches to the function, and not for a request that it answers with
 /// `500` because no request scope is open on its thread.

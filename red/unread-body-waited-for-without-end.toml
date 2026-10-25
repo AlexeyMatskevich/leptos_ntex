@@ -1,0 +1,14 @@
+about = "RequestBody::poll_discard waits for the next piece of a body for u32::MAX milliseconds, so a body that stops arriving holds the response"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+timeout = 240
+fails = [
+    "tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::when_the_rest_stalls::to_ends_the_connection_after_the_answer",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+.get_or_insert_with(|| Sleep::new(self.idle))"""
+replace = """
+.get_or_insert_with(|| Sleep::new(Millis(u32::MAX)))"""

@@ -1,0 +1,15 @@
+about = "RequestBody::reader hands out a reader of a finite body on each call, so two readers take the body"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_readers_of_a_request_body::to_are_the_first_that_takes_it_and_none_other",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                if finite.state.get() != BodyState::Unissued {
+                    return Payload::None;
+                }
+"""
+replace = ""

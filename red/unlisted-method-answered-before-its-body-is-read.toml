@@ -1,4 +1,4 @@
-about = "the route that entry::resource adds for Unlisted::MethodNotAllowed answers with 405 without reading the body of the request"
+about = "RequestBody::poll_discard returns without reading a body that no reader holds, so the exit of a route leaves such a body unread"
 spec = "src/tests/method_ownership.rs"
 target = "lib"
 fails = [
@@ -7,6 +7,19 @@ fails = [
 ]
 
 [[edit]]
-file = "src/entry.rs"
-find = "            crate::server_fn::handlers::drain_payload(&req, payload, limit).await;\n"
-replace = "            let _ = (payload, limit);\n"
+file = "src/entry/reply.rs"
+find = """
+            BodyState::Reading | BodyState::Ended | BodyState::Exhausted => {
+                return Poll::Ready(());
+            }
+            BodyState::Unissued | BodyState::Released => {}
+"""
+replace = """
+            BodyState::Reading
+            | BodyState::Ended
+            | BodyState::Exhausted
+            | BodyState::Unissued
+            | BodyState::Released => {
+                return Poll::Ready(());
+            }
+"""

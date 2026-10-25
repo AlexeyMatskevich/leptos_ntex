@@ -1,0 +1,24 @@
+about = "Finite::poll_discard reads a body in BodyState::Reading as one that no reader holds, so it takes the pieces of a body from under the reader that holds it"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_discard_of_a_request_body::when_a_reader_holds_it::to_leaves_it_to_the_reader",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            BodyState::Reading | BodyState::Ended | BodyState::Exhausted => {
+"""
+replace = """
+            BodyState::Ended | BodyState::Exhausted => {
+"""
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            BodyState::Unissued | BodyState::Released => {}
+"""
+replace = """
+            BodyState::Unissued | BodyState::Released | BodyState::Reading => {}
+"""

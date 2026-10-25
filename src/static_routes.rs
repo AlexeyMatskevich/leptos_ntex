@@ -1355,12 +1355,12 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    let handler = move |admission: crate::entry::Admission, payload| {
+    let handler = move |admission: crate::entry::Admission, _| {
         let app_fn = app_fn.clone();
         let additional_context = additional_context.clone();
         let regenerate = regenerate.clone();
         let runtime = runtime.clone();
-        let reply = async move {
+        async move {
             let req = admission.http();
             let options = match crate::entry::options(req) {
                 Ok(options) => options,
@@ -1441,11 +1441,6 @@ where
                 Stored::Unreadable(_) => return Reply::refused(Refusal::StaticUnavailable, None),
             };
             crate::files::serve(file, crate::files::Coding::NotNegotiated, req, parts)
-        };
-        async move {
-            let reply = reply.await;
-            drop(payload);
-            reply
         }
     };
     crate::entry::route::<Err, _, _>(crate::entry::Methods::of(method), move || handler)

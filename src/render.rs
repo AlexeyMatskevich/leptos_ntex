@@ -9,7 +9,6 @@ use leptos::{IntoView, context::provide_context, hydration::IslandsRouterNavigat
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{Method, SsrMode, components::provide_server_redirect, location::RequestUrl};
-use ntex::http::Payload;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
@@ -96,10 +95,8 @@ where
     #[cfg(not(feature = "tracing"))]
     eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
 
-    crate::entry::plain_route(Methods::of(method), |_, payload| async move {
-        let response = Reply::refused(Refusal::UnsupportedSsrMode, None);
-        drop(payload);
-        response
+    crate::entry::plain_route(Methods::of(method), |_, _| async move {
+        Reply::refused(Refusal::UnsupportedSsrMode, None)
     })
 }
 
@@ -120,15 +117,10 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    let handler = move |admission: Admission, payload| {
+    let handler = move |admission: Admission, _| {
         let add_context = additional_context.clone();
         let app_fn = app_fn.clone();
-        let reply = page(add_context, app_fn, admission.enter(), stream_builder);
-        async move {
-            let reply = reply.await;
-            drop(payload);
-            reply
-        }
+        page(add_context, app_fn, admission.enter(), stream_builder)
     };
     crate::entry::route::<Err, _, _>(Methods::of(method), move || handler)
 }
@@ -180,7 +172,7 @@ where
     crate::entry::process();
     Box::pin(SendWrapper::new(crate::entry::serve(
         req,
-        Payload::None,
+        crate::entry::RequestBody::foreign(),
         move |req, _| {
             page(
                 additional_context,

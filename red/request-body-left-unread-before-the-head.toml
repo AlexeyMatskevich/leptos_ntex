@@ -1,0 +1,14 @@
+about = "entry::serve returns the response without RequestBody::discard, so a body that no reader holds is read only at the end of a response body, and a response without a body leaves it unread"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_entries_given_a_request_body::to_answer_the_next_request_on_the_connection",
+    "tests::reply_contract::expect_the_answer_to_a_panic_of_a_handler_given_a_request_body::to_leaves_the_connection_to_the_next_request",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        exit.discard().await;
+"""
+replace = ""

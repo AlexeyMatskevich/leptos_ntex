@@ -5,5 +5,5 @@ fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_h
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    fn size(&self) -> BodySize {\n        self.body.size()\n    }\n"
-replace = "    fn size(&self) -> BodySize {\n        if self.head_only {\n            return BodySize::None;\n        }\n        self.body.size()\n    }\n"
+find = "    fn size(&self) -> BodySize {\n        self.size\n    }\n"
+replace = "    fn size(&self) -> BodySize {\n        if self.head_only {\n            return BodySize::None;\n        }\n        self.size\n    }\n"

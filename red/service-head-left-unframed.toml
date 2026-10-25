@@ -21,5 +21,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {\n    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Service,\n        PROBE_PERIOD,\n    )\n}\n"
-replace = "pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {\n    let io = held(req.version(), req.io().cloned());\n    response.map_body(|_, body| contained(body, io, false, PROBE_PERIOD))\n}\n"
+find = "pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {\n    contain(\n        req.version(),\n        req.io().cloned(),\n        response,\n        Exit::Service,\n        PROBE_PERIOD,\n        RequestBody::foreign(),\n    )\n}\n"
+replace = "pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResponse {\n    let io = held(req.version(), req.io().cloned());\n    response.map_body(|_, body| contained(body, io, false, PROBE_PERIOD, RequestBody::foreign()))\n}\n"

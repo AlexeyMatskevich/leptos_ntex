@@ -2,24 +2,29 @@
 //! where an answer becomes the response that ntex sends, [`Reply::finish`].
 
 use super::{FieldClass, FieldRule, field_rule, merge};
+use crate::config::content_length_exceeds;
 use crate::files::Served;
 use crate::owner::Life;
 use crate::response::{PageBody, ResponseParts};
 use crate::server_fn::handlers::ChainOutput;
+use crate::server_fn::request::carries_connection;
 use crate::static_routes::RenderedError;
 use ntex::{
     http::{
-        ConnectionType, Method, ResponseHead, StatusCode, Version,
+        ConnectionType, Method, Payload, ResponseHead, StatusCode, Version,
         body::{Body, BodySize, MessageBody, ResponseBody},
+        error::PayloadError,
         header::{self, HeaderMap, HeaderName, HeaderValue},
     },
     io::IoRef,
     time::{Millis, Sleep},
-    util::Bytes,
+    util::{Bytes, Stream},
     web::{HttpRequest, HttpResponse},
 };
 use std::{
+    cell::{Cell, RefCell},
     error::Error,
+    pin::Pin,
     rc::Rc,
     task::{Context, Poll},
 };
@@ -344,14 +349,15 @@ impl Reply {
     /// returns `Err`, the response is that of
     /// [`Refusal::ApplicationPanic`](super::Refusal::ApplicationPanic). For
     /// a [`Reply::detached`], it is a response with status `200`, no header
-    /// fields and an empty body, and the life of the reply is dropped.
-    pub(super) fn finish(self, req: &HttpRequest) -> HttpResponse {
-        self.finish_with(req, PROBE_PERIOD)
+    /// fields and an empty body, and the life of the reply and `body` are
+    /// dropped; otherwise [`sent`] receives `body`, the body of `req`.
+    pub(super) fn finish(self, req: &HttpRequest, body: RequestBody) -> HttpResponse {
+        self.finish_with(req, PROBE_PERIOD, body)
     }
 
     /// [`Reply::finish`], with `period` as the period of the [`Probe`] of
     /// the body that [`sent`] gives.
-    fn finish_with(self, req: &HttpRequest, period: Millis) -> HttpResponse {
+    fn finish_with(self, req: &HttpRequest, period: Millis, body: RequestBody) -> HttpResponse {
         let Self {
             content,
             parts,
@@ -399,13 +405,18 @@ impl Reply {
             }
             None => response,
         };
-        sent(req, response, period)
+        sent(req, response, period, body)
     }
 }
 
-/// `response` as ntex sends it for `req`, through [`contain`] at
-/// [`Exit::Reply`], whose [`Probe`] has `period`.
-fn sent(req: &HttpRequest, response: HttpResponse, period: Millis) -> HttpResponse {
+/// `response` as ntex sends it for `req`, whose body is `body`, through
+/// [`contain`] at [`Exit::Reply`], whose [`Probe`] has `period`.
+fn sent(
+    req: &HttpRequest,
+    response: HttpResponse,
+    period: Millis,
+    body: RequestBody,
+) -> HttpResponse {
     let head_only = req.method() == Method::HEAD;
     contain(
         req.version(),
@@ -413,6 +424,7 @@ fn sent(req: &HttpRequest, response: HttpResponse, period: Millis) -> HttpRespon
         response,
         Exit::Reply { head_only },
         period,
+        body,
     )
 }
 
@@ -525,6 +537,7 @@ pub(crate) fn terminating(req: &HttpRequest, response: HttpResponse) -> HttpResp
         response,
         Exit::Service,
         PROBE_PERIOD,
+        RequestBody::foreign(),
     )
 }
 
@@ -543,16 +556,18 @@ enum Exit {
 /// `exit` hands it out: at [`Exit::Reply`], with the body of
 /// [`without_content`] in place of its body, which is dropped without a
 /// poll, when that function gives one; otherwise with its body inside
-/// [`Contained`], which holds `io` as [`held`] gives it, ends at once for
-/// [`Exit::Reply`] with `head_only` and whose [`Probe`] has `period`. At
-/// each exit its head is framed by [`frame`] for `version` and the size of
-/// the body that this function hands out.
+/// [`Contained`], given `io` as [`held`] gives it, `head_only` when `exit`
+/// is [`Exit::Reply`] with `head_only`, `period` for its [`Probe`] and
+/// `request`, the body of the request. At each exit its head is framed by
+/// [`frame`] for `version` and the size of the body that this function
+/// hands out.
 fn contain(
     version: Version,
     io: Option<IoRef>,
     response: HttpResponse,
     exit: Exit,
     period: Millis,
+    request: RequestBody,
 ) -> HttpResponse {
     let io = held(version, io);
     let head_only = exit == Exit::Reply { head_only: true };
@@ -563,7 +578,7 @@ fn contain(
         };
         let body = match bodiless {
             Some(bodiless) => ResponseBody::Other(bodiless),
-            None => contained(body, io, head_only, period),
+            None => contained(body, io, head_only, period, request),
         };
         frame(head, version, body.size());
         body
@@ -585,21 +600,25 @@ fn held(version: Version, io: Option<IoRef>) -> Option<IoRef> {
 /// [`terminating`] gives [`contain`].
 const PROBE_PERIOD: Millis = Millis(1_000);
 
-/// `body` inside [`Contained`], whose [`Probe`] has `period`.
+/// `body` inside [`Contained`], whose [`Probe`] has `period` and which
+/// holds `request`.
 fn contained(
     body: ResponseBody<Body>,
     io: Option<IoRef>,
     head_only: bool,
     period: Millis,
+    request: RequestBody,
 ) -> ResponseBody<Body> {
     ResponseBody::Body(Body::from_message(Contained {
-        body,
+        size: body.size(),
+        body: Some(body),
         io,
         head_only,
         probe: Probe {
             period,
             timer: None,
         },
+        request,
     }))
 }
 
@@ -608,8 +627,7 @@ fn contained(
 /// gives a body in its place. It reports the size of that body and yields
 /// its chunks, except in two cases:
 ///
-/// - At [`Exit::Reply`] for HEAD (`head_only`) it ends at once and never
-///   polls that body.
+/// - At [`Exit::Reply`] for HEAD (`head_only`) it never polls that body.
 ///   The HTTP/1 dispatcher of ntex 3.12.3 writes no bytes of a body for
 ///   HEAD, but polls a sized or streamed body to its end.
 /// - When that body fails and `io`, the connection of an HTTP/1 request, is
@@ -617,6 +635,10 @@ fn contained(
 ///   The HTTP/1 dispatcher of ntex 3.12.3 (`poll_send_payload`) answers a
 ///   body error with `ctl_proto_err` after the head was written, which
 ///   would put a second response into the started one.
+///
+/// When that body ends, and at once for HEAD, it drops that body, then
+/// polls [`RequestBody::poll_discard`] of `request`, and ends when that poll
+/// is ready.
 ///
 /// When that body answers a poll with `Pending` and `io` is present, the
 /// waker of that poll is registered on the timer of `probe` by
@@ -630,10 +652,15 @@ fn contained(
 /// of the connection, or when `IoRef::notify_timeout` was called on the
 /// connection before the close.
 struct Contained {
-    body: ResponseBody<Body>,
+    /// The body of the response, until it ends.
+    body: Option<ResponseBody<Body>>,
+    /// The size of the body of the response.
+    size: BodySize,
     io: Option<IoRef>,
     head_only: bool,
     probe: Probe,
+    /// The body of the request.
+    request: RequestBody,
 }
 
 /// The timer on which [`Contained`] registers the waker of a poll that its
@@ -661,7 +688,7 @@ impl Probe {
 
 impl MessageBody for Contained {
     fn size(&self) -> BodySize {
-        self.body.size()
+        self.size
     }
 
     fn poll_next_chunk(
@@ -669,20 +696,300 @@ impl MessageBody for Contained {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
         if self.head_only {
-            return Poll::Ready(None);
+            self.body = None;
         }
-        let result = self.body.poll_next_chunk(cx);
-        if let Some(io) = &self.io {
-            match result {
-                Poll::Ready(Some(Err(_))) => io.terminate(),
-                Poll::Pending => self.probe.arm(cx),
-                Poll::Ready(_) => {}
+        if let Some(body) = &mut self.body {
+            match body.poll_next_chunk(cx) {
+                Poll::Ready(None) => {}
+                Poll::Ready(Some(Err(error))) => {
+                    if let Some(io) = &self.io {
+                        io.terminate();
+                    }
+                    return Poll::Ready(Some(Err(error)));
+                }
+                Poll::Pending => {
+                    if self.io.is_some() {
+                        self.probe.arm(cx);
+                    }
+                    return Poll::Pending;
+                }
+                Poll::Ready(Some(Ok(chunk))) => return Poll::Ready(Some(Ok(chunk))),
+            }
+            self.body = None;
+        }
+        self.request.poll_discard(cx).map(|()| None)
+    }
+}
+
+/// The wait of [`RequestBody::poll_discard`] for the next piece of a body
+/// on the routes of an application whose state holds no [`UnreadBodyIdle`].
+const UNREAD_BODY_IDLE: Millis = Millis(5_000);
+
+/// The wait of [`RequestBody::poll_discard`] for the next piece of a body,
+/// in place of [`UNREAD_BODY_IDLE`], on the routes of an application whose
+/// state holds it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UnreadBodyIdle(pub(crate) Millis);
+
+/// The body of a request, of a [`Kind`]: [`RequestBody::reader`] hands out
+/// its reader, and [`RequestBody::poll_discard`] reads and drops what no
+/// reader holds.
+#[derive(Clone)]
+pub(crate) struct RequestBody(Kind);
+
+/// What a [`RequestBody`] holds, by what [`RequestBody::new`] was given.
+#[derive(Clone)]
+enum Kind {
+    /// The body of the request is `Payload::None`.
+    None,
+    /// [`RequestBody::foreign`]: the body is not held here.
+    Foreign,
+    /// A body of `Payload::H2`, or the body of a request whose head has the
+    /// upgrade flag that [`carries_connection`] reads, until the reader
+    /// takes it or [`RequestBody::poll_discard`] drops it.
+    Passthrough(Rc<Cell<Option<Payload>>>),
+    /// Any other body.
+    Finite(Rc<Finite>),
+}
+
+/// A body of [`Kind::Finite`], which the reader of [`RequestBody::reader`]
+/// and [`RequestBody::poll_discard`] read, never both at once.
+struct Finite {
+    payload: RefCell<Payload>,
+    state: Cell<BodyState>,
+    /// The bytes that the reader and `poll_discard` took from `payload`.
+    received: Cell<usize>,
+    /// The payload limit of server functions for the request.
+    limit: usize,
+    /// The wait of `poll_discard` for the next piece of the body.
+    idle: Millis,
+    /// The timer of that wait, from the first poll of `poll_discard` that
+    /// found `payload` pending after the piece that it took last, or before
+    /// it took any.
+    timer: RefCell<Option<Sleep>>,
+}
+
+/// Where a body of [`Kind::Finite`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyState {
+    /// No reader was handed out, and the body is not dropped.
+    Unissued,
+    /// The reader holds the body.
+    Reading,
+    /// The reader was dropped before it took the end of the body or an
+    /// error of it.
+    Released,
+    /// The end of the body or an error of it was taken; the body is
+    /// dropped.
+    Ended,
+    /// The body is dropped before its end, as [`RequestBody::new`] and
+    /// [`RequestBody::poll_discard`] say.
+    Exhausted,
+}
+
+impl RequestBody {
+    /// The body `payload` of `req`, under `limit`, the payload limit of
+    /// server functions for `req`, with `idle` as the wait of
+    /// [`RequestBody::poll_discard`] for the next piece:
+    ///
+    /// - [`Kind::None`] for `Payload::None`;
+    /// - [`Kind::Passthrough`] for `Payload::H2`, and for another payload
+    ///   when [`carries_connection`] holds for `req`;
+    /// - otherwise [`Kind::Finite`]: in [`BodyState::Exhausted`], with
+    ///   `payload` dropped, when [`content_length_exceeds`] holds for `req`
+    ///   and `limit`, and in [`BodyState::Unissued`] when it does not.
+    pub(super) fn new(req: &HttpRequest, payload: Payload, limit: usize, idle: Millis) -> Self {
+        let passthrough = |payload| Kind::Passthrough(Rc::new(Cell::new(Some(payload))));
+        let kind = match payload {
+            Payload::None => Kind::None,
+            payload @ Payload::H2(_) => passthrough(payload),
+            payload if carries_connection(req) => passthrough(payload),
+            payload => {
+                let (payload, state) = if content_length_exceeds(req, limit) {
+                    drop(payload);
+                    (Payload::None, BodyState::Exhausted)
+                } else {
+                    (payload, BodyState::Unissued)
+                };
+                Kind::Finite(Rc::new(Finite {
+                    payload: RefCell::new(payload),
+                    state: Cell::new(state),
+                    received: Cell::new(0),
+                    limit,
+                    idle,
+                    timer: RefCell::new(None),
+                }))
+            }
+        };
+        Self(kind)
+    }
+
+    /// [`RequestBody::new`] for `payload`, the body of `req` to a route of
+    /// the adapter: under the payload limit of server functions that the
+    /// state of the application gives for `req`, with the wait of the
+    /// [`UnreadBodyIdle`] of that state, or [`UNREAD_BODY_IDLE`] without
+    /// one.
+    pub(super) fn of_route(req: &HttpRequest, payload: Payload) -> Self {
+        let limit = crate::config::server_fn_config(req).payload_limit;
+        let idle = req
+            .app_state::<UnreadBodyIdle>()
+            .map_or(UNREAD_BODY_IDLE, |idle| idle.0);
+        Self::new(req, payload, limit, idle)
+    }
+
+    /// A body that is not held here, [`Kind::Foreign`]:
+    /// [`RequestBody::reader`] gives `Payload::None`, and
+    /// [`RequestBody::poll_discard`] is ready at once.
+    pub(crate) fn foreign() -> Self {
+        Self(Kind::Foreign)
+    }
+
+    /// The reader of the body, handed out once: for [`Kind::Passthrough`],
+    /// the payload as it is; for [`Kind::Finite`] in
+    /// [`BodyState::Unissued`], which becomes [`BodyState::Reading`], a
+    /// [`Reader`]; otherwise, and on a later call, `Payload::None`.
+    pub(super) fn reader(&self) -> Payload {
+        match &self.0 {
+            Kind::None | Kind::Foreign => Payload::None,
+            Kind::Passthrough(payload) => payload.take().unwrap_or_default(),
+            Kind::Finite(finite) => {
+                if finite.state.get() != BodyState::Unissued {
+                    return Payload::None;
+                }
+                finite.state.set(BodyState::Reading);
+                Payload::Stream(Box::pin(Reader(Rc::clone(finite))))
             }
         }
-        result
+    }
+
+    /// Reads and drops the body when no reader holds it; ready when nothing
+    /// is left to read:
+    ///
+    /// - for [`Kind::None`] and [`Kind::Foreign`], ready;
+    /// - for [`Kind::Passthrough`], it drops the payload that the reader did
+    ///   not take, without a poll of it, and is ready;
+    /// - for [`Kind::Finite`] in [`BodyState::Reading`], [`BodyState::Ended`]
+    ///   or [`BodyState::Exhausted`], ready;
+    /// - for [`Kind::Finite`] in [`BodyState::Unissued`] or
+    ///   [`BodyState::Released`], it polls the payload and drops each piece
+    ///   that it yields, adding its bytes to those that the reader took, and
+    ///   is ready, with the payload dropped, once the first of these holds:
+    ///   the payload ended or yielded an error ([`BodyState::Ended`]); the
+    ///   bytes taken exceed the limit, which they may already do before the
+    ///   first poll ([`BodyState::Exhausted`]); the payload stayed pending
+    ///   for the wait for the next piece, from the first poll that found it
+    ///   pending after the piece that this function took last, or before it
+    ///   took any ([`BodyState::Exhausted`]).
+    ///
+    /// The rustdoc of
+    /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
+    /// says when the routes of the adapter call it.
+    pub(super) fn poll_discard(&self, cx: &mut Context<'_>) -> Poll<()> {
+        match &self.0 {
+            Kind::None | Kind::Foreign => Poll::Ready(()),
+            Kind::Passthrough(payload) => {
+                drop(payload.take());
+                Poll::Ready(())
+            }
+            Kind::Finite(finite) => finite.poll_discard(cx),
+        }
+    }
+
+    /// [`RequestBody::poll_discard`] until it is ready.
+    pub(super) async fn discard(&self) {
+        std::future::poll_fn(|cx| self.poll_discard(cx)).await;
+    }
+}
+
+impl Finite {
+    /// [`RequestBody::poll_discard`] of this body.
+    fn poll_discard(&self, cx: &mut Context<'_>) -> Poll<()> {
+        match self.state.get() {
+            BodyState::Reading | BodyState::Ended | BodyState::Exhausted => {
+                return Poll::Ready(());
+            }
+            BodyState::Unissued | BodyState::Released => {}
+        }
+        loop {
+            if self.received.get() > self.limit {
+                self.drop_in(BodyState::Exhausted);
+                return Poll::Ready(());
+            }
+            let polled = self.payload.borrow_mut().poll_recv(cx);
+            match polled {
+                Poll::Ready(Some(Ok(piece))) => {
+                    self.received
+                        .set(self.received.get().saturating_add(piece.len()));
+                    *self.timer.borrow_mut() = None;
+                }
+                Poll::Ready(Some(Err(_)) | None) => {
+                    self.drop_in(BodyState::Ended);
+                    return Poll::Ready(());
+                }
+                Poll::Pending => {
+                    let elapsed = self
+                        .timer
+                        .borrow_mut()
+                        .get_or_insert_with(|| Sleep::new(self.idle))
+                        .poll_elapsed(cx)
+                        .is_ready();
+                    if elapsed {
+                        self.drop_in(BodyState::Exhausted);
+                        return Poll::Ready(());
+                    }
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
+
+    /// Drops the payload and its timer, and sets `state`.
+    fn drop_in(&self, state: BodyState) {
+        self.state.set(state);
+        drop(self.payload.replace(Payload::None));
+        drop(self.timer.borrow_mut().take());
+    }
+}
+
+/// The reader of a body of [`Kind::Finite`] that [`RequestBody::reader`]
+/// hands out: it yields what the payload yields, adding the bytes of each
+/// piece to those taken, and, once it yields the end of the payload or an
+/// error, sets [`BodyState::Ended`]. Dropped in [`BodyState::Reading`], it
+/// sets [`BodyState::Released`]; the payload stays with the body.
+struct Reader(Rc<Finite>);
+
+impl Stream for Reader {
+    type Item = Result<Bytes, PayloadError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let finite = &self.0;
+        if finite.state.get() != BodyState::Reading {
+            return Poll::Ready(None);
+        }
+        let polled = finite.payload.borrow_mut().poll_recv(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(piece))) => finite
+                .received
+                .set(finite.received.get().saturating_add(piece.len())),
+            Poll::Ready(Some(Err(_)) | None) => finite.drop_in(BodyState::Ended),
+            Poll::Pending => {}
+        }
+        polled
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        if self.0.state.get() == BodyState::Reading {
+            self.0.state.set(BodyState::Released);
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "reply_specs.rs"]
 mod specs;
+
+#[cfg(test)]
+#[path = "request_body_specs.rs"]
+mod request_body_specs;

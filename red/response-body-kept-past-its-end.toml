@@ -1,0 +1,16 @@
+about = "Contained keeps the body of the response after its end, so the reader that the body holds is not dropped before RequestBody::poll_discard, which leaves the request body unread"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_streamed_answer_of_a_function_that_took_a_part_of_its_input::to_leaves_the_connection_to_the_next_request",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+            self.body = None;
+        }
+        self.request.poll_discard(cx)"""
+replace = """
+        }
+        self.request.poll_discard(cx)"""

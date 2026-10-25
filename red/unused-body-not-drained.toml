@@ -1,4 +1,4 @@
-about = "the route of server functions answers a request that it rejects for its path or method without draining its body"
+about = "RequestBody::poll_discard returns without reading a body that no reader holds, so the exit of a route leaves such a body unread"
 spec = "src/tests/server_fn_http.rs"
 target = "lib"
 fails = [
@@ -7,6 +7,19 @@ fails = [
 ]
 
 [[edit]]
-file = "src/server_fn/handlers.rs"
-find = "    drain_payload(req, payload, limit).await;\n"
-replace = ""
+file = "src/entry/reply.rs"
+find = """
+            BodyState::Reading | BodyState::Ended | BodyState::Exhausted => {
+                return Poll::Ready(());
+            }
+            BodyState::Unissued | BodyState::Released => {}
+"""
+replace = """
+            BodyState::Reading
+            | BodyState::Ended
+            | BodyState::Exhausted
+            | BodyState::Unissued
+            | BodyState::Released => {
+                return Poll::Ready(());
+            }
+"""
