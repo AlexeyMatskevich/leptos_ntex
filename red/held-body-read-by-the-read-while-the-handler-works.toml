@@ -1,0 +1,23 @@
+about = "RequestBody::poll_unread reads a body in BodyState::Reading as one that no reader holds"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_read_of_a_request_body_while_its_handler_works::when_a_reader_holds_it::to_leaves_it_to_the_reader_and_waits",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                BodyState::Reading => {
+                    *finite.unread.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+                BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx),
+"""
+replace = """
+                BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Released | BodyState::Reading => {
+                    finite.poll_drain(cx)
+                }
+"""

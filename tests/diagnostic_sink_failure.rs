@@ -238,6 +238,7 @@ fn page_handler() -> String {
                 || {},
                 || "page",
                 test::TestRequest::with_uri("/").to_http_request(),
+                ntex::http::Payload::None,
                 no_stream,
             ))
             .status()

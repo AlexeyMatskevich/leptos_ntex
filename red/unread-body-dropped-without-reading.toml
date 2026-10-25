@@ -1,4 +1,4 @@
-about = "Finite::poll_discard drops a body that no reader holds without reading it, in BodyState::Unissued and BodyState::Released alike"
+about = "RequestBody::poll_discard drops a body that no reader holds without reading it, in BodyState::Unissued and BodyState::Released alike"
 spec = "src/entry/request_body_specs.rs"
 target = "lib"
 fails = [
@@ -11,11 +11,11 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-            BodyState::Unissued | BodyState::Released => {}
+                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx).map(|_| ()),
 """
 replace = """
-            BodyState::Unissued | BodyState::Released => {
-                self.drop_in(BodyState::Exhausted);
-                return Poll::Ready(());
-            }
+                BodyState::Unissued | BodyState::Released => {
+                    finite.drop_in(BodyState::Exhausted);
+                    Poll::Ready(())
+                }
 """

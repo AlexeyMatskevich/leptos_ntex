@@ -362,9 +362,9 @@ fn seen(held: Held, destroyed: Destroyed, effect: Effect) -> Seen {
                 let holding = probe.holding(crate::entry::Reply::detached);
                 destroy_future(
                     Box::pin(crate::entry::serve(
-                        request,
-                        crate::entry::RequestBody::foreign(),
-                        move |_, _| holding,
+                        request.clone(),
+                        crate::entry::RequestBody::of_route(&request, ntex::http::Payload::None),
+                        move |_, crate::entry::Unread| holding,
                     )),
                     destroyed,
                 )
@@ -379,6 +379,7 @@ fn seen(held: Held, destroyed: Destroyed, effect: Effect) -> Seen {
                             "page"
                         },
                         request,
+                        ntex::http::Payload::None,
                         never_built,
                     ),
                     destroyed,
@@ -391,6 +392,7 @@ fn seen(held: Held, destroyed: Destroyed, effect: Effect) -> Seen {
                         move || drop(destructor),
                         || "page",
                         request,
+                        ntex::http::Payload::None,
                         never_built,
                     ),
                     destroyed,

@@ -10,18 +10,18 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: RequestBody,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        head_only,\n"
-replace = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: RequestBody,\n) -> ResponseBody<Body> {\n    closing(body, io, head_only, period, request, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: RequestBody,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        head_only,\n        closes,\n"
+find = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: Option<RequestBody>,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        head_only,\n"
+replace = "fn contained(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: Option<RequestBody>,\n) -> ResponseBody<Body> {\n    closing(body, io, head_only, period, request, false)\n}\n\nfn closing(\n    body: ResponseBody<Body>,\n    io: Option<IoRef>,\n    head_only: bool,\n    period: Millis,\n    request: Option<RequestBody>,\n    closes: bool,\n) -> ResponseBody<Body> {\n    ResponseBody::Body(Body::from_message(Contained {\n        size: body.size(),\n        body: Some(body),\n        io,\n        head_only,\n        closes,\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    head_only: bool,\n    probe: Probe,\n    /// The body of the request.\n"
-replace = "    head_only: bool,\n    closes: bool,\n    probe: Probe,\n    /// The body of the request.\n"
+find = "    head_only: bool,\n    probe: Probe,\n    /// The body of the request, at [`Exit::Reply`].\n"
+replace = "    head_only: bool,\n    closes: bool,\n    probe: Probe,\n    /// The body of the request, at [`Exit::Reply`].\n"
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "        self.request.poll_discard(cx).map(|()| None)\n"
-replace = "        if self.closes\n            && let Some(io) = &self.io\n        {\n            io.close();\n        }\n        self.request.poll_discard(cx).map(|()| None)\n"
+find = "        match &self.request {\n            Some(request) => request.poll_discard(cx).map(|()| None),\n"
+replace = "        if self.closes\n            && let Some(io) = &self.io\n        {\n            io.close();\n        }\n        match &self.request {\n            Some(request) => request.poll_discard(cx).map(|()| None),\n"
 
 [[edit]]
 file = "src/entry/reply.rs"

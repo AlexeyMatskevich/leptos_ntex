@@ -12,7 +12,7 @@ use leptos_router::{Method, SsrMode, components::provide_server_redirect, locati
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
-use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply};
+use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply, Unread};
 use crate::request::Request;
 use crate::response::{ResponseOptions, redirect};
 
@@ -95,7 +95,7 @@ where
     #[cfg(not(feature = "tracing"))]
     eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
 
-    crate::entry::plain_route(Methods::of(method), |_, _| async move {
+    crate::entry::plain_route(Methods::of(method), |_, Unread| async move {
         Reply::refused(Refusal::UnsupportedSsrMode, None)
     })
 }
@@ -117,12 +117,12 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    let handler = move |admission: Admission, _| {
+    let handler = move |admission: Admission, Unread| {
         let add_context = additional_context.clone();
         let app_fn = app_fn.clone();
         page(add_context, app_fn, admission.enter(), stream_builder)
     };
-    crate::entry::route::<Err, _, _>(Methods::of(method), move || handler)
+    crate::entry::route::<Err, _, _, _>(Methods::of(method), move || handler)
 }
 
 /// Low-level building block: runs the SSR pipeline for a single request
@@ -132,8 +132,36 @@ where
 /// route handlers — for example, to render a shell after a custom
 /// static-file fallback, or to add middleware that needs to inspect the
 /// response body before sending. The `render_app_*` family also uses this
-/// pipeline through its route handlers. The signature follows
-/// `leptos_axum::handle_response_inner` for adapting existing code.
+/// pipeline through its route handlers.
+///
+/// `payload` is the body of `req`, which a handler takes as
+/// [`ntex::web::types::Payload`] and passes with `into_inner`. The rustdoc of
+/// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
+/// says what the future does with that body, and what it answers when that
+/// body fails before the response of the page is ready.
+///
+/// ```no_run
+/// use futures::{StreamExt, stream::once};
+/// use leptos::prelude::*;
+/// use leptos_integration_utils::PinnedStream;
+/// use leptos_ntex_unofficial::handle_response_inner;
+/// use ntex::web::{HttpRequest, HttpResponse, types::Payload};
+///
+/// #[component]
+/// fn App() -> impl IntoView {
+///     view! { <p>"Hello"</p> }
+/// }
+///
+/// async fn page(req: HttpRequest, payload: Payload) -> HttpResponse {
+///     handle_response_inner(|| {}, App, req, payload.into_inner(), |app, chunks, _| {
+///         Box::pin(async move {
+///             let app = app.to_html_stream_in_order().collect::<String>().await;
+///             Box::pin(once(async move { app }).chain(chunks())) as PinnedStream<String>
+///         })
+///     })
+///     .await
+/// }
+/// ```
 ///
 /// The `stream_builder` argument selects how the HTML body is produced:
 /// out-of-order / in-order / async. See the [`render_app_to_stream`] family
@@ -160,6 +188,7 @@ pub fn handle_response_inner<IV>(
     additional_context: impl FnOnce() + 'static + Send,
     app_fn: impl FnOnce() -> IV + Send + 'static,
     req: HttpRequest,
+    payload: ntex::http::Payload,
     stream_builder: fn(
         IV,
         BoxedFnOnce<PinnedStream<String>>,
@@ -170,10 +199,11 @@ where
     IV: IntoView + 'static,
 {
     crate::entry::process();
+    let body = crate::entry::RequestBody::of_route(&req, payload);
     Box::pin(SendWrapper::new(crate::entry::serve(
         req,
-        crate::entry::RequestBody::foreign(),
-        move |req, _| {
+        body,
+        move |req, Unread| {
             page(
                 additional_context,
                 app_fn,
@@ -639,6 +669,7 @@ mod tests {
                 move || provide_context(context),
                 || view! { <!DOCTYPE html><html><head></head><body><h1>"IslandsProbe"</h1></body></html> },
                 request.to_http_request(),
+                ntex::http::Payload::None,
                 |app, chunks, supports_ooo| {
                     *expect_context::<Arc<Mutex<Option<bool>>>>().lock().unwrap() = Some(supports_ooo);
                     Box::pin(async move {

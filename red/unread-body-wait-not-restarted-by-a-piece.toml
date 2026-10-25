@@ -1,4 +1,4 @@
-about = "RequestBody::poll_discard keeps the timer of its wait when a piece of the body arrives, so the wait runs from the first piece that it did not find"
+about = "Finite::poll_drain keeps the timer of its wait when a piece of the body arrives, so the wait runs from the first piece that it did not find"
 spec = "src/entry/request_body_specs.rs"
 target = "lib"
 fails = [

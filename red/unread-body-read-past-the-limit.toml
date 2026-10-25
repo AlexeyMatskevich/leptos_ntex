@@ -1,4 +1,4 @@
-about = "RequestBody::poll_discard compares the bytes taken with usize::MAX in place of the limit, so it reads a body that no reader holds past the payload limit"
+about = "Finite::poll_drain compares the bytes taken with usize::MAX in place of the limit, so RequestBody::poll_discard reads a body that no reader holds past the payload limit"
 spec = "src/entry/request_body_specs.rs"
 target = "lib"
 fails = [

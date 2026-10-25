@@ -1,0 +1,37 @@
+about = "RequestBody::while_unread polls the read of the body before the work, so an error of the body takes the place of the output of a work that is ready in the same poll"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_work_of_a_handler_while_its_request_body_is_read::when_the_body_yields_an_error::to_gives_the_output_of_the_work_that_is_ready",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(output) = work.as_mut().poll(cx) {
+                return Poll::Ready(Ok(output));
+            }
+            if unread {
+"""
+replace = """
+        std::future::poll_fn(|cx| {
+            if unread {
+"""
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                    Poll::Pending => {}
+                }
+            }
+            Poll::Pending
+        })
+"""
+replace = """
+                    Poll::Pending => {}
+                }
+            }
+            work.as_mut().poll(cx).map(Ok)
+        })
+"""

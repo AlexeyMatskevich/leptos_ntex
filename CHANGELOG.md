@@ -228,6 +228,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `file_and_error_handler_with_context` says. Migration: register
   the route of the application before the route of
   `file_and_error_handler*`.
+- Take the body of the request in `handle_response_inner`, as its fourth
+  argument, `payload: ntex::http::Payload`, before `stream_builder`. What
+  the future that it returns does with that body, the rustdoc of
+  `LeptosServerFnConfig::payload_limit` gives. In 0.8.0 the function took no
+  body.
+  Migration: take `ntex::web::types::Payload` in the handler that calls
+  `handle_response_inner` and pass `payload.into_inner()`, as the example in
+  the rustdoc of `handle_response_inner` does.
 
 ### Security
 
@@ -786,6 +794,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the route of `handle_server_fns_with_context` read such a body, for a
   request that no server function at its path took by its method, as far
   as the payload limit and with no bound on the wait for its next piece.
+- End the work of a handler that waits before its answer once the client
+  ends the connection, in the routes of `render_app_async_with_context`,
+  `file_and_error_handler_with_context`, `site_pkg_dir_service` and
+  `handle_server_fns_with_context`, in the static routes of
+  `register_leptos_routes` and in the future of `handle_response_inner`, for
+  a request over HTTP/1 whose head does not have the upgrade flag that
+  `RequestHead::upgrade` reads and whose body no reader holds while the
+  handler waits, when the client sends at most 1 KiB of that body past the
+  point where the route, or that future, stops reading it. The routes that
+  the functions of this crate build, and that future, now read and drop the
+  body of the request while the handler works, for the requests and as far
+  as the rustdoc of `LeptosServerFnConfig::payload_limit` gives, and drop
+  the work of the handler and answer `400 Bad Request` with an empty body
+  when that body yields an error to that read before the handler answered;
+  the rustdoc of `ResponseOptions` gives what that `400` takes of it. In
+  0.8.0 the routes of `render_app_*`, `file_and_error_handler*` and
+  `site_pkg_dir_service`, and the pages and static routes of `LeptosRoutes`,
+  did not read the body of their request, and the work of a handler of those
+  routes that waited could go on after the client had ended the connection
+  of a request over HTTP/1 whose head did not have the upgrade flag and
+  whose body was 256 KiB: the HTTP/1 dispatcher of ntex 3.12.3 stops
+  decoding a body that nothing reads once 32 KiB of it wait in the stream of
+  that body, and does not observe the end of the connection while they wait.
 
 ### Changed
 

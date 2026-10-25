@@ -213,6 +213,7 @@ fn ssr(stage: Stage, caller_present: bool, request_value: Option<u8>) -> ResultS
             },
             || "shell",
             test::TestRequest::get().to_http_request(),
+            ntex::http::Payload::None,
             builder,
         );
         let (after_poll, body) = if matches!(stage, Stage::CancelSetup) {

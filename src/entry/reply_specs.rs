@@ -22,6 +22,11 @@ use std::{
     },
 };
 
+/// The body of `request`, a request without a body.
+fn no_body(request: &HttpRequest) -> RequestBody {
+    RequestBody::new(request, Payload::None, 0, UNREAD_BODY_IDLE)
+}
+
 struct OneBody(Option<Result<Bytes, Rc<dyn Error>>>);
 impl MessageBody for OneBody {
     fn size(&self) -> BodySize {
@@ -57,7 +62,6 @@ async fn scope(version: Version, fails: bool) -> Observation {
         response,
         Exit::Service,
         PROBE_PERIOD,
-        RequestBody::foreign(),
     );
     let mut body = response.take_body();
     let original_size = body.size() == BodySize::Stream;
@@ -161,7 +165,7 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
         .to_http_request();
     let mut response = Reply::page(body, ResponseParts::default())
         .owned_by(life)
-        .finish(&request, RequestBody::foreign());
+        .finish(&request, no_body(&request));
     let mut body = response.take_body();
     let size = body.size();
     let eof = if poll {
@@ -581,7 +585,7 @@ fn language_of_a_page_file(
     };
     parts.insert_header(header::CONTENT_LANGUAGE, HeaderValue::from_static("de"));
     let response = crate::files::serve(open(), Coding::NotNegotiated, &request, Some(parts))
-        .finish(&request, RequestBody::foreign());
+        .finish(&request, no_body(&request));
     (
         response.status().as_u16(),
         response
@@ -878,6 +882,10 @@ lets_expect! {
             let kind = RefusalKind::StaticUnavailable;
             to is_an_empty_500 { equal(bare(500)) }
         }
+        when the_body_of_the_request_failed {
+            let kind = RefusalKind::BodyFailed;
+            to is_an_empty_400 { equal(bare(400)) }
+        }
     }
 }
 
@@ -905,7 +913,7 @@ fn refused_file(refusal: FileRefusal, coding: Coding) -> (u16, Vec<(String, Stri
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response = Reply::refused(super::super::Refusal::File { refusal, coding }, Some(parts))
-        .finish(&request, RequestBody::foreign());
+        .finish(&request, no_body(&request));
     let mut fields = response
         .headers()
         .iter()
@@ -1029,11 +1037,9 @@ fn kinds_varied_by_accept_encoding() -> Vec<RefusalKind> {
         .iter()
         .copied()
         .filter(|kind| {
-            vary_members(
-                &Reply::refused(kind.sample(), None).finish(&request, RequestBody::foreign()),
-            )
-            .iter()
-            .any(|member| member.eq_ignore_ascii_case("Accept-Encoding"))
+            vary_members(&Reply::refused(kind.sample(), None).finish(&request, no_body(&request)))
+                .iter()
+                .any(|member| member.eq_ignore_ascii_case("Accept-Encoding"))
         })
         .collect()
 }
@@ -1049,7 +1055,7 @@ fn vary_of_a_406(context: Option<&'static str>) -> Vec<String> {
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response = Reply::refused(super::super::Refusal::NotAcceptable, Some(parts))
-        .finish(&request, RequestBody::foreign());
+        .finish(&request, no_body(&request));
     vary_members(&response)
 }
 
@@ -1089,7 +1095,7 @@ lets_expect! {
 /// response that [`Reply::finish`] gives for [`Reply::detached`].
 fn detached_response() -> (u16, usize, BodySize) {
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::detached().finish(&request, RequestBody::foreign());
+    let response = Reply::detached().finish(&request, no_body(&request));
     (
         response.status().as_u16(),
         response.headers().len(),
@@ -1252,7 +1258,7 @@ async fn finished_page(status: Option<u16>) -> Finished {
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let response = Reply::page(body, parts)
         .owned_by(life)
-        .finish(&request, RequestBody::foreign());
+        .finish(&request, no_body(&request));
     let finished = Finished {
         status: response.status().as_u16(),
         body: handed(response.body()),
@@ -1293,7 +1299,7 @@ fn finished_file(
         ..Default::default()
     };
     let response = crate::files::serve(file, coding, &request, Some(parts))
-        .finish(&request, RequestBody::foreign());
+        .finish(&request, no_body(&request));
     (response.status().as_u16(), handed(response.body()))
 }
 
@@ -1301,7 +1307,7 @@ fn finished_file(
 /// [`RefusalKind::sample`] of `kind`.
 fn finished_refusal(kind: RefusalKind) -> (u16, Handed) {
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let response = Reply::refused(kind.sample(), None).finish(&request, RequestBody::foreign());
+    let response = Reply::refused(kind.sample(), None).finish(&request, no_body(&request));
     (response.status().as_u16(), handed(response.body()))
 }
 
@@ -1322,7 +1328,7 @@ fn finished_with_fields(status: u16) -> Applied {
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let page = PageBody::of(futures::stream::empty());
-    let response = Reply::page(page, parts).finish(&request, RequestBody::foreign());
+    let response = Reply::page(page, parts).finish(&request, no_body(&request));
     Applied {
         status: response.status().as_u16(),
         fields: names
@@ -1612,7 +1618,7 @@ async fn handed_out(
     response: HttpResponse,
 ) -> HttpResponse {
     match producer {
-        HandedOutBy::Handler => sent(&request, response, PROBE_PERIOD, RequestBody::foreign()),
+        HandedOutBy::Handler => sent(&request, response, PROBE_PERIOD, no_body(&request)),
         HandedOutBy::Service => {
             PREPARED.with(|prepared| *prepared.borrow_mut() = Some(response));
             let mut service = crate::get_server_fn_service(
@@ -2429,7 +2435,7 @@ async fn waiting_body(
     );
     Reply::page(PageBody::of(body), ResponseParts::default())
         .owned_by(life)
-        .finish_with(&req, PERIOD, RequestBody::foreign())
+        .finish_with(&req, PERIOD, no_body(&req))
 }
 
 /// Serves `earlier` responses whose bodies wait once and then end, and one

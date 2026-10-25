@@ -5,5 +5,5 @@ fails = ["tests::head_containment::expect_the_streamed_route::to_answers_head_wi
 
 [[edit]]
 file = "src/render.rs"
-find = "    crate::entry::route::<Err, _, _>(Methods::of(method), move || handler)\n"
-replace = "    crate::entry::route::<Err, _, _>(Methods::Only(ntex_method(method)), move || handler)\n"
+find = "    crate::entry::route::<Err, _, _, _>(Methods::of(method), move || handler)\n"
+replace = "    crate::entry::route::<Err, _, _, _>(Methods::Only(ntex_method(method)), move || handler)\n"

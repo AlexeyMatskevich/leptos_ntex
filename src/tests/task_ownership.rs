@@ -427,6 +427,7 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                     move || context.context(),
                     || "page",
                     test::TestRequest::get().uri("/").to_http_request(),
+                    ntex::http::Payload::None,
                     match end {
                         End::CancelledBeforeHeaders | End::EndedBeforeFirstPoll => pending_builder,
                         End::BodyCompleted | End::BodyDroppedEarly => ready_body,

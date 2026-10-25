@@ -1,0 +1,22 @@
+about = "Finite::poll_drain takes an error of the body for its end, so RequestBody::while_unread goes on with the work of the handler after the body failed"
+spec = "src/tests/waiting_work.rs"
+target = "lib"
+fails = [
+    "tests::waiting_work::expect_the_work_of_the_routes_when_the_client_leaves::when_the_body_stops_before_its_end::to_ends",
+    "tests::waiting_work::expect_the_answer_of_the_routes_when_their_request_body_fails_while_they_wait::to_is_an_empty_400_without_the_fields_set_through_response_options",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                Poll::Ready(Some(Err(_))) => {
+                    self.drop_in(BodyState::Ended);
+                    return Poll::Ready(Err(BodyFailed));
+                }
+"""
+replace = """
+                Poll::Ready(Some(Err(_))) => {
+                    self.drop_in(BodyState::Ended);
+                    return Poll::Ready(Ok(()));
+                }
+"""

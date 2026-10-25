@@ -5,7 +5,7 @@
 use leptos::{IntoView, config::LeptosOptions, context::provide_context};
 use leptos_meta::ServerMetaContext;
 use ntex::http::{
-    Method, Payload, StatusCode,
+    Method, StatusCode,
     header::{self, ContentEncoding, HeaderValue},
 };
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
@@ -69,7 +69,8 @@ use or_poisoned::OrPoisoned;
 /// `Allow: GET, HEAD`. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what the route does with the body of an HTTP/1 request that nothing
-/// reads.
+/// reads, and what it answers when that body fails before its handler
+/// answered.
 /// Registered with `App::service`, the scope for the
 /// `site_pkg_dir` `pkg` hands a request of each method for `/pkg`, the path
 /// of the directory without a trailing `/`, to the `default_service` of the
@@ -94,9 +95,9 @@ where
     // construction: a deploy that swaps the root symlink needs a restart.
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
     let scope = ntex::web::scope(prefix.clone());
-    let route = crate::entry::plain_route::<Err, _, _>(
+    let route = crate::entry::plain_route::<Err, _, _, _>(
         crate::entry::Methods::GetAndHead,
-        move |req: HttpRequest, _| {
+        move |req: HttpRequest, crate::entry::Unread| {
             let dir = dir.clone();
             let prefix = prefix.clone();
             let canon_root = canon_root.clone();
@@ -407,6 +408,12 @@ fn open_static_file(
     asset: &crate::path::AssetPath,
     accepted_encodings: AcceptedEncodings,
 ) -> Option<Result<OpenedStaticFile, ()>> {
+    #[cfg(test)]
+    crate::checkpoint::blocking(
+        crate::checkpoint::BlockingStep::AssetOpening,
+        crate::checkpoint::Key::path(root.canonical()),
+    )
+    .ok()?;
     let safe = safe_subpath(root.canonical(), asset)?;
     let mime = safe
         .extension()
@@ -845,13 +852,15 @@ fn evaluate(
 /// The route takes a request of every method. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what the route does with the body of an HTTP/1 request that nothing
-/// reads.
+/// reads, and what it answers when that body fails before its handler
+/// answered.
 /// To a request whose method is neither `GET` nor `HEAD`, without
 /// `LeptosOptions` in the application state, it answers as the
 /// section "Application state" of the documentation of
-/// [`file_and_error_handler`] says. Otherwise it answers
-/// `405 Method Not Allowed` with an `Allow` field when that field names
-/// methods, and `404 Not Found` when it names none, each with an empty body.
+/// [`file_and_error_handler`] says. Otherwise, unless that body fails before
+/// this answer, it answers `405 Method Not Allowed` with an `Allow` field when
+/// that field names methods, and `404 Not Found` when it names none, each
+/// with an empty body.
 /// The field names `GET, HEAD`, first, when a `GET` request to the path would
 /// find a file of the site, and the methods of each page registered by
 /// [`LeptosRoutes`](crate::LeptosRoutes) or
@@ -883,7 +892,7 @@ where
 {
     // Cache the opened site root across requests (see `cached_site_root`).
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
-    let handler = move |admission: Admission, _: Payload| {
+    let handler = move |admission: Admission, crate::entry::Unread| {
         let shell = shell.clone();
         let additional_context = additional_context.clone();
         let canon_root = canon_root.clone();
@@ -894,7 +903,7 @@ where
             serve_get_or_head(admission, canon_root, additional_context, shell).await
         }
     };
-    crate::entry::route::<Err, _, _>(crate::entry::Methods::Any, move || handler).into_route()
+    crate::entry::route::<Err, _, _, _>(crate::entry::Methods::Any, move || handler).into_route()
 }
 
 /// The answer of the route of [`file_and_error_handler_with_context`] to a

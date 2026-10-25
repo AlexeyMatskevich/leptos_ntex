@@ -1355,7 +1355,7 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    let handler = move |admission: crate::entry::Admission, _| {
+    let handler = move |admission: crate::entry::Admission, crate::entry::Unread| {
         let app_fn = app_fn.clone();
         let additional_context = additional_context.clone();
         let regenerate = regenerate.clone();
@@ -1443,7 +1443,7 @@ where
             crate::files::serve(file, crate::files::Coding::NotNegotiated, req, parts)
         }
     };
-    crate::entry::route::<Err, _, _>(crate::entry::Methods::of(method), move || handler)
+    crate::entry::route::<Err, _, _, _>(crate::entry::Methods::of(method), move || handler)
 }
 
 /// What a read of the stored page of a static route found.

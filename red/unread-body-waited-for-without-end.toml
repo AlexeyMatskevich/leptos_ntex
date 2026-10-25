@@ -1,4 +1,4 @@
-about = "RequestBody::poll_discard waits for the next piece of a body for u32::MAX milliseconds, so a body that stops arriving holds the response"
+about = "Finite::poll_drain waits for the next piece of a body for u32::MAX milliseconds, so a body that stops arriving holds the response"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 timeout = 240

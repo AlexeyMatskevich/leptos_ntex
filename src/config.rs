@@ -66,15 +66,20 @@ pub struct LeptosServerFnConfig {
     /// `NtexRequest::try_into_websocket` states the close code of a frame
     /// that the exchange refuses.
     ///
-    /// The routes that the functions of this crate build use the same limit
-    /// for the body of a request over HTTP/1 whose head does not have the
-    /// upgrade flag that
+    /// The routes that the functions of this crate build, and the future that
+    /// [`handle_response_inner`](crate::handle_response_inner) returns, use the
+    /// same limit for the body of a request over HTTP/1 whose head does not
+    /// have the upgrade flag that
     /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads. The
-    /// reader of that body is what such a route hands to the service of a
-    /// server function, with what that service makes of it. While a reader
-    /// holds the body, the route does not read it. Otherwise the route reads
-    /// what is left of the body and drops it:
+    /// route of `handle_server_fns`, of `handle_server_fns_with_context` or of
+    /// the path of a server function that `LeptosRoutes` registers hands the
+    /// reader of that body to the service of the function, with what that
+    /// service makes of it; the other routes and that future hand it to no
+    /// handler. While a reader holds the body, the body is not read for the
+    /// route. Otherwise the route, or that future, reads what is left of the
+    /// body and drops it:
     ///
+    /// - while its handler works;
     /// - before it hands the head of its response to ntex, when no reader
     ///   holds the body once its handler answered;
     /// - before the body of its response ends, after that body is dropped,
@@ -85,12 +90,19 @@ pub struct LeptosServerFnConfig {
     /// the body that the reader and the route took exceed this limit; and once
     /// no piece of the body has reached the connection for 5 seconds after the
     /// route found none waiting. It does not read a body whose declared
-    /// `Content-Length` exceeds this limit.
+    /// `Content-Length` exceeds this limit. When it stops at an error of the
+    /// body before the handler answered, it drops the work of the handler and
+    /// answers `400 Bad Request` with an empty body; the sections "Status"
+    /// and "Header fields" of the rustdoc of
+    /// [`ResponseOptions`](crate::ResponseOptions) give what that answer
+    /// takes of them.
     ///
-    /// The routes that the functions of this crate build hand out the body
-    /// of a request over HTTP/1 whose head has the upgrade flag as its
-    /// reader, as it is, and drop that body without a poll of it when no
-    /// reader took it.
+    /// The route of `handle_server_fns`, of `handle_server_fns_with_context`
+    /// or of the path of a server function that `LeptosRoutes` registers
+    /// hands out the body of a request over HTTP/1 whose head has the upgrade
+    /// flag as its reader, as it is. The
+    /// routes that the functions of this crate build, and that future, drop
+    /// that body without a poll of it when no reader took it.
     pub payload_limit: usize,
     /// Buffer size for the WebSocket mpsc channels used by streaming
     /// server functions. Larger values allow bursts at the cost of

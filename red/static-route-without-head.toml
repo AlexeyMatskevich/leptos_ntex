@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "    crate::entry::route::<Err, _, _>(crate::entry::Methods::of(method), move || handler)\n"
-replace = "    crate::entry::route::<Err, _, _>(\n        crate::entry::Methods::Only(crate::render::ntex_method(method)),\n        move || handler,\n    )\n"
+find = "    crate::entry::route::<Err, _, _, _>(crate::entry::Methods::of(method), move || handler)\n"
+replace = "    crate::entry::route::<Err, _, _, _>(\n        crate::entry::Methods::Only(crate::render::ntex_method(method)),\n        move || handler,\n    )\n"

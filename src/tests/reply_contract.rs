@@ -2819,6 +2819,9 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
         RefusalKind::MethodNotAllowed => Provocation::Wire(Entry::CatchAllWrongMethod),
         RefusalKind::UnlistedMethod => Provocation::Wire(Entry::PackageUnlistedMethod),
         RefusalKind::PayloadTooLarge => Provocation::Wire(Entry::DeclaredTooLarge),
+        RefusalKind::BodyFailed => Provocation::UnitOnly(
+            "the bodies of the requests of the entries yield no error while their handlers work",
+        ),
         RefusalKind::Handshake => Provocation::Wire(Entry::RefusedHandshake),
         RefusalKind::Capacity => Provocation::UnitOnly(
             "the static routes of the entries generate under no limit of static generation",
@@ -3641,9 +3644,9 @@ fn responses_after_a_handler_that_panicked(framing: Framing) -> (Framing, usize)
             )
             .route(
                 "/",
-                crate::entry::plain_route::<DefaultError, _, _>(
+                crate::entry::plain_route::<DefaultError, _, _, _>(
                     crate::entry::Methods::Any,
-                    |_, _| async {
+                    |_, crate::entry::Unread| async {
                         std::panic::resume_unwind(Box::new("the handler of the route unwinds"))
                     },
                 )

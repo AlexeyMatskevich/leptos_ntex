@@ -5,5 +5,5 @@ fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_h
 
 [[edit]]
 file = "src/render.rs"
-find = "    crate::entry::plain_route(Methods::of(method), |_, _| async move {\n"
-replace = "    crate::entry::plain_route(Methods::Only(ntex_method(method)), |_, _| async move {\n"
+find = "    crate::entry::plain_route(Methods::of(method), |_, Unread| async move {\n"
+replace = "    crate::entry::plain_route(Methods::Only(ntex_method(method)), |_, Unread| async move {\n"

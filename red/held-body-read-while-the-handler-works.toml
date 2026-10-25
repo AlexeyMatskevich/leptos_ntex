@@ -1,0 +1,24 @@
+about = "RequestBody::poll_unread reads a body in BodyState::Reading as one that no reader holds, so the route takes the pieces of the input of a server function from under its reader while the function waits"
+spec = "src/tests/waiting_work.rs"
+target = "lib"
+fails = [
+    "tests::waiting_work::expect_the_input_of_a_function_whose_middleware_waits_when_its_body_comes_after_its_head::to_takes_the_whole_body",
+    "tests::waiting_work::expect_the_input_of_a_function_whose_middleware_waits_when_its_body_comes_after_its_head::when_the_body_is_chunked::to_takes_the_whole_body",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                BodyState::Reading => {
+                    *finite.unread.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+                BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx),
+"""
+replace = """
+                BodyState::Ended | BodyState::Exhausted => Poll::Ready(Ok(())),
+                BodyState::Unissued | BodyState::Released | BodyState::Reading => {
+                    finite.poll_drain(cx)
+                }
+"""

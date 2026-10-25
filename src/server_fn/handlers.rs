@@ -325,7 +325,7 @@ where
     Err: ErrorRenderer,
 {
     crate::entry::route(Methods::Any, move || {
-        move |admission: Admission, payload| {
+        move |admission: Admission, payload: Payload| {
             serve_server_fn(admission, payload, key, additional_context.clone())
         }
     })
@@ -398,7 +398,8 @@ where
 /// none, `400 Bad Request` with a diagnostic. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what the route does with the body of an HTTP/1 request that nothing
-/// reads.
+/// reads, and what it answers when that body fails before its handler
+/// answered.
 /// The handler evaluates the
 /// `#[middleware]` expressions of a function anew for each request that it
 /// dispatches to the function, and not for a request that it answers with

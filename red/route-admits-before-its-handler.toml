@@ -5,5 +5,5 @@ fails = ["expect_a_route_that_runs_the_application_after_its_request_scope_close
 
 [[edit]]
 file = "src/entry.rs"
-find = "    plain_route(methods, move |http, payload| {\n        handler(Admission { http }, payload)\n    })\n"
-replace = "    plain_route(methods, move |http, payload| {\n        let admitted = enter(&http).map(|_| handler(Admission { http }, payload));\n        async move {\n            match admitted {\n                Ok(reply) => reply.await,\n                Err(refusal) => Reply::refused(refusal, None),\n            }\n        }\n    })\n"
+find = "    plain_route(methods, move |http, given| {\n        handler(Admission { http }, given)\n    })\n"
+replace = "    plain_route(methods, move |http, given| {\n        let admitted = enter(&http).map(|_| handler(Admission { http }, given));\n        async move {\n            match admitted {\n                Ok(reply) => reply.await,\n                Err(refusal) => Reply::refused(refusal, None),\n            }\n        }\n    })\n"

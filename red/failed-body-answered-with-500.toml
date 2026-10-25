@@ -1,0 +1,15 @@
+about = "the response of Refusal::BodyFailed is a 500 in place of a 400"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_body_of_the_request_failed::to_is_an_empty_400",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+            Self::BodyFailed => HttpResponse::BadRequest().finish(),
+"""
+replace = """
+            Self::BodyFailed => HttpResponse::InternalServerError().finish(),
+"""

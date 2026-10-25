@@ -1,0 +1,16 @@
+about = "the reader of a body does not wake the read of RequestBody::poll_unread when it takes the end of the body"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_wait_of_the_read_for_the_reader_of_a_request_body::when_the_reader_takes_the_end::to_ends_with_nothing_left_to_read",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                finite.drop_in(BodyState::Ended);
+                finite.wake_unread();
+"""
+replace = """
+                finite.drop_in(BodyState::Ended);
+"""

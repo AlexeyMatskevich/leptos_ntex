@@ -1700,6 +1700,7 @@ fn detached_panic(place: Detached) -> (Vec<Boundary>, Option<bool>, Result<u8, S
                         },
                         || "page",
                         ntex::web::test::TestRequest::get().to_http_request(),
+                        ntex::http::Payload::None,
                         crate::render::async_stream_builder,
                     )
                     .await;
@@ -1766,6 +1767,7 @@ fn inner_panic(place: InnerPanic) -> (u16, Vec<Boundary>) {
                 "page"
             },
             ntex::web::test::TestRequest::get().to_http_request(),
+            ntex::http::Payload::None,
             crate::render::async_stream_builder,
         )
         .await;
@@ -1834,6 +1836,7 @@ fn kept_scope(app: PageApp) -> (u16, TaskRun, Vec<Boundary>) {
                 "page"
             },
             ntex::web::test::TestRequest::get().to_http_request(),
+            ntex::http::Payload::None,
             crate::render::async_stream_builder,
         )
         .await;

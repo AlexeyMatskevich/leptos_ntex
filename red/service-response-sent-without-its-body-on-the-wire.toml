@@ -19,5 +19,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "            Exit::Service => None,\n"
-replace = "            Exit::Service => Some(Body::None),\n"
+find = "            None => None,\n        };\n        let body = match bodiless {\n"
+replace = "            None => Some(Body::None),\n        };\n        let body = match bodiless {\n"

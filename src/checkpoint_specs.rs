@@ -318,7 +318,8 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::LegacyClassified
         | BlockingStep::LocklessSnapshotValidated
         | BlockingStep::DigestStarting
-        | BlockingStep::MetadataCommitted => (),
+        | BlockingStep::MetadataCommitted
+        | BlockingStep::AssetOpening => (),
     }
 }
 const _: fn(BlockingStep) = listed_blocking_step;

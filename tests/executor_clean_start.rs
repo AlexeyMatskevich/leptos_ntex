@@ -182,6 +182,7 @@ fn response_of_an_application_handler() {
             || {},
             || "page",
             test::TestRequest::get().to_http_request(),
+            ntex::http::Payload::None,
             no_stream,
         ));
     });

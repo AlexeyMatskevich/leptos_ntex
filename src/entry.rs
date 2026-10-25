@@ -36,7 +36,9 @@ mod reply;
 use fields::{FieldClass, FieldRule, field_rule, merge};
 #[cfg(test)]
 pub(crate) use reply::UnreadBodyIdle;
-pub(crate) use reply::{Reply, RequestBody, forbids_content, switching_fields, terminating};
+pub(crate) use reply::{
+    BodyFailed, Reply, RequestBody, forbids_content, switching_fields, terminating,
+};
 
 use crate::files::{Coding, FileRefusal};
 use crate::owner::{Life, OwnerContextFuture, Tasks};
@@ -186,6 +188,9 @@ pub(crate) enum Refusal {
     /// The body of the request exceeds `limit`, the payload limit of
     /// server functions.
     PayloadTooLarge { limit: usize },
+    /// The body of the request yielded an error to
+    /// [`RequestBody::poll_unread`] while the handler worked.
+    BodyFailed,
     /// The WebSocket handshake of the request misses the requirement.
     Handshake(Requirement),
     /// A limit of static generation refused the render of the page.
@@ -252,6 +257,7 @@ impl Refusal {
             Self::UnlistedMethod { allow } => HttpResponse::MethodNotAllowed()
                 .header(header::ALLOW, allow_field(allow))
                 .finish(),
+            Self::BodyFailed => HttpResponse::BadRequest().finish(),
             Self::PayloadTooLarge { limit } => HttpResponse::PayloadTooLarge()
                 .content_type("text/plain; charset=utf-8")
                 .body(format!("payload exceeds limit of {limit} bytes")),
@@ -280,6 +286,7 @@ enumerated! {
         MethodNotAllowed,
         UnlistedMethod,
         PayloadTooLarge,
+        BodyFailed,
         Handshake,
         Capacity,
         StaticUnavailable,
@@ -308,6 +315,7 @@ impl Refusal {
             Self::MethodNotAllowed { .. } => RefusalKind::MethodNotAllowed,
             Self::UnlistedMethod { .. } => RefusalKind::UnlistedMethod,
             Self::PayloadTooLarge { .. } => RefusalKind::PayloadTooLarge,
+            Self::BodyFailed => RefusalKind::BodyFailed,
             Self::Handshake(_) => RefusalKind::Handshake,
             Self::Capacity => RefusalKind::Capacity,
             Self::StaticUnavailable => RefusalKind::StaticUnavailable,
@@ -351,6 +359,7 @@ impl RefusalKind {
                 allow: vec![Method::GET, Method::HEAD],
             },
             Self::PayloadTooLarge => Refusal::PayloadTooLarge { limit: 64 },
+            Self::BodyFailed => Refusal::BodyFailed,
             Self::Handshake => Refusal::Handshake(Requirement::VersionSupported),
             Self::Capacity => Refusal::Capacity,
             Self::StaticUnavailable => Refusal::StaticUnavailable,
@@ -706,10 +715,38 @@ pub(crate) fn resource<Err: ErrorRenderer>(
 /// The route that answers each request with [`Refusal::UnlistedMethod`]
 /// of `allow`.
 fn unlisted_method<Err: ErrorRenderer>(allow: Vec<Method>) -> Bound<Err> {
-    plain_route(Methods::Any, move |_, _| {
+    plain_route(Methods::Any, move |_, Unread| {
         let allow = allow.clone();
         async move { Reply::refused(Refusal::UnlistedMethod { allow }, None) }
     })
+}
+
+/// What the handler of a route of the adapter receives of the body of its
+/// request, which the route decides when it is built: the type of the
+/// second argument of the handler.
+pub(crate) trait BodyUse: Sized + 'static {
+    /// What the handler receives of `body`, before the first poll of its
+    /// work.
+    fn given(body: &RequestBody) -> Self;
+}
+
+/// The handler reads the body: it receives the reader of
+/// [`RequestBody::reader`].
+impl BodyUse for Payload {
+    fn given(body: &RequestBody) -> Self {
+        body.reader()
+    }
+}
+
+/// What the handler of a route that does not read the body of its request
+/// receives of it: nothing.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Unread;
+
+impl BodyUse for Unread {
+    fn given(_: &RequestBody) -> Self {
+        Self
+    }
 }
 
 /// Builds a route of the adapter for `methods` whose handler runs
@@ -719,37 +756,40 @@ fn unlisted_method<Err: ErrorRenderer>(allow: Vec<Method>) -> Bound<Err> {
 /// [`registration_scope`](crate::request::registration_scope), which panics
 /// as its rustdoc says, then `setup`, which gives the handler. Each request
 /// is answered through [`plain_route`]: the handler receives it as an
-/// [`Admission`], with the reader of its body.
-pub(crate) fn route<Err, H, Fut>(methods: Methods, setup: impl FnOnce() -> H) -> Bound<Err>
+/// [`Admission`], with what the [`BodyUse`] `B` gives of its body.
+pub(crate) fn route<Err, B, H, Fut>(methods: Methods, setup: impl FnOnce() -> H) -> Bound<Err>
 where
     Err: ErrorRenderer,
-    H: Fn(Admission, Payload) -> Fut + 'static,
+    B: BodyUse,
+    H: Fn(Admission, B) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
 {
     process();
     crate::request::registration_scope();
     let handler = setup();
-    plain_route(methods, move |http, payload| {
-        handler(Admission { http }, payload)
+    plain_route(methods, move |http, given| {
+        handler(Admission { http }, given)
     })
 }
 
 /// The handler of a route of the adapter, with the type of its future erased.
-type Handler = Box<dyn Fn(HttpRequest, Payload) -> LocalBoxFuture<'static, Reply>>;
+type Handler<B> = Box<dyn Fn(HttpRequest, B) -> LocalBoxFuture<'static, Reply>>;
 
 /// Builds a route of the adapter for `methods` that answers each request
 /// with `handler`, through [`serve`], with the body of the request of
 /// [`RequestBody::of_route`].
 ///
-/// The handler receives the request and the reader of its body. The route
-/// holds the handler in an [`AppHeld`](crate::owner::AppHeld).
-pub(crate) fn plain_route<Err, H, Fut>(methods: Methods, handler: H) -> Bound<Err>
+/// The handler receives the request and what the [`BodyUse`] `B` gives of
+/// its body. The route holds the handler in an
+/// [`AppHeld`](crate::owner::AppHeld).
+pub(crate) fn plain_route<Err, B, H, Fut>(methods: Methods, handler: H) -> Bound<Err>
 where
     Err: ErrorRenderer,
-    H: Fn(HttpRequest, Payload) -> Fut + 'static,
+    B: BodyUse,
+    H: Fn(HttpRequest, B) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
 {
-    let handler: Handler = Box::new(move |req, payload| Box::pin(handler(req, payload)));
+    let handler: Handler<B> = Box::new(move |req, given| Box::pin(handler(req, given)));
     Bound {
         methods,
         route: held(Rc::new(crate::owner::AppHeld::new(handler))),
@@ -757,42 +797,50 @@ where
 }
 
 /// The route of [`plain_route`] for `handler`; one function for each
-/// `Err`, whichever the handler.
-fn held<Err: ErrorRenderer>(handler: Rc<crate::owner::AppHeld<Handler>>) -> Route<Err> {
+/// `Err` and `B`, whichever the handler.
+fn held<Err: ErrorRenderer, B: BodyUse>(
+    handler: Rc<crate::owner::AppHeld<Handler<B>>>,
+) -> Route<Err> {
     bind(move |req, payload| {
         let handler = Rc::clone(&handler);
         let body = RequestBody::of_route(&req, payload);
-        serve(req, body, move |req, payload| handler(req, payload))
+        serve(req, body, move |req, given| handler(req, given))
     })
 }
 
 /// Answers `req`, whose body is `body`, with the reply of `handler`, called
-/// with `req` and the reader of [`RequestBody::reader`], which
+/// with `req` and what the [`BodyUse`] `B` gives of `body`, which it takes
+/// before the first poll of the returned future, and which
 /// [`Reply::finish`] makes the response that ntex sends, with `body`.
 /// `handler` and [`Reply::finish`] run in
-/// [`guarded`](crate::owner::guarded): when they panic, the answer is the
-/// reply of [`Refusal::ApplicationPanic`]. Either response is returned once
-/// [`RequestBody::discard`] of `body` returned.
-pub(crate) fn serve<Fut>(
+/// [`guarded`](crate::owner::guarded), inside
+/// [`RequestBody::while_unread`] of `body`: when they panic, the answer is
+/// the reply of [`Refusal::ApplicationPanic`], and when that function gives
+/// [`BodyFailed`], it is the reply of [`Refusal::BodyFailed`]. The response
+/// is returned once [`RequestBody::discard`] of `body` returned.
+pub(crate) fn serve<B, Fut>(
     req: HttpRequest,
     body: RequestBody,
-    handler: impl FnOnce(HttpRequest, Payload) -> Fut,
+    handler: impl FnOnce(HttpRequest, B) -> Fut,
 ) -> impl Future<Output = HttpResponse>
 where
+    B: BodyUse,
     Fut: Future<Output = Reply>,
 {
+    let given = B::given(&body);
     let request = req.clone();
     let exit = body.clone();
     let answer = crate::owner::guarded(move || async move {
-        let reply = handler(req.clone(), body.reader()).await;
+        let reply = handler(req.clone(), given).await;
         reply.finish(&req, body)
     });
     async move {
-        let response = answer
-            .await
-            .unwrap_or_else(|crate::owner::Stopped::Panicked| {
-                Reply::refused(Refusal::ApplicationPanic, None).finish(&request, exit.clone())
-            });
+        let refused = |refusal| Reply::refused(refusal, None).finish(&request, exit.clone());
+        let response = match exit.while_unread(answer).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(crate::owner::Stopped::Panicked)) => refused(Refusal::ApplicationPanic),
+            Err(BodyFailed) => refused(Refusal::BodyFailed),
+        };
         exit.discard().await;
         response
     }

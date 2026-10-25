@@ -11,9 +11,11 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-        self.request.poll_discard(cx).map(|()| None)
+            Some(request) => request.poll_discard(cx).map(|()| None),
 """
 replace = """
-        let _ = &self.request;
-        Poll::Ready(None)
+            Some(request) => {
+                let _ = request;
+                Poll::Ready(None)
+            }
 """

@@ -1,0 +1,22 @@
+about = "Finite::poll_drain takes an error of the body for its end, so RequestBody::poll_unread and RequestBody::while_unread give no failure for a body that failed"
+spec = "src/entry/request_body_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::request_body_specs::expect_the_read_of_a_request_body_while_its_handler_works::when_it_yields_an_error::to_stops_at_the_error_drops_it_and_gives_the_failure",
+    "entry::reply::request_body_specs::expect_the_work_of_a_handler_while_its_request_body_is_read::when_the_body_yields_an_error::when_the_work_waits::to_gives_the_failure",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                Poll::Ready(Some(Err(_))) => {
+                    self.drop_in(BodyState::Ended);
+                    return Poll::Ready(Err(BodyFailed));
+                }
+"""
+replace = """
+                Poll::Ready(Some(Err(_))) => {
+                    self.drop_in(BodyState::Ended);
+                    return Poll::Ready(Ok(()));
+                }
+"""

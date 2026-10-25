@@ -235,7 +235,13 @@ fn row(name: &str) -> Option<Row> {
                 cfg.route(
                     "/handle_response_inner",
                     web::get().to(|req: HttpRequest| {
-                        adapter::handle_response_inner(|| {}, || "page", req, no_stream)
+                        adapter::handle_response_inner(
+                            || {},
+                            || "page",
+                            req,
+                            ntex::http::Payload::None,
+                            no_stream,
+                        )
                     }),
                 );
             },
@@ -646,6 +652,7 @@ fn answer_without_a_system() -> Vec<u16> {
                 || {},
                 || "page",
                 test::TestRequest::get().uri("/").to_http_request(),
+                ntex::http::Payload::None,
                 no_stream,
             ))
             .status()

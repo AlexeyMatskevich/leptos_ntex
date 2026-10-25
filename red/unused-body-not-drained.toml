@@ -9,17 +9,20 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-            BodyState::Reading | BodyState::Ended | BodyState::Exhausted => {
-                return Poll::Ready(());
-            }
-            BodyState::Unissued | BodyState::Released => {}
+            Kind::Finite(finite) => match finite.state.get() {
+                BodyState::Reading | BodyState::Ended | BodyState::Exhausted => Poll::Ready(()),
+                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx).map(|_| ()),
+            },
 """
 replace = """
-            BodyState::Reading
-            | BodyState::Ended
-            | BodyState::Exhausted
-            | BodyState::Unissued
-            | BodyState::Released => {
-                return Poll::Ready(());
-            }
+            Kind::Finite(finite) => match finite.state.get() {
+                BodyState::Reading
+                | BodyState::Ended
+                | BodyState::Exhausted
+                | BodyState::Unissued
+                | BodyState::Released => {
+                    let _ = finite;
+                    Poll::Ready(())
+                }
+            },
 """

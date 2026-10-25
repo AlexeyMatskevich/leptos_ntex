@@ -1,0 +1,21 @@
+about = "a route whose handler takes the body of its request as a Payload receives Payload::None in place of the reader of the body"
+spec = "src/tests/waiting_work.rs"
+target = "lib"
+fails = [
+    "tests::waiting_work::expect_the_input_of_a_function_whose_middleware_waits_when_its_body_comes_after_its_head::to_takes_the_whole_body",
+    "tests::waiting_work::expect_the_input_of_a_function_whose_middleware_waits_when_its_body_comes_after_its_head::when_the_body_is_chunked::to_takes_the_whole_body",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+    fn given(body: &RequestBody) -> Self {
+        body.reader()
+    }
+"""
+replace = """
+    fn given(body: &RequestBody) -> Self {
+        let _ = body;
+        Payload::None
+    }
+"""

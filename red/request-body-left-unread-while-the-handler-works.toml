@@ -1,0 +1,20 @@
+about = "entry::serve polls the work of the handler without RequestBody::while_unread, so no route of the adapter reads the body of its request while its handler works"
+spec = "src/tests/waiting_work.rs"
+target = "lib"
+fails = [
+    "tests::waiting_work::expect_the_work_of_the_routes_when_the_client_leaves::when_the_body_is_within_what_ntex_decodes_ahead::to_ends",
+    "tests::waiting_work::expect_the_work_of_the_routes_when_the_client_leaves::when_the_body_runs_beyond_what_ntex_decodes_ahead::to_ends",
+    "tests::waiting_work::expect_the_work_of_the_routes_when_the_client_leaves::when_the_body_stops_before_its_end::to_ends",
+    "tests::waiting_work::expect_the_work_of_the_routes_when_the_client_leaves::when_its_declared_length_exceeds_the_limit::to_ends",
+    "tests::waiting_work::expect_the_work_of_the_routes_when_the_client_leaves::when_it_exceeds_the_limit_once_read::to_ends",
+    "tests::waiting_work::expect_the_answer_of_the_routes_when_their_request_body_fails_while_they_wait::to_is_an_empty_400_without_the_fields_set_through_response_options",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = """
+        let response = match exit.while_unread(answer).await {
+"""
+replace = """
+        let response = match Ok::<_, BodyFailed>(answer.await) {
+"""

@@ -1,4 +1,4 @@
-about = "RequestBody::poll_discard returns without reading a body that no reader holds, so the exit of a route leaves such a body unread"
+about = "RequestBody::poll_discard and RequestBody::poll_unread return without reading a body that no reader holds, so a route leaves such a body unread while its handler works and in its exit"
 spec = "src/tests/method_ownership.rs"
 target = "lib"
 fails = [
@@ -9,17 +9,29 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-            BodyState::Reading | BodyState::Ended | BodyState::Exhausted => {
-                return Poll::Ready(());
-            }
-            BodyState::Unissued | BodyState::Released => {}
+            Kind::Finite(finite) => match finite.state.get() {
+                BodyState::Reading | BodyState::Ended | BodyState::Exhausted => Poll::Ready(()),
+                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx).map(|_| ()),
+            },
 """
 replace = """
-            BodyState::Reading
-            | BodyState::Ended
-            | BodyState::Exhausted
-            | BodyState::Unissued
-            | BodyState::Released => {
-                return Poll::Ready(());
-            }
+            Kind::Finite(finite) => match finite.state.get() {
+                BodyState::Reading
+                | BodyState::Ended
+                | BodyState::Exhausted
+                | BodyState::Unissued
+                | BodyState::Released => {
+                    let _ = finite;
+                    Poll::Ready(())
+                }
+            },
+"""
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = """
+                BodyState::Unissued | BodyState::Released => finite.poll_drain(cx),
+"""
+replace = """
+                BodyState::Unissued | BodyState::Released => Poll::Ready(Ok(())),
 """

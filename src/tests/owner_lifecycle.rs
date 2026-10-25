@@ -98,6 +98,7 @@ fn cleanup_at(stage: EndStage) -> (usize, bool) {
                 "shell"
             },
             test::TestRequest::get().uri("/").to_http_request(),
+            ntex::http::Payload::None,
             match stage {
                 EndStage::BuilderPending => pending_builder,
                 EndStage::FirstChunkPending => pending_chunk,
@@ -250,6 +251,7 @@ fn destructor_observation(pending_builder: bool) -> (bool, Option<i32>) {
             },
             || "shell",
             test::TestRequest::get().uri("/").to_http_request(),
+            ntex::http::Payload::None,
             destructible_builder,
         );
         let dropped_without_panic = if pending_builder {
@@ -291,6 +293,7 @@ fn cache_control_directives() -> Vec<String> {
                 "private response"
             },
             test::TestRequest::get().uri("/").to_http_request(),
+            ntex::http::Payload::None,
             ready_body,
         )
         .await;
@@ -341,6 +344,7 @@ fn caller_context(caller_present: bool, end: FirstPoll) -> ContextObservation {
                     "shell"
                 },
                 test::TestRequest::get().to_http_request(),
+                ntex::http::Payload::None,
                 pending_builder,
             );
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -471,6 +475,7 @@ fn body_caller_context(failure: BodyFailure) -> (bool, Option<u8>, usize) {
             },
             || "shell",
             test::TestRequest::get().to_http_request(),
+            ntex::http::Payload::None,
             body_context_builder,
         )
         .await;
@@ -661,6 +666,7 @@ async fn end_request(
                 move || context.context(),
                 || "page",
                 test::TestRequest::get().uri("/").to_http_request(),
+                ntex::http::Payload::None,
                 match stage {
                     Stage::CancelledBeforeHeaders => pending_builder,
                     _ => ready_body,

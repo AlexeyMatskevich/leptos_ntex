@@ -10,7 +10,7 @@ file = "src/entry/reply.rs"
 find = """
             self.body = None;
         }
-        self.request.poll_discard(cx)"""
+        match &self.request {"""
 replace = """
         }
-        self.request.poll_discard(cx)"""
+        match &self.request {"""

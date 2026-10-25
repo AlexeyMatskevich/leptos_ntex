@@ -118,8 +118,11 @@ impl ResponseParts {
 /// The `413` and the WebSocket handshake errors of the server-function
 /// handlers, the `406` of `file_and_error_handler_with_context`, the `400`,
 /// `412`, `416` and `500` that the adapter answers when the evaluation of a
-/// stored file refuses the request, and the `500` in place of an
-/// informational status keep their own status.
+/// stored file refuses the request, the `500` in place of an informational
+/// status, and the `400` that the rustdoc of
+/// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
+/// gives for a request body that fails before the handler answered keep
+/// their own status.
 ///
 /// # Header fields
 ///
@@ -156,8 +159,9 @@ impl ResponseParts {
 /// the `400`, `412`, `416` and `500` that the adapter answers when the
 /// evaluation of a stored file refuses the request, and the `500` in place
 /// of an informational status leave out the content and the selection
-/// fields; and the `101` of a WebSocket server function carries only the
-/// application fields.
+/// fields; the `400` for a request body that fails before the handler
+/// answered carries none of the fields set here; and the `101` of a
+/// WebSocket server function carries only the application fields.
 ///
 /// A field set here that joins a response is sent in one of three ways,
 /// whether or not the response has values of its own for that field:

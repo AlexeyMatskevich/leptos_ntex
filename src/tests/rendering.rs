@@ -347,6 +347,7 @@ async fn helper_page(helper: Helper) -> Page {
                 || {},
                 unit_shell,
                 req,
+                ntex::http::Payload::None,
                 crate::render::async_stream_builder,
             )
         }),
@@ -497,6 +498,7 @@ fn prefetch_page(registry: PrefetchRegistry, manifest: SplitManifest) -> Result<
                     move || prepare_prefetch_state(registry, manifest),
                     unit_shell,
                     req,
+                    ntex::http::Payload::None,
                     crate::render::async_stream_builder,
                 )
             });

@@ -299,6 +299,7 @@ fn dropped(step: Step, drop: Drop) {
             move || register_hook(matches!(step, Step::Hook)),
             || "page",
             test::TestRequest::get().uri("/").to_http_request(),
+            ntex::http::Payload::None,
             waiting_body,
         )
         .await;

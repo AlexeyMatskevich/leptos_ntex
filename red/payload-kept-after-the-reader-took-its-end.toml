@@ -8,8 +8,10 @@ fails = [
 [[edit]]
 file = "src/entry/reply.rs"
 find = """
-            Poll::Ready(Some(Err(_)) | None) => finite.drop_in(BodyState::Ended),
+            Poll::Ready(Some(Err(_)) | None) => {
+                finite.drop_in(BodyState::Ended);
 """
 replace = """
-            Poll::Ready(Some(Err(_)) | None) => finite.state.set(BodyState::Ended),
+            Poll::Ready(Some(Err(_)) | None) => {
+                finite.state.set(BodyState::Ended);
 """
