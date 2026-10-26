@@ -1,0 +1,20 @@
+about = "a static route gives the file of a page that has its metadata the media type text/html; charset=utf-8 only when its render set no status or the status 200, and the media type of its name, text/html, for another status, when the application selected no valid media type"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_captured_static_status::to_is_html_in_utf8",
+    "tests::static_routes::expect_the_captured_static_status::when_generation_is_on_demand::to_is_html_in_utf8",
+    "tests::static_routes::expect_the_captured_static_status::when_a_current_validator_is_sent::to_is_html_in_utf8",
+    "tests::static_routes::expect_the_static_redirect::to_is_html_in_utf8",
+    "tests::static_routes::expect_the_static_redirect::when_generation_is_on_demand::to_is_html_in_utf8",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Page(file, Some(parts)) => (\n"
+replace = "                Stored::Page(file, Some(parts)) if parts.status.is_none_or(|status| status == StatusCode::OK) => (\n"
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Page(file, None) => (*file, None),\n"
+replace = "                Stored::Page(file, parts) => (*file, parts),\n"

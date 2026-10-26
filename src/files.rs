@@ -600,9 +600,8 @@ pub(crate) fn file_response(
 ///
 /// - for `Some(parts)`: the status of `parts`, and else `200`, and the last
 ///   `Content-Type` of `parts`, when that is a valid media type, and else
-///   the media type of the name of the file;
-/// - for `None`: the status `200` and the media type of the name of the
-///   file.
+///   the media type of `file`;
+/// - for `None`: the status `200` and the media type of `file`.
 pub(crate) fn serve(
     mut file: ntex_files::NamedFile,
     coding: Coding,

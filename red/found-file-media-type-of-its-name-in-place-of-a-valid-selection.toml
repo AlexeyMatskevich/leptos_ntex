@@ -1,0 +1,17 @@
+about = "a stored file, the file of a static page or a file that file_and_error_handler_with_context finds, is served with the media type it carries also when the application selected a valid media type for it"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::to_is_the_media_type_of_the_file",
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::when_it_has_repeated_values_whose_last_is_a_media_type::to_is_the_last_media_type",
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::when_the_method_is_head::to_is_the_media_type_of_the_file",
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::when_a_range_is_requested::to_is_the_media_type_of_the_part",
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::when_the_copy_of_the_client_is_current::to_is_the_media_type_of_the_304",
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::when_the_context_sets_another_success_status::to_is_the_media_type_of_the_file",
+    "tests::file_fallback::expect_the_content_type_that_the_context_sets_for_a_found_file::when_the_context_sets_a_redirection_status::to_is_the_media_type_of_the_file",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                file = file.set_content_type(media_type);\n"
+replace = "                let _: mime::Mime = media_type;\n"

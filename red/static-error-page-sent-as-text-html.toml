@@ -1,0 +1,11 @@
+about = "the response of a render of a static route that set an error status, 4xx or 5xx, and no Content-Type carries Content-Type: text/html, without a charset"
+spec = "tests/static_metadata.rs"
+target = "static_metadata"
+fails = [
+    "expect_the_static_response_media_type::when_the_render_is_an_inline_error::to_uses_the_page_default_for_the_error_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                .content_type(crate::response::HTML_UTF8.as_ref())\n"
+replace = "                .content_type(\"text/html\")\n"

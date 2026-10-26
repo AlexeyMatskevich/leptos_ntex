@@ -820,6 +820,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Make a static route give the file of its page that has its metadata,
+  when the application selected no media type for the page, and the
+  response of a render that set an error status, `4xx` or `5xx`, when the
+  application set no `Content-Type` for it, the media type
+  `text/html; charset=utf-8`: the adapter holds the HTML of both renders as
+  a `String`. 0.8.0 gave both `text/html`. A static route keeps the media
+  type of the name for the file of its page that has no metadata. The
+  section "Header fields" of the rustdoc of `ResponseOptions` gives the
+  rule.
 - Read `ws_channel_buffer` + 2 messages of a client of a
   server-function WebSocket whose first frames on the connection are more
   messages than that, while the server function retains its receiver

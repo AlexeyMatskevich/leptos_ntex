@@ -150,9 +150,22 @@ impl ResponseParts {
 /// Of the fields set here, a stored file, as the section "Status" defines
 /// it, leaves out the content fields, and leaves out
 /// `Content-Language` from a `304` and from a `206` to a request with
-/// `If-Range`; a valid `Content-Type` set for a static page when it
-/// rendered, or in the context of `file_and_error_handler_with_context` for
-/// the file that it finds, selects the media type of the file. The `413`
+/// `If-Range`. When a static route serves the file of its page that has its
+/// metadata, the last `Content-Type` set for the page when it rendered
+/// selects the media type of that file if that value is a valid media type,
+/// and else the static route gives that file the media type
+/// `text/html; charset=utf-8`. A static route gives the file of its page
+/// that has no metadata the media type of its name. When the context of
+/// `file_and_error_handler_with_context` set no status, or a status of
+/// success (`2xx`) or of redirection (`3xx`), for the file that it finds,
+/// the last `Content-Type` set in that context selects the media type of
+/// that file if that value is a valid media type, and else that file has
+/// the media type of its name. The section "Status" gives the responses
+/// that the adapter builds in place of the response of a stored file. The
+/// response of a render of a static
+/// route that set an error status, `4xx` or `5xx`, has
+/// `Content-Type: text/html; charset=utf-8` before the fields set here join
+/// it. The `413`
 /// and the WebSocket handshake errors of the server-function handlers, the
 /// `406` of
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context),
@@ -220,6 +233,10 @@ impl ResponseOptions {
     }
 }
 
+/// The media type of the HTML that the adapter renders from a view, which
+/// it holds as UTF-8: `text/html; charset=utf-8`.
+pub(crate) const HTML_UTF8: mime::Mime = mime::TEXT_HTML_UTF_8;
+
 /// The HTML of a page that the application renders, as a stream. Built
 /// only by [`render_page`].
 pub(crate) struct PageBody(std::pin::Pin<Box<dyn Stream<Item = io::Result<NBytes>>>>);
@@ -233,11 +250,11 @@ impl PageBody {
 }
 
 impl PageBody {
-    /// The response that streams the page: `200`, with `Content-Type:
-    /// text/html; charset=utf-8`.
+    /// The response that streams the page: `200`, with the `Content-Type`
+    /// [`HTML_UTF8`].
     pub(crate) fn into_response(self) -> HttpResponse {
         HttpResponse::Ok()
-            .content_type("text/html; charset=utf-8")
+            .content_type(HTML_UTF8.as_ref())
             .streaming(self.0)
     }
 }

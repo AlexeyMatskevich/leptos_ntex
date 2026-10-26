@@ -1,4 +1,4 @@
-about = "serve evaluates a stored file from the status 200 and the media type of its name also when it is given the parts that the application set, so a file that file_and_error_handler_with_context finds is evaluated from 200 and its media type is the one of its name, whatever status and Content-Type its context set"
+about = "serve evaluates a stored file from the status 200 and the media type that the file carries also when it is given the parts that the application set, so a file that file_and_error_handler_with_context finds is evaluated from 200 and its media type is the one of its name, whatever status and Content-Type its context set"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
 fails = [

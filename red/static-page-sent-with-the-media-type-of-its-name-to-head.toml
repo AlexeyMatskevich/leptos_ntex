@@ -1,0 +1,11 @@
+about = "a static route serves the file of a page that has its metadata with the media type of its name, text/html, when the application selected no valid media type"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_http_response::when_the_method_is_head::to_preserves_the_representation_metadata",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                    (*file).set_content_type(crate::response::HTML_UTF8),\n"
+replace = "                    *file,\n"

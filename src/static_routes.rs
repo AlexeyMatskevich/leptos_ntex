@@ -110,12 +110,13 @@ impl RenderedError {
         }
     }
 
-    /// The response of the page, with `status` and `Content-Type:
-    /// text/html`, and what the render set besides the status.
+    /// The response of the page, with `status` and the `Content-Type`
+    /// [`HTML_UTF8`](crate::response::HTML_UTF8), and what the render set
+    /// besides the status.
     pub(crate) fn into_response(self) -> (HttpResponse, ResponseParts) {
         (
             HttpResponse::build(self.status)
-                .content_type("text/html")
+                .content_type(crate::response::HTML_UTF8.as_ref())
                 .body(self.html),
             self.parts,
         )
@@ -1428,7 +1429,13 @@ where
                 }
             }
             let (file, parts) = match stored {
-                Stored::Page(file, parts) => (*file, parts),
+                // The section "Header fields" of the rustdoc of
+                // `ResponseOptions` gives the media type of the file.
+                Stored::Page(file, Some(parts)) => (
+                    (*file).set_content_type(crate::response::HTML_UTF8),
+                    Some(parts),
+                ),
+                Stored::Page(file, None) => (*file, None),
                 // The page that the generation published is gone.
                 Stored::Absent => {
                     runtime.emit(&Report::Unserved {

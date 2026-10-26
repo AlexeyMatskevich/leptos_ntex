@@ -333,9 +333,9 @@ published into and is never removed or replaced by the adapter. Valid internal
 symlinks remain usable.
 The directory form preserves the captured status and response
 headers, including an explicitly selected media type, across process restarts.
-When serving a file, an invalid media type falls back to the type inferred from
-its name. The section "Header fields" of the rustdoc of `ResponseOptions` gives
-which of the captured header fields a page served from its file carries.
+The section "Header fields" of the rustdoc of `ResponseOptions` gives which of
+the captured header fields a static route sends with the file of its page, and
+the media type that it gives that file.
 The per-directory publication and scratch bucket lock files may be omitted
 from an immutable deployment. The root's `.leptos-static-policy.lock` stores
 an installed budget and must be retained if publication may resume. Readers also support complete pairs on read-only storage without

@@ -1333,8 +1333,9 @@ fn refusals_with_file_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry
 /// from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContentTypeSource {
-    /// A valid media type that the application set, and else the media type
-    /// of the name of the file.
+    /// The valid media type that the application sets, [`MEDIA_TYPE`]. The
+    /// section "Header fields" of the rustdoc of `ResponseOptions` gives the
+    /// rule.
     Application,
     /// The media type of the name of the file, the value.
     File(&'static str),

@@ -12,8 +12,10 @@ use ntex::http::{StatusCode, header};
 use ntex::web::{App as NtexApp, test};
 
 /// A static render with incorrect framing/validator overrides, a valid
-/// application-selected UTF-8 HTML MIME, and an unrelated marker. NamedFile
-/// must derive byte framing/validators while preserving the explicit MIME.
+/// application-selected media type other than the media types of a page for
+/// which the application selects none, and an unrelated marker. NamedFile
+/// must derive byte framing/validators while preserving the selected media
+/// type.
 #[component]
 fn StaticFramingHeaderApp() -> impl IntoView {
     provide_meta_context();
@@ -29,7 +31,7 @@ fn StaticFramingHeaderApp() -> impl IntoView {
                             if let Some(res) = use_context::<crate::ResponseOptions>() {
                                 for (name, value) in [
                                     (ntex::http::header::CONTENT_LENGTH, "5"),
-                                    (ntex::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                                    (ntex::http::header::CONTENT_TYPE, "application/xhtml+xml; charset=utf-8"),
                                     (ntex::http::header::CONTENT_ENCODING, "bogus-encoding"),
                                     (ntex::http::header::TRANSFER_ENCODING, "chunked"),
                                     (ntex::http::header::CONTENT_RANGE, "bytes 0-0/0"),
@@ -426,7 +428,7 @@ lets_expect::lets_expect! {
         to serves_the_pregenerated_page { have(status) equal(StatusCode::OK), have(body) contains_html("Static Home"), have(rendered_on_request) equal(0_usize) }
         when the_method_is_head {
             let request = StaticRequest { method: ntex::http::Method::HEAD, ..Default::default() };
-            to preserves_the_representation_metadata { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/html".to_owned())) }
+            to preserves_the_representation_metadata { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         }
         when the_file_has_not_been_generated {
             let request = StaticRequest { pregenerate: false, ..Default::default() };
@@ -439,6 +441,7 @@ lets_expect::lets_expect! {
         when the_artifact_is_legacy_html {
             let request = StaticRequest { artifact: ArtifactState::Legacy, ..Default::default() };
             to serves_the_existing_legacy_format { have(status) equal(StatusCode::OK), have(body) equal("external-legacy-html".to_owned()), have(rendered_on_request) equal(0_usize) }
+            to keeps_the_media_type_of_its_name { have(content_type) equal(Some("text/html".to_owned())) }
         }
         when the_artifact_disappears_before_reopen {
             let request = StaticRequest { pregenerate: false, artifact: ArtifactState::RemovedBeforeReopen, ..Default::default() };
@@ -467,13 +470,16 @@ lets_expect::lets_expect! {
         to replays_status_and_headers { have(status) equal(StatusCode::CREATED), have(marker) equal(Some("preserved".to_owned())), have(body) contains_html("Static Headers") }
         to does_not_rerender_a_paired_hit { have(rendered_on_request) equal(0_usize) }
         to uses_the_file_framing { have(content_length) not_equal(Some("5".to_owned())) }
+        to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         when generation_is_on_demand {
             let pregenerate = false;
             to preserves_status_on_the_first_request { have(status) equal(StatusCode::CREATED), have(marker) equal(Some("preserved".to_owned())), have(disk_exists) be_true }
+            to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         }
         when a_current_validator_is_sent {
             let constraint = Constraint::MatchCurrent;
             to reports_not_modified { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+            to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         }
         when if_match_fails {
             let constraint = Constraint::FailedMatch;
@@ -500,9 +506,11 @@ lets_expect::lets_expect! {
         let pregenerate = true;
         let request = StaticRequest { kind: StaticAppKind::Redirect, uri: "/go", pregenerate, constraint, ..Default::default() };
         to preserves_the_redirect { have(status) equal(StatusCode::FOUND), have(location) equal(Some("/elsewhere".to_owned())) }
+        to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         when generation_is_on_demand {
             let pregenerate = false;
             to redirects_on_the_first_request { have(status) equal(StatusCode::FOUND), have(location) equal(Some("/elsewhere".to_owned())) }
+            to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         }
         when a_current_validator_is_sent {
             let constraint = Constraint::MatchCurrent;
@@ -520,9 +528,11 @@ lets_expect::lets_expect! {
         let uri = "/gone";
         let request = StaticRequest { kind: StaticAppKind::Status, uri, pregenerate: false, ..Default::default() };
         to preserves_the_client_error_without_caching { have(status) equal(StatusCode::NOT_FOUND), have(disk_exists) be_false }
+        to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         when the_render_has_a_server_error {
             let uri = "/server-error";
             to preserves_the_server_error_without_caching { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR), have(disk_exists) be_false }
+            to is_html_in_utf8 { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
         }
     }
 }
@@ -530,7 +540,7 @@ lets_expect::lets_expect! {
 lets_expect::lets_expect! {
     expect(run_ntex(static_request(StaticRequest { kind: StaticAppKind::Framing, uri: "/framing", ..Default::default() }))) as the_static_file_framing {
         to preserves_the_application_marker { have(marker) equal(Some("keep-me".to_owned())), have(body) contains_html("Static Framing") }
-        to preserves_the_explicit_html_media_type { have(content_type) equal(Some("text/html; charset=utf-8".to_owned())) }
+        to preserves_the_selected_media_type { have(content_type) equal(Some("application/xhtml+xml; charset=utf-8".to_owned())) }
         to uses_the_file_length { have(content_length) not_equal(Some("5".to_owned())) }
         to does_not_use_a_fake_encoding { have(encoding) be_none }
         to does_not_use_a_fake_transfer_encoding { have(transfer) be_none }

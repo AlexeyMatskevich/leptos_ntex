@@ -26,9 +26,9 @@ struct FileRequest {
     /// The status that the context of the file fallback sets, when it sets
     /// one.
     set_status: Option<StatusCode>,
-    /// The `Content-Type` that the context of the file fallback sets, when
-    /// it sets one.
-    set_content_type: Option<&'static str>,
+    /// The values of `Content-Type` that the context of the file fallback
+    /// appends, in order.
+    set_content_type: &'static [&'static [u8]],
     package: bool,
 }
 
@@ -40,7 +40,7 @@ impl Default for FileRequest {
             headers: Vec::new(),
             context: false,
             set_status: None,
-            set_content_type: None,
+            set_content_type: &[],
             package: false,
         }
     }
@@ -101,12 +101,12 @@ async fn file_request(request: FileRequest) -> FileObservation {
                                 .unwrap()
                                 .set_status(status);
                         }
-                        if let Some(content_type) = set_content_type {
+                        for content_type in set_content_type {
                             use_context::<crate::ResponseOptions>()
                                 .unwrap()
-                                .insert_header(
+                                .append_header(
                                     header::CONTENT_TYPE,
-                                    header::HeaderValue::from_static(content_type),
+                                    header::HeaderValue::from_bytes(content_type).unwrap(),
                                 );
                         }
                         if add_context {
@@ -511,26 +511,95 @@ fn request_after_a_status(
     }
 }
 
-/// The request for `/hello.txt`, a file of the media type `text/plain`, to
-/// the file fallback whose context sets `content_type` as its
-/// `Content-Type`.
-fn request_after_a_content_type(content_type: &'static str) -> FileRequest {
+/// The request for `/hello.txt`, a file of the media type `text/plain`, of
+/// `method` and with the field `condition`, to the file fallback whose
+/// context sets `set_status`, when it is given, and appends `values`, in
+/// order, as the values of its `Content-Type`.
+fn request_after_a_content_type(
+    method: HttpMethod,
+    condition: Option<(&'static str, &'static str)>,
+    set_status: Option<StatusCode>,
+    values: &'static [&'static [u8]],
+) -> FileRequest {
     FileRequest {
-        set_content_type: Some(content_type),
+        method,
+        headers: condition.into_iter().collect(),
+        set_status,
+        set_content_type: values,
         ..Default::default()
     }
 }
 
 lets_expect! {
-    expect(run_ntex(file_request(request)).content_type) as the_content_type_that_the_context_sets_for_a_found_file {
-        let content_type = "text/x-app";
-        let request = request_after_a_content_type(content_type);
+    expect(run_ntex(file_request(request))) as the_content_type_that_the_context_sets_for_a_found_file {
+        let method = HttpMethod::GET;
+        let condition = None;
+        let set_status = None;
+        let values: &'static [&'static [u8]] = &[b"text/x-app"];
+        let request = request_after_a_content_type(method, condition, set_status, values);
 
-        to is_the_media_type_of_the_file { equal(Some("text/x-app".to_owned())) }
+        to is_the_media_type_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/x-app".to_owned())) }
 
+        when it_sets_none {
+            let values: &'static [&'static [u8]] = &[];
+            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+        }
         when it_is_not_a_media_type {
-            let content_type = "not a media type";
-            to leaves_the_media_type_of_the_name_of_the_file { equal(Some("text/plain".to_owned())) }
+            let values: &'static [&'static [u8]] = &[b"not a media type"];
+            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+        }
+        when it_is_not_utf8 {
+            let values: &'static [&'static [u8]] = &[b"\xff"];
+            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+        }
+        when it_has_repeated_values_whose_last_is_a_media_type {
+            let values: &'static [&'static [u8]] = &[b"text/x-other", b"text/x-app"];
+            to is_the_last_media_type { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/x-app".to_owned())) }
+        }
+        when it_has_repeated_values_whose_last_is_not_a_media_type {
+            let values: &'static [&'static [u8]] = &[b"text/x-app", b"not a media type"];
+            to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+        }
+
+        when the_method_is_head {
+            let method = HttpMethod::HEAD;
+            to is_the_media_type_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/x-app".to_owned())) }
+            when it_is_not_a_media_type {
+                let values: &'static [&'static [u8]] = &[b"not a media type"];
+                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())) }
+            }
+        }
+        when a_range_is_requested {
+            let condition = Some(("range", "bytes=1-2"));
+            to is_the_media_type_of_the_part { have(status) equal(StatusCode::PARTIAL_CONTENT), have(content_type) equal(Some("text/x-app".to_owned())) }
+            when it_is_not_a_media_type {
+                let values: &'static [&'static [u8]] = &[b"not a media type"];
+                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::PARTIAL_CONTENT), have(content_type) equal(Some("text/plain".to_owned())) }
+            }
+        }
+        when the_copy_of_the_client_is_current {
+            let condition = Some(("if-none-match", "*"));
+            to is_the_media_type_of_the_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(content_type) equal(Some("text/x-app".to_owned())) }
+            when it_is_not_a_media_type {
+                let values: &'static [&'static [u8]] = &[b"not a media type"];
+                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::NOT_MODIFIED), have(content_type) equal(Some("text/plain".to_owned())) }
+            }
+        }
+        when the_context_sets_another_success_status {
+            let set_status = Some(StatusCode::CREATED);
+            to is_the_media_type_of_the_file { have(status) equal(StatusCode::CREATED), have(content_type) equal(Some("text/x-app".to_owned())) }
+            when it_is_not_a_media_type {
+                let values: &'static [&'static [u8]] = &[b"not a media type"];
+                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::CREATED), have(content_type) equal(Some("text/plain".to_owned())) }
+            }
+        }
+        when the_context_sets_a_redirection_status {
+            let set_status = Some(StatusCode::FOUND);
+            to is_the_media_type_of_the_file { have(status) equal(StatusCode::FOUND), have(content_type) equal(Some("text/x-app".to_owned())) }
+            when it_is_not_a_media_type {
+                let values: &'static [&'static [u8]] = &[b"not a media type"];
+                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::FOUND), have(content_type) equal(Some("text/plain".to_owned())) }
+            }
         }
     }
 }

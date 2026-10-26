@@ -1,0 +1,38 @@
+about = "a static route serves the file of a page that has its metadata with the media type of its name, text/html, when the application selected no valid media type"
+spec = "tests/static_metadata.rs"
+target = "static_metadata"
+fails = [
+    "expect_the_static_response_media_type::to_uses_the_page_default",
+    "expect_the_static_response_media_type::when_the_last_repeated_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_media_type_is_not_utf8::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_a_redirection_status::to_uses_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_a_redirection_status::when_the_last_repeated_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_a_redirection_status::when_the_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_a_redirection_status::when_the_media_type_is_not_utf8::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::to_uses_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_last_repeated_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_media_type_is_not_utf8::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_request_validator_matches::to_uses_the_page_default_for_the_validated_representation",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_request_validator_matches::when_the_last_repeated_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_request_validator_matches::when_the_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_request_validator_matches::when_the_media_type_is_not_utf8::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_is_head::to_uses_the_page_default_for_the_representation_metadata",
+    "expect_the_static_response_media_type::when_the_request_is_head::when_the_last_repeated_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_is_head::when_the_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_is_head::when_the_media_type_is_not_utf8::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::to_uses_the_page_default_for_the_selected_bytes",
+    "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::when_the_last_repeated_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::when_the_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::when_the_media_type_is_not_utf8::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_validator_matches::to_uses_the_page_default_for_the_validated_representation",
+    "expect_the_static_response_media_type::when_the_request_validator_matches::when_the_last_repeated_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_validator_matches::when_the_media_type_is_malformed::to_ignores_the_selection_for_the_page_default",
+    "expect_the_static_response_media_type::when_the_request_validator_matches::when_the_media_type_is_not_utf8::to_ignores_the_selection_for_the_page_default",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                    (*file).set_content_type(crate::response::HTML_UTF8),\n"
+replace = "                    *file,\n"

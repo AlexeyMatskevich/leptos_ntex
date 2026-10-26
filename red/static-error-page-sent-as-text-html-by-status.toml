@@ -1,0 +1,12 @@
+about = "the response of a render of a static route that set an error status and no Content-Type carries Content-Type: text/html, without a charset"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_error_response::to_is_html_in_utf8",
+    "tests::static_routes::expect_the_static_error_response::when_the_render_has_a_server_error::to_is_html_in_utf8",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                .content_type(crate::response::HTML_UTF8.as_ref())\n"
+replace = "                .content_type(\"text/html\")\n"

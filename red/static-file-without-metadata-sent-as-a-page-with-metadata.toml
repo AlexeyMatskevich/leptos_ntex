@@ -1,0 +1,11 @@
+about = "a static route serves the file of a page that has no metadata as text/html; charset=utf-8 in place of the media type of its name"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_http_response::when_the_artifact_is_legacy_html::to_keeps_the_media_type_of_its_name",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Page(file, None) => (*file, None),\n"
+replace = "                Stored::Page(file, None) => ((*file).set_content_type(crate::response::HTML_UTF8), None),\n"

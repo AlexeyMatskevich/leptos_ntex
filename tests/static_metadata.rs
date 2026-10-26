@@ -68,28 +68,42 @@ impl Drop for SiteRoot {
     }
 }
 
+/// The value of the selection [`Media::Plain`].
+const PLAIN: &[u8] = b"text/plain; charset=utf-8";
+
+/// The value of the selection [`Media::Malformed`], and the last value of
+/// [`Media::RepeatedLastMalformed`].
+const MALFORMED: &[u8] = b"not-a-media-type";
+
+/// The value of the selection [`Media::NonUtf8`].
+const NOT_UTF8: &[u8] = b"\xff";
+
 #[derive(Clone, Copy)]
 enum Media {
     Absent,
-    Utf8,
+    /// A valid media type other than each media type that the section
+    /// "Header fields" of the rustdoc of `ResponseOptions` gives a page of a
+    /// static route for which the application selected none.
+    Plain,
     Malformed,
     NonUtf8,
-    RepeatedLastUtf8,
+    /// Repeated values whose last, the value of [`Media::Plain`], is valid.
+    RepeatedLastValid,
     RepeatedLastMalformed,
 }
 impl Media {
     fn values(self) -> Vec<header::HeaderValue> {
-        let values: &[&'static str] = match self {
+        let values: &[&'static [u8]] = match self {
             Self::Absent => &[],
-            Self::Utf8 => &["text/html; charset=utf-8"],
-            Self::Malformed => &["not-a-media-type"],
-            Self::NonUtf8 => return vec![header::HeaderValue::from_bytes(b"\xff").unwrap()],
-            Self::RepeatedLastUtf8 => &["text/plain; charset=us-ascii", "text/html; charset=utf-8"],
-            Self::RepeatedLastMalformed => &["text/plain; charset=us-ascii", "not-a-media-type"],
+            Self::Plain => &[PLAIN],
+            Self::Malformed => &[MALFORMED],
+            Self::NonUtf8 => &[NOT_UTF8],
+            Self::RepeatedLastValid => &[b"text/html; charset=utf-8", PLAIN],
+            Self::RepeatedLastMalformed => &[b"text/plain; charset=us-ascii", MALFORMED],
         };
         values
             .iter()
-            .map(|value| header::HeaderValue::from_static(value))
+            .map(|value| header::HeaderValue::from_bytes(value).unwrap())
             .collect()
     }
 }
@@ -136,7 +150,7 @@ impl Default for RequestCase {
 #[derive(Debug)]
 struct ResponseData {
     status: StatusCode,
-    media_type: Vec<String>,
+    media_type: Vec<header::HeaderValue>,
     repeated: Vec<String>,
     body: Vec<u8>,
 }
@@ -204,7 +218,7 @@ async fn observe(case: RequestCase) -> Observation {
         media_type: response
             .headers()
             .get_all(header::CONTENT_TYPE)
-            .map(|v| v.to_str().unwrap().to_owned())
+            .cloned()
             .collect(),
         repeated: response
             .headers()
@@ -270,7 +284,7 @@ async fn observe(case: RequestCase) -> Observation {
         media_type: response
             .headers()
             .get_all(header::CONTENT_TYPE)
-            .map(|v| v.to_str().unwrap().to_owned())
+            .cloned()
             .collect(),
         repeated: response
             .headers()
@@ -297,16 +311,21 @@ enum BodyOutcome {
     InlineError,
 }
 
+/// The value `text/html; charset=utf-8`. The section "Header fields" of the
+/// rustdoc of `ResponseOptions` gives the responses of a static route that
+/// carry it.
+const PAGE_DEFAULT: &[u8] = b"text/html; charset=utf-8";
+
+/// The assertion that both responses for `/page` carry `expected` as their
+/// one `Content-Type`, that the render set `status` and that the second
+/// response answers as `outcome` says.
 fn have_media_response(
-    expected: &'static str,
+    expected: &'static [u8],
+    status: StatusCode,
     outcome: BodyOutcome,
 ) -> impl Fn(&Observation) -> AssertionResult {
     move |actual| {
-        let initial_status = if matches!(outcome, BodyOutcome::InlineError) {
-            StatusCode::UNPROCESSABLE_ENTITY
-        } else {
-            StatusCode::OK
-        };
+        let initial_status = status;
         let final_status = match outcome {
             BodyOutcome::Range => StatusCode::PARTIAL_CONTENT,
             BodyOutcome::NotModified => StatusCode::NOT_MODIFIED,
@@ -331,7 +350,8 @@ fn have_media_response(
             Ok(())
         } else {
             Err(AssertionError::new(vec![format!(
-                "expected Content-Type {expected:?}, statuses {initial_status}/{final_status}, consistent selected body; actual {actual:?}"
+                "expected Content-Type {:?}, statuses {initial_status}/{final_status}, consistent selected body; actual {actual:?}",
+                String::from_utf8_lossy(expected)
             )]))
         }
     }
@@ -343,42 +363,194 @@ lets_expect! {
         let operation = Operation::Get;
         let status = StatusCode::OK;
         let case = RequestCase { media, operation, status, ..Default::default() };
-        to derives_the_file_media_type { have_media_response("text/html", BodyOutcome::Complete) }
-        when the_media_type_is_explicit_utf8_html {
-            let media = Media::Utf8;
-            to preserves_the_explicit_media_type_on_both_requests { have_media_response("text/html; charset=utf-8", BodyOutcome::Complete) }
-            when the_request_is_head {
-                let operation = Operation::Head;
-                to preserves_the_selected_representation_metadata { have_media_response("text/html; charset=utf-8", BodyOutcome::Head) }
-            }
-            when the_request_selects_a_byte_range {
-                let operation = Operation::Range;
-                to preserves_the_media_type_of_the_selected_bytes { have_media_response("text/html; charset=utf-8", BodyOutcome::Range) }
-            }
-            when the_request_validator_matches {
-                let operation = Operation::Conditional;
-                to preserves_the_selected_representation_media_type { have_media_response("text/html; charset=utf-8", BodyOutcome::NotModified) }
-            }
-            when the_render_is_an_inline_error {
-                let status = StatusCode::UNPROCESSABLE_ENTITY;
-                to preserves_the_application_media_type { have_media_response("text/html; charset=utf-8", BodyOutcome::InlineError) }
-            }
+        to uses_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+        when the_media_type_is_another_valid_type {
+            let media = Media::Plain;
+            to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
         }
         when the_media_type_is_malformed {
             let media = Media::Malformed;
-            to uses_the_filename_fallback { have_media_response("text/html", BodyOutcome::Complete) }
+            to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
         }
         when the_media_type_is_not_utf8 {
             let media = Media::NonUtf8;
-            to uses_the_filename_fallback { have_media_response("text/html", BodyOutcome::Complete) }
+            to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
         }
         when the_media_type_has_repeated_values {
-            let media = Media::RepeatedLastUtf8;
-            to uses_the_last_selected_media_type { have_media_response("text/html; charset=utf-8", BodyOutcome::Complete) }
+            let media = Media::RepeatedLastValid;
+            to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
         }
         when the_last_repeated_media_type_is_malformed {
             let media = Media::RepeatedLastMalformed;
-            to uses_the_filename_fallback { have_media_response("text/html", BodyOutcome::Complete) }
+            to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+        }
+        when the_request_is_head {
+            let operation = Operation::Head;
+            to uses_the_page_default_for_the_representation_metadata { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Head) }
+            when the_media_type_is_another_valid_type {
+                let media = Media::Plain;
+                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Head) }
+            }
+            when the_media_type_is_malformed {
+                let media = Media::Malformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Head) }
+            }
+            when the_media_type_is_not_utf8 {
+                let media = Media::NonUtf8;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Head) }
+            }
+            when the_media_type_has_repeated_values {
+                let media = Media::RepeatedLastValid;
+                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Head) }
+            }
+            when the_last_repeated_media_type_is_malformed {
+                let media = Media::RepeatedLastMalformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Head) }
+            }
+        }
+        when the_request_selects_a_byte_range {
+            let operation = Operation::Range;
+            to uses_the_page_default_for_the_selected_bytes { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Range) }
+            when the_media_type_is_another_valid_type {
+                let media = Media::Plain;
+                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Range) }
+            }
+            when the_media_type_is_malformed {
+                let media = Media::Malformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Range) }
+            }
+            when the_media_type_is_not_utf8 {
+                let media = Media::NonUtf8;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Range) }
+            }
+            when the_media_type_has_repeated_values {
+                let media = Media::RepeatedLastValid;
+                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Range) }
+            }
+            when the_last_repeated_media_type_is_malformed {
+                let media = Media::RepeatedLastMalformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Range) }
+            }
+        }
+        when the_request_validator_matches {
+            let operation = Operation::Conditional;
+            to uses_the_page_default_for_the_validated_representation { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+            when the_media_type_is_another_valid_type {
+                let media = Media::Plain;
+                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::NotModified) }
+            }
+            when the_media_type_is_malformed {
+                let media = Media::Malformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+            }
+            when the_media_type_is_not_utf8 {
+                let media = Media::NonUtf8;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+            }
+            when the_media_type_has_repeated_values {
+                let media = Media::RepeatedLastValid;
+                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::NotModified) }
+            }
+            when the_last_repeated_media_type_is_malformed {
+                let media = Media::RepeatedLastMalformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+            }
+        }
+        when the_render_set_another_success_status {
+            let status = StatusCode::CREATED;
+            to uses_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            when the_media_type_is_another_valid_type {
+                let media = Media::Plain;
+                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+            }
+            when the_media_type_is_malformed {
+                let media = Media::Malformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            }
+            when the_media_type_is_not_utf8 {
+                let media = Media::NonUtf8;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            }
+            when the_media_type_has_repeated_values {
+                let media = Media::RepeatedLastValid;
+                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+            }
+            when the_last_repeated_media_type_is_malformed {
+                let media = Media::RepeatedLastMalformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            }
+            when the_request_validator_matches {
+                let operation = Operation::Conditional;
+                to uses_the_page_default_for_the_validated_representation { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                when the_media_type_is_another_valid_type {
+                    let media = Media::Plain;
+                    to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::NotModified) }
+                }
+                when the_media_type_is_malformed {
+                    let media = Media::Malformed;
+                    to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                }
+                when the_media_type_is_not_utf8 {
+                    let media = Media::NonUtf8;
+                    to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                }
+                when the_media_type_has_repeated_values {
+                    let media = Media::RepeatedLastValid;
+                    to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::NotModified) }
+                }
+                when the_last_repeated_media_type_is_malformed {
+                    let media = Media::RepeatedLastMalformed;
+                    to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::NotModified) }
+                }
+            }
+        }
+        when the_render_set_a_redirection_status {
+            let status = StatusCode::FOUND;
+            to uses_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            when the_media_type_is_another_valid_type {
+                let media = Media::Plain;
+                to preserves_the_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+            }
+            when the_media_type_is_malformed {
+                let media = Media::Malformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            }
+            when the_media_type_is_not_utf8 {
+                let media = Media::NonUtf8;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            }
+            when the_media_type_has_repeated_values {
+                let media = Media::RepeatedLastValid;
+                to uses_the_last_selected_media_type { have_media_response(PLAIN, status, BodyOutcome::Complete) }
+            }
+            when the_last_repeated_media_type_is_malformed {
+                let media = Media::RepeatedLastMalformed;
+                to ignores_the_selection_for_the_page_default { have_media_response(PAGE_DEFAULT, status, BodyOutcome::Complete) }
+            }
+        }
+        when the_render_is_an_inline_error {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            to uses_the_page_default_for_the_error_page { have_media_response(PAGE_DEFAULT, status, BodyOutcome::InlineError) }
+            when the_media_type_is_another_valid_type {
+                let media = Media::Plain;
+                to preserves_the_application_media_type { have_media_response(PLAIN, status, BodyOutcome::InlineError) }
+            }
+            when the_media_type_is_malformed {
+                let media = Media::Malformed;
+                to sends_the_application_value_as_it_is { have_media_response(MALFORMED, status, BodyOutcome::InlineError) }
+            }
+            when the_media_type_is_not_utf8 {
+                let media = Media::NonUtf8;
+                to sends_the_application_value_as_it_is { have_media_response(NOT_UTF8, status, BodyOutcome::InlineError) }
+            }
+            when the_media_type_has_repeated_values {
+                let media = Media::RepeatedLastValid;
+                to sends_the_last_application_value { have_media_response(PLAIN, status, BodyOutcome::InlineError) }
+            }
+            when the_last_repeated_media_type_is_malformed {
+                let media = Media::RepeatedLastMalformed;
+                to sends_the_last_application_value { have_media_response(MALFORMED, status, BodyOutcome::InlineError) }
+            }
         }
     }
 }
@@ -389,7 +561,7 @@ mod read_only {
 
     fn serve_snapshot(actual: &Observation) -> AssertionResult {
         if actual.second.status == StatusCode::CREATED
-            && actual.second.media_type == ["text/html; charset=utf-8"]
+            && actual.second.media_type == [PLAIN]
             && actual.second.repeated == ["first", "second"]
             && actual.second.body == actual.first.body
             && actual.disk_body.as_ref() == Some(&actual.first.body)
@@ -420,7 +592,7 @@ mod read_only {
     lets_expect! {
         expect(run_case(case)) as a_read_only_static_deployment {
             let artifact = Artifact::MissingLock;
-            let case = RequestCase { media: Media::Utf8, status: StatusCode::CREATED, artifact, read_only: true, ..Default::default() };
+            let case = RequestCase { media: Media::Plain, status: StatusCode::CREATED, artifact, read_only: true, ..Default::default() };
             to serves_the_persisted_representation_without_rendering { serve_snapshot }
             when the_html_does_not_match_its_metadata {
                 let artifact = Artifact::MismatchedBody;

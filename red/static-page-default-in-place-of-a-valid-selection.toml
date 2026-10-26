@@ -1,0 +1,25 @@
+about = "a stored file, the file of a static page or a file that file_and_error_handler_with_context finds, is served with the media type it carries also when the application selected a valid media type for it"
+spec = "tests/static_metadata.rs"
+target = "static_metadata"
+fails = [
+    "expect_the_static_response_media_type::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_a_redirection_status::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_a_redirection_status::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_request_validator_matches::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_render_set_another_success_status::when_the_request_validator_matches::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_is_head::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_is_head::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_selects_a_byte_range::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_validator_matches::when_the_media_type_has_repeated_values::to_uses_the_last_selected_media_type",
+    "expect_the_static_response_media_type::when_the_request_validator_matches::when_the_media_type_is_another_valid_type::to_preserves_the_selected_media_type",
+    "read_only::expect_a_read_only_static_deployment::to_serves_the_persisted_representation_without_rendering",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                file = file.set_content_type(media_type);\n"
+replace = "                let _: mime::Mime = media_type;\n"

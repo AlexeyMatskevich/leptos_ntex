@@ -1,0 +1,11 @@
+about = "a stored file, the file of a static page or a file that file_and_error_handler_with_context finds, is served with the media type it carries also when the application selected a valid media type for it"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_file_framing::to_preserves_the_selected_media_type",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                file = file.set_content_type(media_type);\n"
+replace = "                let _: mime::Mime = media_type;\n"
