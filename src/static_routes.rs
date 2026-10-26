@@ -1078,8 +1078,12 @@ type StoredResponse = (u8, String, Option<u16>, Vec<(String, Vec<u8>)>);
 /// The digest check is a pure function of the two files' bytes, and a file's
 /// identity (device, inode, length, change and modification times) pins those
 /// bytes: publication replaces inodes, and any in-place edit moves the
-/// change time. A repeated hit on unchanged identities therefore reuses the
-/// verified parts instead of hashing the body and parsing the metadata again.
+/// change time. An entry holds the identities of a pair and its parts, and
+/// two places record one: [`parse_static_snapshot`] after it verified the
+/// pair, and [`remember_published`] after the publisher of this process
+/// renamed the pair into place. A read whose two identities equal those of
+/// the entry of its canonical file therefore reuses the parts instead of
+/// hashing the body and parsing the metadata again.
 mod verified {
     use super::*;
     use std::collections::HashMap;
@@ -1245,6 +1249,16 @@ fn parse_static_snapshot(
             "inconsistent static representation",
         ));
     }
+    let parts = stored_parts(status, &headers)?;
+    if let Some((html, metadata)) = identities {
+        verified::remember(canonical, html, metadata, &parts);
+    }
+    Ok((file, Some(parts)))
+}
+
+/// The response parts that the status and header fields of a
+/// [`StoredResponse`] give.
+fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Result<ResponseParts> {
     let mut parts = ResponseParts {
         status: status
             .map(StatusCode::from_u16)
@@ -1255,13 +1269,45 @@ fn parse_static_snapshot(
     for (name, value) in headers {
         parts.headers.append(
             header::HeaderName::from_bytes(name.as_bytes()).map_err(io::Error::other)?,
-            header::HeaderValue::from_bytes(&value).map_err(io::Error::other)?,
+            header::HeaderValue::from_bytes(value).map_err(io::Error::other)?,
         );
     }
-    if let Some((html, metadata)) = identities {
-        verified::remember(canonical, html, metadata, &parts);
+    Ok(parts)
+}
+
+/// Records, on Unix, the pair that the publisher of `file_path` renamed into
+/// `dir` as verified, keyed by the canonical file as
+/// [`read_paired_static_file`] keys it. The adapter renames files into `dir`
+/// only through [`scratch::Staged::publish`], which
+/// [`write_static_route_managed`] calls under the publication lock of `dir`,
+/// taken exclusively, and the caller holds that lock from before both of its
+/// renames until this returns, so the entries that this opens are the ones
+/// that the caller renamed. `metadata` holds the digest of the HTML bytes
+/// that the caller staged; a writer that edits the file in place without
+/// that lock is outside the guarantee that the section "Static routes and
+/// deployment" of the README gives.
+fn remember_published(
+    root: &crate::fs_boundary::SiteRoot,
+    file_path: &Path,
+    dir: &cap_std::fs::Dir,
+    metadata: &StoredResponse,
+) -> io::Result<()> {
+    #[cfg(test)]
+    crate::checkpoint::blocking(BlockingStep::PairRecording, Key::path(file_path))?;
+    let name = Path::new(
+        file_path
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no name"))?,
+    );
+    let html = crate::fs_boundary::open_regular(dir, name)?;
+    let stored = open_static_metadata(dir, name)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "published metadata is absent"))?;
+    if let (Some(html), Some(stored)) = (verified::identity(&html)?, verified::identity(&stored)?) {
+        let (_, _, status, headers) = metadata;
+        let canonical = root.canonical_file(file_path)?;
+        verified::remember(&canonical, html, stored, &stored_parts(*status, headers)?);
     }
-    Ok((file, Some(parts)))
+    Ok(())
 }
 
 async fn write_static_route_managed(
@@ -1325,6 +1371,10 @@ async fn write_static_route_managed(
         staged_html.publish()?;
         #[cfg(unix)]
         crate::fs_boundary::sync_dir(dir)?;
+        // The pair is published at this point. A pair that this cannot record
+        // is verified by its first read instead, so a failure here does not
+        // fail the publication.
+        let _ = remember_published(&root, &file_path, dir, &metadata);
         coordination.commit();
         Ok::<_, StaticStorageError>(())
     })
@@ -2161,70 +2211,6 @@ mod lockless_read_tests {
             when the_writer_changes_the_html_bytes {
                 let changed_body = true;
                 to retries_the_failed_snapshot_under_the_new_lock { be_one_published_generation }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod verified_snapshot_specs {
-    use super::*;
-    use crate::tests::{run_ntex, temp_site_root};
-    use lets_expect::*;
-
-    #[derive(Clone, Copy)]
-    enum Change {
-        None,
-        RewriteInPlace,
-        Republish,
-    }
-    type Observation = (u64, u64, Result<Option<StatusCode>, io::ErrorKind>);
-    async fn repeated_reads(change: Change) -> Observation {
-        let root = temp_site_root("verified_snapshot");
-        let options = LeptosOptions::builder()
-            .output_name("verified_snapshot")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let response = ResponseOptions::default();
-        response.set_status(StatusCode::CREATED);
-        publish(&options, Some(response), "/page", "same-length-body".into())
-            .await
-            .unwrap();
-        let path = root.join("page.html");
-        let canonical = path.canonicalize().unwrap();
-        let digests = crate::checkpoint::watch(
-            crate::checkpoint::Observed::DigestVerified,
-            crate::checkpoint::Key::path(&canonical),
-        );
-        read_paired_static_file(&root, &path).unwrap();
-        let first = digests.passes();
-        match change {
-            Change::None => {}
-            Change::RewriteInPlace => fs::write(&path, "SAME-LENGTH-BODY").unwrap(),
-            Change::Republish => {
-                let response = ResponseOptions::default();
-                response.set_status(StatusCode::ACCEPTED);
-                publish(&options, Some(response), "/page", "another-body".into())
-                    .await
-                    .unwrap();
-            }
-        }
-        let second = read_paired_static_file(&root, &path)
-            .map(|(_, parts)| parts.and_then(|parts| parts.status))
-            .map_err(|error| error.kind());
-        (first, digests.passes() - first, second)
-    }
-    lets_expect! {
-        expect(run_ntex(repeated_reads(change))) as the_repeated_static_read {
-            let change = Change::None;
-            to reuses_the_verified_snapshot_without_hashing_again { equal((1, 0, Ok(Some(StatusCode::CREATED)))) }
-            when the_html_bytes_change_in_place {
-                let change = Change::RewriteInPlace;
-                to verifies_again_and_rejects_the_torn_pair { equal((1, 1, Err(io::ErrorKind::InvalidData))) }
-            }
-            when the_pair_is_republished {
-                let change = Change::Republish;
-                to verifies_the_new_pair_once { equal((1, 1, Ok(Some(StatusCode::ACCEPTED)))) }
             }
         }
     }
@@ -3593,5 +3579,7 @@ mod report_specs;
 mod case_rule_specs;
 #[cfg(all(test, unix))]
 mod entry_identity_specs;
+#[cfg(test)]
+mod verified_snapshot_specs;
 #[cfg(all(test, unix))]
 mod work_key_specs;

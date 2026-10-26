@@ -1,0 +1,17 @@
+about = "a read that verified the digest of a static pair records nothing in the memory of verified pairs, so the second read of a pair that the publisher of this process did not record at the read path hashes the HTML and parses the metadata again"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_site_root_was_renamed_after_publication::to_verifies_the_pair_once_and_reuses_it",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """    let parts = stored_parts(status, &headers)?;
+    if let Some((html, metadata)) = identities {
+        verified::remember(canonical, html, metadata, &parts);
+    }
+"""
+replace = """    let parts = stored_parts(status, &headers)?;
+    let _ = identities;
+"""

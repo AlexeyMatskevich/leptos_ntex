@@ -1,0 +1,13 @@
+about = "a publication fails when recording the pair that it renamed into place in the memory of verified pairs fails"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_could_not_record_the_pair::to_publishes_it_and_verifies_it_once_on_the_first_read",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """        let _ = remember_published(&root, &file_path, dir, &metadata);
+"""
+replace = """        remember_published(&root, &file_path, dir, &metadata)?;
+"""

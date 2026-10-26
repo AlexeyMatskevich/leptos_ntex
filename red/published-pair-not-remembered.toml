@@ -1,0 +1,18 @@
+about = "the publisher of a static page records nothing in the memory of verified pairs, so the first read of the page after each publication in the same process hashes the HTML and parses the metadata again"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_at_the_read_path::to_reads_it_without_hashing_the_body",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_at_the_read_path::when_the_html_bytes_change_in_place::to_verifies_again_and_rejects_the_torn_pair",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_at_the_read_path::when_the_pair_is_republished::to_reads_the_new_pair_without_hashing_its_body",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_under_a_policy::to_reads_it_without_hashing_the_body",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_under_a_policy::when_the_html_bytes_change_in_place::to_verifies_again_and_rejects_the_torn_pair",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_under_a_policy::when_the_pair_is_republished::to_reads_the_new_pair_without_hashing_its_body",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_site_root_was_renamed_after_publication::when_the_pair_is_republished::to_reads_the_new_pair_without_hashing_its_body",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """        let _ = remember_published(&root, &file_path, dir, &metadata);
+"""
+replace = ""

@@ -342,7 +342,9 @@ an installed budget and must be retained if publication may resume. Readers also
 creating lock files; if a concurrent publisher creates a lock, they reopen the
 pair under that lock. Existing lock files must remain readable and must never
 be removed while cooperating processes are serving or publishing.
-Readers verify the HTML digest before applying metadata. Present but unreadable
+Before applying metadata, a reader verifies the HTML digest, or may skip the
+check when its process published or verified the same pair before and the HTML
+file of the pair keeps the Unix identity it had then. Present but unreadable
 or inconsistent metadata is not replaced with a guessed status. HTML without
 metadata is treated as a legacy plain file, so omitting all hidden files loses
 the captured status and headers.
@@ -357,8 +359,7 @@ policy are checked; until then, the file counts toward those limits. If the file
 cannot be removed, for example because the directory of the page does not let
 the process remove entries, publications of the page fail with an error that
 names the file while it stays. Temporary files named `.leptos-<digest>.tmp.<process id>.<n>`,
-which 0.8.0 created, are not removed. A reader
-verifies that the selected HTML bytes match the digest stored with the metadata.
+which 0.8.0 created, are not removed.
 The two file replacements are not a power-loss transaction: interruption between
 them can temporarily make the route unavailable until regeneration. If the old
 and new HTML bytes are identical, the new metadata can already be valid with the

@@ -820,6 +820,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On Unix, record the pair of a static page that the adapter publishes in
+  the memory of verified pairs of the process that published it. A read of
+  the page in that process can then use the record from the first read on,
+  instead of hashing the HTML and parsing the metadata; 0.8.0 recorded a
+  pair only after a read had verified it. The section "Static routes and
+  deployment" of the README says when a read verifies the digest.
 - Make a static route give the file of its page that has its metadata,
   when the application selected no media type for the page, and the
   response of a render that set an error status, `4xx` or `5xx`, when the

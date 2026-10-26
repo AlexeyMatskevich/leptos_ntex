@@ -319,6 +319,7 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::LocklessSnapshotValidated
         | BlockingStep::DigestStarting
         | BlockingStep::MetadataCommitted
+        | BlockingStep::PairRecording
         | BlockingStep::AssetOpening => (),
     }
 }
