@@ -1,0 +1,12 @@
+about = "the dispatch of a server function answers every Err of the work of its life with the response of Refusal::ApplicationPanic, so when a scope closed in the root future of a System, as the rustdoc of RequestScope defines it, closes while a server function of a request registered in that scope waits, it answers that dispatch with the PanicResponse that the application registers"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_the_dispatch_of_a_server_function_whose_request_scope_closes::to_answers_500_with_an_empty_body",
+    "tests::owner_lifecycle::expect_the_dispatch_of_a_server_function_whose_request_scope_closes::when_the_system_runs_without_a_request_runtime::to_answers_500_with_an_empty_body",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "        Err(cause) => Reply::refused(Refusal::stopped(cause), None),\n"
+replace = "        Err(_) => Reply::refused(Refusal::ApplicationPanic, None),\n"

@@ -1,0 +1,16 @@
+about = "closing a request scope does not end the lives of the adapter that belong to it, so the close that the rustdoc of RequestScope names for the regeneration streams of a static page that wait drops those streams before the reactive Owner of the render of the page is cleaned up"
+spec = "tests/static_factory_lifetime.rs"
+target = "static_factory_lifetime"
+fails = [
+    "expect_regeneration_factory_lifetime::when_generation_is_on_demand::when_the_streams_wait_until_the_scope_that_owns_the_generation_closes::to_drops_both_streams_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200",
+    "expect_regeneration_factory_lifetime::when_generation_is_on_demand::when_the_streams_wait_until_the_scope_that_owns_the_generation_closes::when_first_factory_panics::to_drops_the_stream_of_the_other_factory_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200",
+    "expect_regeneration_factory_lifetime::when_generation_is_on_demand::when_the_streams_wait_until_the_scope_that_owns_the_generation_closes::when_later_factory_panics::to_drops_the_created_stream_after_the_cleanup_at_that_close_and_answers_the_cache_miss_with_200",
+    "expect_regeneration_factory_lifetime::when_the_streams_wait_until_the_scope_that_owns_the_generation_closes::to_drops_both_streams_after_the_cleanup_at_that_close_and_generates_the_page",
+    "expect_regeneration_factory_lifetime::when_the_streams_wait_until_the_scope_that_owns_the_generation_closes::when_first_factory_panics::to_drops_the_stream_of_the_other_factory_after_the_cleanup_at_that_close_and_generates_the_page",
+    "expect_regeneration_factory_lifetime::when_the_streams_wait_until_the_scope_that_owns_the_generation_closes::when_later_factory_panics::to_drops_the_created_stream_after_the_cleanup_at_that_close_and_generates_the_page",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let lives = Box::new(move || crate::owner::end_lives(scope, teardown)) as Box<dyn FnOnce()>;\n"
+replace = "    let lives = Box::new(move || {\n        let _ = (scope, teardown);\n    }) as Box<dyn FnOnce()>;\n"

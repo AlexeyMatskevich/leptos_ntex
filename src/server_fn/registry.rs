@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::entry::{Refusal, terminating};
-use crate::owner::{AppHeld, Bare, Boundary, Stopped, bounded, bounded_body, caught};
+use crate::owner::{AppHeld, Bare, Boundary, bounded, bounded_body, caught};
 use crate::server_fn::handlers::settle_form_redirect;
 use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::NtexServerResponse;
@@ -418,8 +418,8 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
                 }),
                 Err(stopped) => Err(stopped),
             };
-            let response = answered
-                .unwrap_or_else(|Stopped::Panicked| Refusal::ApplicationPanic.response(&request));
+            let response =
+                answered.unwrap_or_else(|cause| Refusal::stopped(cause).response(&request));
             NtexServerResponse::from(terminating(&request, response))
         }))
     }

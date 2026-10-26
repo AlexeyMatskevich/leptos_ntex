@@ -683,6 +683,9 @@ fn gave_by_the_discard(returned: Result<(), Stopped>) -> Gave {
     match returned {
         Ok(()) => Gave::Ready,
         Err(Stopped::Panicked) => Gave::Panicked,
+        Err(Stopped::ScopeClosed) => {
+            panic!("the specification expects RequestBody::discard to stop by a panic only")
+        }
     }
 }
 

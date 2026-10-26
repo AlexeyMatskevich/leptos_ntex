@@ -1,0 +1,20 @@
+about = "render_page creates the life of a page in no request scope, so the close of the request scope of the request of a page of handle_response_inner or of a route of render_app_async_with_context, or of the shell of the file fallback, does not end its reactive scope"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_a_route_of_render_app_async_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_a_route_of_render_app_async_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_a_task_holds_the_page::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_the_fallback_shell_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_a_task_holds_the_page::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_the_fallback_shell_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::to_wakes_its_task_and_answers_500_with_an_empty_body",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::when_its_body_waits_for_its_next_chunk::to_wakes_its_task_and_ends_its_body_with_an_error",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::when_the_system_runs_without_a_request_runtime::to_wakes_its_task_and_answers_500_with_an_empty_body",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::when_the_system_runs_without_a_request_runtime::when_its_body_waits_for_its_next_chunk::to_wakes_its_task_and_ends_its_body_with_an_error",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        Some(scope),\n"
+replace = "        {\n            let _ = scope;\n            None\n        },\n"

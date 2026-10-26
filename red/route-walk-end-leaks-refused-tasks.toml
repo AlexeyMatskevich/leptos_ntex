@@ -18,5 +18,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        _ if ENDING_PARKED.get() > 0 => {\n            drop(task);\n"
-replace = "        _ if ENDING_PARKED.get() > 0 => {\n            std::mem::forget(task);\n"
+find = "        _ if ENDING.get() > 0 => {\n            drop(task);\n"
+replace = "        _ if ENDING.get() > 0 => {\n            std::mem::forget(task);\n"

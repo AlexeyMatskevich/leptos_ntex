@@ -1130,7 +1130,7 @@ impl Spawned {
                 None
             }
             Self::InALife => {
-                let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
+                let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, None);
                 let _ = life.enter(|| leptos::task::spawn_local(task));
                 Some(life)
             }

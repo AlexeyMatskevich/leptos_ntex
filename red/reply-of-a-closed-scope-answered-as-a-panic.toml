@@ -1,0 +1,11 @@
+about = "Reply::finish answers every Err of Life::attach with the response of Refusal::ApplicationPanic, so it answers a reply whose life is stopped with Stopped::ScopeClosed with the PanicResponse that the application registers"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_response_of_a_reply_whose_life_is_attached::when_the_request_scope_of_its_life_closed::to_is_the_500_of_a_missing_request_scope",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "                .unwrap_or_else(|cause| super::Refusal::stopped(cause).response(req)),\n"
+replace = "                .unwrap_or_else(|_| super::Refusal::ApplicationPanic.response(req)),\n"

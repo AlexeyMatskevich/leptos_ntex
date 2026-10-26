@@ -928,9 +928,10 @@ where
     };
     let req = entered.http();
     let req_ctx = entered.request();
+    let scope = req_ctx.scope();
     if let Some(opened) = opened {
         let res_options = ResponseOptions::default();
-        let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
+        let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope));
         let served = life.enter(|| {
             provide_context(req_ctx);
             provide_context(res_options.clone());
@@ -944,7 +945,7 @@ where
         });
         return match served {
             Ok(reply) => reply,
-            Err(crate::owner::Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic, None),
+            Err(cause) => Reply::refused(Refusal::stopped(cause), None),
         };
     }
 
@@ -977,6 +978,7 @@ where
             None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),
             Some(status) => Some(status),
         },
+        scope,
     )
     .await
 }

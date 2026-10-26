@@ -1,0 +1,12 @@
+about = "closing a request scope does not end the lives of the adapter that belong to it, so a task of Server::spawn that keeps the reactive scope of a page runs to its end after the request scope of the page closed"
+spec = "src/tests/panic_boundary.rs"
+target = "lib"
+fails = [
+    "tests::panic_boundary::expect_a_task_of_the_server_function_backend_that_keeps_the_scope_of_a_page::when_the_request_scope_of_the_page_closes_while_the_task_waits::to_is_cancelled_at_its_next_poll",
+    "tests::panic_boundary::expect_a_task_of_the_server_function_backend_that_keeps_the_scope_of_a_page::when_the_request_scope_of_the_page_closes_while_the_task_waits::when_the_system_runs_without_a_request_runtime::to_is_cancelled_at_its_next_poll",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let lives = Box::new(move || crate::owner::end_lives(scope, teardown)) as Box<dyn FnOnce()>;\n"
+replace = "    let lives = Box::new(move || {\n        let _ = (scope, teardown);\n    }) as Box<dyn FnOnce()>;\n"

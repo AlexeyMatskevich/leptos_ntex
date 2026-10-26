@@ -1,4 +1,4 @@
-use super::{run_ntex, run_ntex_expecting_panics};
+use super::{SystemRuns, run_ntex, run_ntex_expecting_panics};
 use crate::{ResponseOptions, handle_response_inner};
 use futures::{FutureExt, Stream};
 use leptos::prelude::*;
@@ -562,6 +562,21 @@ enum Stage {
     /// from the walk of an app; the generator that it returns is kept until
     /// the runs of the hook are counted.
     RouteWalkEnded,
+    /// A `RequestScope` opened before the request closes while a task polls
+    /// the future of `handle_response_inner`, whose stream builder is
+    /// pending.
+    ScopeClosedWhileATaskHoldsThePage,
+    /// A `RequestScope` opened before the request closes while the response
+    /// of a route that `render_app_async_with_context` builds is kept
+    /// unread.
+    ScopeClosedWhileTheResponseOfARouteIsKept,
+    /// A `RequestScope` opened before the request closes while the response
+    /// of the shell that the file fallback renders on a miss is kept unread.
+    ScopeClosedWhileTheShellIsKept,
+    /// A `RequestScope` opened before the request closes while the response
+    /// of a server function that `handle_server_fns_with_context` dispatched
+    /// is kept unread.
+    ScopeClosedWhileTheServerFnResponseIsKept,
 }
 
 #[server(name = CleanupHookProbe, prefix = "/cleanup_hook_scope", endpoint = "probe", server = crate::NtexServerFnBackend)]
@@ -651,13 +666,15 @@ fn static_hook_app(
 }
 
 /// Drives `stage` until the reactive scope of the probed hook ended, and
-/// returns whether the Owner current afterwards is `caller`, with the
-/// generator of [`Stage::RouteWalkEnded`].
+/// returns whether the Owner current afterwards is `caller`, with what the
+/// stage keeps until the runs of the hook are counted: the generator of
+/// [`Stage::RouteWalkEnded`] and the responses that the stages of a closing
+/// scope keep.
 async fn end_request(
     stage: Stage,
     probe: HookProbe,
     caller: Option<Owner>,
-) -> (bool, Option<crate::StaticRouteGenerator>) {
+) -> (bool, Option<Box<dyn std::any::Any>>) {
     let mut kept = None;
     match stage {
         Stage::CancelledBeforeHeaders | Stage::BodyDroppedEarly | Stage::BodyCompleted => {
@@ -692,7 +709,8 @@ async fn end_request(
         Stage::ShellCancelledBeforeHeaders
         | Stage::ShellBodyDroppedEarly
         | Stage::ShellBodyCompleted
-        | Stage::FileHit => {
+        | Stage::FileHit
+        | Stage::ScopeClosedWhileTheShellIsKept => {
             let root = super::support::root::TempRoot::new("cleanup_hook_scope");
             std::fs::write(root.path().join("hello.txt"), "world").unwrap();
             let options = LeptosOptions::builder()
@@ -734,7 +752,13 @@ async fn end_request(
                 _ => "/missing.txt",
             };
             let request = test::TestRequest::with_uri(uri).to_request();
-            if let Stage::ShellCancelledBeforeHeaders = stage {
+            if let Stage::ScopeClosedWhileTheShellIsKept = stage {
+                let scope = crate::RequestScope::new();
+                let response = test::call_service(&app, request).await;
+                assert_eq!(response.status(), 404, "the shell answers the miss");
+                drop(scope);
+                kept = Some(Box::new(response) as Box<dyn std::any::Any>);
+            } else if let Stage::ShellCancelledBeforeHeaders = stage {
                 let call = std::pin::pin!(test::call_service(&app, request));
                 let first = futures::future::select(call, shell_waits);
                 match super::support::runtime::within("the shell waits for its resource", first)
@@ -758,7 +782,7 @@ async fn end_request(
                 }
             }
         }
-        Stage::ServerFnResponseDropped => {
+        Stage::ServerFnResponseDropped | Stage::ScopeClosedWhileTheServerFnResponseIsKept => {
             let context = probe.clone();
             let app = test::init_service(ntex::web::App::new().service(
                 ntex::web::resource("/cleanup_hook_scope/probe").route(
@@ -766,6 +790,8 @@ async fn end_request(
                 ),
             ))
             .await;
+            let scope = matches!(stage, Stage::ScopeClosedWhileTheServerFnResponseIsKept)
+                .then(crate::RequestScope::new);
             let response = test::call_service(
                 &app,
                 test::TestRequest::post()
@@ -777,7 +803,13 @@ async fn end_request(
                 response.status().is_success(),
                 "the server function must answer"
             );
-            drop(response);
+            match scope {
+                Some(scope) => {
+                    drop(scope);
+                    kept = Some(Box::new(response) as Box<dyn std::any::Any>);
+                }
+                None => drop(response),
+            }
         }
         Stage::StaticRenderEnded | Stage::RegenerationEnded => {
             use crate::LeptosRoutes;
@@ -830,6 +862,56 @@ async fn end_request(
                 .expect("the hook reports its run");
             }
         }
+        Stage::ScopeClosedWhileTheResponseOfARouteIsKept => {
+            let context = probe.clone();
+            let app = test::init_service(
+                ntex::web::App::new()
+                    .state(
+                        LeptosOptions::builder()
+                            .output_name("cleanup_hook_scope")
+                            .build(),
+                    )
+                    .route(
+                        "/page",
+                        crate::render_app_async_with_context(
+                            move || context.context(),
+                            || "page",
+                            leptos_router::Method::Get,
+                        ),
+                    ),
+            )
+            .await;
+            let scope = crate::RequestScope::new();
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri("/page").to_request()).await;
+            assert!(response.status().is_success(), "the route answers");
+            drop(scope);
+            kept = Some(Box::new(response) as Box<dyn std::any::Any>);
+        }
+        Stage::ScopeClosedWhileATaskHoldsThePage => {
+            let scope = crate::RequestScope::new();
+            let context = probe.clone();
+            let mut response = handle_response_inner(
+                move || context.context(),
+                || "page",
+                test::TestRequest::get().uri("/").to_http_request(),
+                ntex::http::Payload::None,
+                pending_builder,
+            );
+            let (polled, first_poll) = futures::channel::oneshot::channel::<()>();
+            let mut polled = Some(polled);
+            drop(ntex::rt::spawn(std::future::poll_fn(move |cx| {
+                let poll = response.as_mut().poll(cx);
+                if let Some(polled) = polled.take() {
+                    let _ = polled.send(());
+                }
+                poll.map(drop)
+            })));
+            super::support::runtime::within("the task polls the page", first_poll)
+                .await
+                .expect("the task reports its poll");
+            drop(scope);
+        }
         Stage::RouteWalkEnded => {
             let context = probe.clone();
             let (_routes, generator) =
@@ -838,7 +920,7 @@ async fn end_request(
                     None,
                     move || context.context(),
                 );
-            kept = Some(generator);
+            kept = Some(Box::new(generator) as Box<dyn std::any::Any>);
         }
     }
     (Owner::current() == caller, kept)
@@ -942,6 +1024,30 @@ lets_expect! {
                 equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
             }
         }
+        when the_request_scope_closes_while_a_task_holds_the_page {
+            let stage = Stage::ScopeClosedWhileATaskHoldsThePage;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+        when the_request_scope_closes_while_the_response_of_a_route_of_render_app_async_is_kept {
+            let stage = Stage::ScopeClosedWhileTheResponseOfARouteIsKept;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+        when the_request_scope_closes_while_the_response_of_the_fallback_shell_is_kept {
+            let stage = Stage::ScopeClosedWhileTheShellIsKept;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
+        when the_request_scope_closes_while_the_response_of_a_server_function_is_kept {
+            let stage = Stage::ScopeClosedWhileTheServerFnResponseIsKept;
+            to runs_the_hook_once_without_an_owner_and_restores_the_caller {
+                equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+            }
+        }
 
         when there_is_no_caller_owner {
             let caller = Caller::Absent;
@@ -1009,6 +1115,239 @@ lets_expect! {
                     equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
                 }
             }
+            when the_request_scope_closes_while_a_task_holds_the_page {
+                let stage = Stage::ScopeClosedWhileATaskHoldsThePage;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_request_scope_closes_while_the_response_of_a_route_of_render_app_async_is_kept {
+                let stage = Stage::ScopeClosedWhileTheResponseOfARouteIsKept;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_request_scope_closes_while_the_response_of_the_fallback_shell_is_kept {
+                let stage = Stage::ScopeClosedWhileTheShellIsKept;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+            when the_request_scope_closes_while_the_response_of_a_server_function_is_kept {
+                let stage = Stage::ScopeClosedWhileTheServerFnResponseIsKept;
+                to runs_the_hook_once_without_an_owner_and_leaves_none {
+                    equal(HookScope { runs: 1, current_owner: false, caller_marker: None, context_marker: None, caller_restored_after: true })
+                }
+            }
+        }
+    }
+}
+
+/// A page whose stream yields its first chunk and then waits.
+fn first_chunk_then_waits(
+    _: &'static str,
+    _: BoxedFnOnce<PinnedStream<String>>,
+    _: bool,
+) -> PinnedFuture<PinnedStream<String>> {
+    Box::pin(async {
+        Box::pin(futures::StreamExt::chain(
+            futures::stream::iter(["<!DOCTYPE html><html><head></head><body>ready".to_owned()]),
+            futures::stream::pending(),
+        )) as PinnedStream<String>
+    })
+}
+
+/// What the page that `handle_response_inner` renders waits for when the
+/// request scope of its request closes.
+#[derive(Clone, Copy)]
+enum PageWaits {
+    /// The page waits for its stream, before its response exists.
+    ForItsResponse,
+    /// The body of its response waits for its next chunk.
+    InItsBody,
+}
+
+/// What the task that polls the future of `handle_response_inner`, or the
+/// body of its response, next gets.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// It waits.
+    Pending,
+    /// The response, with its status and whether its body is empty.
+    Response(u16, bool),
+    /// An error of the body.
+    BodyError,
+}
+
+/// Counts the wakes of a task.
+struct Wakes(AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether the close of a `RequestScope` opened before the request, in the
+/// future that a System of `runner` polls, wakes the task that polls the
+/// page of `handle_response_inner`, which waits as `waits` says, and what
+/// that task gets at its next poll. The application registers a
+/// `PanicResponse` that answers `418`.
+fn after_the_request_scope_closes(waits: PageWaits, runner: SystemRuns) -> (bool, Next) {
+    use ntex::http::body::MessageBody as _;
+    super::run_ntex_on(runner, async move {
+        let scope = crate::RequestScope::new();
+        let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+        let waker = std::task::Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        let woken;
+        let mut response = handle_response_inner(
+            || {},
+            || "page",
+            test::TestRequest::get()
+                .uri("/")
+                .state(crate::PanicResponse::new(|_| {
+                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
+                }))
+                .to_http_request(),
+            ntex::http::Payload::None,
+            match waits {
+                PageWaits::ForItsResponse => pending_builder,
+                PageWaits::InItsBody => first_chunk_then_waits,
+            },
+        );
+        let next = match waits {
+            PageWaits::ForItsResponse => {
+                assert!(
+                    response.as_mut().poll(&mut cx).is_pending(),
+                    "the page waits for its stream"
+                );
+                let before = wakes.0.load(Ordering::SeqCst);
+                drop(scope);
+                woken = wakes.0.load(Ordering::SeqCst) > before;
+                match response.as_mut().poll(&mut cx) {
+                    Poll::Ready(mut response) => {
+                        let body = test::load_stream(response.take_body()).await.unwrap();
+                        Next::Response(response.status().as_u16(), body.is_empty())
+                    }
+                    Poll::Pending => Next::Pending,
+                }
+            }
+            PageWaits::InItsBody => {
+                let mut response = response.await;
+                let mut body = response.take_body();
+                assert!(
+                    matches!(body.poll_next_chunk(&mut cx), Poll::Ready(Some(Ok(_)))),
+                    "the body yields its first chunk"
+                );
+                assert!(
+                    body.poll_next_chunk(&mut cx).is_pending(),
+                    "the body waits for its next chunk"
+                );
+                let before = wakes.0.load(Ordering::SeqCst);
+                drop(scope);
+                woken = wakes.0.load(Ordering::SeqCst) > before;
+                match body.poll_next_chunk(&mut cx) {
+                    Poll::Ready(Some(Err(_))) => Next::BodyError,
+                    Poll::Ready(other) => panic!(
+                        "the body of the fixture waits, so it gives no {}",
+                        if other.is_some() { "chunk" } else { "end" }
+                    ),
+                    Poll::Pending => Next::Pending,
+                }
+            }
+        };
+        (woken, next)
+    })
+}
+
+lets_expect! {
+    expect(after_the_request_scope_closes(waits, runner)) as the_page_of_a_request_whose_scope_closes {
+        let waits = PageWaits::ForItsResponse;
+        let runner = SystemRuns::WithARequestRuntime;
+        to wakes_its_task_and_answers_500_with_an_empty_body { equal((true, Next::Response(500, true))) }
+        when its_body_waits_for_its_next_chunk {
+            let waits = PageWaits::InItsBody;
+            to wakes_its_task_and_ends_its_body_with_an_error { equal((true, Next::BodyError)) }
+        }
+        when the_system_runs_without_a_request_runtime {
+            let runner = SystemRuns::WithoutARequestRuntime;
+            to wakes_its_task_and_answers_500_with_an_empty_body { equal((true, Next::Response(500, true))) }
+            when its_body_waits_for_its_next_chunk {
+                let waits = PageWaits::InItsBody;
+                to wakes_its_task_and_ends_its_body_with_an_error { equal((true, Next::BodyError)) }
+            }
+        }
+    }
+}
+
+/// Tells the fixture that the dispatch of `waiting_probe` waits.
+#[derive(Clone)]
+struct DispatchWaits(Arc<Mutex<Option<futures::channel::oneshot::Sender<()>>>>);
+
+#[server(name = WaitingProbe, prefix = "/scope_close", endpoint = "waits", server = crate::NtexServerFnBackend)]
+async fn waiting_probe() -> Result<(), ServerFnError> {
+    if let Some(DispatchWaits(waits)) = use_context::<DispatchWaits>()
+        && let Some(waits) = waits.lock().unwrap().take()
+    {
+        let _ = waits.send(());
+    }
+    futures::future::pending::<()>().await;
+    Ok(())
+}
+
+/// The status of the response to a request of a server function that
+/// `handle_server_fns_with_context` dispatches, and whether its body is
+/// empty, when a `RequestScope` opened before the request closes, in the
+/// future that a System of `runner` polls, while the function waits. The
+/// application registers a `PanicResponse` that answers `418`.
+fn dispatch_after_the_request_scope_closes(runner: SystemRuns) -> (u16, bool) {
+    super::run_ntex_on(runner, async move {
+        let scope = crate::RequestScope::new();
+        let (waits, dispatch_waits) = futures::channel::oneshot::channel();
+        let waits = DispatchWaits(Arc::new(Mutex::new(Some(waits))));
+        let app = test::init_service(
+            ntex::web::App::new()
+                .state(crate::PanicResponse::new(|_| {
+                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
+                }))
+                .service(ntex::web::resource("/scope_close/waits").route(
+                    crate::handle_server_fns_with_context(move || provide_context(waits.clone())),
+                )),
+        )
+        .await;
+        let mut call = std::pin::pin!(test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/scope_close/waits")
+                .to_request(),
+        ));
+        let first = futures::future::select(call.as_mut(), dispatch_waits);
+        match super::support::runtime::within("the server function waits", first).await {
+            futures::future::Either::Left(_) => {
+                panic!("the fixture must stop before a response exists")
+            }
+            futures::future::Either::Right((waits, _)) => {
+                waits.expect("the server function reports its wait");
+            }
+        }
+        drop(scope);
+        let response =
+            super::support::runtime::within("the dispatch answers once its scope closed", call)
+                .await;
+        let status = response.status().as_u16();
+        let body = test::read_body(response).await;
+        (status, body.is_empty())
+    })
+}
+
+lets_expect! {
+    expect(dispatch_after_the_request_scope_closes(runner)) as the_dispatch_of_a_server_function_whose_request_scope_closes {
+        let runner = SystemRuns::WithARequestRuntime;
+        to answers_500_with_an_empty_body { equal((500, true)) }
+        when the_system_runs_without_a_request_runtime {
+            let runner = SystemRuns::WithoutARequestRuntime;
+            to answers_500_with_an_empty_body { equal((500, true)) }
         }
     }
 }

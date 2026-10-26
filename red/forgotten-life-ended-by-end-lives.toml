@@ -1,0 +1,12 @@
+about = "end_lives records Teardown::Destroy and ends the lives of a request scope that closes with Teardown::Forget, so the on_cleanup hooks of such a life run at that call"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_cleanup_of_a_life_whose_request_scope_ends_its_lives::when_the_scope_forgets_its_lives::to_never_runs",
+    "owner::specs::expect_the_cleanup_of_a_life_whose_request_scope_ends_its_lives::when_the_scope_forgets_its_lives::when_a_panic_stopped_the_life_before::to_never_runs",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    scope.record(teardown);\n    if let Teardown::Forget = teardown {\n        return;\n    }\n"
+replace = "    let _ = teardown;\n    scope.record(Teardown::Destroy);\n"

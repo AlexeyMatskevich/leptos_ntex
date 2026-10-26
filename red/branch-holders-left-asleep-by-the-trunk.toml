@@ -1,0 +1,16 @@
+about = "a value that a branch holds registers the waker of its task with the branch only, so the close of the request scope of the trunk of the branch does not wake that task"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_it_is_a_body::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_it_is_a_stream::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::to_is_woken_once_by_the_close_and_returns_its_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::when_it_is_a_stream::to_is_woken_once_by_the_close_and_returns_its_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::when_it_is_a_body::to_is_woken_once_by_the_close_and_returns_its_cause",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let lists = std::iter::once(&self.0.holders)\n            .chain(self.0.trunk.as_ref().map(|trunk| &trunk.0.branch_holders));\n"
+replace = "        let lists = std::iter::once(&self.0.holders);\n"

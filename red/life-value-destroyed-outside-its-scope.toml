@@ -15,5 +15,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "            let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());\n            let observer = self.observer.as_ref();\n            contained([|| {\n                if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {\n"
-replace = "            contained([|| {\n                if let Err(payload) = run_app(Scope::None, || drop(inner)) {\n"
+find = "                    Some(owner) => Scope::In(owner, observer),\n"
+replace = "                    Some(_) => Scope::None,\n"

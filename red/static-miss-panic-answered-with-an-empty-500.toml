@@ -12,5 +12,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                    }) => return Reply::refused(Refusal::ApplicationPanic, None),\n"
+find = "                    }) => return Reply::refused(Refusal::stopped(cause), None),\n"
 replace = "                    }) => return Reply::refused(Refusal::StaticUnavailable, None),\n"

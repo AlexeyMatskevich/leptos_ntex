@@ -1,0 +1,11 @@
+about = "a request scope that closes with Teardown::Destroy ends its lives from the first created to the last"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_two_lives_of_a_closing_scope::to_are_ended_from_the_last_created",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                .values()\n                .rev()\n                .filter_map(Weak::upgrade)\n"
+replace = "                .values()\n                .filter_map(Weak::upgrade)\n"

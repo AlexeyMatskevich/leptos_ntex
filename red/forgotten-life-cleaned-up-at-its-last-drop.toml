@@ -1,0 +1,12 @@
+about = "LifeInner::end cleans up the root Owner of a life whose request scope closed with Teardown::Forget, so the on_cleanup hooks of such a life run when its last handle drops after end_lives on a thread that is not destroying its thread-local values"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_cleanup_of_a_life_whose_request_scope_ends_its_lives::when_the_scope_forgets_its_lives::to_never_runs",
+    "owner::specs::expect_the_cleanup_of_a_life_whose_request_scope_ends_its_lives::when_the_scope_forgets_its_lives::when_a_panic_stopped_the_life_before::to_never_runs",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            let teardown = self.scope.as_ref().and_then(ScopeOfLives::teardown);\n"
+replace = "            let teardown: Option<Teardown> = None;\n"

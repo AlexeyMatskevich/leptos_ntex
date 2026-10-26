@@ -1,0 +1,23 @@
+about = "end_lives cleans up only the lives that it stops, so a life of a closing request scope that a panic stopped before the close keeps its root Owner: its on_cleanup hooks do not run at the close, and a value that the life or a branch of it holds is destroyed under that Owner, or under the Owner nested in it under which Life::hold holds it"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_cleanup_of_a_life_whose_request_scope_ends_its_lives::when_a_panic_stopped_the_life_before::to_runs_once_at_the_end_of_its_lives",
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        life.halt(Stopped::ScopeClosed);\n        life.end();\n"
+replace = "        if life.halt(Stopped::ScopeClosed) {\n            life.end();\n        }\n"

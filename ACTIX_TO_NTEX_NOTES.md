@@ -295,9 +295,9 @@ ntex reports drops the future of the function and its middleware. The rustdoc of
 `NtexServerFnBackend` states when tasks spawned through `Server::spawn` in an
 adapter dispatch are cancelled, and that detecting a transport disconnect can be
 delayed while the input of the function stays full. The adapter currently has no
-inactivity deadline that ends such a connection. The reactive scope of the
-dispatch stays alive until those tasks are dropped, then it is cleaned up even
-if application code retained an Owner clone.
+inactivity deadline that ends such a connection. The rustdoc of
+`NtexExecutor` states how long the reactive scope of the dispatch exists; when
+it ends, it is cleaned up even if application code retained an Owner clone.
 Direct callers of `Req::try_into_websocket` own their own spawned application
 tasks and must manage them themselves.
 
@@ -371,8 +371,14 @@ The `isr_startup` example shows both startup paths. Skipping startup generation
 does not disable on-demand rendering for a missing or inconsistent artifact;
 read-only deployment requires complete artifacts and filesystem permissions.
 Concurrent misses share generation; cancellation of the last waiter can cancel
-unused pending work. Regeneration streams are dropped before their Owner is
-cleaned. Default path cardinality and disk usage remain unlimited; applications
+unused pending work. Under `RequestRuntime`, a regeneration stream that ends
+at its first poll is dropped before the reactive Owner of the render of its
+page is cleaned up, also when another regeneration function of that page
+panics. The rustdoc of
+`RequestScope` says when the close of the scope that owns the generation
+cleans up that Owner, and when that close drops the streams that wait then.
+Default path cardinality and disk usage
+remain unlimited; applications
 can opt into `StaticRoutePolicy` for named storage and process work budgets.
 Static responses are shared
 representations, including their captured headers, and must not contain

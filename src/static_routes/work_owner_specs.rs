@@ -1577,3 +1577,74 @@ lets_expect! {
         to start_no_generation { have(mut started.iter()) all(match_pattern!((_, 0))) }
     }
 }
+
+/// What is done with the render of [`a_render_whose_scope_closes`] once
+/// its request scope closed.
+#[derive(Clone, Copy)]
+enum AfterTheClose {
+    /// It is dropped.
+    Dropped,
+    /// It is polled.
+    Polled,
+}
+
+/// The runs of an `on_cleanup` hook that the `additional_context` callback
+/// of the render of a page registers, counted once the request scope that
+/// owns the render closed while the render waited for a `Suspend` that never
+/// resolves; and, when `after` polls the render then, the text of its
+/// failure, or `None` while it waits.
+fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<String>) {
+    crate::tests::run_ntex(async move {
+        // The precondition of the render, as `entry::process` says.
+        crate::entry::process();
+        let scope = crate::RequestScope::new();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counted = runs.clone();
+        let mut render = Box::pin(StaticRouteGenerator::render_route(
+            RoutePath::canonical(PAGE).unwrap(),
+            scope.id(),
+            || {
+                view! {
+                    <Suspense fallback=|| "loading">
+                        {Suspend::new(std::future::pending::<&'static str>())}
+                    </Suspense>
+                }
+            },
+            move || {
+                let counted = counted.clone();
+                on_cleanup(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                });
+            },
+        ));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(
+            render.as_mut().poll(&mut cx).is_pending(),
+            "the render waits for its Suspend"
+        );
+        drop(scope);
+        let at_close = runs.load(Ordering::SeqCst);
+        let next = match after {
+            AfterTheClose::Dropped => None,
+            AfterTheClose::Polled => match render.as_mut().poll(&mut cx) {
+                Poll::Ready(Err(failure)) => Some(failure.to_string()),
+                Poll::Ready(Ok(_)) => panic!("the page of the fixture waits for its Suspend"),
+                Poll::Pending => None,
+            },
+        };
+        (at_close, next)
+    })
+}
+
+lets_expect! {
+    expect(a_render_whose_scope_closes(after)) as the_render_of_a_page_whose_request_scope_closes {
+        let after = AfterTheClose::Dropped;
+        to runs_its_hooks_at_the_close { equal((1, None)) }
+        when it_is_polled_after_the_close {
+            let after = AfterTheClose::Polled;
+            to fails_as_the_close_of_its_request_scope {
+                equal((1, Some("the request scope closed while rendering /pages/held".to_owned())))
+            }
+        }
+    }
+}

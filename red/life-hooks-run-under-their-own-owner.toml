@@ -2,6 +2,8 @@ about = "the end of a life cleans up its root Owner while that Owner is current,
 spec = "src/tests/owner_lifecycle.rs"
 target = "lib"
 fails = [
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_a_route_of_render_app_async_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_a_route_of_render_app_async_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_page_body_is_dropped_before_its_end::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_page_is_cancelled_before_its_headers::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
@@ -24,6 +26,12 @@ fails = [
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_regeneration_stream_of_a_static_page_ends::to_runs_the_hook_once_without_an_owner_and_leaves_none",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_route_walk_of_an_app_ends::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
     "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_route_walk_of_an_app_ends::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_a_task_holds_the_page::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_a_server_function_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_the_fallback_shell_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_a_task_holds_the_page::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_a_server_function_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_the_fallback_shell_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
 ]
 
 [[edit]]

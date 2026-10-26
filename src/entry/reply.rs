@@ -35,7 +35,9 @@ pub(crate) struct Reply {
     /// What the application set through `ResponseOptions` for this answer,
     /// which [`Reply::finish`] applies by [`applies`].
     parts: Option<ResponseParts>,
-    /// The life under whose root Owner the body is polled and destroyed.
+    /// The life that [`Reply::finish`] hands to [`Life::attach`] with the
+    /// body, unless the reply is [`Reply::detached`]; the documentation of
+    /// [`Life`] says under which Owner that body is polled and destroyed.
     life: Option<Life>,
 }
 
@@ -331,8 +333,10 @@ impl Reply {
         Self::of(Content::Detached, None)
     }
 
-    /// This reply, with its body polled and destroyed under the root Owner
-    /// of `life`, which the body keeps until it is dropped.
+    /// This reply, with `life`, which [`Reply::finish`] hands to
+    /// [`Life::attach`] unless the reply is [`Reply::detached`]; the
+    /// documentation of [`Life`] says under which Owner the body that
+    /// `attach` makes is polled and destroyed.
     pub(crate) fn owned_by(self, life: Life) -> Self {
         Self {
             life: Some(life),
@@ -346,9 +350,9 @@ impl Reply {
     /// [`apply`] for its [`Authorship`], with the fields of its
     /// [`selected_by`] named in its `Vary` by [`vary`], and with its body run
     /// inside the life of the reply, when it has one. When [`Life::attach`]
-    /// returns `Err`, the response is that of
-    /// [`Refusal::ApplicationPanic`](super::Refusal::ApplicationPanic). For
-    /// a [`Reply::detached`], it is a response with status `200`, no header
+    /// returns `Err` of a cause, the response is that of the refusal that
+    /// [`Refusal::stopped`](super::Refusal::stopped) gives for that cause.
+    /// For a [`Reply::detached`], it is a response with status `200`, no header
     /// fields and an empty body, and the life of the reply and `body` are
     /// dropped; otherwise [`sent`] receives `body`, the body of `req`.
     pub(super) fn finish(self, req: &HttpRequest, body: RequestBody) -> HttpResponse {
@@ -397,12 +401,9 @@ impl Reply {
             vary(response.headers_mut(), selector);
         }
         let response = match life {
-            Some(life) => {
-                life.attach(response)
-                    .unwrap_or_else(|crate::owner::Stopped::Panicked| {
-                        super::Refusal::ApplicationPanic.response(req)
-                    })
-            }
+            Some(life) => life
+                .attach(response)
+                .unwrap_or_else(|cause| super::Refusal::stopped(cause).response(req)),
             None => response,
         };
         sent(req, response, period, body)
@@ -1106,7 +1107,7 @@ impl Finite {
 /// Reports the panic of a payload of a [`RequestBody`] that `caught` holds
 /// once, at [`Boundary::Handler`].
 fn panicked(caught: Caught) -> BodyFailed {
-    let Stopped::Panicked = caught.stop(Boundary::Handler);
+    caught.stop(Boundary::Handler);
     BodyFailed::Panicked
 }
 

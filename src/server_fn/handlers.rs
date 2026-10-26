@@ -127,7 +127,7 @@ async fn dispatch_server_fn(
     let mut service = dispatched(server_fn);
     let request = entered.request();
     let req = entered.http().clone();
-    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(request.scope()));
     let built = life
         .work(async move {
             provide_context(request);
@@ -157,7 +157,7 @@ async fn dispatch_server_fn(
         .await;
     match built {
         Ok(reply) => reply.owned_by(life),
-        Err(crate::owner::Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic, None),
+        Err(cause) => Reply::refused(Refusal::stopped(cause), None),
     }
 }
 

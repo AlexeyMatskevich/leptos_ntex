@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "            if let Some(waker) = holder.borrow_mut().take() {\n                waker.wake();\n            }\n"
-replace = "            let _ = holder.borrow_mut().take();\n"
+find = "        self.stopped.set(Some(cause));\n        wake(&self.holders);\n"
+replace = "        self.stopped.set(Some(cause));\n        drop(std::mem::take(&mut *self.holders.borrow_mut()));\n"

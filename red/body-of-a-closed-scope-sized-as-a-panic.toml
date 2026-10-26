@@ -1,0 +1,12 @@
+about = "InLife::measure gives Stopped::Panicked in place of the cause, so Life::attach returns Stopped::Panicked instead of Stopped::ScopeClosed for a life stopped with Stopped::ScopeClosed and for a branch whose trunk has ended"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_size_of_the_body_of_a_life::when_the_request_scope_of_its_life_closed_before_the_body_was_attached::to_is_not_asked_and_is_the_close_of_that_scope",
+    "owner::specs::expect_the_size_of_the_body_of_a_life::when_its_life_is_a_branch_and_the_request_scope_of_its_trunk_closed_before_the_body_was_attached::to_is_not_asked_and_is_the_close_of_that_scope_without_stopping_the_branch",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        if let Some(cause) = self.stopped() {\n            return Err(cause);\n        }\n        self.poll_in(|body| body.size())\n"
+replace = "        if self.stopped().is_some() {\n            return Err(Stopped::Panicked);\n        }\n        self.poll_in(|body| body.size())\n            .map_err(|_| Stopped::Panicked)\n"

@@ -57,7 +57,10 @@ pub use response::NtexServerResponse;
 /// stops that scope as well, and is reported once.
 ///
 /// The reactive scopes of a request are the following, each with the values
-/// that hold it; the scope exists while one of them holds it:
+/// that hold it; the scope exists while one of them holds it, and the
+/// documentation of [`RequestScope`](crate::RequestScope) says which closes
+/// of the `RequestScope` that it belongs to end it earlier, and which leave
+/// it until the process exits:
 ///
 /// - The scope of a page that
 ///   [`handle_response_inner`](crate::handle_response_inner) renders, or that a
@@ -100,10 +103,13 @@ pub use response::NtexServerResponse;
 /// function has a scope of its own, though, for the stop above: the scope of
 /// a regeneration function, which the call of the function and the polls of
 /// its stream run in, and which exists while its stream, or a task of the
-/// `Server::spawn` of [`NtexServerFnBackend`] that keeps the scope, holds it.
-/// A stop of that scope drops the stream, or leaves the function without one
-/// when it stops in the call of the function, so its events no longer render
-/// the page again, and the other regeneration streams of the page go on. A stop
+/// `Server::spawn` of [`NtexServerFnBackend`] that keeps the scope, holds it;
+/// the documentation of [`RequestScope`](crate::RequestScope) says which
+/// closes of the `RequestScope` that it belongs to end it earlier, and which
+/// leave it until the process exits. A stop of that scope
+/// drops the stream, or leaves the function without one when it stops in
+/// the call of the function, so its events no longer render the page again,
+/// and the other regeneration streams of the page go on. A stop
 /// of the scope of the render or of another regeneration function does not
 /// stop it. Without a [`StaticRoutePolicy`](crate::StaticRoutePolicy), when
 /// the render that installed the regeneration functions of a page published
@@ -180,9 +186,11 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// starts in the scope of a regeneration function of a static page that
 /// [`NtexExecutor`] defines runs under the reactive Owner of the render that
 /// installed the function, inside the scope of the function. The task keeps
-/// its scope, with its contexts and `on_cleanup` hooks, until the task ends,
-/// also after the response was completed or dropped, `try_generate` returned
-/// or the stream of the regeneration function was dropped. A task of the
+/// its scope, with its contexts and `on_cleanup` hooks, until the task ends
+/// or the [`RequestScope`](crate::RequestScope) that the scope belongs to
+/// ends it, as the documentation of `RequestScope` says, also after the
+/// response was completed or dropped, `try_generate` returned or the stream
+/// of the regeneration function was dropped. A task of the
 /// route walk that the documentation of
 /// [`generate_route_list`](crate::generate_route_list) defines goes as that
 /// documentation says. A panic of any other task that `Server::spawn` started
@@ -196,8 +204,13 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// When a panic stops the reactive scope of a request that the task keeps,
 /// the task is cancelled: its future is dropped at the next poll of the task
 /// without being polled, and a task whose future was not polled yet does not
-/// run. A panic in a call or a poll of application code that the adapter
-/// makes in that scope stops it, including the poll of another task that
+/// run. When a scope closed in the root future of a System, as the
+/// documentation of [`RequestScope`](crate::RequestScope) names it, ends the
+/// reactive scope of a request while the task keeps that scope and waits
+/// after a poll, the task is cancelled too: its future is dropped without
+/// being polled again.
+/// A panic in a call or a poll of application code that the adapter makes
+/// in that scope stops it, including the poll of another task that
 /// keeps it; [`NtexExecutor`] says when a panic of a task that it spawned in
 /// the scope does. A task whose future was not polled yet when a panic of
 /// application code stops the reactive scope of the render of a page of a
@@ -250,10 +263,11 @@ where
                     Box::pin(async move {
                         // `held` destroys the future, with the output of a
                         // connection that the future may hold, in the poll in
-                        // which it returns the cause of the stop, so the mark
-                        // is set before the task of that connection, which
-                        // runs on this thread, sees the output ended.
-                        if held.await.is_err()
+                        // which it returns the cause of the stop. When that
+                        // cause is `Stopped::Panicked`, the mark is set in
+                        // that poll, so before the task of that connection,
+                        // which runs on this thread, sees the output ended.
+                        if let Err(crate::owner::Stopped::Panicked) = held.await
                             && let Some(stop) = stop
                         {
                             stop.mark();

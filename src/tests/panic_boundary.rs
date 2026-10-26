@@ -1786,6 +1786,18 @@ enum PageApp {
     Panics,
 }
 
+/// The `RequestScope` that the request of the page of [`kept_scope`] is
+/// registered in.
+#[derive(Clone, Copy, Debug)]
+enum ScopeOfThePage {
+    /// The scope of the `RequestRuntime` of the run, which stays open.
+    StaysOpen,
+    /// A scope opened before the request, which closes after the response of
+    /// the page was dropped and the task was first polled, before the task
+    /// is told to finish.
+    ClosesWhileTheTaskWaits,
+}
+
 /// What a task of `Server::spawn` that the `additional_context` callback
 /// of a page started did, once the response of the page was dropped and
 /// the task was told to finish.
@@ -1800,20 +1812,30 @@ struct TaskRun {
 /// The status of the response that `handle_response_inner` returns for a
 /// page whose `additional_context` callback starts a task with
 /// `Server::spawn` of `NtexServerFnBackend` that waits to be told to finish,
-/// and whose `app_fn` does what `app` says; what that task did; and the
-/// boundaries that reported the panic of the page.
-fn kept_scope(app: PageApp) -> (u16, TaskRun, Vec<Boundary>) {
-    let payload = format!("kept scope: {app:?}");
+/// and whose `app_fn` does what `app` says, with its request registered in
+/// a `RequestScope` that does what `scope` says, on a System of `runner`;
+/// what that task did; and the boundaries that reported the panic of the
+/// page.
+fn kept_scope(
+    app: PageApp,
+    scope: ScopeOfThePage,
+    runner: super::SystemRuns,
+) -> (u16, TaskRun, Vec<Boundary>) {
+    let payload = format!("kept scope: {app:?} {scope:?}");
     let in_app = payload.clone();
-    let (status, run) = run_ntex(async move {
+    let (status, run) = super::run_ntex_on(runner, async move {
+        let request_scope =
+            matches!(scope, ScopeOfThePage::ClosesWhileTheTaskWaits).then(crate::RequestScope::new);
         let (finish, finishing) = futures::channel::oneshot::channel::<()>();
         let (kept, destroyed) = futures::channel::oneshot::channel::<()>();
+        let (started, first_poll) = futures::channel::oneshot::channel::<()>();
         let polled = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let keeping = {
             let (polled, finished) = (polled.clone(), finished.clone());
             async move {
                 polled.store(true, Ordering::SeqCst);
+                let _ = started.send(());
                 let _kept = kept;
                 if finishing.await.is_ok() {
                     finished.store(true, Ordering::SeqCst);
@@ -1842,6 +1864,12 @@ fn kept_scope(app: PageApp) -> (u16, TaskRun, Vec<Boundary>) {
         .await;
         let status = response.status().as_u16();
         drop(response);
+        if let ScopeOfThePage::ClosesWhileTheTaskWaits = scope {
+            super::support::runtime::within("the task is first polled", first_poll)
+                .await
+                .expect("the task reports its first poll");
+            drop(request_scope);
+        }
         // The task may already be gone, with its receiver.
         let _ = finish.send(());
         let _ = destroyed.await;
@@ -2401,12 +2429,22 @@ lets_expect! {
         }
     }
 
-    expect(kept_scope(app)) as a_task_of_the_server_function_backend_that_keeps_the_scope_of_a_page {
+    expect(kept_scope(app, scope, runner)) as a_task_of_the_server_function_backend_that_keeps_the_scope_of_a_page {
         let app = PageApp::Returns;
+        let scope = ScopeOfThePage::StaysOpen;
+        let runner = super::SystemRuns::WithARequestRuntime;
         to runs_to_its_end_after_the_response { equal((200, TaskRun { polled: true, ran_to_its_end: true }, Vec::<Boundary>::new())) }
         when a_panic_of_the_page_stops_the_scope_before_the_first_poll_of_the_task {
             let app = PageApp::Panics;
             to is_cancelled_without_being_polled { equal((500, TaskRun { polled: false, ran_to_its_end: false }, vec![Boundary::Life])) }
+        }
+        when the_request_scope_of_the_page_closes_while_the_task_waits {
+            let scope = ScopeOfThePage::ClosesWhileTheTaskWaits;
+            to is_cancelled_at_its_next_poll { equal((200, TaskRun { polled: true, ran_to_its_end: false }, Vec::<Boundary>::new())) }
+            when the_system_runs_without_a_request_runtime {
+                let runner = super::SystemRuns::WithoutARequestRuntime;
+                to is_cancelled_at_its_next_poll { equal((200, TaskRun { polled: true, ran_to_its_end: false }, Vec::<Boundary>::new())) }
+            }
         }
     }
 }

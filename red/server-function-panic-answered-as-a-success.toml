@@ -5,5 +5,5 @@ fails = ["tests::websocket::expect_websocket_function_handshake::when_the_applic
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "        Err(crate::owner::Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic, None),\n"
-replace = "        Err(crate::owner::Stopped::Panicked) => Reply::detached(),\n"
+find = "        Err(cause) => Reply::refused(Refusal::stopped(cause), None),\n"
+replace = "        Err(_) => Reply::detached(),\n"

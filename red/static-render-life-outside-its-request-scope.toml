@@ -1,0 +1,11 @@
+about = "the render of a page of a static route creates its life in no request scope, so the close of the request scope that owns the generation does not end the reactive scope of the render"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_the_render_of_a_page_whose_request_scope_closes::to_runs_its_hooks_at_the_close",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            false,\n            Some(owner),\n"
+replace = "            false,\n            None,\n"

@@ -1,0 +1,16 @@
+about = "end_lives records Teardown::Destroy and ends the lives of a request scope that closes with Teardown::Forget, so the scope that the adapter opens on the thread of a System runs the on_cleanup hooks of its lives when it closes as the System returns, as the System is stopped, or after a panic of the System when the thread starts another System"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::to_is_left_with_the_native_requests",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::when_the_root_future_panics_and_the_thread_starts_another_system::to_is_left_with_the_native_requests",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::when_the_system_runs_until_it_is_stopped::to_is_left_with_the_native_requests",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::when_it_is_held_by_a_handle_dropped_as_the_scope_closes::to_is_left_also_when_that_handle_drops",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::when_the_root_future_panics_and_the_thread_starts_another_system::when_it_is_held_by_a_handle_dropped_as_the_scope_closes::to_is_left_also_when_that_handle_drops",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_the_thread_of_a_system::when_the_system_runs_until_it_is_stopped::when_it_is_held_by_a_handle_dropped_as_the_scope_closes::to_is_left_also_when_that_handle_drops",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    scope.record(teardown);\n    if let Teardown::Forget = teardown {\n        return;\n    }\n"
+replace = "    let _ = teardown;\n    scope.record(Teardown::Destroy);\n"

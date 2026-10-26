@@ -1,0 +1,12 @@
+about = "Life::root creates its life in no request scope whatever scope its caller names, so the close of the request scope of the request of a server function does not end the reactive scope of its dispatch"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_a_server_function_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_a_server_function_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        Life::install(owner, tasks, scope)\n"
+replace = "        Life::install(owner, tasks, {\n            let _ = scope;\n            None\n        })\n"

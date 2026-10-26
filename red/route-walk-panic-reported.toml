@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "            .inspect_err(|_| {\n                self.0.halt();\n            })\n"
-replace = "            .inspect_err(|payload| {\n                report_panic(Boundary::Life, &**payload);\n                self.0.halt();\n            })\n"
+find = "            .inspect_err(|_| {\n                self.0.halt(Stopped::Panicked);\n            })\n"
+replace = "            .inspect_err(|payload| {\n                report_panic(Boundary::Life, &**payload);\n                self.0.halt(Stopped::Panicked);\n            })\n"

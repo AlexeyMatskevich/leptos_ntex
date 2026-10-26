@@ -16,12 +16,8 @@ fails = [
 [[edit]]
 file = "src/entry.rs"
 find = """
-            (Ok(Err(crate::owner::Stopped::Panicked)), _)
-            | (Err(BodyFailed::Panicked), _)
-            | (_, Err(crate::owner::Stopped::Panicked)) => Refusal::ApplicationPanic,
+            (_, Err(cause)) => Refusal::stopped(cause),
 """
 replace = """
-            (Ok(Err(crate::owner::Stopped::Panicked)), _)
-            | (Err(BodyFailed::Panicked), _) => Refusal::ApplicationPanic,
-            (_, Err(crate::owner::Stopped::Panicked)) => Refusal::MissingScope,
+            (_, Err(_)) => Refusal::MissingScope,
 """

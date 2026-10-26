@@ -16,11 +16,11 @@ fails = [
 [[edit]]
 file = "src/entry.rs"
 find = """
-            | (Err(BodyFailed::Panicked), _)
-            | (_, Err(crate::owner::Stopped::Panicked)) => Refusal::ApplicationPanic,
+            (Err(BodyFailed::Panicked), _) => Refusal::ApplicationPanic,
+            (_, Err(cause)) => Refusal::stopped(cause),
             (Err(BodyFailed::Errored), Ok(())) => Refusal::BodyFailed,
 """
 replace = """
-            | (_, Err(crate::owner::Stopped::Panicked)) => Refusal::ApplicationPanic,
+            (_, Err(cause)) => Refusal::stopped(cause),
             (Err(BodyFailed::Errored | BodyFailed::Panicked), Ok(())) => Refusal::BodyFailed,
 """

@@ -1,0 +1,22 @@
+about = "closing a request scope does not end the lives of the adapter that belong to it, so the page of handle_response_inner that waits for its stream or whose body waits for its next chunk, and the page of a route of render_app_async_with_context, the shell of the file fallback and a server function whose response is kept, keep their reactive scope after the request scope of their request closed"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_a_route_of_render_app_async_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_a_route_of_render_app_async_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_a_task_holds_the_page::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_a_server_function_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_the_request_scope_closes_while_the_response_of_the_fallback_shell_is_kept::to_runs_the_hook_once_without_an_owner_and_restores_the_caller",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_a_task_holds_the_page::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_a_server_function_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_cleanup_hook_scope::when_there_is_no_caller_owner::when_the_request_scope_closes_while_the_response_of_the_fallback_shell_is_kept::to_runs_the_hook_once_without_an_owner_and_leaves_none",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::to_wakes_its_task_and_answers_500_with_an_empty_body",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::when_its_body_waits_for_its_next_chunk::to_wakes_its_task_and_ends_its_body_with_an_error",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::when_the_system_runs_without_a_request_runtime::to_wakes_its_task_and_answers_500_with_an_empty_body",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::when_the_system_runs_without_a_request_runtime::when_its_body_waits_for_its_next_chunk::to_wakes_its_task_and_ends_its_body_with_an_error",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let lives = Box::new(move || crate::owner::end_lives(scope, teardown)) as Box<dyn FnOnce()>;\n"
+replace = "    let lives = Box::new(move || {\n        let _ = (scope, teardown);\n    }) as Box<dyn FnOnce()>;\n"

@@ -292,9 +292,8 @@ impl Generation {
     /// render, so a factory reads the contexts of the render and those that
     /// the factories called before it provide. Each factory is called, and
     /// its stream held, in a branch of `life` of its own, which is stopped as
-    /// the documentation of [`Life`] says for a branch. Each branch holds
-    /// `life`, so the render ends, and the `on_cleanup` hooks registered on
-    /// its root Owner run, after its last stream is dropped.
+    /// the documentation of [`Life`] says for a branch. Each branch holds a
+    /// handle of `life`; [`Life`] says when the render ends.
     fn subscribe(
         life: &Life,
         params: &leptos_router::params::ParamsMap,

@@ -1,0 +1,18 @@
+about = "a poll of a value that a branch holds after the trunk of the branch ended polls the value without making an Owner current instead of returning Stopped::ScopeClosed"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_it_is_a_body::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_it_is_a_stream::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_it_was_not_polled_before_the_stop::to_wakes_no_task_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::to_is_woken_once_by_the_close_and_returns_its_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::when_it_is_a_stream::to_is_woken_once_by_the_close_and_returns_its_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::when_it_is_a_body::to_is_woken_once_by_the_close_and_returns_its_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::when_it_was_not_polled_before_the_close::to_wakes_no_task_and_returns_the_cause_of_the_close",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        let Some(root) = self.life.owner() else {\n            self.destroy();\n            return Err(Stopped::ScopeClosed);\n        };\n"
+replace = "        let Some(root) = self.life.owner() else {\n            let inner = self.inner.as_mut().expect(\"present while the life runs\");\n            return Ok(poll(inner.as_mut()));\n        };\n"

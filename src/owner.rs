@@ -2,6 +2,7 @@
 //! boundaries at which it stops a panic of that code, and the batches of
 //! destructor steps that it runs.
 
+use crate::request::{ScopeId, ScopeOfLives, Teardown};
 use hydration_context::SharedContext;
 use leptos::IntoView;
 use leptos::reactive::graph::AnySubscriber;
@@ -35,12 +36,15 @@ pub(crate) type StreamBuilder<IV> =
 pub(crate) enum Stopped {
     /// Application code panicked inside the life.
     Panicked,
+    /// The request scope of the life closed, as [`end_lives`] says.
+    ScopeClosed,
 }
 
 impl std::fmt::Display for Stopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Panicked => f.write_str("application code panicked"),
+            Self::ScopeClosed => f.write_str("the request scope closed"),
         }
     }
 }
@@ -104,11 +108,16 @@ impl Boundary {
 /// Its root Owner is kept in a private field of this module. [`Life::over`]
 /// takes it from its caller, and the other constructors create it. The
 /// adapter runs application code under that Owner,
-/// or under an Owner nested in it, through [`Life::enter`], [`Life::work`],
-/// [`Life::hold`] and the body that [`Life::attach`] wraps, and its
-/// `on_cleanup` hooks when the life ends. The life ends when its last handle
-/// drops, on the thread that created it, since it is not `Send`; its cleanup
-/// is `LifeInner::end`.
+/// or under an Owner nested in it, through [`Life::enter`] and the
+/// [`InLife`]s that [`Life::work`], [`Life::work_pinned`], [`Life::hold`]
+/// and [`Life::attach`] make, as the paragraphs below say, and runs the
+/// `on_cleanup` hooks of that Owner when the life ends, as `LifeInner::end`
+/// says. The life ends when its last handle
+/// drops, on the thread that created it, since it is not `Send`, or earlier,
+/// when the request scope that its constructor names closes, as
+/// [`end_lives`] says; its cleanup is `LifeInner::end`. A life whose request
+/// scope closed with [`Teardown::Forget`] before it ended is the exception:
+/// [`Teardown::Forget`] says what its cleanup does with its root Owner.
 ///
 /// The tasks that [`spawn`] is given for the life go as its [`Tasks`] says.
 ///
@@ -116,29 +125,45 @@ impl Boundary {
 /// is reported once, at [`Boundary::Life`], and makes the call or the poll
 /// return [`Stopped::Panicked`]; a panic in [`Life::attempt`] stops the life
 /// and is handed to its caller. A panic of a task that [`spawn`] started for
-/// the life stops it as [`spawn`] says.
-/// After that, [`Life::enter`] does not run its work, and a poll of an
-/// [`InLife`] of the life destroys its value instead of polling it; each
-/// returns [`Stopped`]. Stopping a life wakes the tasks that last polled
-/// its [`InLife`]s.
+/// the life stops it as [`spawn`] says. After that, [`Life::enter`] does not
+/// run its work, and a poll of an [`InLife`] of the life destroys its value
+/// instead of polling it; each returns [`Stopped`]. A life that
+/// [`end_lives`] ends is stopped with [`Stopped::ScopeClosed`] when it is
+/// not stopped yet; after that, [`Life::enter`] of the life does
+/// not run its work, and it and a poll of an [`InLife`] of the life return
+/// [`Stopped::ScopeClosed`]. Stopping a life wakes the tasks that last polled
+/// its [`InLife`]s, and the end of a life that is not a branch wakes the
+/// tasks that last polled the [`InLife`]s of its branches. The value of an
+/// [`InLife`] of the life is polled, and destroyed, under the scope of that
+/// [`InLife`] while the life, or the trunk of the branch, that holds it has
+/// not ended. Once that life has ended, the value is not polled again, and
+/// it is not destroyed under that scope.
 ///
 /// A life that [`Life::branch`] makes is a branch of the life that it was made
 /// from, its trunk: a `Life` that runs application code under the root Owner of
 /// its trunk, with the [`Tasks`] of its trunk, and is
-/// stopped on its own. It holds its trunk, so the trunk ends after it, and it
-/// ends no Owner itself. What the paragraph above says of a life holds for a
+/// stopped on its own. It holds a handle of its trunk, and it ends no Owner
+/// itself. What the paragraph above says of a life holds for a
 /// branch: a panic in its [`Life::enter`], in a poll of its [`InLife`]s or in a
 /// poll of a task that [`spawn`] spawned on the ntex runtime for it stops the
-/// branch and nothing else, and a stop of its trunk or of another branch of
-/// that trunk does not stop it. [`Life::here`] says when a task that the
-/// executor of the adapter or `Server::spawn` starts is spawned for a branch.
+/// branch and nothing else, and a stop of its trunk by a panic or of another
+/// branch of that trunk does not stop it. Once its trunk has ended,
+/// [`Life::enter`] of a branch that is not stopped does not run its work,
+/// and it and a poll of an [`InLife`] of such a branch return
+/// [`Stopped::ScopeClosed`]. [`Life::here`] says when a task
+/// that the executor of the adapter or `Server::spawn` starts is spawned
+/// for a branch.
 pub(crate) struct Life(Rc<LifeInner>);
 
 struct LifeInner {
     /// The key of the life in `LIVES`; for a branch, that of its trunk.
     id: u64,
+    /// The request scope whose close ends the life, as [`end_lives`] says;
+    /// for a branch, that of its trunk. `None` when the constructor named
+    /// no scope, or one that was not open on this thread then.
+    scope: Option<ScopeOfLives>,
     /// The root Owner, `Some` until `end`; `None` for a branch.
-    owner: Option<Owner>,
+    owner: RefCell<Option<Owner>>,
     /// What the life does with the tasks that [`spawn`] is given for it.
     tasks: Tasks,
     /// The tasks that the life keeps, with [`Tasks::Park`].
@@ -147,9 +172,12 @@ struct LifeInner {
     stopped: Cell<Option<Stopped>>,
     /// The wakers of the tasks that last polled the [`InLife`]s of the life.
     holders: RefCell<Vec<Weak<Holder>>>,
+    /// The wakers of the tasks that last polled the [`InLife`]s of the
+    /// branches of the life; empty for a branch.
+    branch_holders: RefCell<Vec<Weak<Holder>>>,
     /// The trunk of a branch; `None` for a life that is not a branch. Fields
-    /// drop after `Drop::drop`, which ends this life, so the trunk ends
-    /// after it.
+    /// drop after `Drop::drop`, so a branch drops this handle of its trunk
+    /// after its own cleanup.
     trunk: Option<Life>,
 }
 
@@ -167,12 +195,12 @@ struct LifeId(u64);
 static NEXT_LIFE: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
-    /// The lives of this thread that have not ended. Weak only: a life ends
-    /// with its last handle, never because of this table.
+    /// The lives of this thread that have not ended. Weak only: the table
+    /// keeps no life alive; [`end_lives`] finds the lives of a closing
+    /// request scope in it.
     static LIVES: RefCell<BTreeMap<u64, Weak<LifeInner>>> = RefCell::default();
-    /// How many [`EndingParked`] are held on this thread now; [`spawn`]
-    /// reads it.
-    static ENDING_PARKED: Cell<usize> = const { Cell::new(0) };
+    /// How many [`Ending`] are held on this thread now; [`spawn`] reads it.
+    static ENDING: Cell<usize> = const { Cell::new(0) };
     /// The place that a [`Running`] names on this thread now; [`Life::here`]
     /// says which and reads it.
     static RUNNING: RefCell<Option<Place>> = const { RefCell::new(None) };
@@ -220,62 +248,71 @@ impl Drop for Running {
     }
 }
 
-/// One count of `ENDING_PARKED`, held on the thread of a life with
-/// [`Tasks::Park`] by [`Life::end`], while it destroys the tasks that the
-/// life keeps and drops its handle, and by `LifeInner::end`, while it
-/// destroys those tasks and cleans up the root Owner of the life.
-struct EndingParked;
+/// One count of `ENDING`, held on the thread of a life with [`Tasks::Park`]
+/// by [`Life::end`], while it destroys the tasks that the life keeps and
+/// drops its handle, and by `LifeInner::end`, while it destroys those tasks
+/// and cleans up the root Owner of the life; and by [`end_lives`], while it
+/// ends the lives of a request scope.
+struct Ending;
 
-impl EndingParked {
+impl Ending {
     fn enter() -> Self {
-        ENDING_PARKED.set(ENDING_PARKED.get() + 1);
+        ENDING.set(ENDING.get() + 1);
         Self
     }
 }
 
-impl Drop for EndingParked {
+impl Drop for Ending {
     fn drop(&mut self) {
-        ENDING_PARKED.set(ENDING_PARKED.get() - 1);
+        ENDING.set(ENDING.get() - 1);
     }
 }
 
 impl Life {
     /// The life of a render, over the root Owner that `build_response`
-    /// creates. `build_response` of `leptos_integration_utils` 0.8.8 and
-    /// 0.8.9 runs `additional_context` and `app_fn` in the first poll of the
-    /// future that it returns, not when it is called; the caller polls that
-    /// future in [`Life::work`].
+    /// creates, which the close of `scope` ends as [`end_lives`] says.
+    /// `build_response` of `leptos_integration_utils` 0.8.8 and 0.8.9 runs
+    /// `additional_context` and `app_fn` in the first poll of the future that
+    /// it returns, not when it is called; the caller polls that future in
+    /// [`Life::work`].
     pub(crate) fn rendering<IV: IntoView + 'static>(
         app_fn: impl FnOnce() -> IV + Send + 'static,
         additional_context: impl FnOnce() + Send + 'static,
         stream_builder: StreamBuilder<IV>,
         supports_ooo: bool,
+        scope: Option<ScopeId>,
     ) -> (Life, PinnedFuture<PinnedStream<String>>) {
         let (owner, stream) = {
             let _restore = RestoreOwner::capture();
             build_response(app_fn, additional_context, stream_builder, supports_ooo)
         };
-        (Life::install(owner, Tasks::Run), stream)
+        (Life::install(owner, Tasks::Run, scope), stream)
     }
 
-    /// A life over a new root Owner with the shared context `shared`.
-    pub(crate) fn root(tasks: Tasks, shared: Option<Arc<dyn SharedContext + Send + Sync>>) -> Life {
+    /// A life over a new root Owner with the shared context `shared`, which
+    /// the close of `scope` ends as [`end_lives`] says.
+    pub(crate) fn root(
+        tasks: Tasks,
+        shared: Option<Arc<dyn SharedContext + Send + Sync>>,
+        scope: Option<ScopeId>,
+    ) -> Life {
         let owner = {
             let _restore = RestoreOwner::capture();
             Owner::new_root(shared)
         };
-        Life::install(owner, tasks)
+        Life::install(owner, tasks, scope)
     }
 
     /// A life over `owner`, which the caller created and no other life
-    /// holds. `owner` keeps its parent and its shared context.
-    pub(crate) fn over(owner: Owner) -> Life {
-        Life::install(owner, Tasks::Run)
+    /// holds, and which the close of `scope` ends as [`end_lives`] says.
+    /// `owner` keeps its parent and its shared context.
+    pub(crate) fn over(owner: Owner, scope: Option<ScopeId>) -> Life {
+        Life::install(owner, Tasks::Run, scope)
     }
 
     /// Registers a life over `owner` in `LIVES` and provides its key on
     /// `owner`.
-    fn install(owner: Owner, tasks: Tasks) -> Life {
+    fn install(owner: Owner, tasks: Tasks, scope: Option<ScopeId>) -> Life {
         let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
         {
             let _restore = RestoreOwner::capture();
@@ -284,11 +321,13 @@ impl Life {
         }
         let inner = Rc::new(LifeInner {
             id,
-            owner: Some(owner),
+            scope: scope.and_then(ScopeOfLives::open),
+            owner: RefCell::new(Some(owner)),
             tasks,
             parked: RefCell::default(),
             stopped: Cell::new(None),
             holders: RefCell::default(),
+            branch_holders: RefCell::default(),
             trunk: None,
         });
         LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));
@@ -296,17 +335,19 @@ impl Life {
     }
 
     /// A new branch of the trunk of this life: of this life, or, when this
-    /// life is a branch, of its trunk. The branch runs whether or not the
-    /// trunk is stopped.
+    /// life is a branch, of its trunk. The branch runs whether or not a panic
+    /// stopped the trunk.
     pub(crate) fn branch(&self) -> Life {
         let trunk = self.0.trunk.as_ref().unwrap_or(self);
         Life(Rc::new(LifeInner {
             id: trunk.0.id,
-            owner: None,
+            scope: trunk.0.scope.clone(),
+            owner: RefCell::new(None),
             tasks: trunk.0.tasks,
             parked: RefCell::default(),
             stopped: Cell::new(None),
             holders: RefCell::default(),
+            branch_holders: RefCell::default(),
             trunk: Some(Life(trunk.0.clone())),
         }))
     }
@@ -355,14 +396,12 @@ impl Life {
         }
     }
 
-    fn owner(&self) -> &Owner {
+    /// The root Owner of the life, or of its trunk; `None` once that life
+    /// has ended.
+    fn owner(&self) -> Option<Owner> {
         match &self.0.trunk {
             Some(trunk) => trunk.owner(),
-            None => self
-                .0
-                .owner
-                .as_ref()
-                .expect("a life keeps its Owner until its last handle drops"),
+            None => self.0.owner.borrow().clone(),
         }
     }
 
@@ -376,9 +415,10 @@ impl Life {
     ///
     /// # Errors
     ///
-    /// The cause when the life is stopped; `work` does not run then. When
-    /// `work` panics, [`Stopped::Panicked`], after the panic was reported
-    /// once, at [`Boundary::Life`].
+    /// The cause when the life is stopped, and [`Stopped::ScopeClosed`] when
+    /// it is a branch that is not stopped and its trunk has ended; `work`
+    /// does not run then. When `work` panics, [`Stopped::Panicked`], after
+    /// the panic was reported once, at [`Boundary::Life`].
     pub(crate) fn enter<R>(&self, work: impl FnOnce() -> R) -> Result<R, Stopped> {
         self.attempt(work)
             .unwrap_or_else(|payload| Err(self.0.panicked(payload)))
@@ -390,28 +430,31 @@ impl Life {
     ///
     /// # Errors
     ///
-    /// `Ok` of the cause when the life is stopped; `work` does not run then.
-    /// `Err` of the payload when `work` panics.
+    /// `Ok` of the cause when the life is stopped, and of
+    /// [`Stopped::ScopeClosed`] when it is a branch that is not stopped and
+    /// its trunk has ended; `work` does not run then. `Err` of the payload
+    /// when `work` panics.
     pub(crate) fn attempt<R>(
         &self,
         work: impl FnOnce() -> R,
     ) -> Result<Result<R, Stopped>, Caught> {
-        if let Some(cause) = self.0.stopped.get() {
-            return Ok(Err(cause));
-        }
+        let owner = match (self.0.stopped.get(), self.owner()) {
+            (Some(cause), _) => return Ok(Err(cause)),
+            (None, None) => return Ok(Err(Stopped::ScopeClosed)),
+            (None, Some(owner)) => owner,
+        };
         let _running = self.running();
-        run_app(Scope::In(self.owner(), None), work)
+        run_app(Scope::In(&owner, None), work)
             .map(Ok)
             .inspect_err(|_| {
-                self.0.halt();
+                self.0.halt(Stopped::Panicked);
             })
     }
 
     /// Drops this handle of the life after destroying the tasks that it
-    /// keeps, which may hold other handles of it; the life ends when no
-    /// other handle holds it.
+    /// keeps, which may hold other handles of it.
     pub(crate) fn end(self) {
-        let _ending = (self.0.tasks == Tasks::Park).then(EndingParked::enter);
+        let _ending = (self.0.tasks == Tasks::Park).then(Ending::enter);
         let parked = std::mem::take(&mut *self.0.parked.borrow_mut());
         drop(parked);
         drop(self);
@@ -419,23 +462,25 @@ impl Life {
 
     /// The shared context of the root Owner.
     pub(crate) fn shared_context(&self) -> Option<Arc<dyn SharedContext + Send + Sync>> {
-        self.owner().shared_context()
+        self.owner()?.shared_context()
     }
 
-    /// `future`, polled and destroyed under the root Owner of the life.
+    /// `future`, held in this life with the root Owner of the life as its
+    /// scope, as [`InLife`] says.
     pub(crate) fn work<F: Future>(&self, future: F) -> InLife<F> {
         self.work_pinned(Box::pin(future))
     }
 
-    /// `inner`, a future or a stream, polled and destroyed under the root
-    /// Owner of the life.
+    /// `inner`, a future or a stream, held in this life with the root Owner
+    /// of the life as its scope, as [`InLife`] says.
     pub(crate) fn work_pinned<T: ?Sized>(&self, inner: Pin<Box<T>>) -> InLife<T> {
         self.in_life(inner, None, None)
     }
 
-    /// `inner`, polled and destroyed under the Owner and the observer that
-    /// are current now, which belong to this life; the root Owner when no
-    /// Owner is current. It keeps the life until it is dropped.
+    /// `inner`, held in this life with the Owner and the observer that are
+    /// current now, which belong to this life, as its scope, or with the
+    /// root Owner of the life when no Owner is current, as [`InLife`] says.
+    /// It holds a handle of the life until it is dropped.
     pub(crate) fn hold<T>(&self, inner: T) -> InLife<T> {
         self.in_life(
             Box::pin(inner),
@@ -444,12 +489,12 @@ impl Life {
         )
     }
 
-    /// Moves the life into the body of `response`, which is then polled and
-    /// destroyed under the root Owner of the life. The body is asked for its
-    /// size once, here, under the same Owner, and reports that size from then
-    /// on: the HTTP/1 dispatcher of ntex 3.12.3 asks for it after the handler
-    /// returned the response. `Err` when the life is stopped already; a panic
-    /// of that call goes as a panic in a poll of the body does.
+    /// Moves the life into the body of `response`, which it holds in the
+    /// life with the root Owner of the life as its scope, as [`InLife`]
+    /// says. The body is asked for its size once, here, as `InLife::measure`
+    /// says, and reports that size from then on: the HTTP/1 dispatcher of
+    /// ntex 3.12.3 asks for it after the handler returned the response.
+    /// `Err` of the cause that `InLife::measure` returns.
     pub(crate) fn attach(self, response: HttpResponse) -> Result<HttpResponse, Stopped> {
         let (response, body) = response.into_parts();
         let mut body = self.in_life(Box::pin(body), None, None);
@@ -457,8 +502,9 @@ impl Life {
         Ok(response.set_body(Body::from_message(Measured { body, size })))
     }
 
-    /// `inner` in this life, under `scope` and `observer`, with a holder
-    /// that stopping the life wakes.
+    /// `inner` in this life, with `scope` and `observer` as its scope, the
+    /// root Owner of the life when `scope` is `None`, and with a holder that
+    /// stopping the life wakes and, for a branch, the end of its trunk.
     fn in_life<T: ?Sized>(
         &self,
         inner: Pin<Box<T>>,
@@ -466,9 +512,13 @@ impl Life {
         observer: Option<AnySubscriber>,
     ) -> InLife<T> {
         let holder = Rc::new(Holder::default());
-        let mut holders = self.0.holders.borrow_mut();
-        holders.retain(|holder| holder.strong_count() > 0);
-        holders.push(Rc::downgrade(&holder));
+        let lists = std::iter::once(&self.0.holders)
+            .chain(self.0.trunk.as_ref().map(|trunk| &trunk.0.branch_holders));
+        for list in lists {
+            let mut holders = list.borrow_mut();
+            holders.retain(|holder| holder.strong_count() > 0);
+            holders.push(Rc::downgrade(&holder));
+        }
         InLife {
             inner: Some(inner),
             scope,
@@ -480,27 +530,22 @@ impl Life {
 }
 
 impl LifeInner {
-    /// The one transition out of running: marks the life stopped by a
-    /// panic and wakes the tasks that last polled its [`InLife`]s. `false`
+    /// The one transition out of running: marks the life stopped by
+    /// `cause` and wakes the tasks whose wakers `holders` keeps. `false`
     /// when the life was stopped already.
-    fn halt(&self) -> bool {
+    fn halt(&self, cause: Stopped) -> bool {
         if self.stopped.get().is_some() {
             return false;
         }
-        self.stopped.set(Some(Stopped::Panicked));
-        let holders = std::mem::take(&mut *self.holders.borrow_mut());
-        for holder in holders.iter().filter_map(Weak::upgrade) {
-            if let Some(waker) = holder.borrow_mut().take() {
-                waker.wake();
-            }
-        }
+        self.stopped.set(Some(cause));
+        wake(&self.holders);
         true
     }
 
     /// Stops the life for the panic of `payload`, which `by` caught, and
     /// makes the one report of that panic.
     fn stop(&self, by: Boundary, payload: Caught) {
-        self.halt();
+        self.halt(Stopped::Panicked);
         report_panic(by, &*payload);
     }
 
@@ -512,21 +557,35 @@ impl LifeInner {
         Stopped::Panicked
     }
 
-    /// The cleanup of the life. The tasks that it keeps are destroyed
-    /// first. Then its root Owner is made current and cleaned up with
-    /// `unset_with_forced_cleanup`, which removes it as the current Owner
-    /// first, so `on_cleanup` hooks run without a current Owner. The Owner
-    /// that was current before is current again afterwards, also when a hook
-    /// panics, which is [`contained`]. A branch has no root Owner of its own:
-    /// its cleanup only destroys the tasks that it keeps.
-    fn end(&mut self) {
-        let owner = self.owner.take();
+    /// The cleanup of the life, once: a later call does nothing. It takes
+    /// the root Owner of the life and removes the life from `LIVES`. When
+    /// the request scope of the life closed with [`Teardown::Forget`], it
+    /// leaves that Owner, as [`Teardown::Forget`] says, and does nothing
+    /// more; it reads that teardown from the scope that the life holds, not
+    /// from a thread-local value. Otherwise it wakes the tasks whose wakers
+    /// `branch_holders` keeps, whose next poll finds no Owner then. The
+    /// tasks that it keeps are destroyed next. Then its root Owner is made
+    /// current and cleaned up with `unset_with_forced_cleanup`, which
+    /// removes it as the current Owner first, so `on_cleanup` hooks run
+    /// without a current Owner. The Owner that was current before is current
+    /// again afterwards, also when a hook panics, which is [`contained`]. A
+    /// branch has no root Owner of its own: its cleanup only destroys the
+    /// tasks that it keeps.
+    fn end(&self) {
+        let owner = self.owner.borrow_mut().take();
         if owner.is_some() {
             // The table is gone when the thread is ending.
             let _ = LIVES.try_with(|lives| lives.borrow_mut().remove(&self.id));
+            let teardown = self.scope.as_ref().and_then(ScopeOfLives::teardown);
+            if teardown == Some(Teardown::Forget) {
+                std::mem::forget(owner);
+                return;
+            }
+            wake(&self.branch_holders);
         }
-        let _ending = (self.tasks == Tasks::Park).then(EndingParked::enter);
-        drop(std::mem::take(self.parked.get_mut()));
+        let _ending = (self.tasks == Tasks::Park).then(Ending::enter);
+        let parked = std::mem::take(&mut *self.parked.borrow_mut());
+        drop(parked);
         // A branch ends no Owner; its trunk, which it holds, does.
         let Some(owner) = owner else {
             return;
@@ -537,21 +596,66 @@ impl LifeInner {
     }
 }
 
+/// Takes the wakers that `holders` keeps and wakes their tasks.
+fn wake(holders: &RefCell<Vec<Weak<Holder>>>) {
+    let holders = std::mem::take(&mut *holders.borrow_mut());
+    for holder in holders.iter().filter_map(Weak::upgrade) {
+        if let Some(waker) = holder.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+}
+
+/// Records that `scope`, a request scope that closes, closed with
+/// `teardown`, and ends the lives of this thread whose constructor named
+/// that scope while it was open, as `teardown` says:
+///
+/// - With [`Teardown::Destroy`], from the last created to the first, each
+///   life that is not stopped is stopped with [`Stopped::ScopeClosed`], and
+///   the cleanup of each runs then, whatever still holds it. While this
+///   runs, [`spawn`] destroys the tasks that it is given at once.
+/// - With [`Teardown::Forget`], it ends none of them; [`Teardown::Forget`]
+///   says what becomes of them.
+pub(crate) fn end_lives(scope: ScopeOfLives, teardown: Teardown) {
+    scope.record(teardown);
+    if let Teardown::Forget = teardown {
+        return;
+    }
+    // The table is gone when the thread is ending.
+    let lives: Vec<Rc<LifeInner>> = LIVES
+        .try_with(|lives| {
+            lives
+                .borrow()
+                .values()
+                .rev()
+                .filter_map(Weak::upgrade)
+                .filter(|life| life.scope.as_ref().map(ScopeOfLives::id) == Some(scope.id()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let _ending = Ending::enter();
+    for life in lives {
+        life.halt(Stopped::ScopeClosed);
+        life.end();
+    }
+}
+
 impl Drop for LifeInner {
     fn drop(&mut self) {
         self.end();
     }
 }
 
-/// A future, a stream or a response body that runs inside a [`Life`]: each
-/// poll runs under its scope, and the value is destroyed under it, as a
-/// [`contained`] step, before this handle of the life drops. The scope is
-/// the root Owner of the life, or the Owner and the observer that
-/// [`Life::hold`] found.
+/// A future, a stream or a response body that runs inside a [`Life`], with
+/// a scope: the root Owner of the life, or the Owner and the observer that
+/// [`Life::hold`] found. The documentation of [`Life`] says when the value
+/// is polled and destroyed under that scope, and when it is not. The value
+/// is destroyed as a [`contained`] step, before this handle of the life
+/// drops.
 ///
-/// Once the life is stopped, a poll destroys the value and returns the
-/// cause: a future is ready with it, and a stream or a body yields it once
-/// and then ends.
+/// Where the documentation of [`Life`] says that a poll returns a cause
+/// instead of polling the value, a future is ready with that cause, and a
+/// stream or a body yields it; a body yields it once and then ends.
 pub(crate) struct InLife<T: ?Sized> {
     inner: Option<Pin<Box<T>>>,
     /// The Owner of the scope; `None` for the root Owner of the life.
@@ -582,13 +686,18 @@ impl<T: ?Sized> InLife<T> {
     }
 
     /// Polls the value under its scope; on a panic, stops the life as
-    /// `LifeInner::panicked` says and destroys the value.
+    /// `LifeInner::panicked` says and destroys the value. Once the trunk of a
+    /// branch has ended, it returns [`Stopped::ScopeClosed`].
     fn poll_in<R>(&mut self, poll: impl FnOnce(Pin<&mut T>) -> R) -> Result<R, Stopped> {
+        let Some(root) = self.life.owner() else {
+            self.destroy();
+            return Err(Stopped::ScopeClosed);
+        };
         let _running = self.life.running();
-        let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());
+        let owner = self.scope.clone().unwrap_or(root);
         let observer = self.observer.as_ref();
         let inner = self.inner.as_mut().expect("present while the life runs");
-        match run_app(Scope::In(owner, observer), || poll(inner.as_mut())) {
+        match run_app(Scope::In(&owner, observer), || poll(inner.as_mut())) {
             Ok(polled) => Ok(polled),
             Err(payload) => {
                 let cause = self.life.0.panicked(payload);
@@ -598,14 +707,23 @@ impl<T: ?Sized> InLife<T> {
         }
     }
 
-    /// Destroys the value under its scope, as a [`contained`] step.
+    /// Destroys the value under its scope, or without a current Owner once
+    /// the life, or the trunk of the branch, has ended, as a [`contained`]
+    /// step.
     fn destroy(&mut self) {
         if let Some(inner) = self.inner.take() {
             let _running = self.life.running();
-            let owner = self.scope.as_ref().unwrap_or_else(|| self.life.owner());
+            let owner = self
+                .life
+                .owner()
+                .map(|root| self.scope.clone().unwrap_or(root));
             let observer = self.observer.as_ref();
             contained([|| {
-                if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {
+                let scope = match &owner {
+                    Some(owner) => Scope::In(owner, observer),
+                    None => Scope::None,
+                };
+                if let Err(payload) = run_app(scope, || drop(inner)) {
                     payload.resume();
                 }
             }]);
@@ -649,9 +767,11 @@ impl<S: futures::Stream + ?Sized> futures::Stream for InLife<S> {
 }
 
 impl<B: MessageBody + Unpin + ?Sized> InLife<B> {
-    /// The size of the body, from a call of its `size` under its scope; the
-    /// cause when the life is stopped. A panic of the call goes as a panic
-    /// of a poll does.
+    /// The size of the body, from a call of its `size`. Where the
+    /// documentation of [`Life`] says that a poll returns a cause instead of
+    /// polling the value, the call is not made and the result is that cause;
+    /// a panic of the call stops the life, as a panic of a poll does, and
+    /// the result is [`Stopped::Panicked`].
     fn measure(&mut self) -> Result<BodySize, Stopped> {
         if let Some(cause) = self.stopped() {
             return Err(cause);
@@ -667,9 +787,10 @@ trait Chunks: 'static {
 }
 
 impl<B: MessageBody + Unpin + ?Sized> Chunks for InLife<B> {
-    /// The next chunk of the body, from a poll under its scope. Once the
-    /// life is stopped, or the poll panics, the body is destroyed, the cause
-    /// is yielded once, and then the body ends.
+    /// The next chunk of the body, from a poll of it. Where the
+    /// documentation of [`Life`] says that a poll returns a cause, or the
+    /// poll panics, the body is destroyed and the cause is yielded once;
+    /// the body ends after that.
     fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, Rc<dyn Error>>>> {
         if self.inner.is_none() {
             return Poll::Ready(None);
@@ -812,7 +933,8 @@ impl Caught {
         std::panic::resume_unwind(payload)
     }
 
-    /// Reports the panic once, at `boundary`.
+    /// Reports the panic once, at `boundary`; the result is
+    /// [`Stopped::Panicked`].
     pub(crate) fn stop(self, boundary: Boundary) -> Stopped {
         report_panic(boundary, &*self);
         Stopped::Panicked
@@ -1081,7 +1203,7 @@ pub(crate) struct Refused;
 /// as such; `life` is the life of `place`, when it exists and is not
 /// stopped:
 ///
-/// - While an [`EndingParked`] is held on this thread, `task` is destroyed
+/// - While an [`Ending`] is held on this thread, `task` is destroyed
 ///   at once.
 /// - Otherwise, when `life` has [`Tasks::Park`], the life keeps `task`.
 /// - Otherwise `task` is spawned on the ntex runtime of this thread and
@@ -1099,7 +1221,7 @@ pub(crate) fn spawn(
 ) -> Result<(), Refused> {
     let task = Unowned::new(Bare::Ownerless, task);
     match place.as_ref().and_then(Place::life) {
-        _ if ENDING_PARKED.get() > 0 => {
+        _ if ENDING.get() > 0 => {
             drop(task);
             return Err(Refused);
         }

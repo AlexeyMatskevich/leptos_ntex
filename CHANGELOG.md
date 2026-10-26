@@ -602,10 +602,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run a task that it starts in the scope of a regeneration function of a
   static page, which the documentation of `NtexExecutor` defines, under the
   reactive Owner of the render that installed the function, and keep the scope
-  in which it started until the task ends, as in a dispatch of a server
-  function. In 0.8.0 such a task ran under the Owner
-  that was current on the thread when it was polled, and `Server::spawn` did not
-  keep the Owner that was current where it was called for the task, although the
+  in which it started for as long as the rustdoc of `NtexServerFnBackend` says,
+  as in a dispatch of a server function. In 0.8.0 such a task ran under the
+  Owner that was current on the thread when it was polled, and `Server::spawn`
+  did not keep the Owner that was current where it was called for the task,
+  although the
   rustdoc of `NtexServerFnBackend` said that `Server::spawn` retained the
   request context until the task finished.
 - Answer HEAD without polling the body of the response on the shell that
@@ -817,6 +818,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose body was 256 KiB: the HTTP/1 dispatcher of ntex 3.12.3 stops
   decoding a body that nothing reads once 32 KiB of it wait in the stream of
   that body, and does not observe the end of the connection while they wait.
+- End the reactive scopes that belong to a `RequestScope`, and that a value
+  still holds, when that scope closes in one of the ways that the rustdoc of
+  `RequestScope` names, before it releases its native requests: their
+  reactive Owners are cleaned up then. That rustdoc says which reactive
+  scopes belong to a scope and which closes of a scope end them, and, for a
+  scope closed in the root future of a System, as that rustdoc names it,
+  what the page that `handle_response_inner` renders answers and the body
+  of its response sees then, and when the regeneration streams of a static
+  page that wait then are dropped. In 0.8.0 the close of a `RequestScope`
+  marked it closed and released its native requests.
 
 ### Changed
 
@@ -1123,10 +1134,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   task and stops that scope while the scope exists: the request is then answered
   with that response when the adapter has not built its response yet, the body
   of the response ends with an error when it is being sent, and otherwise the
-  answer stays as it is. A task of `Server::spawn` keeps that scope until the
-  task ends. A panic that stops the reactive scope of such a request cancels the
-  tasks of `Server::spawn` that keep that scope. When nothing holds the scope
-  any more, the panic of a task of `leptos::task::spawn_local` is reported once
+  answer stays as it is. A panic that stops the reactive scope of such a
+  request cancels the tasks of `Server::spawn` that keep that scope; the
+  rustdoc of `NtexServerFnBackend` says how long such a task keeps that scope
+  and when the end of that scope by its `RequestScope` cancels the task. When
+  nothing holds the scope any more, the panic of a task of
+  `leptos::task::spawn_local` is reported once
   and ends the task, and the runtime goes on. The documentation of
   `NtexExecutor` lists the reactive scopes of a request, what holds each of them
   and what sees its stop, and that of `NtexServerFnBackend` what a stop does to

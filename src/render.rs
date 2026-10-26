@@ -241,6 +241,7 @@ where
 
     let url = entered.url();
     let req_ctx = entered.request();
+    let scope = req_ctx.scope();
     let cx = {
         let meta_context = meta_context.clone();
         let res_options = res_options.clone();
@@ -261,6 +262,7 @@ where
         stream_builder,
         !is_island_router_navigation,
         std::convert::identity,
+        scope,
     )
     .await
 }

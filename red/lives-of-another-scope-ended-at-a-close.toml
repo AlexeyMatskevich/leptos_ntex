@@ -1,0 +1,15 @@
+about = "end_lives ends every life that names a request scope, not only those of the scope that closes, so when a RequestScope nested in the scope that owns a static generation closes, it ends the lives of that generation: the reactive scope of the render that installed the regeneration stream of a page of that generation is cleaned up, and a render of a page of that generation, the first or a regeneration, during which it closes does not read its request"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_a_static_generation::when_its_owner_closes_a_nested_scope::when_idle_subscribed::to_keeps_what_it_holds_for_the_application",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_a_regeneration::when_a_nested_scope_closes_during_the_render::to_can_be_read_while_the_generation_is_open",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_a_regeneration::when_a_nested_scope_closes_during_the_render::to_is_registered_in_the_scope_that_owns_the_generation",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_the_first_render::when_a_nested_scope_closes_during_the_render::to_can_be_read_while_the_generation_is_open",
+    "static_routes::work_owner_specs::expect_the_request_of_a_static_render::when_it_is_the_first_render::when_a_nested_scope_closes_during_the_render::to_is_registered_in_the_scope_that_owns_the_generation",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "                .filter(|life| life.scope.as_ref().map(ScopeOfLives::id) == Some(scope.id()))\n"
+replace = "                .filter(|life| life.scope.is_some())\n"

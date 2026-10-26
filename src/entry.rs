@@ -117,7 +117,7 @@ pub(crate) fn process() {
 pub(crate) fn traverse<T>(work: impl FnOnce() -> T) -> T {
     process();
     crate::routes::walk_gate::exclusive(|| {
-        let walk = Life::root(Tasks::Park, Some(Arc::new(SsrSharedContext::new())));
+        let walk = Life::root(Tasks::Park, Some(Arc::new(SsrSharedContext::new())), None);
         match walk.attempt(work) {
             Ok(walked) => {
                 walk.end();
@@ -147,7 +147,10 @@ pub(crate) fn start<F: Future>(work: F) -> impl Future<Output = F::Output> {
 pub(crate) enum Refusal {
     /// The state of the application holds no `LeptosOptions`.
     MissingOptions,
-    /// The thread of the handler has no open `RequestScope`.
+    /// The thread of the handler has no open `RequestScope`, or
+    /// [`Refusal::stopped`] gives it for [`Stopped::ScopeClosed`].
+    ///
+    /// [`Stopped::ScopeClosed`]: crate::owner::Stopped::ScopeClosed
     MissingScope,
     /// Application code, or the handler itself, panicked before the adapter
     /// returned the response of the request; the panic was reported where
@@ -202,6 +205,20 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
+    /// The refusal of a request whose handler found its reactive scope, or
+    /// the boundary of its own code, stopped by `cause`:
+    /// [`Refusal::ApplicationPanic`] for [`Stopped::Panicked`], and
+    /// [`Refusal::MissingScope`] for [`Stopped::ScopeClosed`].
+    ///
+    /// [`Stopped::Panicked`]: crate::owner::Stopped::Panicked
+    /// [`Stopped::ScopeClosed`]: crate::owner::Stopped::ScopeClosed
+    pub(crate) fn stopped(cause: crate::owner::Stopped) -> Self {
+        match cause {
+            crate::owner::Stopped::Panicked => Self::ApplicationPanic,
+            crate::owner::Stopped::ScopeClosed => Self::MissingScope,
+        }
+    }
+
     /// The response of this refusal to `req`: for
     /// [`Refusal::ApplicationPanic`], the response that the documentation of
     /// [`PanicResponse`](crate::PanicResponse) gives, which tells a status
@@ -844,9 +861,9 @@ where
         let discarded = exit.discard().await;
         let refusal = match (answered, discarded) {
             (Ok(Ok(response)), Ok(())) => return response,
-            (Ok(Err(crate::owner::Stopped::Panicked)), _)
-            | (Err(BodyFailed::Panicked), _)
-            | (_, Err(crate::owner::Stopped::Panicked)) => Refusal::ApplicationPanic,
+            (Ok(Err(cause)), _) => Refusal::stopped(cause),
+            (Err(BodyFailed::Panicked), _) => Refusal::ApplicationPanic,
+            (_, Err(cause)) => Refusal::stopped(cause),
             (Err(BodyFailed::Errored), Ok(())) => Refusal::BodyFailed,
         };
         Reply::refused(refusal, None).finish(&request, exit)

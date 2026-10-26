@@ -654,6 +654,32 @@ pub(crate) fn run_ntex<T: 'static>(future: impl std::future::Future<Output = T> 
     run_ntex_expecting_panics(0, future)
 }
 
+/// What runs the ntex System of [`run_ntex_on`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SystemRuns {
+    /// [`crate::RequestRuntime`] over the default runtime, as [`run_ntex`]
+    /// builds it.
+    WithARequestRuntime,
+    /// The default runtime of ntex, without a `RequestRuntime`.
+    WithoutARequestRuntime,
+}
+
+/// [`run_ntex`] on a System that `runner` says what runs.
+pub(crate) fn run_ntex_on<T: 'static>(
+    runner: SystemRuns,
+    future: impl std::future::Future<Output = T> + 'static,
+) -> T {
+    match runner {
+        SystemRuns::WithARequestRuntime => run_ntex(future),
+        SystemRuns::WithoutARequestRuntime => support::panics::under(0, || {
+            ntex::rt::System::build()
+                .testing()
+                .build(ntex::rt::DefaultRuntime)
+                .block_on(future)
+        }),
+    }
+}
+
 /// [`run_ntex`] for a subject in which `expected` panics begin on the thread
 /// of the run.
 pub(crate) fn run_ntex_expecting_panics<T: 'static>(

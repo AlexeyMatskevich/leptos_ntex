@@ -1,0 +1,12 @@
+about = "render_page answers every Err of the work of the life of a page with the response of Refusal::ApplicationPanic, so when a scope closed in the root future of a System, as the rustdoc of RequestScope defines it, ends the reactive scope of a page of handle_response_inner while the page waits for the stream that its stream builder gives, it answers that page with the PanicResponse that the application registers"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::to_wakes_its_task_and_answers_500_with_an_empty_body",
+    "tests::owner_lifecycle::expect_the_page_of_a_request_whose_scope_closes::when_the_system_runs_without_a_request_runtime::to_wakes_its_task_and_answers_500_with_an_empty_body",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        Err(cause) => Reply::refused(Refusal::stopped(cause), None),\n"
+replace = "        Err(_) => Reply::refused(Refusal::ApplicationPanic, None),\n"

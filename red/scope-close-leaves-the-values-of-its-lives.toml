@@ -1,0 +1,52 @@
+about = "closing a request scope does not end the lives of the adapter that belong to it, so a value that such a life, or a branch of it, holds is neither woken nor stopped by the close, and is polled, or destroyed under the root Owner of the life or under the Owner nested in it under which Life::hold holds it, and work entered in the life or a branch of it runs, after the scope closed"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_it_is_a_body::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_it_is_a_stream::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_it_was_not_polled_before_the_stop::to_wakes_no_task_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_the_request_scope_of_the_life_closes::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_the_request_scope_of_the_life_closes::when_it_is_a_body::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_the_request_scope_of_the_life_closes::when_it_is_a_stream::to_is_woken_once_by_the_stop_and_returns_the_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_the_request_scope_of_the_life_closes::when_it_was_not_polled_before_the_stop::to_wakes_no_task_and_returns_the_cause",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_the_request_scope_of_the_life_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_the_request_scope_of_the_life_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_the_request_scope_of_the_life_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_the_request_scope_of_the_life_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_the_request_scope_of_the_life_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_the_request_scope_of_the_life_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_work_entered_after_the_request_scope_of_its_life_closed::to_does_not_run_and_returns_the_close",
+    "owner::specs::expect_work_entered_after_the_request_scope_of_its_life_closed::when_it_is_entered_in_a_branch::to_does_not_run_and_returns_the_close",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::to_is_woken_once_by_the_close_and_returns_its_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::when_it_is_a_stream::to_is_woken_once_by_the_close_and_returns_its_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::when_it_is_a_body::to_is_woken_once_by_the_close_and_returns_its_cause",
+    "owner::specs::expect_a_value_that_a_life_holds::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closes::when_a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close::when_it_was_not_polled_before_the_close::to_wakes_no_task_and_returns_the_cause_of_the_close",
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_the_request_scope_of_the_life_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_the_request_scope_of_the_life_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it::when_a_panic_of_a_task_stopped_its_trunk::when_the_request_scope_of_its_trunk_closed_while_it_waits::to_is_destroyed_once_without_an_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll::to_is_destroyed_once_without_an_owner",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let lives = Box::new(move || crate::owner::end_lives(scope, teardown)) as Box<dyn FnOnce()>;\n"
+replace = "    let lives = Box::new(move || {\n        let _ = (scope, teardown);\n    }) as Box<dyn FnOnce()>;\n"

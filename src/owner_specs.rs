@@ -1,11 +1,12 @@
 //! A stream held in a life keeps the life, and the body of a life that stops
 //! yields one error, and stopping a life wakes the tasks that wait on what it
-//! holds, and what a life holds is destroyed in the scope of the life, and the
-//! payload of a caught panic is destroyed under the Owner of the code that
+//! holds, and what a life holds is destroyed in the scope of the life until
+//! the life ends, and the payload of a caught panic is destroyed under the Owner of the code that
 //! drops it, where a panic of its destructor is reported and does not leave the
 //! drop, and the shell that [`spawn`] makes for a task on the ntex runtime
 //! destroys the task, when it is dropped before the task ends, in the place
-//! that [`spawn`] was given for the task, as [`Life::here`] says.
+//! that [`spawn`] was given for the task, as [`Life::here`] says; and the
+//! close of the request scope of a life ends it as [`end_lives`] says.
 
 use super::*;
 use futures::{Stream, StreamExt};
@@ -88,7 +89,7 @@ fn holding(release: LifeRelease, end: StreamEnd) -> Holding {
         let cleanups = cleanups.clone();
         move || cleanups.lock().unwrap().push(name)
     };
-    let life = Life::root(Tasks::Run, None);
+    let life = Life::root(Tasks::Run, None, None);
     let life_hook = hook("life");
     life.enter(|| {
         provide_context(Marker(42));
@@ -130,7 +131,7 @@ fn holding(release: LifeRelease, end: StreamEnd) -> Holding {
     }
 }
 
-/// When the life of a response body stops.
+/// When the life of a response body stops or ends.
 #[derive(Clone, Copy)]
 enum Stop {
     /// It does not stop.
@@ -140,6 +141,16 @@ enum Stop {
     BeforeTheFirstPoll,
     /// The body panicked in its second poll.
     InTheSecondPoll,
+    /// The request scope of the life closed after the body was attached
+    /// and before it was polled.
+    ByTheCloseOfItsScopeBeforeTheFirstPoll,
+    /// The request scope of the life closed after the first chunk of the
+    /// body.
+    ByTheCloseOfItsScopeAfterTheFirstChunk,
+    /// The body is attached to a branch, and the request scope of the trunk
+    /// of that branch closed after the body was attached and before it was
+    /// polled.
+    ByTheCloseOfTheScopeOfItsTrunkBeforeTheFirstPoll,
 }
 
 /// What a poll of a body yielded.
@@ -150,11 +161,13 @@ enum Polled {
     End,
 }
 
-/// Three polls of the body of a response attached to a life, whose body
-/// yields two chunks.
+/// Three polls of the body of a response attached to a life of a request
+/// scope, or to a branch of it, as `stop` says, whose body yields two
+/// chunks.
 fn polls_of_a_body(stop: Stop) -> Vec<Polled> {
     use ntex::http::body::MessageBody as _;
-    let life = Life::root(Tasks::Run, None);
+    let scope = crate::RequestScope::new();
+    let life = Life::root(Tasks::Run, None, Some(scope.id()));
     let application = Life(life.0.clone());
     let chunks = futures::stream::iter(1..=2).map(move |chunk| {
         if chunk == 2 && matches!(stop, Stop::InTheSecondPoll) {
@@ -162,21 +175,37 @@ fn polls_of_a_body(stop: Stop) -> Vec<Polled> {
         }
         Ok::<_, std::io::Error>(Bytes::from_static(b"chunk"))
     });
-    let mut response = life
+    let attached = match stop {
+        Stop::ByTheCloseOfTheScopeOfItsTrunkBeforeTheFirstPoll => life.branch(),
+        _ => life,
+    };
+    let mut response = attached
         .attach(HttpResponse::Ok().streaming(chunks))
         .expect("the life runs");
-    if let Stop::BeforeTheFirstPoll = stop {
-        let _ = application.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+    let mut scope = Some(scope);
+    match stop {
+        Stop::BeforeTheFirstPoll => {
+            let _ =
+                application.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+        }
+        Stop::ByTheCloseOfItsScopeBeforeTheFirstPoll
+        | Stop::ByTheCloseOfTheScopeOfItsTrunkBeforeTheFirstPoll => drop(scope.take()),
+        Stop::Never | Stop::InTheSecondPoll | Stop::ByTheCloseOfItsScopeAfterTheFirstChunk => {}
     }
     drop(application);
     let mut body = response.take_body();
     let mut cx = Context::from_waker(std::task::Waker::noop());
     (0..3)
-        .map(|_| match body.poll_next_chunk(&mut cx) {
-            Poll::Ready(Some(Ok(_))) => Polled::Chunk,
-            Poll::Ready(Some(Err(_))) => Polled::Error,
-            Poll::Ready(None) => Polled::End,
-            Poll::Pending => unreachable!("the chunks of the fixture are ready"),
+        .map(|poll| {
+            if poll == 1 && matches!(stop, Stop::ByTheCloseOfItsScopeAfterTheFirstChunk) {
+                drop(scope.take());
+            }
+            match body.poll_next_chunk(&mut cx) {
+                Poll::Ready(Some(Ok(_))) => Polled::Chunk,
+                Poll::Ready(Some(Err(_))) => Polled::Error,
+                Poll::Ready(None) => Polled::End,
+                Poll::Pending => unreachable!("the chunks of the fixture are ready"),
+            }
         })
         .collect()
 }
@@ -191,6 +220,11 @@ enum Sizing {
     Panics,
     /// Application code of the life panicked before the body was attached.
     StoppedBefore,
+    /// The request scope of the life closed before the body was attached.
+    ScopeClosedBefore,
+    /// The life is a branch, and the request scope of its trunk closed
+    /// before the body was attached.
+    ScopeOfTheTrunkClosedBefore,
 }
 
 /// A body without chunks that reports a size of four bytes, counts the calls of
@@ -219,14 +253,24 @@ impl MessageBody for Counted {
 
 /// The sizes that the body of the response that [`Life::attach`] made for
 /// a [`Counted`] body reports when it is asked three times, the calls of
-/// `size` of the [`Counted`] body, and whether the life was stopped
-/// afterwards.
+/// `size` of the [`Counted`] body, and whether the life that `attach` was
+/// given, a life of a request scope or a branch of it as `sizing` says, was
+/// stopped afterwards.
 fn sizes_of_an_attached_body(sizing: Sizing) -> (Result<Vec<BodySize>, Stopped>, usize, bool) {
     use ntex::http::body::MessageBody as _;
-    let life = Life::root(Tasks::Run, None);
+    let scope = crate::RequestScope::new();
+    let trunk = Life::root(Tasks::Run, None, Some(scope.id()));
+    let life = match sizing {
+        Sizing::ScopeOfTheTrunkClosedBefore => trunk.branch(),
+        _ => Life(trunk.0.clone()),
+    };
     let observer = Life(life.0.clone());
-    if let Sizing::StoppedBefore = sizing {
-        let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+    match sizing {
+        Sizing::StoppedBefore => {
+            let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+        }
+        Sizing::ScopeClosedBefore | Sizing::ScopeOfTheTrunkClosedBefore => drop(scope),
+        Sizing::Answers | Sizing::Panics => {}
     }
     let calls = Rc::new(std::cell::Cell::new(0));
     let attached = life.attach(HttpResponse::Ok().body(Body::from_message(Counted {
@@ -243,9 +287,15 @@ fn sizes_of_an_attached_body(sizing: Sizing) -> (Result<Vec<BodySize>, Stopped>,
 /// What a life holds, which a task polls.
 #[derive(Clone, Copy)]
 enum Held {
+    /// A future of [`Life::work`].
     Future,
+    /// A stream of [`Life::work_pinned`].
     Stream,
+    /// A body, held as [`Life::attach`] holds it.
     Body,
+    /// A future of [`Life::hold`], under an Owner nested in the root Owner of
+    /// the life.
+    Hold,
 }
 
 /// Counts the wakes of a task.
@@ -257,11 +307,51 @@ impl std::task::Wake for Wakes {
     }
 }
 
+/// What stops a life, and which life holds the value.
+#[derive(Clone, Copy)]
+enum StoppedBy {
+    /// A panic of a task of the life that holds the value.
+    APanicOfATask,
+    /// The close of the request scope of the life that holds the value.
+    TheCloseOfItsScope,
+    /// The close of the request scope of the trunk of the branch that holds
+    /// the value.
+    TheCloseOfTheScopeOfItsTrunk,
+    /// A panic of a task of the trunk of the branch that holds the value.
+    APanicOfATaskOfItsTrunk,
+}
+
+/// What happened to the trunk of the life that holds a value before that
+/// value is stopped or destroyed; [`woken_by_a_stop`] and
+/// [`markers_of_a_value`] say when.
+#[derive(Clone, Copy)]
+enum TrunkBefore {
+    /// Nothing: it runs.
+    Runs,
+    /// A panic of a task of the trunk stopped it.
+    StoppedByAPanic,
+}
+
 /// The wakes of the task that polled a value of `held` that waits, when
-/// `polled`, after a panic of a task stops the life that holds it, and
-/// whether the next poll of the value returns the cause.
-fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
-    let life = Life::root(Tasks::Run, None);
+/// `polled`, after `stop` stops the life that holds it, or ends the trunk of
+/// that life, and the cause that the next poll of the value returns. When
+/// `before` stops the trunk first, it does so after the first poll of the
+/// value when the value is polled, the value is then polled again, and the
+/// wakes are counted from then on.
+fn woken_by_a_stop(
+    held: Held,
+    polled: bool,
+    stop: StoppedBy,
+    before: TrunkBefore,
+) -> (usize, Option<Stopped>) {
+    let scope = crate::RequestScope::new();
+    let trunk = Life::root(Tasks::Run, None, Some(scope.id()));
+    let life = match stop {
+        StoppedBy::TheCloseOfTheScopeOfItsTrunk | StoppedBy::APanicOfATaskOfItsTrunk => {
+            trunk.branch()
+        }
+        StoppedBy::APanicOfATask | StoppedBy::TheCloseOfItsScope => Life(trunk.0.clone()),
+    };
     let wakes = Arc::new(Wakes(std::sync::atomic::AtomicUsize::new(0)));
     let waker = std::task::Waker::from(wakes.clone());
     let mut cx = Context::from_waker(&waker);
@@ -272,14 +362,20 @@ fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
         None,
         None,
     );
+    let mut held_future = life.hold(std::future::pending::<()>());
     let mut poll = |cx: &mut Context<'_>| match held {
-        Held::Future => Pin::new(&mut future).poll(cx).map(|polled| polled.is_err()),
-        Held::Stream => Pin::new(&mut stream)
-            .poll_next(cx)
-            .map(|item| matches!(item, Some(Err(_)))),
-        Held::Body => body
-            .poll_chunk(cx)
-            .map(|chunk| matches!(chunk, Some(Err(_)))),
+        Held::Future => Pin::new(&mut future).poll(cx).map(|polled| polled.err()),
+        Held::Hold => Pin::new(&mut held_future)
+            .poll(cx)
+            .map(|polled| polled.err()),
+        Held::Stream => Pin::new(&mut stream).poll_next(cx).map(|item| match item {
+            Some(Err(cause)) => Some(cause),
+            _ => None,
+        }),
+        Held::Body => body.poll_chunk(cx).map(|chunk| match chunk {
+            Some(Err(cause)) => cause.downcast_ref::<Stopped>().copied(),
+            _ => None,
+        }),
     };
     if polled {
         assert!(
@@ -287,13 +383,61 @@ fn woken_by_a_stop(held: Held, polled: bool) -> (usize, bool) {
             "the value waits until the life stops"
         );
     }
-    life.0.stop(
-        Boundary::Task,
-        Caught::new(Box::new("a task of the life fails")),
-    );
+    if let TrunkBefore::StoppedByAPanic = before {
+        trunk.0.stop(
+            Boundary::Task,
+            Caught::new(Box::new("a task of the trunk fails")),
+        );
+        if polled {
+            assert!(
+                poll(&mut cx).is_pending(),
+                "a branch runs on after a panic of its trunk"
+            );
+        }
+        wakes.0.store(0, std::sync::atomic::Ordering::SeqCst);
+    }
+    match stop {
+        StoppedBy::APanicOfATask => life.0.stop(
+            Boundary::Task,
+            Caught::new(Box::new("a task of the life fails")),
+        ),
+        StoppedBy::APanicOfATaskOfItsTrunk => trunk.0.stop(
+            Boundary::Task,
+            Caught::new(Box::new("a task of the trunk fails")),
+        ),
+        StoppedBy::TheCloseOfItsScope | StoppedBy::TheCloseOfTheScopeOfItsTrunk => drop(scope),
+    }
     let woken = wakes.0.load(std::sync::atomic::Ordering::SeqCst);
-    let stopped = matches!(poll(&mut cx), Poll::Ready(true));
-    (woken, stopped)
+    let cause = match poll(&mut cx) {
+        Poll::Ready(cause) => cause,
+        Poll::Pending => None,
+    };
+    (woken, cause)
+}
+
+/// The life in which work is entered after the request scope of a life
+/// closed.
+#[derive(Clone, Copy)]
+enum Entered {
+    /// The life.
+    TheLife,
+    /// A branch of the life.
+    ABranch,
+}
+
+/// What [`Life::enter`] of `entered` returns after the request scope of the
+/// life closed, and whether it ran its work.
+fn entered_after_the_scope_closed(entered: Entered) -> (Result<(), Stopped>, bool) {
+    let scope = crate::RequestScope::new();
+    let life = Life::root(Tasks::Run, None, Some(scope.id()));
+    let branch = life.branch();
+    drop(scope);
+    let mut ran = false;
+    let result = match entered {
+        Entered::TheLife => life.enter(|| ran = true),
+        Entered::ABranch => branch.enter(|| ran = true),
+    };
+    (result, ran)
 }
 
 /// How the value that a life holds comes to be destroyed.
@@ -305,17 +449,28 @@ enum Destroyed {
     ByThePanicOfItsPoll,
     /// A task of the life panicked before the value was polled.
     ByAStopBeforeItsPoll,
+    /// The request scope of the life closed before the value was polled.
+    ByTheCloseOfItsScopeBeforeItsPoll,
+    /// The request scope of the life closed after the value was polled, and
+    /// the value is dropped while it waits.
+    WhileItWaitsAfterItsScopeClosed,
 }
 
-/// A future, a stream and a body that waits in each poll, or panics in it
-/// when `panics`, and records the marker that it reads when it is dropped.
+/// A future, a stream and a body that records the marker that it reads in
+/// each poll in `polled`, and then waits in that poll, or panics in it when
+/// `panics`, and records the marker that it reads when it is dropped in
+/// `seen`.
 struct Recorder {
     seen: Rc<RefCell<Vec<Option<u8>>>>,
+    polled: Rc<RefCell<Vec<Option<u8>>>>,
     panics: bool,
 }
 
 impl Recorder {
     fn wait<T>(&self) -> Poll<T> {
+        self.polled
+            .borrow_mut()
+            .push(use_context::<Marker>().map(|marker| marker.0));
         if self.panics {
             std::panic::resume_unwind(Box::new("the value fails"));
         }
@@ -358,34 +513,109 @@ impl Drop for Recorder {
     }
 }
 
-/// The markers that a value of `held`, in a life that provides
-/// `Marker(42)`, read when it was destroyed as
-/// `destroyed` says: it is polled once, and then dropped.
-fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
-    let life = Life::root(Tasks::Run, None);
-    life.enter(|| provide_context(Marker(42)))
+/// The life that holds the value of [`markers_when_destroyed`].
+#[derive(Clone, Copy)]
+enum HeldIn {
+    /// The life whose request scope closes.
+    TheLife,
+    /// A branch of that life.
+    ABranch,
+}
+
+/// The markers that a value of `held`, in a life whose root Owner provides
+/// `Marker(42)` or in a branch of it, as `held_in` says, read when it was
+/// destroyed as `destroyed` says, after `before` happened to the trunk of
+/// that branch, or to the life itself: it is polled once, and then dropped.
+/// A value of [`Held::Hold`] is held under an Owner nested in that root
+/// Owner, which provides `Marker(43)`: the root Owner is gone once the life
+/// ended, and a marker of the root Owner alone would not tell the nested
+/// Owner from no Owner then.
+///
+/// When the life holds the value, a stop of its trunk before the poll is a
+/// stop of the life before the poll, [`Destroyed::ByAStopBeforeItsPoll`],
+/// so the table takes [`TrunkBefore::StoppedByAPanic`] for the life only
+/// with [`Destroyed::ByTheCloseOfItsScopeBeforeItsPoll`].
+fn markers_when_destroyed(
+    held: Held,
+    destroyed: Destroyed,
+    held_in: HeldIn,
+    before: TrunkBefore,
+) -> Vec<Option<u8>> {
+    markers_of_a_value(held, destroyed, held_in, before).1
+}
+
+/// The markers that the value of [`markers_when_destroyed`] read in its
+/// poll, when the request scope of its life stays open, nothing stops the
+/// life that holds it, and `before` happened to the trunk of a branch that
+/// holds it.
+fn markers_when_polled(held: Held, held_in: HeldIn, before: TrunkBefore) -> Vec<Option<u8>> {
+    markers_of_a_value(held, Destroyed::WhileItWaits, held_in, before).0
+}
+
+/// The markers that the value of [`markers_when_destroyed`] read in its
+/// polls, and those that it read when it was destroyed. `before` happens
+/// before `destroyed` does anything and before the first poll of the value.
+fn markers_of_a_value(
+    held: Held,
+    destroyed: Destroyed,
+    held_in: HeldIn,
+    before: TrunkBefore,
+) -> (Vec<Option<u8>>, Vec<Option<u8>>) {
+    let scope = crate::RequestScope::new();
+    let trunk = Life::root(Tasks::Run, None, Some(scope.id()));
+    let nested = trunk
+        .enter(|| {
+            provide_context(Marker(42));
+            let nested = Owner::new();
+            nested.with(|| provide_context(Marker(43)));
+            nested
+        })
         .expect("the life runs");
+    let life = match held_in {
+        HeldIn::TheLife => Life(trunk.0.clone()),
+        HeldIn::ABranch => trunk.branch(),
+    };
     let seen = Rc::new(RefCell::new(Vec::new()));
+    let polled = Rc::new(RefCell::new(Vec::new()));
     let recorder = Recorder {
         seen: seen.clone(),
+        polled: polled.clone(),
         panics: matches!(destroyed, Destroyed::ByThePanicOfItsPoll),
     };
-    if let Destroyed::ByAStopBeforeItsPoll = destroyed {
-        life.0.stop(
+    let mut scope = Some(scope);
+    if let TrunkBefore::StoppedByAPanic = before {
+        trunk.0.stop(
             Boundary::Task,
-            Caught::new(Box::new("a task of the life fails")),
+            Caught::new(Box::new("a task of the trunk fails")),
         );
     }
+    match destroyed {
+        Destroyed::ByAStopBeforeItsPoll => life.0.stop(
+            Boundary::Task,
+            Caught::new(Box::new("a task of the life fails")),
+        ),
+        Destroyed::ByTheCloseOfItsScopeBeforeItsPoll => drop(scope.take()),
+        Destroyed::WhileItWaits
+        | Destroyed::ByThePanicOfItsPoll
+        | Destroyed::WhileItWaitsAfterItsScopeClosed => {}
+    }
+    let mut close_after_the_poll = || {
+        if let Destroyed::WhileItWaitsAfterItsScopeClosed = destroyed {
+            drop(scope.take());
+        }
+    };
     let mut cx = Context::from_waker(std::task::Waker::noop());
     match held {
         Held::Future => {
             let mut future = life.work(recorder);
             let _ = Pin::new(&mut future).poll(&mut cx);
+            close_after_the_poll();
         }
         Held::Stream => {
             let mut stream =
                 life.work_pinned(Box::pin(recorder) as Pin<Box<dyn Stream<Item = ()>>>);
             let _ = Pin::new(&mut stream).poll_next(&mut cx);
+            close_after_the_poll();
         }
         Held::Body => {
             let mut body = life.in_life(
@@ -394,9 +624,54 @@ fn markers_when_destroyed(held: Held, destroyed: Destroyed) -> Vec<Option<u8>> {
                 None,
             );
             let _ = body.poll_chunk(&mut cx);
+            close_after_the_poll();
+        }
+        Held::Hold => {
+            let mut future = nested.with(|| life.hold(recorder));
+            let _ = Pin::new(&mut future).poll(&mut cx);
+            close_after_the_poll();
         }
     }
-    seen.take()
+    (polled.take(), seen.take())
+}
+
+/// What happened to a life before [`end_lives`] is called for its request
+/// scope.
+#[derive(Clone, Copy)]
+enum LifeBefore {
+    /// Nothing: it runs.
+    Runs,
+    /// A panic in application code of the life stopped it.
+    StoppedByAPanic,
+}
+
+/// How many times the `on_cleanup` hook of a life of a request scope ran
+/// when [`end_lives`] was called for that scope with `teardown`, after the
+/// life went as `before` says, and how many times in all once the last
+/// handle of the life, which the caller holds, was dropped after that call.
+fn cleanups_of_a_life(teardown: Teardown, before: LifeBefore) -> (usize, usize) {
+    let scope = crate::RequestScope::new();
+    let life = Life::root(Tasks::Run, None, Some(scope.id()));
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hook = runs.clone();
+    life.enter(move || {
+        on_cleanup(move || {
+            hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    })
+    .expect("the life runs");
+    if let LifeBefore::StoppedByAPanic = before {
+        let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+    }
+    end_lives(
+        ScopeOfLives::open(scope.id()).expect("the scope is open"),
+        teardown,
+    );
+    let at_the_call = runs.load(std::sync::atomic::Ordering::SeqCst);
+    drop(life);
+    let after_the_drop = runs.load(std::sync::atomic::Ordering::SeqCst);
+    drop(scope);
+    (at_the_call, after_the_drop)
 }
 
 /// How the destructor of [`Destructing`] ends.
@@ -617,12 +892,12 @@ impl Drop for PlaceOfItsDrop {
 /// as the runtime drops it: the shell is built here and dropped inside a call
 /// of [`Life::enter`] of another branch of the same trunk.
 fn place_of_a_dropped_task(place: PlaceOfTheTask) -> Option<Here> {
-    let trunk = Life::root(Tasks::Run, None);
+    let trunk = Life::root(Tasks::Run, None, None);
     let branch_of_the_task = trunk.branch();
     let branch_that_drops = trunk.branch();
     let seen = Rc::new(std::cell::Cell::new(None));
     let task = PlaceOfItsDrop {
-        owner: trunk.owner().clone(),
+        owner: trunk.owner().expect("the trunk runs"),
         lives: [&trunk, &branch_of_the_task, &branch_that_drops].map(|life| Rc::downgrade(&life.0)),
         seen: seen.clone(),
     };
@@ -640,27 +915,121 @@ fn place_of_a_dropped_task(place: PlaceOfTheTask) -> Option<Here> {
 }
 
 lets_expect! {
-    expect(woken_by_a_stop(held, polled)) as a_value_that_a_life_holds {
+    expect(woken_by_a_stop(held, polled, stop, before)) as a_value_that_a_life_holds {
         let held = Held::Future;
         let polled = true;
-        to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, true)) }
+        let stop = StoppedBy::APanicOfATask;
+        let before = TrunkBefore::Runs;
+        to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::Panicked))) }
         when it_is_a_stream {
             let held = Held::Stream;
-            to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, true)) }
+            to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::Panicked))) }
         }
         when it_is_a_body {
             let held = Held::Body;
-            to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, true)) }
+            to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::Panicked))) }
         }
         when it_was_not_polled_before_the_stop {
             let polled = false;
-            to wakes_no_task_and_returns_the_cause { equal((0, true)) }
+            to wakes_no_task_and_returns_the_cause { equal((0, Some(Stopped::Panicked))) }
+        }
+
+        when the_request_scope_of_the_life_closes {
+            let stop = StoppedBy::TheCloseOfItsScope;
+            to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::ScopeClosed))) }
+            when it_is_a_stream {
+                let held = Held::Stream;
+                to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::ScopeClosed))) }
+            }
+            when it_is_a_body {
+                let held = Held::Body;
+                to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::ScopeClosed))) }
+            }
+            when it_was_not_polled_before_the_stop {
+                let polled = false;
+                to wakes_no_task_and_returns_the_cause { equal((0, Some(Stopped::ScopeClosed))) }
+            }
+        }
+
+        when a_branch_holds_it_and_the_request_scope_of_its_trunk_closes {
+            let stop = StoppedBy::TheCloseOfTheScopeOfItsTrunk;
+            to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::ScopeClosed))) }
+            when it_is_a_stream {
+                let held = Held::Stream;
+                to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::ScopeClosed))) }
+            }
+            when it_is_a_body {
+                let held = Held::Body;
+                to is_woken_once_by_the_stop_and_returns_the_cause { equal((1, Some(Stopped::ScopeClosed))) }
+            }
+            when it_was_not_polled_before_the_stop {
+                let polled = false;
+                to wakes_no_task_and_returns_the_cause { equal((0, Some(Stopped::ScopeClosed))) }
+            }
+            when a_panic_of_a_task_of_the_trunk_stopped_the_trunk_before_the_close {
+                let before = TrunkBefore::StoppedByAPanic;
+                to is_woken_once_by_the_close_and_returns_its_cause { equal((1, Some(Stopped::ScopeClosed))) }
+                when it_is_a_stream {
+                    let held = Held::Stream;
+                    to is_woken_once_by_the_close_and_returns_its_cause { equal((1, Some(Stopped::ScopeClosed))) }
+                }
+                when it_is_a_body {
+                    let held = Held::Body;
+                    to is_woken_once_by_the_close_and_returns_its_cause { equal((1, Some(Stopped::ScopeClosed))) }
+                }
+                when it_was_not_polled_before_the_close {
+                    let polled = false;
+                    to wakes_no_task_and_returns_the_cause_of_the_close { equal((0, Some(Stopped::ScopeClosed))) }
+                }
+            }
+        }
+
+        when a_branch_holds_it_and_a_task_of_its_trunk_panics {
+            let stop = StoppedBy::APanicOfATaskOfItsTrunk;
+            to is_not_woken_and_waits_on { equal((0, None)) }
+            when it_is_a_stream {
+                let held = Held::Stream;
+                to is_not_woken_and_waits_on { equal((0, None)) }
+            }
+            when it_is_a_body {
+                let held = Held::Body;
+                to is_not_woken_and_waits_on { equal((0, None)) }
+            }
         }
     }
 
-    expect(markers_when_destroyed(held, destroyed)) as the_value_of_a_life {
+    expect(cleanups_of_a_life(teardown, before)) as the_cleanup_of_a_life_whose_request_scope_ends_its_lives {
+        let teardown = Teardown::Destroy;
+        let before = LifeBefore::Runs;
+        to runs_once_at_the_end_of_its_lives { equal((1, 1)) }
+        when a_panic_stopped_the_life_before {
+            let before = LifeBefore::StoppedByAPanic;
+            to runs_once_at_the_end_of_its_lives { equal((1, 1)) }
+        }
+        when the_scope_forgets_its_lives {
+            let teardown = Teardown::Forget;
+            to never_runs { equal((0, 0)) }
+            when a_panic_stopped_the_life_before {
+                let before = LifeBefore::StoppedByAPanic;
+                to never_runs { equal((0, 0)) }
+            }
+        }
+    }
+
+    expect(entered_after_the_scope_closed(entered)) as work_entered_after_the_request_scope_of_its_life_closed {
+        let entered = Entered::TheLife;
+        to does_not_run_and_returns_the_close { equal((Err(Stopped::ScopeClosed), false)) }
+        when it_is_entered_in_a_branch {
+            let entered = Entered::ABranch;
+            to does_not_run_and_returns_the_close { equal((Err(Stopped::ScopeClosed), false)) }
+        }
+    }
+
+    expect(markers_when_destroyed(held, destroyed, held_in, before)) as the_value_of_a_life {
         let held = Held::Future;
         let destroyed = Destroyed::WhileItWaits;
+        let held_in = HeldIn::TheLife;
+        let before = TrunkBefore::Runs;
         to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
         when it_panics_in_its_poll {
             let destroyed = Destroyed::ByThePanicOfItsPoll;
@@ -670,6 +1039,61 @@ lets_expect! {
             let destroyed = Destroyed::ByAStopBeforeItsPoll;
             to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
         }
+        when the_request_scope_of_the_life_closed_before_its_poll {
+            let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+            to is_destroyed_once_without_an_owner { equal(vec![None]) }
+        }
+        when the_request_scope_of_the_life_closed_while_it_waits {
+            let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+            to is_destroyed_once_without_an_owner { equal(vec![None]) }
+        }
+        when a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll {
+            let before = TrunkBefore::StoppedByAPanic;
+            let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+            to is_destroyed_once_without_an_owner { equal(vec![None]) }
+        }
+        when a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_before_its_poll {
+            let held_in = HeldIn::ABranch;
+            let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+            to is_destroyed_once_without_an_owner { equal(vec![None]) }
+        }
+        when a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_while_it_waits {
+            let held_in = HeldIn::ABranch;
+            let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+            to is_destroyed_once_without_an_owner { equal(vec![None]) }
+        }
+        when a_branch_holds_it {
+            let held_in = HeldIn::ABranch;
+            to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+            when it_panics_in_its_poll {
+                let destroyed = Destroyed::ByThePanicOfItsPoll;
+                to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+            }
+            when a_task_stopped_the_branch_before_its_poll {
+                let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+            }
+            when a_panic_of_a_task_stopped_its_trunk {
+                let before = TrunkBefore::StoppedByAPanic;
+                to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                when it_panics_in_its_poll {
+                    let destroyed = Destroyed::ByThePanicOfItsPoll;
+                    to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                }
+                when a_task_stopped_the_branch_before_its_poll {
+                    let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                    to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                }
+                when the_request_scope_of_its_trunk_closed_before_its_poll {
+                    let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                    to is_destroyed_once_without_an_owner { equal(vec![None]) }
+                }
+                when the_request_scope_of_its_trunk_closed_while_it_waits {
+                    let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                    to is_destroyed_once_without_an_owner { equal(vec![None]) }
+                }
+            }
+        }
         when it_is_a_stream {
             let held = Held::Stream;
             to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
@@ -680,6 +1104,61 @@ lets_expect! {
             when a_task_stopped_the_life_before_its_poll {
                 let destroyed = Destroyed::ByAStopBeforeItsPoll;
                 to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            }
+            when the_request_scope_of_the_life_closed_before_its_poll {
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when the_request_scope_of_the_life_closed_while_it_waits {
+                let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll {
+                let before = TrunkBefore::StoppedByAPanic;
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_before_its_poll {
+                let held_in = HeldIn::ABranch;
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_while_it_waits {
+                let held_in = HeldIn::ABranch;
+                let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it {
+                let held_in = HeldIn::ABranch;
+                to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                when it_panics_in_its_poll {
+                    let destroyed = Destroyed::ByThePanicOfItsPoll;
+                    to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                }
+                when a_task_stopped_the_branch_before_its_poll {
+                    let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                    to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                }
+                when a_panic_of_a_task_stopped_its_trunk {
+                    let before = TrunkBefore::StoppedByAPanic;
+                    to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                    when it_panics_in_its_poll {
+                        let destroyed = Destroyed::ByThePanicOfItsPoll;
+                        to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                    }
+                    when a_task_stopped_the_branch_before_its_poll {
+                        let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                        to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                    }
+                    when the_request_scope_of_its_trunk_closed_before_its_poll {
+                        let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                        to is_destroyed_once_without_an_owner { equal(vec![None]) }
+                    }
+                    when the_request_scope_of_its_trunk_closed_while_it_waits {
+                        let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                        to is_destroyed_once_without_an_owner { equal(vec![None]) }
+                    }
+                }
             }
         }
         when it_is_a_body {
@@ -692,6 +1171,179 @@ lets_expect! {
             when a_task_stopped_the_life_before_its_poll {
                 let destroyed = Destroyed::ByAStopBeforeItsPoll;
                 to is_destroyed_once_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            }
+            when the_request_scope_of_the_life_closed_before_its_poll {
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when the_request_scope_of_the_life_closed_while_it_waits {
+                let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll {
+                let before = TrunkBefore::StoppedByAPanic;
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_before_its_poll {
+                let held_in = HeldIn::ABranch;
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_while_it_waits {
+                let held_in = HeldIn::ABranch;
+                let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it {
+                let held_in = HeldIn::ABranch;
+                to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                when it_panics_in_its_poll {
+                    let destroyed = Destroyed::ByThePanicOfItsPoll;
+                    to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                }
+                when a_task_stopped_the_branch_before_its_poll {
+                    let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                    to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                }
+                when a_panic_of_a_task_stopped_its_trunk {
+                    let before = TrunkBefore::StoppedByAPanic;
+                    to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                    when it_panics_in_its_poll {
+                        let destroyed = Destroyed::ByThePanicOfItsPoll;
+                        to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                    }
+                    when a_task_stopped_the_branch_before_its_poll {
+                        let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                        to is_destroyed_once_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                    }
+                    when the_request_scope_of_its_trunk_closed_before_its_poll {
+                        let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                        to is_destroyed_once_without_an_owner { equal(vec![None]) }
+                    }
+                    when the_request_scope_of_its_trunk_closed_while_it_waits {
+                        let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                        to is_destroyed_once_without_an_owner { equal(vec![None]) }
+                    }
+                }
+            }
+        }
+        when it_is_held_under_an_owner_nested_in_the_life {
+            let held = Held::Hold;
+            to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+            when it_panics_in_its_poll {
+                let destroyed = Destroyed::ByThePanicOfItsPoll;
+                to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+            }
+            when a_task_stopped_the_life_before_its_poll {
+                let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+            }
+            when the_request_scope_of_the_life_closed_before_its_poll {
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when the_request_scope_of_the_life_closed_while_it_waits {
+                let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_panic_of_a_task_stopped_the_life_and_then_its_request_scope_closed_before_its_poll {
+                let before = TrunkBefore::StoppedByAPanic;
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_before_its_poll {
+                let held_in = HeldIn::ABranch;
+                let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it_and_the_request_scope_of_its_trunk_closed_while_it_waits {
+                let held_in = HeldIn::ABranch;
+                let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                to is_destroyed_once_without_an_owner { equal(vec![None]) }
+            }
+            when a_branch_holds_it {
+                let held_in = HeldIn::ABranch;
+                to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+                when it_panics_in_its_poll {
+                    let destroyed = Destroyed::ByThePanicOfItsPoll;
+                    to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+                }
+                when a_task_stopped_the_branch_before_its_poll {
+                    let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                    to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+                }
+                when a_panic_of_a_task_stopped_its_trunk {
+                    let before = TrunkBefore::StoppedByAPanic;
+                    to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+                    when it_panics_in_its_poll {
+                        let destroyed = Destroyed::ByThePanicOfItsPoll;
+                        to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+                    }
+                    when a_task_stopped_the_branch_before_its_poll {
+                        let destroyed = Destroyed::ByAStopBeforeItsPoll;
+                        to is_destroyed_once_under_that_owner { equal(vec![Some(43)]) }
+                    }
+                    when the_request_scope_of_its_trunk_closed_before_its_poll {
+                        let destroyed = Destroyed::ByTheCloseOfItsScopeBeforeItsPoll;
+                        to is_destroyed_once_without_an_owner { equal(vec![None]) }
+                    }
+                    when the_request_scope_of_its_trunk_closed_while_it_waits {
+                        let destroyed = Destroyed::WhileItWaitsAfterItsScopeClosed;
+                        to is_destroyed_once_without_an_owner { equal(vec![None]) }
+                    }
+                }
+            }
+        }
+    }
+
+    expect(markers_when_polled(held, held_in, before)) as the_poll_of_the_value_of_a_life {
+        let held = Held::Future;
+        let held_in = HeldIn::TheLife;
+        let before = TrunkBefore::Runs;
+        to runs_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+        when a_branch_holds_it {
+            let held_in = HeldIn::ABranch;
+            to runs_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+            when a_panic_of_a_task_stopped_its_trunk {
+                let before = TrunkBefore::StoppedByAPanic;
+                to runs_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+            }
+        }
+        when it_is_a_stream {
+            let held = Held::Stream;
+            to runs_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            when a_branch_holds_it {
+                let held_in = HeldIn::ABranch;
+                to runs_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                when a_panic_of_a_task_stopped_its_trunk {
+                    let before = TrunkBefore::StoppedByAPanic;
+                    to runs_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                }
+            }
+        }
+        when it_is_a_body {
+            let held = Held::Body;
+            to runs_in_the_scope_of_the_life { equal(vec![Some(42)]) }
+            when a_branch_holds_it {
+                let held_in = HeldIn::ABranch;
+                to runs_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                when a_panic_of_a_task_stopped_its_trunk {
+                    let before = TrunkBefore::StoppedByAPanic;
+                    to runs_in_the_scope_of_its_trunk { equal(vec![Some(42)]) }
+                }
+            }
+        }
+        when it_is_held_under_an_owner_nested_in_the_life {
+            let held = Held::Hold;
+            to runs_under_that_owner { equal(vec![Some(43)]) }
+            when a_branch_holds_it {
+                let held_in = HeldIn::ABranch;
+                to runs_under_that_owner { equal(vec![Some(43)]) }
+                when a_panic_of_a_task_stopped_its_trunk {
+                    let before = TrunkBefore::StoppedByAPanic;
+                    to runs_under_that_owner { equal(vec![Some(43)]) }
+                }
             }
         }
     }
@@ -733,6 +1385,14 @@ lets_expect! {
             let sizing = Sizing::StoppedBefore;
             to is_not_asked_and_is_the_cause_of_the_stop { equal((Err(Stopped::Panicked), 0, true)) }
         }
+        when the_request_scope_of_its_life_closed_before_the_body_was_attached {
+            let sizing = Sizing::ScopeClosedBefore;
+            to is_not_asked_and_is_the_close_of_that_scope { equal((Err(Stopped::ScopeClosed), 0, true)) }
+        }
+        when its_life_is_a_branch_and_the_request_scope_of_its_trunk_closed_before_the_body_was_attached {
+            let sizing = Sizing::ScopeOfTheTrunkClosedBefore;
+            to is_not_asked_and_is_the_close_of_that_scope_without_stopping_the_branch { equal((Err(Stopped::ScopeClosed), 0, false)) }
+        }
     }
 
     expect(polls_of_a_body(stop)) as the_body_of_a_life {
@@ -745,6 +1405,18 @@ lets_expect! {
         when it_panics_in_its_second_poll {
             let stop = Stop::InTheSecondPoll;
             to yields_one_error_after_its_first_chunk_and_ends { equal(vec![Polled::Chunk, Polled::Error, Polled::End]) }
+        }
+        when the_request_scope_of_its_life_closed_before_the_first_poll {
+            let stop = Stop::ByTheCloseOfItsScopeBeforeTheFirstPoll;
+            to yields_one_error_and_ends { equal(vec![Polled::Error, Polled::End, Polled::End]) }
+        }
+        when the_request_scope_of_its_life_closes_after_its_first_chunk {
+            let stop = Stop::ByTheCloseOfItsScopeAfterTheFirstChunk;
+            to yields_one_error_after_its_first_chunk_and_ends { equal(vec![Polled::Chunk, Polled::Error, Polled::End]) }
+        }
+        when its_life_is_a_branch_and_the_request_scope_of_its_trunk_closed_before_the_first_poll {
+            let stop = Stop::ByTheCloseOfTheScopeOfItsTrunkBeforeTheFirstPoll;
+            to yields_one_error_and_ends { equal(vec![Polled::Error, Polled::End, Polled::End]) }
         }
     }
 

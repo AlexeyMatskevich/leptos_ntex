@@ -164,7 +164,6 @@ impl Request {
     }
 }
 
-#[cfg(test)]
 impl Request {
     /// The scope this request is registered in.
     pub(crate) fn scope(&self) -> ScopeId {
@@ -220,6 +219,8 @@ struct Registry {
     bound: RefCell<Vec<SyncWeak<dyn ScopeBound>>>,
     /// The runner of this scope returned the panic of its thread.
     unwound: Cell<bool>,
+    /// The teardown with which this scope closed, as [`ScopeOfLives`] says.
+    teardown: Rc<Cell<Option<Teardown>>>,
 }
 impl Registry {
     fn collect(&self) -> usize {
@@ -270,6 +271,47 @@ fn registry(id: usize) -> Option<Rc<Registry>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ScopeId(usize);
 
+/// A request scope as a life of the adapter that belongs to it holds it:
+/// its identity, and the [`Teardown`] with which it closed, which
+/// [`crate::owner::end_lives`] records when it closes. The scope and each
+/// such life share that teardown, so a life reads it without a
+/// thread-local value of its thread.
+#[derive(Clone)]
+pub(crate) struct ScopeOfLives {
+    id: ScopeId,
+    teardown: Rc<Cell<Option<Teardown>>>,
+}
+
+impl ScopeOfLives {
+    /// The scope `id`, when it is open on this thread.
+    pub(crate) fn open(id: ScopeId) -> Option<Self> {
+        registry(id.0).map(|registry| Self::of(&registry))
+    }
+
+    fn of(registry: &Registry) -> Self {
+        Self {
+            id: ScopeId(registry.id),
+            teardown: registry.teardown.clone(),
+        }
+    }
+
+    /// The identity of the scope.
+    pub(crate) fn id(&self) -> ScopeId {
+        self.id
+    }
+
+    /// The teardown with which the scope closed; `None` until
+    /// [`ScopeOfLives::record`].
+    pub(crate) fn teardown(&self) -> Option<Teardown> {
+        self.teardown.get()
+    }
+
+    /// Records `teardown` as the one with which the scope closed.
+    pub(crate) fn record(&self, teardown: Teardown) {
+        self.teardown.set(Some(teardown));
+    }
+}
+
 /// How a request scope closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScopeEnd {
@@ -294,16 +336,24 @@ pub(crate) enum Teardown {
     /// Destroys them.
     Destroy,
     /// Leaves them undestroyed until the process exits: the native requests
-    /// of the scope, and what a value bound to it holds that
-    /// [`ScopeBound::scope_closed`] leaves.
+    /// of the scope, what a value bound to it holds that
+    /// [`ScopeBound::scope_closed`] leaves, and the root Owner of each life
+    /// of the adapter that has not ended then and whose constructor named
+    /// the scope while it was open on its thread.
+    /// [`crate::owner::end_lives`] ends none of those lives then, and when
+    /// the last handle of such a life drops afterwards, its cleanup leaves
+    /// its root Owner instead of cleaning it up, so the adapter runs none of
+    /// the `on_cleanup` hooks of that Owner.
     Forget,
 }
 
 /// State that ends together with the scope it was bound to.
 pub(crate) trait ScopeBound: Send + Sync {
-    /// Runs once on the scope's thread while the scope closes, before the
-    /// scope releases its native requests; `end` says how it closed, and
-    /// `teardown` what the scope does with the values it holds.
+    /// Runs once on the scope's thread while the scope closes, after the step
+    /// of [`close`] that hands the lives of the scope to
+    /// [`crate::owner::end_lives`] and before the scope releases its native
+    /// requests, as [`close`] says; `end` says how it closed, and `teardown`
+    /// what the scope does with the values it holds.
     fn scope_closed(&self, scope: ScopeId, end: ScopeEnd, teardown: Teardown);
 }
 
@@ -554,17 +604,34 @@ fn collect_lazy(registry: &Rc<Registry>) {
 }
 
 /// Closes the scope of `registry` as `end` says, and returns the steps that
-/// end what it holds, for the panic policy of the caller to run.
+/// do it, for the panic policy of the caller to run.
 ///
-/// It marks the scope closed and removes it from the scopes of this thread
-/// before it returns. The steps tell each value bound to it with `end` and
-/// `teardown`, in the order of binding; with [`Teardown::Destroy`] one
-/// further step for each of its native requests destroys it, and with
-/// [`Teardown::Forget`] they are left. Both lists leave their cells before
-/// the steps run. Each caller runs the steps with [`crate::owner::finish_all`]
-/// or [`crate::owner::contained`], with either teardown, so under the gate of
-/// the route walks that their rustdoc names.
-fn close(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box<dyn FnOnce()>> {
+/// The first step hands the lives of the adapter that belong to the scope
+/// to [`crate::owner::end_lives`] with `teardown`, while the scope is still
+/// open. Taking the next step marks the scope closed and removes it
+/// from the scopes of this thread; the steps after it tell each value bound
+/// to the scope with `end` and `teardown`, in the order of binding, and with
+/// [`Teardown::Destroy`] one further step for each of its native requests
+/// destroys it, while with [`Teardown::Forget`] they are left. Both lists
+/// leave their cells before those steps run. Each caller runs the steps
+/// with [`crate::owner::finish_all`] or [`crate::owner::contained`], with
+/// either teardown, so under the gate of the route walks that their rustdoc
+/// names.
+fn close(
+    registry: &Rc<Registry>,
+    end: ScopeEnd,
+    teardown: Teardown,
+) -> impl Iterator<Item = Box<dyn FnOnce()>> + '_ {
+    let scope = ScopeOfLives::of(registry);
+    let lives = Box::new(move || crate::owner::end_lives(scope, teardown)) as Box<dyn FnOnce()>;
+    std::iter::once(lives)
+        .chain(std::iter::once(()).flat_map(move |()| closed(registry, end, teardown)))
+}
+
+/// Marks the scope of `registry` closed, removes it from the scopes of this
+/// thread and returns the steps of [`close`] that follow the end of its
+/// lives.
+fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box<dyn FnOnce()>> {
     registry.closed.set(true);
     let _ = SCOPES.try_with(|scopes| {
         scopes
@@ -598,6 +665,48 @@ fn close(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box<
 
 /// Owns native requests for one explicitly bounded origin-thread lifetime.
 ///
+/// # The reactive scopes that a scope ends
+///
+/// The reactive scopes of a request that the documentation of
+/// [`NtexExecutor`] lists belong to the scope in which the request is
+/// registered. The reactive scope of the render of a page of a static route,
+/// and the scope of each regeneration function of that page that
+/// [`NtexExecutor`] defines, belong to the scope that owns the static
+/// generation of that render. The scope that the adapter opens on the
+/// thread of a System, and the scope that it opens on a thread that ends
+/// with that scope open, end none of them, as the next section says. Any
+/// other scope, when it closes, first ends each such reactive scope that
+/// belongs to it and that a value still holds, while the requests
+/// registered in the scope can still be read: it cleans up the reactive
+/// Owner of that reactive scope then. While it ends them, a task that
+/// [`NtexExecutor`] or the `Server::spawn` of [`NtexServerFnBackend`] is
+/// given is destroyed without being run, and `Server::spawn` returns an
+/// error. Then it closes its requests.
+///
+/// The rest of this section is about a scope closed in the root future of a
+/// System: a scope that the application opens in the future that
+/// `block_on` of an ntex `System` runs on its thread, and drops in that
+/// future without a panic of that future. When a scope closed in the root
+/// future of a System ends the reactive scope of a page that
+/// [`handle_response_inner`] renders while the page waits for the stream
+/// that its stream builder gives, before its response exists, the page
+/// answers `500` with an empty body. The documentation of
+/// [`handle_response_inner`] says what the future that it returns does with
+/// the body of the request, and the documentation of the crate how a
+/// request is answered when that body panics while that future reads or
+/// drops it. When a scope closed in the root future of a System ends the
+/// reactive scope of the page while the body of the response of the page
+/// waits for its next chunk, that body ends with an error at its next poll.
+/// [`NtexServerFnBackend`] says what the close of a scope closed in the root
+/// future of a System does to a task of its `Server::spawn` that keeps the
+/// reactive scope of a request. When a scope closed in the root future of a
+/// System closes while the regeneration streams of a page of a static
+/// generation that it owns wait, it cleans up the reactive Owner of the
+/// render of that page first, and drops those streams after that.
+///
+/// [`NtexExecutor`]: crate::NtexExecutor
+/// [`NtexServerFnBackend`]: crate::NtexServerFnBackend
+///
 /// # The scope that the adapter opens
 ///
 /// On a thread of a running ntex System where no scope is open, the adapter
@@ -608,9 +717,12 @@ fn close(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box<
 /// the System; on the thread of the System, when the System returns, and
 /// after a panic of the System when that thread starts another System or
 /// ends. On the thread of the System, and on a thread that ends with the
-/// scope still open, the native requests of the scope and what its static
-/// generations hold of the application, their tasks and callbacks, are not
-/// destroyed but left until the process exits.
+/// scope still open, the scope ends none of the reactive scopes that belong
+/// to it. The reactive scopes of it that a value still holds when it closes,
+/// the native requests of the scope and what its static generations hold of
+/// the application, their tasks and callbacks, are not destroyed but left
+/// until the process exits: the reactive Owner of such a reactive scope is
+/// not cleaned up when the last value that holds it drops afterwards.
 /// A scope opened by hand before that, or the scope of [`RequestRuntime`],
 /// takes its place. In a scope that the adapter opened, the entries whose
 /// final [`Request`] handle was dropped on another thread are reclaimed when
@@ -705,6 +817,7 @@ fn open() -> Rc<Registry> {
         }),
         bound: RefCell::new(Vec::new()),
         unwound: Cell::new(false),
+        teardown: Rc::default(),
     });
     SCOPES.with(|scopes| {
         let mut scopes = scopes.borrow_mut();
@@ -758,9 +871,10 @@ impl Drop for RequestScope {
 /// this wrapper does not install or replace the Leptos executor.
 ///
 /// The scope closes after the inner Runner returns or unwinds, before normal
-/// thread-local teardown, and destroys its native requests and what its
-/// static generations hold of the application, also on the thread of the
-/// System. This guarantees origin-thread cleanup, not an active inner runtime
+/// thread-local teardown, ends the reactive scopes that belong to it, as the
+/// rustdoc of [`RequestScope`] says, and destroys its native requests and
+/// what its static generations hold of the application, also on the thread
+/// of the System. This guarantees origin-thread cleanup, not an active inner runtime
 /// during arbitrary native destructors. `SystemRunner::run_local` bypasses its
 /// Runner.
 #[derive(Clone, Copy, Debug)]

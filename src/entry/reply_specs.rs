@@ -144,7 +144,7 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     let caller = Owner::new();
     caller.set();
     provide_context(Marker(7));
-    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, None);
     let cleaned = Arc::new(AtomicUsize::new(0));
     let cleanup_count = cleaned.clone();
     life.enter(|| {
@@ -1242,7 +1242,7 @@ struct Finished {
 /// provides `Marker(42)` and whose HTML a [`Producer`] yields, after the
 /// application set the status `status`, when it is set.
 async fn finished_page(status: Option<u16>) -> Finished {
-    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, None);
     life.enter(|| provide_context(Marker(42)))
         .expect("the life runs");
     let polls = Rc::new(Cell::new(0));
@@ -1441,6 +1441,60 @@ lets_expect! {
         when its_response_has_a_body {
             let kind = RefusalKind::UnsupportedSsrMode;
             to is_handed_to_ntex_with_its_size { equal((500, Handed::Other(BodySize::Sized(37)))) }
+        }
+    }
+}
+
+/// What happens to the life of a reply before [`Reply::finish`] hands that
+/// life to [`Life::attach`](crate::owner::Life::attach).
+#[derive(Clone, Copy)]
+enum BeforeTheFinish {
+    /// Nothing: the life runs.
+    TheLifeRuns,
+    /// A panic of application code in the life stopped it.
+    APanicStopsTheLife,
+    /// The request scope of the life closed.
+    TheScopeOfTheLifeCloses,
+}
+
+/// The status of the response that [`Reply::finish`] gives for a page
+/// owned by a life of a request scope, after the life went as `before`
+/// says, to a request whose application registers a `PanicResponse` that
+/// answers `418`.
+fn status_of_a_finished_reply(before: BeforeTheFinish) -> u16 {
+    let scope = crate::RequestScope::new();
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope.id()));
+    match before {
+        BeforeTheFinish::TheLifeRuns => {}
+        BeforeTheFinish::APanicStopsTheLife => {
+            let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+        }
+        BeforeTheFinish::TheScopeOfTheLifeCloses => drop(scope),
+    }
+    let request = ntex::web::test::TestRequest::default()
+        .state(crate::PanicResponse::new(|_| {
+            HttpResponse::build(StatusCode::IM_A_TEAPOT).finish()
+        }))
+        .to_http_request();
+    let body = PageBody::of(futures::stream::empty::<std::io::Result<Bytes>>());
+    Reply::page(body, ResponseParts::default())
+        .owned_by(life)
+        .finish(&request, no_body(&request))
+        .status()
+        .as_u16()
+}
+
+lets_expect! {
+    expect(status_of_a_finished_reply(before)) as the_response_of_a_reply_whose_life_is_attached {
+        let before = BeforeTheFinish::TheLifeRuns;
+        to is_the_response_of_the_reply { equal(200) }
+        when a_panic_of_application_code_stopped_its_life {
+            let before = BeforeTheFinish::APanicStopsTheLife;
+            to is_the_panic_response_of_the_application { equal(418) }
+        }
+        when the_request_scope_of_its_life_closed {
+            let before = BeforeTheFinish::TheScopeOfTheLifeCloses;
+            to is_the_500_of_a_missing_request_scope { equal(500) }
         }
     }
 }
@@ -2411,7 +2465,7 @@ async fn waiting_body(
         let _ = receiver.await;
     }
     *connection.borrow_mut() = req.io().cloned();
-    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None);
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, None);
     life.enter(|| {
         on_cleanup(move || {
             let _ = cleaned.send(());

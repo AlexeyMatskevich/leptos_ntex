@@ -1,0 +1,19 @@
+about = "end_lives holds no Ending while it ends the lives of a closing request scope, so owner::spawn does not refuse a task that an on_cleanup hook gives it then"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_life_of_a_closing_scope::to_is_ended_first_with_its_request_readable_and_tasks_refused",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_a_scope_opened_by_hand_on_a_system_without_request_runtime::to_is_ended_first_with_its_request_readable_and_tasks_refused",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_of_a_request_runtime_whose_root_future_panics::to_is_ended_first_with_its_request_readable_and_tasks_refused",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_of_a_request_runtime_whose_system_returns::to_is_ended_first_with_its_request_readable_and_tasks_refused",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_a_worker::to_is_ended_first_with_its_request_readable_and_tasks_refused",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_a_worker::when_a_task_of_the_worker_panics::to_is_ended_first_with_its_request_readable_and_tasks_refused",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_it_is_the_scope_the_adapter_opens_on_a_worker::when_the_system_of_the_worker_is_stopped::to_is_ended_first_with_its_request_readable_and_tasks_refused",
+    "request::scope_specs::expect_a_life_of_a_closing_scope::when_the_scope_is_dropped_while_its_thread_unwinds::to_is_ended_first_with_its_request_readable_and_tasks_refused",
+    "request::scope_specs::expect_two_lives_of_a_closing_scope::to_are_ended_from_the_last_created",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "    let _ending = Ending::enter();\n    for life in lives {\n"
+replace = "    for life in lives {\n"

@@ -25,7 +25,7 @@ use leptos::{IntoView, PrefetchLazyFn, WasmSplitManifest};
 use leptos_meta::{Link, ServerMetaContextOutput};
 
 use crate::entry::{Refusal, Reply};
-use crate::owner::{Life, Stopped, StreamBuilder};
+use crate::owner::{Life, StreamBuilder};
 use crate::request::Request;
 
 /// A boxed stream of HTML chunks, as used for progressive streaming of SSR
@@ -265,11 +265,14 @@ impl PageBody {
 /// status set there.
 ///
 /// It takes the steps of `ExtendResponse::from_app` of
-/// `leptos_integration_utils` 0.8.9 in a [`Life`]: the response is built in
-/// [`Life::work`] and the reply is owned by the life, so the Owner of the
-/// page is cleaned up when the last of the two is dropped, also before the
-/// response exists. `from_app` of 0.8.8 and 0.8.9 cleans it up after the
-/// last item of the body stream.
+/// `leptos_integration_utils` 0.8.9 in a [`Life`] of `scope`: the response
+/// is built in [`Life::work`], and the reply holds a handle of the life;
+/// [`Life`] says when the Owner of the page is cleaned up. `from_app` of
+/// 0.8.8 and 0.8.9 cleans it up after the last item of the body stream.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the pages of both routes that render one pass each part of it"
+)]
 pub(crate) async fn render_page<IV>(
     app_fn: impl FnOnce() -> IV + Send + 'static,
     meta_context: ServerMetaContextOutput,
@@ -278,11 +281,18 @@ pub(crate) async fn render_page<IV>(
     stream_builder: StreamBuilder<IV>,
     supports_ooo: bool,
     status: fn(Option<StatusCode>) -> Option<StatusCode>,
+    scope: crate::request::ScopeId,
 ) -> Reply
 where
     IV: IntoView + 'static,
 {
-    let (life, stream) = Life::rendering(app_fn, additional_context, stream_builder, supports_ooo);
+    let (life, stream) = Life::rendering(
+        app_fn,
+        additional_context,
+        stream_builder,
+        supports_ooo,
+        Some(scope),
+    );
     let sc = life
         .shared_context()
         .expect("build_response gives the root Owner a shared context");
@@ -359,7 +369,7 @@ where
         .await;
     match built {
         Ok((body, parts)) => Reply::page(body, parts).owned_by(life),
-        Err(Stopped::Panicked) => Reply::refused(Refusal::ApplicationPanic, None),
+        Err(cause) => Reply::refused(Refusal::stopped(cause), None),
     }
 }
 

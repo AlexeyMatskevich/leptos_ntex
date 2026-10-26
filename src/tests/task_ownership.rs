@@ -28,8 +28,22 @@
 //!
 //! How the rest of the scope ends is a second characteristic. Pruned
 //! combinations:
-//! - A served file has no body that holds its scope: the scope of its
-//!   context ends when the handler returns, so one row covers it.
+//! - A served file has no body that holds its scope: the work of the scope
+//!   of its context ends when the handler returns, so one row covers that
+//!   end. A second row of a served file closes a `RequestScope` opened
+//!   before the request while the task waits. For the other places, other
+//!   tables close such a scope while it is kept:
+//!   `a_task_of_the_server_function_backend_that_keeps_the_scope_of_a_page`
+//!   in `panic_boundary` while a task of `Server::spawn` keeps the scope of a
+//!   page; `cleanup_hook_scope` in `owner_lifecycle` while the response of
+//!   the shell or of a server function holds its scope;
+//!   `the_render_of_a_page_whose_request_scope_closes` in
+//!   `static_routes::work_owner_specs` for the render of a page by a static
+//!   route; and `expect_regeneration_factory_lifetime` in the integration
+//!   test `static_factory_lifetime` for the streams of the regeneration
+//!   functions of a static page. `try_generate` creates the life of its
+//!   calls into the application outside the render of a page with no request
+//!   scope.
 //! - The calls of `try_generate` and a regeneration function have no
 //!   response: the work of their scope ends with `try_generate` and the
 //!   static generation of the pages that it started, or when the stream of
@@ -117,6 +131,9 @@ enum End {
     /// returned, or the stream of the regeneration function was dropped after
     /// it ended.
     WorkDone,
+    /// The response body is read to its end, and then a `RequestScope`
+    /// opened before the request closes while the task waits.
+    ScopeClosedWhileTheTaskWaits,
 }
 
 /// What the task saw and when the scope it was spawned in was cleaned up.
@@ -125,7 +142,9 @@ struct TaskFate {
     /// The marker of the scope that the first poll of the task read.
     first_poll: Option<u8>,
     /// The marker that the task read when it ran again after the work of
-    /// the scope ended.
+    /// the scope ended; `None` also when the close of the `RequestScope` of
+    /// [`End::ScopeClosedWhileTheTaskWaits`] dropped the task before it ran
+    /// again.
     resumed_after_end: Option<u8>,
     /// The marker that a value the task owns read in its destructor.
     destroyed_in_context: Option<u8>,
@@ -370,7 +389,7 @@ async fn end_response(
 ) {
     let mut response = std::pin::pin!(response);
     match end {
-        End::BodyCompleted => {
+        End::BodyCompleted | End::ScopeClosedWhileTheTaskWaits => {
             let mut response = response.await;
             started(events).await;
             let body = test::load_stream(response.take_body()).await.unwrap();
@@ -412,6 +431,7 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
         );
         let context = probe.clone();
         let mut caller = None;
+        let scope = matches!(end, End::ScopeClosedWhileTheTaskWaits).then(crate::RequestScope::new);
         match kind {
             LifeKind::Outside => {
                 // No route of the adapter installs the executor here.
@@ -430,7 +450,9 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                     ntex::http::Payload::None,
                     match end {
                         End::CancelledBeforeHeaders | End::EndedBeforeFirstPoll => pending_builder,
-                        End::BodyCompleted | End::BodyDroppedEarly => ready_body,
+                        End::BodyCompleted
+                        | End::BodyDroppedEarly
+                        | End::ScopeClosedWhileTheTaskWaits => ready_body,
                         End::WorkDone => unreachable!("a page has a response to end"),
                     },
                 );
@@ -558,11 +580,19 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
         if matches!(end, End::EndedBeforeFirstPoll) {
             started(&mut events).await;
         }
+        drop(scope);
         let cleanups_while_task_runs = probe.cleanups.load(Ordering::SeqCst);
         let _ = events.release.send(());
-        let resumed_after_end = within("the task finishes once it is released", events.done)
-            .await
-            .expect("the task reports its end");
+        let resumed_after_end =
+            match within("the task finishes once it is released", events.done).await {
+                Ok(marker) => marker,
+                Err(futures::channel::oneshot::Canceled)
+                    if matches!(end, End::ScopeClosedWhileTheTaskWaits) =>
+                {
+                    None
+                }
+                Err(futures::channel::oneshot::Canceled) => panic!("the task reports its end"),
+            };
         if let Some(caller) = caller {
             caller.unset_with_forced_cleanup();
         }
@@ -621,6 +651,12 @@ lets_expect! {
             let kind = LifeKind::FileHit;
             to runs_in_the_scope_it_was_spawned_in_and_keeps_it_until_it_ends {
                 equal(TaskFate { first_poll: Some(42), resumed_after_end: Some(42), destroyed_in_context: Some(42), cleanups_while_task_runs: 0, cleanups_after_task_ends: 1 })
+            }
+            when the_request_scope_closes_while_the_task_waits {
+                let end = End::ScopeClosedWhileTheTaskWaits;
+                to ends_that_scope_at_the_close_and_is_dropped_without_an_owner {
+                    equal(TaskFate { first_poll: Some(42), resumed_after_end: None, destroyed_in_context: None, cleanups_while_task_runs: 1, cleanups_after_task_ends: 1 })
+                }
             }
         }
 

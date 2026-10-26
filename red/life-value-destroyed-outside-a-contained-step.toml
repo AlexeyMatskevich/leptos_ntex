@@ -5,5 +5,5 @@ fails = ["expect_the_response_of_a_page_dropped_before_the_end_of_its_body::when
 
 [[edit]]
 file = "src/owner.rs"
-find = "            contained([|| {\n                if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {\n"
-replace = "            finish_all([|| {\n                if let Err(payload) = run_app(Scope::In(owner, observer), || drop(inner)) {\n"
+find = "            contained([|| {\n                let scope = match &owner {\n"
+replace = "            finish_all([|| {\n                let scope = match &owner {\n"

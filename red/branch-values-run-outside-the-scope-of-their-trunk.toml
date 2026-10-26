@@ -1,0 +1,26 @@
+about = "a branch takes its trunk for ended while the trunk runs, so a value that the branch holds is not polled, and it is not destroyed under its scope"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it::when_it_panics_in_its_poll::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_a_branch_holds_it::when_a_task_stopped_the_branch_before_its_poll::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it::when_it_panics_in_its_poll::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it::when_a_task_stopped_the_branch_before_its_poll::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it::when_it_panics_in_its_poll::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it::when_a_task_stopped_the_branch_before_its_poll::to_is_destroyed_once_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it::to_is_destroyed_once_under_that_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it::when_it_panics_in_its_poll::to_is_destroyed_once_under_that_owner",
+    "owner::specs::expect_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it::when_a_task_stopped_the_branch_before_its_poll::to_is_destroyed_once_under_that_owner",
+    "owner::specs::expect_the_poll_of_the_value_of_a_life::when_a_branch_holds_it::to_runs_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_poll_of_the_value_of_a_life::when_it_is_a_stream::when_a_branch_holds_it::to_runs_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_poll_of_the_value_of_a_life::when_it_is_a_body::when_a_branch_holds_it::to_runs_in_the_scope_of_its_trunk",
+    "owner::specs::expect_the_poll_of_the_value_of_a_life::when_it_is_held_under_an_owner_nested_in_the_life::when_a_branch_holds_it::to_runs_under_that_owner",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Some(trunk) => trunk.owner(),\n"
+replace = "            Some(_) => None,\n"

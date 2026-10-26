@@ -1,0 +1,11 @@
+about = "Life::enter of a branch whose trunk ended runs its work instead of returning Stopped::ScopeClosed"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_work_entered_after_the_request_scope_of_its_life_closed::when_it_is_entered_in_a_branch::to_does_not_run_and_returns_the_close",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            (None, None) => return Ok(Err(Stopped::ScopeClosed)),\n"
+replace = "            (None, None) => return Ok(Ok(work())),\n"

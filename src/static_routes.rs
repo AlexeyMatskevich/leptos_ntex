@@ -130,9 +130,11 @@ type RenderedRoute = Result<(Life, String), Failure>;
 #[derive(Clone, Debug)]
 pub(crate) struct Failure {
     error: StaticPolicyError,
-    /// Why the generation stopped, when application code stopped it: the
-    /// handler of a cache miss answers such a failure with
-    /// [`Refusal::ApplicationPanic`](crate::entry::Refusal::ApplicationPanic).
+    /// The cause that stopped the generation: for a failure of
+    /// [`render_stopped`], the cause of the stop of the life of the render,
+    /// [`Stopped::Panicked`] or [`Stopped::ScopeClosed`], and for the failure
+    /// that `Ended::error` gives for a task of the generation that panicked,
+    /// [`Stopped::Panicked`]; `None` for any other failure.
     stopped: Option<Stopped>,
 }
 
@@ -709,6 +711,7 @@ impl StaticRouteGenerator {
             additional_context,
             async_stream_builder,
             false,
+            Some(owner),
         );
         let shared = life
             .shared_context()
@@ -766,7 +769,7 @@ impl StaticRouteGenerator {
                         .start(Path::new(&*options.site_root))
                         .is_some();
                     Box::pin(async move {
-                        let life = Life::over(owner);
+                        let life = Life::over(owner, None);
                         // The life is new, so it runs the callback. When the
                         // callback panics, no route resolves its paths.
                         let context = life.enter(additional_context.clone());
@@ -1450,9 +1453,9 @@ where
                 let outcome = match rendered {
                     Ok(outcome) => outcome,
                     Err(Failure {
-                        stopped: Some(Stopped::Panicked),
+                        stopped: Some(cause),
                         ..
-                    }) => return Reply::refused(Refusal::ApplicationPanic, None),
+                    }) => return Reply::refused(Refusal::stopped(cause), None),
                     Err(Failure {
                         error: err,
                         stopped: None,

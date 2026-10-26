@@ -646,10 +646,13 @@ Inside a running ntex System the adapter opens the request scope of a thread
 itself, on a worker and on the thread of the System alike; the documentation of
 `RequestScope` says when it opens and closes such a scope. On the thread of the
 System, where `test::init_service`, a test under `#[ntex::test]` and a
-`try_generate` in `main` run, that scope closes when the System returns, and
-the native requests that it holds there and what its static generations hold
-of the application, their tasks and callbacks, are left undestroyed until the
-process exits.
+`try_generate` in `main` run, that scope closes when the System returns. The
+documentation of `RequestScope` says what such a scope ends and what it
+leaves until the process exits, which reactive scopes belong to a scope,
+which closes of a scope end them, and, for a scope closed in the root future
+of a System, as that documentation names it, what the page that
+`handle_response_inner` renders answers and the body of its response sees
+then.
 
 `RequestRuntime` is optional. Wrapping the ntex runner in it opens a scope on
 each thread of the System before the adapter would open one; that scope closes
