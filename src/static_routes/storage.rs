@@ -344,6 +344,11 @@ impl Storage {
         root: &Path,
         limits: StaticStorageLimits,
     ) -> Result<Self, StaticStorageError> {
+        #[cfg(test)]
+        crate::checkpoint::blocking(
+            crate::checkpoint::BlockingStep::PolicyStorageOpening,
+            crate::checkpoint::Key::path(root),
+        )?;
         #[cfg(not(unix))]
         {
             let _ = (root, limits);

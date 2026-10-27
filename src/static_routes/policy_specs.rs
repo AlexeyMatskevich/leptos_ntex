@@ -315,19 +315,114 @@ fn binding(mode: Binding) -> (bool, bool) {
     })
 }
 
-/// A policy can be opened where no ntex System is running, for example from a
-/// build step; the blocking installation then runs inline.
+/// Where the future of `StaticRoutePolicy::open` is awaited.
 #[cfg(unix)]
-fn opened_outside_a_system() -> Result<(), String> {
-    let root = crate::tests::temp_site_root("static_policy_no_system");
-    futures::executor::block_on(StaticRoutePolicy::open(
-        &*root,
-        StaticStorageLimits::new(),
-        StaticWorkLimits::new(),
-    ))
-    .map(|_| ())
-    .map_err(|error| error.to_string())
+#[derive(Clone, Copy, Debug)]
+enum Awaited {
+    /// Inside a running ntex System.
+    InsideAnNtexSystem,
+    /// By `futures::executor::block_on`, where no ntex System runs, as from a
+    /// build step.
+    WhereNoNtexSystemRuns,
 }
+
+/// What the open of the storage meets.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum Installation {
+    /// A root without a policy: the storage opens.
+    Opens,
+    /// A root whose installed policy has other limits.
+    FindsAnotherPolicy,
+    /// The open panics as it starts.
+    Panics,
+}
+
+/// What `StaticRoutePolicy::open` gave its caller.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum Opening {
+    /// A policy.
+    Opened,
+    /// An error, by its message.
+    Refused(String),
+    /// A panic that unwound out of the call that awaits the future.
+    Unwound,
+}
+
+/// The thread on which the open of the storage started.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum Ran {
+    /// The thread that polled the future of `StaticRoutePolicy::open`.
+    OnThePollingThread,
+    /// Another thread.
+    OnAnotherThread,
+    /// The open did not start.
+    Never,
+}
+
+/// Awaits `StaticRoutePolicy::open` where `awaited` says, for a fresh root
+/// on which the open of the storage meets what `installation` says.
+#[cfg(unix)]
+fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
+    let root = crate::tests::temp_site_root("static_policy_opening");
+    let path = root.to_path_buf();
+    if let Installation::FindsAnotherPolicy = installation {
+        storage::Storage::open(
+            &path,
+            StaticStorageLimits::new().with_namespace_entries(1000),
+        )
+        .expect("the first policy installs");
+    }
+    let (started, starts) = std::sync::mpsc::channel();
+    let _armed = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::PolicyStorageOpening,
+        crate::checkpoint::Key::path(&path),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
+            let _ = started.send(std::thread::current().id());
+            if let Installation::Panics = installation {
+                // `resume_unwind` skips the panic hook, so the panic prints
+                // nothing.
+                std::panic::resume_unwind(Box::new("the open of the storage panics"));
+            }
+            Ok(())
+        })),
+    );
+    let (polled, polling) = std::sync::mpsc::channel();
+    let open = async move {
+        let _ = polled.send(std::thread::current().id());
+        StaticRoutePolicy::open(&path, StaticStorageLimits::new(), StaticWorkLimits::new())
+            .await
+            .map_or_else(
+                |error| Opening::Refused(error.to_string()),
+                |_| Opening::Opened,
+            )
+    };
+    let opening = match awaited {
+        Awaited::InsideAnNtexSystem => crate::tests::run_ntex(open),
+        Awaited::WhereNoNtexSystemRuns => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                futures::executor::block_on(open)
+            }))
+            .unwrap_or(Opening::Unwound)
+        }
+    };
+    let polling = polling.recv().expect("the future of the open is polled");
+    let ran = match starts.try_recv() {
+        Ok(thread) if thread == polling => Ran::OnThePollingThread,
+        Ok(_) => Ran::OnAnotherThread,
+        Err(_) => Ran::Never,
+    };
+    (opening, ran)
+}
+
+/// The message of the error of a policy installed with other limits.
+#[cfg(unix)]
+const ANOTHER_POLICY: &str = "static storage policy does not match the installed policy";
+/// The message of the error of an installation that panicked.
+#[cfg(unix)]
+const PANICKED: &str = "static policy installation did not complete: its blocking task panicked or its thread pool stopped";
 
 lets_expect! {
     expect(admission(limit, demand, extra)) as static_permit_admission {
@@ -498,8 +593,44 @@ lets_expect! {
 
 #[cfg(unix)]
 lets_expect! {
-    expect(opened_outside_a_system()) as static_policy_without_a_system {
-        to installs_inline { equal(Ok(())) }
+    expect(opening(awaited, installation)) as static_policy_opening {
+        let installation = Installation::Opens;
+        when awaited_inside_an_ntex_system {
+            let awaited = Awaited::InsideAnNtexSystem;
+            to opens_the_policy_off_the_polling_thread {
+                equal((Opening::Opened, Ran::OnAnotherThread))
+            }
+            when the_root_has_a_policy_with_other_limits {
+                let installation = Installation::FindsAnotherPolicy;
+                to returns_the_error_of_the_storage {
+                    equal((Opening::Refused(ANOTHER_POLICY.to_string()), Ran::OnAnotherThread))
+                }
+            }
+            when the_installation_panics {
+                let installation = Installation::Panics;
+                to returns_an_error_that_names_the_installation {
+                    equal((Opening::Refused(PANICKED.to_string()), Ran::OnAnotherThread))
+                }
+            }
+        }
+        when awaited_where_no_ntex_system_runs {
+            let awaited = Awaited::WhereNoNtexSystemRuns;
+            to opens_the_policy_on_the_polling_thread {
+                equal((Opening::Opened, Ran::OnThePollingThread))
+            }
+            when the_root_has_a_policy_with_other_limits {
+                let installation = Installation::FindsAnotherPolicy;
+                to returns_the_error_of_the_storage {
+                    equal((Opening::Refused(ANOTHER_POLICY.to_string()), Ran::OnThePollingThread))
+                }
+            }
+            when the_installation_panics {
+                let installation = Installation::Panics;
+                to returns_an_error_that_names_the_installation {
+                    equal((Opening::Refused(PANICKED.to_string()), Ran::OnThePollingThread))
+                }
+            }
+        }
     }
 }
 

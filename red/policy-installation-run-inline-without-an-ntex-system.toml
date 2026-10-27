@@ -1,0 +1,17 @@
+about = "StaticRoutePolicy::open runs the installation inline where no ntex System runs, so a panic of the installation unwinds into the caller there, and inside a running System returns that panic with the message of the pool, which names no step"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_policy_opening::when_awaited_inside_an_ntex_system::when_the_installation_panics::to_returns_an_error_that_names_the_installation",
+    "static_routes::policy::specs::expect_static_policy_opening::when_awaited_where_no_ntex_system_runs::when_the_installation_panics::to_returns_an_error_that_names_the_installation",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        let storage = blocking(\"static policy installation\", move || {\n            storage::Storage::open(&root, storage)\n        })\n        .await??;\n"
+replace = "        let storage = if ntex::rt::System::try_current().is_some() {\n            ntex::rt::spawn_blocking(move || storage::Storage::open(&root, storage))\n                .await\n                .map_err(|error| StaticPolicyError::Render(error.to_string()))??\n        } else {\n            storage::Storage::open(&root, storage)?\n        };\n"
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "use super::{StaticRuntime, blocking, storage, work::Report};"
+replace = "use super::{StaticRuntime, storage, work::Report};"

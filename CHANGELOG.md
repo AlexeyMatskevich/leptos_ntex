@@ -1048,6 +1048,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `static page publication`. 0.8.0 failed both with `All threads are busy`,
   the message of `BlockingError` of `ntex-rt`, which ntex-rt 3.17.2 also
   returns for a blocking task that panicked.
+- Return a panic that unwinds out of the installation that
+  `StaticRoutePolicy::open` runs as `StaticPolicyError::Render` with a
+  message that names the installation, given in the rustdoc of
+  `StaticRoutePolicy::open`, inside a running ntex System and where none
+  runs. Where no ntex System was running, 0.8.0 ran the
+  installation on the thread that polled the future, and its panic unwound
+  into the caller. Inside a System, 0.8.0 with `ntex-rt` 3.17.2, the version
+  in its `Cargo.lock`, returned `StaticPolicyError::Render` with
+  `All threads are busy`, the message of `BlockingError` of that release.
 - Report a failed read of a stored static page for a request as `static
   page <path> could not be served: <error>`, once for each read; 0.8.0 wrote
   `static rendering or storage failed: <error>`. A read whose blocking task

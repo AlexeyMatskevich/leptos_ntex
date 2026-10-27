@@ -1,6 +1,6 @@
 //! Opt-in storage and process-local static work admission.
 
-use super::{StaticRuntime, storage, work::Report};
+use super::{StaticRuntime, blocking, storage, work::Report};
 use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
@@ -194,24 +194,30 @@ pub struct StaticRoutePolicy(Arc<PolicyInner>);
 impl StaticRoutePolicy {
     /// Opens a writable site root and validates its immutable storage policy.
     /// Missing directories and the stable control file may be created even if
-    /// installation subsequently fails. Existing data is not removed. Inside a
-    /// running ntex System the blocking work runs on its pool; elsewhere it
-    /// runs inline, so the future may be awaited on any executor.
+    /// installation subsequently fails. Existing data is not removed.
+    ///
+    /// The installation is blocking work. Inside a running ntex System it runs
+    /// on a thread other than the one that polls the future. Where no ntex
+    /// System runs, it runs on the thread that polls the future, and
+    /// `futures::executor::block_on` can await the future there.
+    ///
+    /// # Errors
+    ///
+    /// [`StaticPolicyError::Storage`] with the error of the storage, and
+    /// [`StaticPolicyError::Render`] with the message `static policy
+    /// installation did not complete: its blocking task panicked or its thread
+    /// pool stopped` when a panic unwinds out of the installation, inside a
+    /// running ntex System and where no ntex System runs.
     pub async fn open(
         root: impl AsRef<Path>,
         storage: StaticStorageLimits,
         work: StaticWorkLimits,
     ) -> Result<Self, StaticPolicyError> {
         let root = root.as_ref().to_path_buf();
-        // Blocking filesystem work leaves the reactor only when there is one;
-        // outside an ntex System (a build step, another executor) it runs inline.
-        let storage = if ntex_rt::System::try_current().is_some() {
-            ntex::rt::spawn_blocking(move || storage::Storage::open(&root, storage))
-                .await
-                .map_err(|error| StaticPolicyError::Render(error.to_string()))??
-        } else {
-            storage::Storage::open(&root, storage)?
-        };
+        let storage = blocking("static policy installation", move || {
+            storage::Storage::open(&root, storage)
+        })
+        .await??;
         Ok(Self(Arc::new(PolicyInner {
             storage,
             renders: PermitPool::new("renders", work.renders),

@@ -520,8 +520,9 @@ listings or their generator before that site root starts generating. Listings
 and generators produced by one `generate_route_list*` call share a runtime, as
 do all listings and generators composed by hand; binding the policy through
 `with_static_policy` or `configure_routes` on either side governs both.
-`StaticRoutePolicy::open` may be awaited on any executor: without a running ntex
-System the installation runs inline. `StaticStorageLimits`
+Where no ntex System runs, `futures::executor::block_on` can await
+`StaticRoutePolicy::open`; its rustdoc says on which thread the installation
+runs. `StaticStorageLimits`
 sets logical named-file bytes and namespace entries for cooperating processes
 using the same site root. `StaticWorkLimits` sets process-local active renders,
 live regeneration streams and waiting callers. Every limit defaults to `None`;

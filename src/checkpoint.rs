@@ -72,6 +72,8 @@ pub(crate) enum BlockingStep {
     /// The open of a file of the site or of its package directory, for a
     /// request to the file fallback or to the package route, starts.
     AssetOpening,
+    /// `Storage::open`, the open of the storage of a static policy, starts.
+    PolicyStorageOpening,
 }
 
 /// What a [`BlockingStep`] does when it is passed.

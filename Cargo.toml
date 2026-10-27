@@ -35,11 +35,6 @@ leptos_meta = { version = "0.8.6", features = ["ssr", "nonce"] }
 leptos_router = { version = "0.8.15", features = ["ssr"] }
 mime = "0.3.17"
 ntex = "~3.12.3"
-# System::try_current lets StaticRoutePolicy::open run outside an ntex System.
-# The request scope that the adapter opens on a thread relies on the order in
-# which ntex-rt ends the threads of a System; tests/ntex_rt_stop_order.rs
-# specifies that order.
-ntex-rt = { version = "~3.17.2", default-features = false }
 ntex-files = "~3.2.0"
 percent-encoding = "2.3.2"
 or_poisoned = "0.1.0"
@@ -73,6 +68,10 @@ ntex-macros = { version = "~3.5.0", default-features = false }
 ntex-net = { version = "~3.15.0", default-features = false }
 ntex-polling = { version = "~3.10.0", default-features = false }
 ntex-router = { version = "~1.1.0", default-features = false }
+# The request scope that the adapter opens on a thread relies on the order in
+# which ntex-rt ends the threads of a System; tests/ntex_rt_stop_order.rs
+# specifies that order.
+ntex-rt = { version = "~3.17.2", default-features = false }
 ntex-server = { version = "~3.11.2", default-features = false }
 ntex-service = { version = "~4.6.0", default-features = false }
 ntex-tls = { version = "~3.8.0", default-features = false }
