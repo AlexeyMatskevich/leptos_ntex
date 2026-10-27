@@ -5,5 +5,5 @@ fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_h
 
 [[edit]]
 file = "src/files.rs"
-find = "        crate::entry::Methods::GetAndHead,\n        move |req: HttpRequest, crate::entry::Unread| {\n"
-replace = "        crate::entry::Methods::Only(ntex::http::Method::GET),\n        move |req: HttpRequest, crate::entry::Unread| {\n"
+find = "        crate::entry::Methods::GetAndHead,\n        move |req: HttpRequest, ()| {\n"
+replace = "        crate::entry::Methods::Only(ntex::http::Method::GET),\n        move |req: HttpRequest, ()| {\n"

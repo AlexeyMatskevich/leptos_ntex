@@ -733,7 +733,7 @@ pub(crate) fn resource<Err: ErrorRenderer>(
 /// The route that answers each request with [`Refusal::UnlistedMethod`]
 /// of `allow`.
 fn unlisted_method<Err: ErrorRenderer>(allow: Vec<Method>) -> Bound<Err> {
-    plain_route(Methods::Any, move |_, Unread| {
+    plain_route(Methods::Any, move |_, ()| {
         let allow = allow.clone();
         async move { Reply::refused(Refusal::UnlistedMethod { allow }, None) }
     })
@@ -756,15 +756,9 @@ impl BodyUse for Payload {
     }
 }
 
-/// What the handler of a route that does not read the body of its request
-/// receives of it: nothing.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Unread;
-
-impl BodyUse for Unread {
-    fn given(_: &RequestBody) -> Self {
-        Self
-    }
+/// The handler does not read the body: it receives nothing of it.
+impl BodyUse for () {
+    fn given(_: &RequestBody) -> Self {}
 }
 
 /// Builds a route of the adapter for `methods` whose handler runs

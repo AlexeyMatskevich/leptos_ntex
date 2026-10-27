@@ -319,14 +319,14 @@ enum Routes {
 
 /// A route of `methods` that answers [`ROUTE`].
 fn answering(methods: Methods) -> Bound<DefaultError> {
-    crate::entry::plain_route(methods, |_, crate::entry::Unread| async move {
+    crate::entry::plain_route(methods, |_, ()| async move {
         Reply::refused(Refusal::NotAcceptable, None)
     })
 }
 
 /// A route of `methods` that answers [`ANY_ROUTE`].
 fn answering_any(methods: Methods) -> Bound<DefaultError> {
-    crate::entry::plain_route(methods, |_, crate::entry::Unread| async move {
+    crate::entry::plain_route(methods, |_, ()| async move {
         Reply::refused(Refusal::NotFound, None)
     })
 }

@@ -364,7 +364,7 @@ fn seen(held: Held, destroyed: Destroyed, effect: Effect) -> Seen {
                     Box::pin(crate::entry::serve(
                         request.clone(),
                         crate::entry::RequestBody::of_route(&request, ntex::http::Payload::None),
-                        move |_, crate::entry::Unread| holding,
+                        move |_, ()| holding,
                     )),
                     destroyed,
                 )

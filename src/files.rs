@@ -97,7 +97,7 @@ where
     let scope = ntex::web::scope(prefix.clone());
     let route = crate::entry::plain_route::<Err, _, _, _>(
         crate::entry::Methods::GetAndHead,
-        move |req: HttpRequest, crate::entry::Unread| {
+        move |req: HttpRequest, ()| {
             let dir = dir.clone();
             let prefix = prefix.clone();
             let canon_root = canon_root.clone();
@@ -891,7 +891,7 @@ where
 {
     // Cache the opened site root across requests (see `cached_site_root`).
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
-    let handler = move |admission: Admission, crate::entry::Unread| {
+    let handler = move |admission: Admission, ()| {
         let shell = shell.clone();
         let additional_context = additional_context.clone();
         let canon_root = canon_root.clone();

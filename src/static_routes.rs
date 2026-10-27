@@ -1409,7 +1409,7 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    let handler = move |admission: crate::entry::Admission, crate::entry::Unread| {
+    let handler = move |admission: crate::entry::Admission, ()| {
         let app_fn = app_fn.clone();
         let additional_context = additional_context.clone();
         let regenerate = regenerate.clone();

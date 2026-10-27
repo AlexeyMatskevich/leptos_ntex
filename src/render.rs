@@ -12,7 +12,7 @@ use leptos_router::{Method, SsrMode, components::provide_server_redirect, locati
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
-use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply, Unread};
+use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply};
 use crate::request::Request;
 use crate::response::{ResponseOptions, redirect};
 
@@ -95,7 +95,7 @@ where
     #[cfg(not(feature = "tracing"))]
     eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
 
-    crate::entry::plain_route(Methods::of(method), |_, Unread| async move {
+    crate::entry::plain_route(Methods::of(method), |_, ()| async move {
         Reply::refused(Refusal::UnsupportedSsrMode, None)
     })
 }
@@ -117,7 +117,7 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    let handler = move |admission: Admission, Unread| {
+    let handler = move |admission: Admission, ()| {
         let add_context = additional_context.clone();
         let app_fn = app_fn.clone();
         page(add_context, app_fn, admission.enter(), stream_builder)
@@ -203,7 +203,7 @@ where
     Box::pin(SendWrapper::new(crate::entry::serve(
         req,
         body,
-        move |req, Unread| {
+        move |req, ()| {
             page(
                 additional_context,
                 app_fn,
