@@ -1,0 +1,42 @@
+about = "the URL of a page rendered for each request is built from the path as the request spells it when the method of the request is not GET, so such a page is rendered for a HEAD or POST request whose path is not in its canonical spelling or has a . or .. segment"
+spec = "src/tests/page_paths.rs"
+target = "lib"
+fails = [
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_byte_that_is_not_utf8_is_percent_encoded_in_lowercase_hex::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_byte_that_is_not_utf8_is_percent_encoded_in_lowercase_hex::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_letter_is_percent_encoded::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_letter_is_percent_encoded::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_percent_sign_encodes_nothing::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_percent_sign_encodes_nothing::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_segment_holds_a_backslash_after_two_dots::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_segment_holds_a_backslash_after_two_dots::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_segment_holds_text_outside_ascii::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_segment_holds_text_outside_ascii::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_separator_is_percent_encoded_in_lowercase_hex::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_separator_is_percent_encoded_in_lowercase_hex::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_separator_is_percent_encoded_in_lowercase_hex_after_two_dots::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_in_another_spelling::when_a_separator_is_percent_encoded_in_lowercase_hex_after_two_dots::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_a_single_dot_comes_before_it::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_a_single_dot_comes_before_it::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_a_single_dot_is_percent_encoded::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_a_single_dot_is_percent_encoded::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_dots_are_percent_encoded_in_mixed_case::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_dots_are_percent_encoded_in_mixed_case::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_first_dot_is_percent_encoded::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_first_dot_is_percent_encoded::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_second_dot_is_percent_encoded::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_second_dot_is_percent_encoded::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_follows_a_named_segment::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_follows_a_named_segment::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_is_a_single_dot::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_is_a_single_dot::when_the_method_is_post::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_is_the_last_one::when_the_method_is_head::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_is_the_last_one::when_the_method_is_post::to_is_404_with_an_empty_body",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "        let route = RoutePath::canonical(req.path())?;\n"
+replace = "        if req.method() != ntex::http::Method::GET {\n            return Ok(Self(format!(\"http://leptos{}\", req.path())));\n        }\n        let route = RoutePath::canonical(req.path())?;\n"

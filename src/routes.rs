@@ -478,6 +478,10 @@ where
         // One generated list and its generator share a runtime of their own, so
         // that listings composed by hand elsewhere in the process stay independent.
         let runtime = Arc::new(crate::static_routes::StaticRuntime::default());
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the walk of the routes renders no request, so its URL is empty"
+        )]
         let (routes, generator) = crate::entry::traverse(|| {
             let (mock_meta, _) = ServerMetaContext::new();
             provide_context(RequestUrl::new(""));

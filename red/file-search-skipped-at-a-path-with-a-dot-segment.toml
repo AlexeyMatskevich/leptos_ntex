@@ -1,0 +1,12 @@
+about = "the file fallback refuses a path that the URL of a page refuses before it looks for a file, so a GET request for /./hello.txt or /hell%6F.txt is not served hello.txt"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_fallback_response::when_a_single_dot_segment_comes_before_the_file::to_serves_the_file",
+    "tests::file_fallback::expect_the_fallback_response::when_a_letter_of_the_file_name_is_percent_encoded::to_serves_the_file",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    let opened = site_file(admission.http(), &options, &canon_root).await;\n"
+replace = "    if crate::render::PageUrl::of(admission.http()).is_err() {\n        return Reply::refused(Refusal::NotFound, None);\n    }\n    let opened = site_file(admission.http(), &options, &canon_root).await;\n"

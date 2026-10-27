@@ -1,0 +1,16 @@
+about = "the URL of a page rendered for each request is built only for a path that a static route stores, so such a page refuses a GET request whose path is not UTF-8 after decoding, has a segment that begins with two dots or holds a separator once decoded, or has an empty segment before its last segment"
+spec = "src/tests/page_paths.rs"
+target = "lib"
+fails = [
+    "tests::page_paths::expect_the_location_of_a_page::when_a_separator_is_percent_encoded::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_segment_is_not_utf8_after_decoding::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_backslash_is_percent_encoded_after_two_dots::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_segment_begins_with_two_dots::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_a_separator_is_percent_encoded_after_two_dots::to_is_the_path_of_the_request",
+    "tests::page_paths::expect_the_location_of_a_page::when_the_path_has_an_empty_segment::to_is_the_path_of_the_request",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "        let route = RoutePath::canonical(req.path())?;\n"
+replace = "        let route = crate::path::ArtifactPath::parse(req.path())?.route().clone();\n"

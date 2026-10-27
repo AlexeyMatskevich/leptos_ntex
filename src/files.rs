@@ -142,9 +142,12 @@ where
 /// A [`Route`] for requests of every method. To a `GET` or `HEAD` request it
 /// first tries to serve a file from `options.site_root` matching the request
 /// URI, and falls back to rendering `shell` with a `404 Not Found` status if
-/// the file is missing. To a request of another method it answers as the
-/// section "Methods other than `GET` and `HEAD`" of the documentation of
-/// [`file_and_error_handler_with_context`] says. It is the route of
+/// the file is missing, other than to a request to which the section "Static
+/// routes and deployment" of [the crate documentation](crate) gives the
+/// answer without the shell. That section also gives the path that the
+/// Leptos router of the shell reads. To a request of another method it
+/// answers as the section "Methods other than `GET` and `HEAD`" of the
+/// documentation of [`file_and_error_handler_with_context`] says. It is the route of
 /// [`file_and_error_handler_with_context`] with an `additional_context` that
 /// does nothing.
 ///
@@ -949,11 +952,14 @@ where
         };
     }
 
+    let url = match entered.url() {
+        Ok(url) => url,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
     let res_options = ResponseOptions::default();
     res_options.set_status(StatusCode::NOT_FOUND);
     let (meta_context, meta_output) = ServerMetaContext::new();
 
-    let url = entered.url();
     let cx = {
         let meta_context = meta_context.clone();
         let res_options = res_options.clone();

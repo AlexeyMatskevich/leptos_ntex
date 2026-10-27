@@ -129,7 +129,9 @@ let _app = NtexApp::new()
 CSS, and their precompressed `.br` / `.gz` siblings. `file_and_error_handler`
 is the catch-all fallback: to a `GET` or `HEAD` request it first serves a safe
 file hit from `site_root`, then renders the Leptos shell with `404 Not Found`
-when no file exists.
+when no file exists, other than to a request to which the section [Static
+routes and deployment](#static-routes-and-deployment) gives the answer
+without the shell.
 
 The documentation of `file_and_error_handler` names the methods that its
 route takes. In ntex 3.12.3, a request that no service of an `App` takes, or
@@ -184,7 +186,7 @@ carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 | `LeptosRoutes::leptos_routes` | Extension trait on `ntex::web::App` to mount routes |
 | `register_leptos_routes` | `ServiceConfig`-style alternative for composable setup |
 | `handle_server_fns` | Returns a `Route` that dispatches all registered server functions |
-| `file_and_error_handler` | Serves files from `site_root` and falls back to a shell on 404 for `GET` and `HEAD` |
+| `file_and_error_handler` | Serves files from `site_root` and falls back to a shell on 404 for `GET` and `HEAD`, other than as [Static routes and deployment](#static-routes-and-deployment) gives |
 | `site_pkg_dir_service` | Serves `cargo-leptos`-produced JS/WASM/CSS bundle, including `.br`/`.gz` siblings |
 | `NtexServerFnBackend` | Use as `server = leptos_ntex_unofficial::NtexServerFnBackend` on `#[server]` |
 | `extract`, `extract_with_err` | Extract ntex extractors (e.g. `HttpRequest`) from a server function |
@@ -460,6 +462,30 @@ of `/about` is published, and so are `/caf%c3%a9` and `/café` sent without
 percent-encoding, whose canonical spelling is `/caf%C3%A9`. Link to static
 pages in the canonical spelling. `try_generate` renders the page of a resolved
 path for the canonical spelling of that path.
+
+The routes that render a page for each request are the routes that
+`LeptosRoutes` and `register_leptos_routes` register for the listings of a
+mode other than `SsrMode::Static`, the routes of the `render_app_*`
+functions, a route on which the application binds a handler that answers
+with the response of the future of `handle_response_inner`, and the routes
+of `file_and_error_handler`
+and `file_and_error_handler_with_context` for a `GET` or `HEAD` request to
+which no file of `site_root` answers. They render no page for a request whose
+path is not in its canonical spelling or has a segment that decodes to `.` or
+`..`; when the request reaches that refusal, the answer is `404` with an
+empty body. For a route mounted at `/<prefix>/{tail}*`, requests for
+`/<prefix>/%61bout`, `/<prefix>/..\admin` and `/<prefix>/../admin` are
+such requests. When the path of the request is in its canonical spelling, their
+Leptos router reads that path as the request spells it. Link to these pages
+in the canonical spelling. The rustdocs of `handle_response_inner` and
+`file_and_error_handler_with_context`, and the rustdoc of
+`LeptosServerFnConfig::payload_limit` for the body of the request, give
+answers that come before that refusal or replace it.
+`file_and_error_handler_with_context` searches for a file before that
+refusal, so, when `site_root` holds `hello.txt`, `file_and_error_handler`
+answers a `GET` request for `/./hello.txt` or `/hell%6F.txt` without other
+header fields with that file, and a `HEAD` request for these paths without
+other header fields with `200` and the `Content-Type` of that file.
 
 Static routes match `index` and `.html` in any ASCII case and without the code
 points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,

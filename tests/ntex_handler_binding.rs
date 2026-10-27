@@ -13,14 +13,16 @@
 //! The public functions among them that take a handler or a service that
 //! answers requests, and the public functions among them whose body calls
 //! `take_guards`, a private method of `Route` ([`calls_take_guards`] gives
-//! the area of that reading), are compared with the `disallowed-methods` of
-//! ci/clippy-production/clippy.toml, which [`disallowed_methods`] reads with
-//! `toml`.
+//! the area of that reading), are compared with the entries of the
+//! `disallowed-methods` of ci/clippy-production/clippy.toml under
+//! `ntex::web`, which [`disallowed_methods`] reads with `toml`.
 //!
 //! The functions written in src/request.rs whose return type names
 //! `Request`, which [`request_constructors`] reads with `syn` in the area
-//! that [`request_file`] gives, are compared with the other entries of that
-//! list, which [`disallowed_request_functions`] reads.
+//! that [`request_file`] gives, are compared with the entries of that list
+//! under `leptos_ntex_unofficial::request`, which
+//! [`disallowed_request_functions`] reads. [`entry`] gives the area of the
+//! reading of that list.
 
 use lets_expect::*;
 use serde::Deserialize;
@@ -38,12 +40,32 @@ use syn::{
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
+    resolve: Resolve,
 }
 
 #[derive(Deserialize)]
 struct Package {
+    id: String,
     name: String,
     manifest_path: PathBuf,
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    name: String,
+    kind: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    nodes: Vec<Node>,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    id: String,
+    dependencies: Vec<String>,
 }
 
 /// What a function takes, read from the bounds on its type parameters.
@@ -58,8 +80,9 @@ enum Takes {
     PassingService,
 }
 
-/// The src/web directory of the `ntex` package that Cargo resolves.
-fn ntex_web() -> PathBuf {
+/// The packages that Cargo resolves for this package, and their
+/// dependencies.
+fn metadata() -> Metadata {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--locked", "--format-version", "1"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -70,8 +93,12 @@ fn ntex_web() -> PathBuf {
         "cargo metadata: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let metadata: Metadata =
-        serde_json::from_slice(&output.stdout).expect("cargo metadata prints format 1");
+    serde_json::from_slice(&output.stdout).expect("cargo metadata prints format 1")
+}
+
+/// The src/web directory of the `ntex` package that Cargo resolves.
+fn ntex_web() -> PathBuf {
+    let metadata = metadata();
     let mut ntex = metadata
         .packages
         .iter()
@@ -659,49 +686,125 @@ enum Named {
     Request(String),
 }
 
-/// The function that each `disallowed-methods` entry of
-/// ci/clippy-production/clippy.toml names.
+/// The packages over whose functions the `disallowed-methods` of
+/// ci/clippy-production/clippy.toml are compared: `ntex` and this package.
+const COMPARED: [&str; 2] = ["ntex", "leptos-ntex-unofficial"];
+
+/// Each name by which a path can begin with a library that Cargo resolves
+/// for this package, with whether a package of that library is a package of
+/// [`COMPARED`] or depends on one, directly or through other packages.
+fn library_roots() -> BTreeMap<String, bool> {
+    let metadata = metadata();
+    let dependencies: BTreeMap<&str, &[String]> = metadata
+        .resolve
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.dependencies.as_slice()))
+        .collect();
+    let names: BTreeMap<&str, &str> = metadata
+        .packages
+        .iter()
+        .map(|package| (package.id.as_str(), package.name.as_str()))
+        .collect();
+    let reaches_compared = |start: &str| {
+        let mut seen = BTreeSet::new();
+        let mut next = vec![start];
+        while let Some(id) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if COMPARED.contains(&names[id]) {
+                return true;
+            }
+            next.extend(dependencies[id].iter().map(String::as_str));
+        }
+        false
+    };
+    let mut roots = BTreeMap::new();
+    for package in &metadata.packages {
+        let reaches = reaches_compared(&package.id);
+        for target in &package.targets {
+            if target
+                .kind
+                .iter()
+                .any(|kind| matches!(kind.as_str(), "lib" | "rlib" | "dylib" | "proc-macro"))
+            {
+                *roots.entry(target.name.clone()).or_insert(false) |= reaches;
+            }
+        }
+    }
+    roots
+}
+
+/// What the reading of ci/clippy-production/clippy.toml takes from a
+/// `disallowed-methods` entry.
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    /// The entry names a function that is compared.
+    Compared(Named),
+    /// The entry names a function of a library that is not a package of
+    /// [`COMPARED`] and does not depend on one, so it can name no function
+    /// of either; the entry is not compared.
+    Unrelated,
+}
+
+/// How the reading takes the `disallowed-methods` entry `path`, given the
+/// libraries `roots` of [`library_roots`].
 ///
 /// The area of this reading: paths `ntex::web::<name>`,
 /// `ntex::web::<Owner>::<name>`, `ntex::web::dev::<Owner>::<name>`,
 /// `leptos_ntex_unofficial::request::<name>` and
-/// `leptos_ntex_unofficial::request::<Type>::<name>`, parsed by `syn`. It
-/// panics for any other path, so that the rule is revisited.
+/// `leptos_ntex_unofficial::request::<Type>::<name>`, which are compared,
+/// and paths whose first segment is a library of `roots` that is not a
+/// package of [`COMPARED`] and does not depend on one, which are not; each
+/// path is parsed by `syn`. It panics for any other path, so that the rule
+/// is revisited.
+fn entry(path: &str, roots: &BTreeMap<String, bool>) -> Entry {
+    let parsed: syn::Path =
+        syn::parse_str(path).unwrap_or_else(|error| panic!("syn parses {path}: {error}"));
+    let segments: Vec<String> = parsed
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    let names: Vec<&str> = segments.iter().map(String::as_str).collect();
+    match names.as_slice() {
+        ["ntex", "web", name] => Entry::Compared(Named::NtexWeb((*name).to_owned())),
+        ["leptos_ntex_unofficial", "request", name] => {
+            Entry::Compared(Named::Request(format!("request::{name}")))
+        }
+        ["leptos_ntex_unofficial", "request", owner, name] => {
+            Entry::Compared(Named::Request(format!("{owner}::{name}")))
+        }
+        ["ntex", "web", "dev", owner, name] | ["ntex", "web", owner, name] => {
+            Entry::Compared(Named::NtexWeb(format!("{owner}::{name}")))
+        }
+        [root, ..] if roots.get(*root) == Some(&false) => Entry::Unrelated,
+        _ => panic!(
+            "the rule reads the disallowed methods that the rustdoc of `entry` in \
+             tests/ntex_handler_binding.rs names; revisit it for {path}"
+        ),
+    }
+}
+
+/// [`entry`] of `path` with the libraries that Cargo resolves.
+fn entry_of(path: &str) -> Entry {
+    entry(path, &library_roots())
+}
+
+/// The compared function that each `disallowed-methods` entry of
+/// ci/clippy-production/clippy.toml names, read by [`entry`].
 fn named_by_disallowed_methods() -> BTreeSet<Named> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("ci/clippy-production/clippy.toml");
     let text = std::fs::read_to_string(&path).expect("read the clippy configuration");
     let config: ClippyConfig = toml::from_str(&text).expect("the clippy configuration is TOML");
+    let roots = library_roots();
     config
         .disallowed_methods
         .iter()
-        .map(|disallowed| {
-            let parsed: syn::Path = syn::parse_str(&disallowed.path)
-                .unwrap_or_else(|error| panic!("syn parses {}: {error}", disallowed.path));
-            let segments: Vec<String> = parsed
-                .segments
-                .iter()
-                .map(|segment| segment.ident.to_string())
-                .collect();
-            let names: Vec<&str> = segments.iter().map(String::as_str).collect();
-            match names.as_slice() {
-                ["ntex", "web", name] => Named::NtexWeb((*name).to_owned()),
-                ["leptos_ntex_unofficial", "request", name] => {
-                    Named::Request(format!("request::{name}"))
-                }
-                ["leptos_ntex_unofficial", "request", owner, name] => {
-                    Named::Request(format!("{owner}::{name}"))
-                }
-                ["ntex", "web", "dev", owner, name] | ["ntex", "web", owner, name] => {
-                    Named::NtexWeb(format!("{owner}::{name}"))
-                }
-                _ => panic!(
-                    "the rule reads disallowed methods of the forms ntex::web::<name>, \
-                     ntex::web::<Owner>::<name>, ntex::web::dev::<Owner>::<name>, \
-                     leptos_ntex_unofficial::request::<name> and \
-                     leptos_ntex_unofficial::request::<Type>::<name>; revisit it for {}",
-                    disallowed.path
-                ),
-            }
+        .filter_map(|disallowed| match entry(&disallowed.path, &roots) {
+            Entry::Compared(named) => Some(named),
+            Entry::Unrelated => None,
         })
         .collect()
 }
@@ -1069,7 +1172,7 @@ fn functions_taking_route_guards_allowed() -> Vec<String> {
         .collect()
 }
 
-/// The `disallowed-methods` entries that name no function of
+/// The functions of [`disallowed_methods`] that are not functions of
 /// [`public_binding_functions`] or [`public_functions_taking_route_guards`].
 fn disallowed_methods_binding_nothing() -> Vec<String> {
     let named: BTreeSet<String> = public_binding_functions()
@@ -1192,7 +1295,7 @@ lets_expect! {
         }
     }
 
-    expect(disallowed_methods_binding_nothing()) as the_disallowed_methods_of_the_production_lint {
+    expect(disallowed_methods_binding_nothing()) as the_disallowed_methods_of_ntex_web_in_the_production_lint {
         to name_each_a_public_function_of_ntex_web_that_takes_a_handler_an_answering_service_or_the_guards_of_a_route {
             equal(Vec::<String>::new())
         }
@@ -1210,6 +1313,49 @@ lets_expect! {
 
     expect(functions_taking_route_guards_allowed()) as the_public_functions_of_ntex_web_that_call_take_guards {
         to are_each_a_disallowed_method_of_the_production_lint { equal(Vec::<String>::new()) }
+    }
+
+    expect(entry_of(path)) as a_disallowed_method_of_the_production_lint {
+        let path = "ntex::web::to";
+
+        to is_compared_as_a_function_of_ntex_web { equal(Entry::Compared(Named::NtexWeb("to".to_owned()))) }
+
+        when it_names_a_method_of_ntex_web {
+            let path = "ntex::web::App::route";
+            to is_compared_as_that_method { equal(Entry::Compared(Named::NtexWeb("App::route".to_owned()))) }
+        }
+        when it_names_a_method_of_ntex_web_dev {
+            let path = "ntex::web::dev::WebServiceAdapter::finish";
+            to is_compared_as_that_method { equal(Entry::Compared(Named::NtexWeb("WebServiceAdapter::finish".to_owned()))) }
+        }
+        when it_names_a_function_of_the_request_module {
+            let path = "leptos_ntex_unofficial::request::f";
+            to is_compared_as_that_function { equal(Entry::Compared(Named::Request("request::f".to_owned()))) }
+        }
+        when it_names_a_method_of_the_request_module {
+            let path = "leptos_ntex_unofficial::request::Request::new";
+            to is_compared_as_that_method { equal(Entry::Compared(Named::Request("Request::new".to_owned()))) }
+        }
+        when it_names_a_library_that_does_not_depend_on_ntex_or_on_this_package {
+            let path = "leptos_router::location::RequestUrl::new";
+            to is_not_compared { equal(Entry::Unrelated) }
+        }
+        when it_names_another_module_of_ntex {
+            let path = "ntex::http::Response::new";
+            to panic
+        }
+        when it_names_another_module_of_this_package {
+            let path = "leptos_ntex_unofficial::render::f";
+            to panic
+        }
+        when it_names_a_library_that_depends_on_ntex {
+            let path = "ntex_files::NamedFile::open";
+            to panic
+        }
+        when it_names_no_library_that_cargo_resolves {
+            let path = "std::io::stderr";
+            to panic
+        }
     }
 
     expect(functions_of_taking_route_guards(source)) as a_declared_function_that_calls_take_guards {

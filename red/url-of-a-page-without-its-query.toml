@@ -1,0 +1,12 @@
+about = "the URL of a page rendered for each request leaves out the query of the request"
+spec = "src/tests/page_paths.rs"
+target = "lib"
+fails = [
+    "tests::page_paths::expect_the_url_of_a_page::when_a_query_is_present::to_includes_the_query",
+    "tests::page_paths::expect_the_url_of_a_page::when_the_query_is_not_in_the_canonical_spelling_of_a_path::to_keeps_the_query_as_it_is_spelled",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "        Ok(Self::new(&route, req.query_string()))\n"
+replace = "        Ok(Self::new(&route, \"\"))\n"

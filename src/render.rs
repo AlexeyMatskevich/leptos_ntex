@@ -13,28 +13,61 @@ use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
 use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply};
+use crate::path::{PathRefusal, RoutePath};
 use crate::request::Request;
 use crate::response::{ResponseOptions, redirect};
 
-pub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {
-    let path = req.path();
-    let query = req.query_string();
-    if query.is_empty() {
-        format!("http://leptos{path}")
-    } else {
-        format!("http://leptos{path}?{query}")
+/// The URL that the Leptos router of a page reads: `http://leptos`, then a
+/// [`RoutePath`], then `?` and a query when the query is not empty.
+#[derive(Debug)]
+pub(crate) struct PageUrl(String);
+
+impl PageUrl {
+    /// The URL of the request `req`: its path and its query as the request
+    /// spells them.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`RoutePath::canonical`] of the path of `req`, and
+    /// [`PathRefusal::NotCanonical`] when that path is not the spelling that
+    /// [`RoutePath::canonical`] gives it.
+    pub(crate) fn of(req: &HttpRequest) -> Result<Self, PathRefusal> {
+        let route = RoutePath::canonical(req.path())?;
+        if route.as_str() != req.path() {
+            return Err(PathRefusal::NotCanonical);
+        }
+        Ok(Self::new(&route, req.query_string()))
+    }
+
+    /// The URL of `route` with `query`.
+    pub(crate) fn new(route: &RoutePath, query: &str) -> Self {
+        let path = route.as_str();
+        Self(if query.is_empty() {
+            format!("http://leptos{path}")
+        } else {
+            format!("http://leptos{path}?{query}")
+        })
+    }
+
+    /// The URL as text.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
 /// Provides the contexts of a render of the request `req`, whose URL, as
-/// the Leptos router sees it, is `url`.
+/// the Leptos router reads it, is `url`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the adapter provides the URL of a page here"
+)]
 pub(crate) fn provide_contexts(
-    url: &str,
+    url: &PageUrl,
     req: Request,
     meta_context: &ServerMetaContext,
     res_options: &ResponseOptions,
 ) {
-    provide_context(RequestUrl::new(url));
+    provide_context(RequestUrl::new(url.as_str()));
     provide_context(meta_context.clone());
     provide_context(res_options.clone());
     provide_context(req);
@@ -138,7 +171,10 @@ where
 /// [`ntex::web::types::Payload`] and passes with `into_inner`. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what the future does with that body, and what it answers when that
-/// body fails before the response of the page is ready.
+/// body fails before the response of the page is ready. The section "Static
+/// routes and deployment" of [the crate documentation](crate) gives the path
+/// that the Leptos router of the page reads, and names requests `req` for
+/// which the future renders no page.
 ///
 /// ```no_run
 /// use futures::{StreamExt, stream::once};
@@ -215,7 +251,8 @@ where
 }
 
 /// The reply of the page that `app_fn` renders for the request that
-/// `entered` admitted, or the reply of the refusal of its admission.
+/// `entered` admitted, or the reply of the refusal of its admission or of
+/// its URL by `Entered::url`.
 #[allow(clippy::type_complexity)]
 async fn page<IV>(
     additional_context: impl FnOnce() + 'static + Send,
@@ -234,12 +271,15 @@ where
         Ok(entered) => entered,
         Err(refusal) => return Reply::refused(refusal, None),
     };
+    let url = match entered.url() {
+        Ok(url) => url,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
     let is_island_router_navigation =
         cfg!(feature = "islands-router") && entered.http().headers().contains_key("Islands-Router");
     let res_options = ResponseOptions::default();
     let (meta_context, meta_output) = ServerMetaContext::new();
 
-    let url = entered.url();
     let req_ctx = entered.request();
     let scope = req_ctx.scope();
     let cx = {
@@ -268,7 +308,9 @@ where
 }
 
 /// Returns an ntex [`Route`] that responds to a request for the given
-/// [`Method`] by rendering your app as an out-of-order HTML stream.
+/// [`Method`] by rendering your app as an out-of-order HTML stream, other
+/// than to a request to which the section "Static routes and deployment" of
+/// [the crate documentation](crate) gives an answer without a page.
 ///
 /// The stream includes fallback content for any `<Suspense/>` nodes, is
 /// immediately interactive, and requires some client-side JavaScript.
@@ -298,7 +340,9 @@ where
 }
 
 /// Returns an ntex [`Route`] that responds by rendering your app as an
-/// in-order HTML stream.
+/// in-order HTML stream, other than to a request to which the section "Static
+/// routes and deployment" of [the crate documentation](crate) gives an answer
+/// without a page.
 ///
 /// The stream pauses at each `<Suspense/>` node and waits for it to resolve
 /// before sending down its HTML. The app becomes interactive only once it
@@ -324,7 +368,9 @@ where
 }
 
 /// Returns an ntex [`Route`] that renders the app asynchronously, emitting a
-/// single HTML body once every `async` resource has loaded.
+/// single HTML body once every `async` resource has loaded, other than for a
+/// request to which the section "Static routes and deployment" of
+/// [the crate documentation](crate) gives an answer without a page.
 ///
 /// # Panics
 ///
@@ -693,14 +739,6 @@ mod tests {
                 to disables_out_of_order_only_with_the_feature_enabled {
                     equal((StatusCode::OK, Some(!cfg!(feature = "islands-router"))))
                 }
-            }
-        }
-        expect(leptos_corrected_path(&test::TestRequest::default().uri(uri).to_http_request())) as leptos_request_url {
-            let uri = "/p";
-            to preserves_the_path_without_a_query_separator { equal("http://leptos/p".to_string()) }
-            when a_query_is_present {
-                let uri = "/p?q=1&x=2";
-                to includes_the_complete_query { equal("http://leptos/p?q=1&x=2".to_string()) }
             }
         }
     }

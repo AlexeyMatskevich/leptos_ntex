@@ -269,6 +269,22 @@ lets_expect! {
             let request = FileRequest { uri: "/assets/css/app.css".into(), ..Default::default() };
             to serves_the_nested_file { have(status) equal(StatusCode::OK), have(body) equal("body{color:red}".to_owned()) }
         }
+        when a_single_dot_segment_comes_before_the_file {
+            let request = FileRequest { uri: "/./hello.txt".into(), ..Default::default() };
+            to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+            when the_method_is_head {
+                let request = FileRequest { uri: "/./hello.txt".into(), method: HttpMethod::HEAD, ..Default::default() };
+                to answers_with_the_head_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())), have(body) equal(String::new()) }
+            }
+        }
+        when a_letter_of_the_file_name_is_percent_encoded {
+            let request = FileRequest { uri: "/hell%6F.txt".into(), ..Default::default() };
+            to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+            when the_method_is_head {
+                let request = FileRequest { uri: "/hell%6F.txt".into(), method: HttpMethod::HEAD, ..Default::default() };
+                to answers_with_the_head_of_the_file { have(status) equal(StatusCode::OK), have(content_type) equal(Some("text/plain".to_owned())), have(body) equal(String::new()) }
+            }
+        }
         when the_target_is_a_well_known_resource {
             let request = FileRequest { uri: "/.well-known/acme-challenge/token".into(), ..Default::default() };
             to serves_the_proof { have(status) equal(StatusCode::OK), have(body) equal("acme-proof".to_owned()) }
@@ -280,10 +296,18 @@ lets_expect! {
     expect(run_ntex(file_request(request))) as the_rejected_file_path_response {
         let uri = "/../secret.txt";
         let request = FileRequest { uri: uri.into(), ..Default::default() };
-        to rejects_parent_traversal { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+        to rejects_parent_traversal { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
+        when the_method_is_head {
+            let request = FileRequest { uri: uri.into(), method: HttpMethod::HEAD, ..Default::default() };
+            to rejects_parent_traversal { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
+        }
         when parent_is_percent_encoded {
             let uri = "/%2e%2e/secret.txt";
-            to rejects_encoded_parent { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
+            to rejects_encoded_parent { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
+            when the_method_is_head {
+                let request = FileRequest { uri: uri.into(), method: HttpMethod::HEAD, ..Default::default() };
+                to rejects_encoded_parent { have(status) equal(StatusCode::NOT_FOUND), have(content_type) equal(None), have(body) equal(String::new()) }
+            }
         }
         when the_path_has_an_absolute_root_shape {
             let uri = "/etc/passwd";

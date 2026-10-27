@@ -239,6 +239,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Render no page in the routes that render a page for each request for a
+  request whose path is not in its canonical spelling or has a segment that
+  decodes to `.` or `..`. The section Static routes and
+  deployment of [README.md](README.md) names these routes, gives the
+  canonical spelling, and gives their answer to such a request. 0.8.0 handed
+  the Leptos router of these routes the path as the request spelled it.
+  `leptos_router` 0.8.15 reads that URL with the `url` crate 2.5.8, which
+  removes a `.` segment and a `..` segment with the segment before it, with
+  their dots spelled `.`, `%2e` or `%2E`, and reads `\` as `/`: for a request
+  for `/<prefix>/../admin`, `/<prefix>/%2e%2E/admin`, `/<prefix>/.%2e/admin`
+  or `/<prefix>/..\admin` to one of these routes mounted at
+  `/<prefix>/{tail}*`, with a `<prefix>` of ASCII letters, `-` and `_`, the
+  Leptos router read the path `/admin`.
+  `leptos_router` 0.8.15 matches the Leptos routes against the path as it
+  reads it: with the Leptos routes `/:prefix/about` and `/:prefix/:slug`, a
+  request for `/<prefix>/%61bout`, whose canonical spelling is
+  `/<prefix>/about`, rendered `/:prefix/:slug`.
 - Refuse the path value `/<TAB>/other.test/form` in the same-origin check of
   the form redirect of a server function, which accepted it in 0.8.0: against
   an `http` base, the `url` crate, a parser of the WHATWG URL Standard,

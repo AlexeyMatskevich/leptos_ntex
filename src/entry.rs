@@ -468,10 +468,14 @@ impl Entered {
         self.request.clone()
     }
 
-    /// The URL that the Leptos router sees for the request, read from the
-    /// native request.
-    pub(crate) fn url(&self) -> String {
-        crate::render::leptos_corrected_path(&self.http)
+    /// The URL that the Leptos router of a page of the request reads, by
+    /// [`PageUrl::of`](crate::render::PageUrl::of).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::NotFound`] when `PageUrl::of` refuses the request.
+    pub(crate) fn url(&self) -> Result<crate::render::PageUrl, Refusal> {
+        crate::render::PageUrl::of(&self.http).map_err(|_| Refusal::NotFound)
     }
 }
 
@@ -560,7 +564,8 @@ impl std::fmt::Display for NotEntered {
 /// [`static_render_request`](crate::synthetic::static_render_request)
 /// builds, registered in `owner`, the request scope that owns the render,
 /// whichever scope is current on this thread; with it, the URL that the
-/// Leptos router sees for it.
+/// Leptos router reads for it, [`PageUrl::new`](crate::render::PageUrl::new)
+/// of `route` and the query of that request.
 ///
 /// # Errors
 ///
@@ -573,9 +578,9 @@ impl std::fmt::Display for NotEntered {
 pub(crate) fn enter_synthetic(
     owner: ScopeId,
     route: &RoutePath,
-) -> Result<(Request, String), NotEntered> {
+) -> Result<(Request, crate::render::PageUrl), NotEntered> {
     let synthetic = crate::synthetic::static_render_request(route).map_err(NotEntered::Target)?;
-    let url = crate::render::leptos_corrected_path(&synthetic);
+    let url = crate::render::PageUrl::new(route, synthetic.query_string());
     let request = Request::try_new_in(owner, &synthetic).map_err(NotEntered::Scope)?;
     Ok((request, url))
 }

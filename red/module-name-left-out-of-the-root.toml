@@ -5,5 +5,5 @@ fails = ["expect_the_public_items_of_this_crate::to_are_read_by_the_walk"]
 
 [[edit]]
 file = "src/render.rs"
-find = "pub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {\n"
-replace = "/// A probe.\npub fn probe() {}\n\npub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {\n"
+find = "pub(crate) fn async_stream_builder<IV>(\n"
+replace = "/// A probe.\npub fn probe() {}\n\npub(crate) fn async_stream_builder<IV>(\n"

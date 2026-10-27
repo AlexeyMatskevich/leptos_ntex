@@ -38,7 +38,9 @@ does; all of them adapted to ntex types:
 
 - **`file_and_error_handler` / `file_and_error_handler_with_context`.** A route
   that, for `GET` and `HEAD`, first tries to serve a file from
-  `options.site_root`, and on miss renders the shell with `404 Not Found`; the
+  `options.site_root`, and on miss renders the shell with `404 Not Found`,
+  other than as the section Static routes and deployment of
+  [README.md](README.md) gives; the
   documentation of `file_and_error_handler` names the methods that it takes. Serves the hit path with
   `ntex_files::NamedFile`; the sections "Status" and "Header fields" of the
   rustdoc of `ResponseOptions` say what the context of
@@ -443,6 +445,11 @@ islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
 - `StaticRouteGenerator` has no `generate` method: static generation runs
   through `try_generate`, which returns its report or its failures, where
   `generate` of `leptos_actix` 0.8.8 and `leptos_axum` 0.8.9 returns `()`.
+- The section Static routes and deployment of [README.md](README.md) gives
+  the path that the Leptos router of a page reads in the routes that render a
+  page for each request, and names requests for which these routes render
+  no page. `leptos_actix` 0.8.8 hands the Leptos router the path of the request
+  as it was spelled.
 - Static page paths: a static route answers a path whose last segment is
   `index`, a path with a segment ending in `.html` before its last segment,
   and a path with an empty segment before its last segment with 404 without

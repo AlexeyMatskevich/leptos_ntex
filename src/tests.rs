@@ -752,6 +752,7 @@ mod executor;
 mod file_fallback;
 mod method_ownership;
 mod owner_lifecycle;
+mod page_paths;
 mod panic_boundary;
 mod rendering;
 mod request_body_panics;

@@ -5,8 +5,8 @@ fails = ["expect_the_public_names_of_this_crate::to_have_each_a_class_in_the_sur
 
 [[edit]]
 file = "src/render.rs"
-find = "pub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {\n"
-replace = "/// A probe.\npub fn probe() {}\n\npub(crate) fn leptos_corrected_path(req: &HttpRequest) -> String {\n"
+find = "pub(crate) fn async_stream_builder<IV>(\n"
+replace = "/// A probe.\npub fn probe() {}\n\npub(crate) fn async_stream_builder<IV>(\n"
 
 [[edit]]
 file = "src/lib.rs"

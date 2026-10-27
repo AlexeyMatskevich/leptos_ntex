@@ -1,0 +1,21 @@
+about = "the URL of a page rendered for each request is built from the path as the request spells it where the canonical spelling refuses the path, so a path with a . or .. segment, or the asterisk-form target *, gets a URL, and a GET request whose path has such a segment is rendered with the segment resolved by the Leptos router"
+spec = "src/tests/page_paths.rs"
+target = "lib"
+fails = [
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_is_a_single_dot::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_dots_are_percent_encoded_in_mixed_case::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_second_dot_is_percent_encoded::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_first_dot_is_percent_encoded::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_a_single_dot_is_percent_encoded::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_follows_a_named_segment::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_a_single_dot_comes_before_it::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_answer_to_a_path_with_a_dot_segment::when_the_segment_is_the_last_one::to_is_404_with_an_empty_body",
+    "tests::page_paths::expect_the_url_of_a_page::when_the_path_has_a_dot_segment::to_is_refused_as_a_dot_segment",
+    "tests::page_paths::expect_the_url_of_a_page::when_the_target_is_the_asterisk_form::to_is_refused_as_not_absolute",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "        let route = RoutePath::canonical(req.path())?;\n"
+replace = "        let Ok(route) = RoutePath::canonical(req.path()) else {\n            return Ok(Self(format!(\"http://leptos{}\", req.path())));\n        };\n"

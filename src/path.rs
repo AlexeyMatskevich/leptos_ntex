@@ -1,5 +1,5 @@
 //! Files under a site root, named by the segments of a request path, and the
-//! spelling of a path that a static page is rendered for.
+//! spelling of a path that a page is rendered for.
 //!
 //! A [`Relative`] path is built only here, and only from names that
 //! [`storable`] accepts at their position below the site root.
@@ -25,6 +25,9 @@ pub(crate) enum PathRefusal {
     ForbiddenCharacter,
     /// The path is neither empty nor begins with `/`.
     NotAbsolute,
+    /// The path is not in the spelling that [`RoutePath::canonical`] gives
+    /// it.
+    NotCanonical,
     /// A segment that [`ArtifactPath::parse`] reserves: it would name the file
     /// of another static page, or a directory at the name of the file of
     /// another static page.
@@ -166,7 +169,8 @@ const ROUTE_ENCODED: &AsciiSet = &CONTROLS
     .add(b'{')
     .add(b'}');
 
-/// A path in the one spelling that a static page is rendered for.
+/// A path in the one spelling that a page is rendered for: the path of the
+/// URL that the Leptos router of a page reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoutePath(String);
 
