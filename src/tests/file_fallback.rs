@@ -72,7 +72,7 @@ async fn file_request(request: FileRequest) -> FileObservation {
     std::fs::write(root.join("app.js"), "console.log('plain');").unwrap();
     std::fs::write(root.join("app.js.br"), "br-bytes").unwrap();
     std::fs::write(root.join("app.js.gz"), "gzip-bytes").unwrap();
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     std::os::unix::fs::symlink(parent.join("secret.txt"), root.join("escape.txt")).unwrap();
     let options = LeptosOptions::builder()
         .output_name("file_contract")
@@ -320,7 +320,7 @@ lets_expect! {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 lets_expect! {
     expect(run_ntex(file_request(FileRequest { uri: "/escape.txt".into(), ..Default::default() }))) as the_external_symlink_response {
         to keeps_the_external_file_private { have(status) equal(StatusCode::NOT_FOUND), have(body.clone()) contains_text("Not Found Shell"), have(body) excludes_text("SECRET") }
@@ -903,7 +903,7 @@ lets_expect::lets_expect! {
         to keeps_partial_response_semantics { equal((StatusCode::PARTIAL_CONTENT,"world!".to_owned(),true,true,true)) }
     }
 }
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 lets_expect::lets_expect! {
     expect(run_ntex(boundary_file_response(true))) as the_pre_epoch_file_timestamp {
         to serves_without_panicking_in_etag_generation { equal((StatusCode::OK,"world!".to_owned(),false,false,false)) }

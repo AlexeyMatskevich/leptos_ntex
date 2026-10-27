@@ -1,0 +1,15 @@
+about = "Storage::open_on ignores `supported`, so with `supported` unset it creates the absent site root and its control record and returns the storage"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_storage_of_a_policy::when_the_target_does_not_implement_it::to_is_refused_before_an_entry_is_created",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = """        if !supported {
+            return Err(StaticStorageError::UnsupportedPlatform);
+        }
+"""
+replace = """        let _ = supported;
+"""

@@ -1,0 +1,11 @@
+about = "src/fs_boundary.rs gains an include! call, a shape whose conditionals the walk of the library sources does not read"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_walk_of_the_library_sources::to_meets_no_conditional_outside_its_area",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "pub(crate) fn open_regular("
+replace = "#[cfg(any())]\ninclude!(\"probe.rs\");\n\npub(crate) fn open_regular("

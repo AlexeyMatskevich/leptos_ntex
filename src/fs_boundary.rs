@@ -146,24 +146,10 @@ pub(crate) fn canonicalize_existing_prefix(
     Ok((canonical, suffix))
 }
 
-/// Durably records directory entry changes (renames, creations) below `dir`.
-///
-/// cap-std keeps directories as `O_PATH` handles where the platform offers
-/// them (Linux, Android, FreeBSD), and `fsync` refuses such a handle with
-/// `EBADF`; the directory is therefore reopened for reading through the same
-/// capability before it is synced.
-pub(crate) fn sync_dir(dir: &Dir) -> io::Result<()> {
-    dir.open(".")?.sync_all()
-}
-
 pub(crate) fn open_regular(dir: &Dir, path: &Path) -> io::Result<fs::File> {
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt;
-        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
-    }
+    crate::platform::nonblocking(&mut options);
     let file = dir.open_with(path, &options)?.into_std();
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
@@ -245,8 +231,7 @@ fn checked_lock_file(file: fs::File) -> Result<fs::File, LockEntryError> {
     if !metadata.is_file() {
         return Err(LockEntryError::NotRegular);
     }
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
+    if crate::platform::link_count(&metadata).is_some_and(|links| links != 1) {
         return Err(LockEntryError::Aliased);
     }
     Ok(file)
@@ -265,30 +250,17 @@ impl Anchor<'_> {
             Self::Capability(dir) => {
                 let mut options = OpenOptions::new();
                 options.read(true).write(write).create_new(create_new);
-                #[cfg(unix)]
-                {
-                    use cap_std::fs::OpenOptionsExt;
-                    options.custom_flags(lock_entry_flags());
-                }
+                crate::platform::unfollowed(&mut options);
                 Ok(dir.open_with(name, &options)?.into_std())
             }
             Self::Ambient(path) => {
                 let mut options = fs::OpenOptions::new();
                 options.read(true).write(write).create_new(create_new);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.custom_flags(lock_entry_flags());
-                }
+                crate::platform::unfollowed_by_path(&mut options);
                 options.open(path.join(name))
             }
         }
     }
-}
-
-#[cfg(unix)]
-fn lock_entry_flags() -> i32 {
-    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,7 +473,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "fs_boundary_specs.rs"]
-mod specs;

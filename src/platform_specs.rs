@@ -1,5 +1,6 @@
 use super::*;
-use crate::tests::temp_site_root;
+use crate::{fs_boundary::SiteRoot, tests::temp_site_root};
+use cap_std::ambient_authority;
 use lets_expect::lets_expect;
 
 /// How the directory handed to `sync_dir` was opened.

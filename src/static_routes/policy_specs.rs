@@ -250,7 +250,7 @@ fn poisoned_pool() -> Result<(bool, u64), String> {
     .map_err(|_| "the pool panicked".to_owned())
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 #[derive(Clone, Copy)]
 enum Binding {
     Initial,
@@ -259,7 +259,7 @@ enum Binding {
     Started,
     OtherRoot,
 }
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn binding(mode: Binding) -> (bool, bool) {
     crate::tests::run_ntex(async move {
         let root = crate::tests::temp_site_root("static_policy_binding");
@@ -316,7 +316,7 @@ fn binding(mode: Binding) -> (bool, bool) {
 }
 
 /// Where the future of `StaticRoutePolicy::open` is awaited.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 #[derive(Clone, Copy, Debug)]
 enum Awaited {
     /// Inside a running ntex System.
@@ -327,7 +327,7 @@ enum Awaited {
 }
 
 /// What the open of the storage meets.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 #[derive(Clone, Copy, Debug)]
 enum Installation {
     /// A root without a policy: the storage opens.
@@ -339,7 +339,7 @@ enum Installation {
 }
 
 /// What `StaticRoutePolicy::open` gave its caller.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 #[derive(Debug, PartialEq, Eq)]
 enum Opening {
     /// A policy.
@@ -351,7 +351,7 @@ enum Opening {
 }
 
 /// The thread on which the open of the storage started.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 #[derive(Debug, PartialEq, Eq)]
 enum Ran {
     /// The thread that polled the future of `StaticRoutePolicy::open`.
@@ -364,7 +364,7 @@ enum Ran {
 
 /// Awaits `StaticRoutePolicy::open` where `awaited` says, for a fresh root
 /// on which the open of the storage meets what `installation` says.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
     let root = crate::tests::temp_site_root("static_policy_opening");
     let path = root.to_path_buf();
@@ -418,10 +418,10 @@ fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
 }
 
 /// The message of the error of a policy installed with other limits.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 const ANOTHER_POLICY: &str = "static storage policy does not match the installed policy";
 /// The message of the error of an installation that panicked.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 const PANICKED: &str = "static policy installation did not complete: its blocking task panicked or its thread pool stopped";
 
 lets_expect! {
@@ -517,7 +517,7 @@ lets_expect! {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 lets_expect! {
     expect(binding(mode)) as static_policy_binding {
         let mode = Binding::Initial;
@@ -564,34 +564,7 @@ lets_expect! {
     }
 }
 
-#[cfg(not(unix))]
-fn unsupported_platform() -> (bool, usize) {
-    crate::tests::run_ntex(async {
-        let root = crate::tests::temp_site_root("unsupported_static_policy");
-        let result =
-            StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
-                .await;
-        (
-            matches!(
-                result,
-                Err(StaticPolicyError::Storage(
-                    StaticStorageError::UnsupportedPlatform
-                ))
-            ),
-            std::fs::read_dir(&*root).unwrap().count(),
-        )
-    })
-}
-#[cfg(not(unix))]
-lets_expect! {
-    expect(unsupported_platform()) as static_policy_platform {
-        when capability_identity_is_unsupported {
-            to refuses_installation_without_creating_control_state { equal((true, 0)) }
-        }
-    }
-}
-
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 lets_expect! {
     expect(opening(awaited, installation)) as static_policy_opening {
         let installation = Installation::Opens;

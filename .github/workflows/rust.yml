@@ -55,9 +55,10 @@ jobs:
           RUNTIME_FEATURE: ${{ matrix.runtime }}
         run: cargo test --locked --no-default-features --features "$FEATURES" --test locked_packages -- --ignored
 
-  # Compiles the library for a Windows target, so portable code cannot come to
-  # depend on an item that exists only on Unix. This job neither builds nor
-  # runs tests.
+  # Checks the library without its tests for x86_64-pc-windows-gnu, with each
+  # feature set of the matrix and with warnings denied, so a compiler error or
+  # warning in the library for that target fails the job. This job neither
+  # builds nor runs tests.
   non-unix:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -76,6 +77,7 @@ jobs:
       - name: Check that the library compiles outside Unix
         env:
           FEATURE_SET: ${{ matrix.features }}
+          RUSTFLAGS: "-D warnings"
         run: cargo check --locked --target x86_64-pc-windows-gnu --lib "$FEATURE_SET"
 
   # Runs `cargo update` on the committed Cargo.lock before the test step

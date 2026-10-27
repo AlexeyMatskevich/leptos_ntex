@@ -762,7 +762,7 @@ mod static_routes;
 mod task_ownership;
 mod task_panic_scope;
 mod unit_specs;
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 mod unwind_tables;
 mod waiting_work;
 mod websocket;

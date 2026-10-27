@@ -1,9 +1,8 @@
 use super::*;
-#[cfg(unix)]
 use crate::tests::temp_site_root;
 use lets_expect::*;
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn have_io_kind<T: fmt::Debug>(
     kind: io::ErrorKind,
 ) -> impl Fn(&Result<T, StaticStorageError>) -> AssertionResult {
@@ -15,7 +14,7 @@ fn have_io_kind<T: fmt::Debug>(
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 fn exceeded(resource: &'static str, limit: u64, required: u64) -> StaticStorageError {
     StaticStorageError::LimitExceeded {
         resource,
@@ -54,7 +53,7 @@ fn record(
     decode(&bytes).map(|record| record.limits)
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod filesystem {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -987,5 +986,55 @@ lets_expect! {
         when reserved_bytes_are_nonzero { let damage = Damage::Reserved; to rejects_unknown_record_fields { equal(Err(StaticStorageError::InvalidPolicy)) } }
         when the_record_has_trailing_bytes { let damage = Damage::Trailing; to rejects_trailing_data { equal(Err(StaticStorageError::InvalidPolicy)) } }
         when an_absent_limit_carries_a_value { let damage = Damage::AbsentValue; to rejects_ambiguous_limits { equal(Err(StaticStorageError::InvalidPolicy)) } }
+    }
+}
+
+/// The paths of the entries below `dir`, relative to it, sorted.
+fn entries_below(dir: &Path) -> Vec<String> {
+    fn collect(base: &Path, dir: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(base).unwrap();
+            found.push(relative.to_string_lossy().replace('\\', "/"));
+            if path.symlink_metadata().unwrap().is_dir() {
+                collect(base, &path, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(dir, dir, &mut found);
+    found.sort();
+    found
+}
+
+/// Opens the storage of a policy without limits for the site root `site`,
+/// which does not exist yet, in a new temporary directory, with `supported`
+/// as the answer to whether the target implements that storage; gives the
+/// outcome and [`entries_below`] the temporary directory.
+fn opened_on(supported: bool) -> (Result<(), StaticStorageError>, Vec<String>) {
+    let parent = temp_site_root("static_policy_platform");
+    let outcome =
+        Storage::open_on(supported, &parent.join("site"), StaticStorageLimits::new()).map(drop);
+    (outcome, entries_below(&parent))
+}
+
+lets_expect! {
+    expect(opened_on(supported)) as the_storage_of_a_policy {
+        let supported = true;
+
+        to is_installed_in_a_new_site_root {
+            equal((
+                Ok(()),
+                vec!["site".to_owned(), "site/.leptos-static-policy.lock".to_owned()],
+            ))
+        }
+
+        when the_target_does_not_implement_it {
+            let supported = false;
+
+            to is_refused_before_an_entry_is_created {
+                equal((Err(StaticStorageError::UnsupportedPlatform), Vec::<String>::new()))
+            }
+        }
     }
 }

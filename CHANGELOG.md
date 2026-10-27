@@ -262,11 +262,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Build on non-Unix targets again. 0.8.0 called two Unix-only storage methods
   from portable code, so the crate did not compile for Windows. CI now checks
-  that the library compiles for `x86_64-pc-windows-gnu`; the test suite is
-  still not run outside Unix. There, installing a storage policy remains
-  unsupported, and every hit on a static page that has metadata reads the
-  metadata and hashes the HTML again, because the memory of verified pairs
-  relies on Unix file identity.
+  that the library compiles for `x86_64-pc-windows-gnu` with warnings denied;
+  the test suite is still not run outside Unix. There, installing a storage
+  policy remains unsupported, and the adapter keeps no memory of verified
+  HTML/metadata pairs (README, "Static routes and deployment").
 - Render the page when the registry of lazy routes to prefetch or the split
   manifest cannot be read because its lock is held by a writer or was
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which

@@ -6,13 +6,10 @@ use std::{
     cell::{Cell, RefCell},
     ffi::OsStr,
     fmt, fs,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-
-#[cfg(unix)]
-use std::io::Write;
 
 const CONTROL: &str = ".leptos-static-policy.lock";
 const RECORD_LEN: usize = 40;
@@ -194,7 +191,6 @@ struct Record {
     generation: u64,
 }
 
-#[cfg(any(unix, test))]
 fn encode(limits: StaticStorageLimits) -> [u8; RECORD_LEN] {
     let mut bytes = [0; RECORD_LEN];
     bytes[..8].copy_from_slice(MAGIC);
@@ -245,7 +241,6 @@ fn read_record(file: &mut fs::File) -> Result<Option<Record>, StaticStorageError
         _ => Err(StaticStorageError::InvalidPolicy),
     }
 }
-#[cfg(unix)]
 fn write_generation(file: &mut fs::File, generation: u64) -> io::Result<()> {
     // Visibility to cooperating processes goes through the shared page cache;
     // durability is irrelevant, since every process restarts with an empty cache.
@@ -308,18 +303,7 @@ fn open_root(
 }
 
 fn same_root(first: &Dir, second: &Dir) -> Result<bool, StaticStorageError> {
-    #[cfg(unix)]
-    {
-        use cap_std::fs::MetadataExt;
-        let a = first.dir_metadata()?;
-        let b = second.dir_metadata()?;
-        Ok(a.dev() == b.dev() && a.ino() == b.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (first, second);
-        Err(StaticStorageError::UnsupportedPlatform)
-    }
+    crate::platform::same_dir(first, second)?.ok_or(StaticStorageError::UnsupportedPlatform)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,52 +328,57 @@ impl Storage {
         root: &Path,
         limits: StaticStorageLimits,
     ) -> Result<Self, StaticStorageError> {
+        Self::open_on(crate::platform::MANAGED_STORAGE, root, limits)
+    }
+    /// [`Storage::open`] when `supported` is set; otherwise
+    /// [`StaticStorageError::UnsupportedPlatform`], returned before an entry is
+    /// created. [`Storage::open`] passes [`crate::platform::MANAGED_STORAGE`].
+    fn open_on(
+        supported: bool,
+        root: &Path,
+        limits: StaticStorageLimits,
+    ) -> Result<Self, StaticStorageError> {
         #[cfg(test)]
         crate::checkpoint::blocking(
             crate::checkpoint::BlockingStep::PolicyStorageOpening,
             crate::checkpoint::Key::path(root),
         )?;
-        #[cfg(not(unix))]
-        {
-            let _ = (root, limits);
-            Err(StaticStorageError::UnsupportedPlatform)
+        if !supported {
+            return Err(StaticStorageError::UnsupportedPlatform);
         }
-        #[cfg(unix)]
-        {
-            let (dir, canonical) = open_root(root, StaticStorageError::UnsupportedRoot)?;
-            // Installation must not wait behind a publisher: a stalled lease
-            // (for example a descriptor inherited by a fork) would otherwise
-            // hang startup silently. Publication itself waits, see coordinate.
-            let mut control = lock_control(
-                open_control(Anchor::Capability(&dir), true)?,
-                LockMode::Exclusive,
-                false,
-            )?;
-            let previous = read_record(control.file_mut())?;
-            if previous.is_some_and(|previous| previous.limits != limits) {
-                return Err(StaticStorageError::PolicyMismatch);
-            }
-            let mut usage = inventory(&dir)?;
-            if previous.is_none() {
-                usage.bytes = add(usage.bytes, RECORD_LEN as u64)?;
-            }
-            check_limits(usage, limits)?;
-            let generation = match previous {
-                Some(previous) => previous.generation,
-                None => {
-                    control.file_mut().write_all(&encode(limits))?;
-                    control.file_mut().sync_all()?;
-                    crate::fs_boundary::sync_dir(&dir)?;
-                    0
-                }
-            };
-            Ok(Self(Arc::new(StorageInner {
-                dir,
-                canonical,
-                limits,
-                cached: Mutex::new(Some(Cached { generation, usage })),
-            })))
+        let (dir, canonical) = open_root(root, StaticStorageError::UnsupportedRoot)?;
+        // Installation must not wait behind a publisher: a stalled lease
+        // (for example a descriptor inherited by a fork) would otherwise
+        // hang startup silently. Publication itself waits, see coordinate.
+        let mut control = lock_control(
+            open_control(Anchor::Capability(&dir), true)?,
+            LockMode::Exclusive,
+            false,
+        )?;
+        let previous = read_record(control.file_mut())?;
+        if previous.is_some_and(|previous| previous.limits != limits) {
+            return Err(StaticStorageError::PolicyMismatch);
         }
+        let mut usage = inventory(&dir)?;
+        if previous.is_none() {
+            usage.bytes = add(usage.bytes, RECORD_LEN as u64)?;
+        }
+        check_limits(usage, limits)?;
+        let generation = match previous {
+            Some(previous) => previous.generation,
+            None => {
+                control.file_mut().write_all(&encode(limits))?;
+                control.file_mut().sync_all()?;
+                crate::platform::sync_dir(&dir)?;
+                0
+            }
+        };
+        Ok(Self(Arc::new(StorageInner {
+            dir,
+            canonical,
+            limits,
+            cached: Mutex::new(Some(Cached { generation, usage })),
+        })))
     }
     /// The canonical path of the managed root, which identifies the policy's
     /// scope inside a process.
@@ -601,16 +590,11 @@ impl PublicationGuard {
         let reclaimed = reclaim(found)?;
         Ok(Some(reclaimed))
     }
-    #[cfg(unix)]
     fn bump(&self) -> Result<(), StaticStorageError> {
         let next = add(self.generation.get(), 1)?;
         write_generation(self.control.borrow_mut().file_mut(), next)?;
         self.generation.set(next);
         Ok(())
-    }
-    #[cfg(not(unix))]
-    fn bump(&self) -> Result<(), StaticStorageError> {
-        Err(StaticStorageError::UnsupportedPlatform)
     }
     /// Records a completed publication: the site inventory changes exactly by
     /// the difference observed in the touched directory, so the cached total

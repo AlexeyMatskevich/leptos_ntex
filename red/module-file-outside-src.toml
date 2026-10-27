@@ -1,0 +1,11 @@
+about = "src/fs_boundary.rs gains a module whose path attribute names a file outside src/, which the walk of the library sources does not read"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_module_files_outside_src::to_are_the_test_support_alone",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "pub(crate) fn open_regular("
+replace = "#[cfg(any())]\n#[path = \"../README.md\"]\nmod probe;\n\npub(crate) fn open_regular("

@@ -1,0 +1,11 @@
+about = "open_regular in src/fs_boundary.rs is declared under a bare cfg(unix), a predicate that names the target in a file other than src/platform.rs"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_conditionals_of_the_library_sources::to_are_confined_to_the_platform_module",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "pub(crate) fn open_regular("
+replace = "#[cfg(unix)]\npub(crate) fn open_regular("

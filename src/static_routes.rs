@@ -238,7 +238,8 @@ fn static_work_key(path: &Path) -> StaticWorkKey {
     };
     let namespace = static_namespace(parent);
     let rule = ascii_case_rule(&namespace);
-    let stored = stored_entry_name(&namespace, name, rule).unwrap_or_else(|| name.to_os_string());
+    let stored = crate::platform::stored_entry_name(&namespace, name, |name| rule.fold(name))
+        .unwrap_or_else(|| name.to_os_string());
     let entry = namespace.join(rule.fold(&stored));
     let published = namespace.join(rule.fold(name));
     StaticWorkKey {
@@ -286,32 +287,10 @@ enum CaseRule {
 impl CaseRule {
     fn fold(self, name: &std::ffi::OsStr) -> std::ffi::OsString {
         match self {
-            CaseRule::Folds => map_ascii_case(name, |byte| byte.to_ascii_lowercase()),
+            CaseRule::Folds => {
+                crate::platform::map_ascii_case(name, |byte| byte.to_ascii_lowercase())
+            }
             CaseRule::Distinct | CaseRule::Unknown => name.to_os_string(),
-        }
-    }
-}
-
-fn map_ascii_case(name: &std::ffi::OsStr, map: impl Fn(u8) -> u8) -> std::ffi::OsString {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
-        std::ffi::OsString::from_vec(name.as_bytes().iter().copied().map(map).collect())
-    }
-    #[cfg(not(unix))]
-    {
-        match name.to_str() {
-            Some(name) => name
-                .chars()
-                .map(|char| {
-                    u8::try_from(char)
-                        .ok()
-                        .filter(u8::is_ascii)
-                        .map_or(char, |byte| char::from(map(byte)))
-                })
-                .collect::<String>()
-                .into(),
-            None => name.to_os_string(),
         }
     }
 }
@@ -322,7 +301,7 @@ fn has_ascii_letter(name: &std::ffi::OsStr) -> bool {
 
 fn swap_ascii_case(name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     has_ascii_letter(name).then(|| {
-        map_ascii_case(name, |byte| {
+        crate::platform::map_ascii_case(name, |byte| {
             if byte.is_ascii_uppercase() {
                 byte.to_ascii_lowercase()
             } else {
@@ -342,62 +321,24 @@ fn is_transient_publication_name(name: &std::ffi::OsStr) -> bool {
         && (bytes.ends_with(b".tmp") || bytes.windows(5).any(|window| window == b".tmp."))
 }
 
-#[cfg(unix)]
-type EntryIdentity = (u64, u64);
-#[cfg(not(unix))]
-type EntryIdentity = (
-    fs::FileType,
-    u64,
-    Option<std::time::SystemTime>,
-    Option<std::time::SystemTime>,
-);
-
-fn entry_identity(metadata: &fs::Metadata) -> EntryIdentity {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (metadata.dev(), metadata.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        (
-            metadata.file_type(),
-            metadata.len(),
-            metadata.modified().ok(),
-            metadata.created().ok(),
-        )
-    }
-}
-
 // Hard links share one identity while they remain separate entries.
 fn is_single_entry(metadata: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        metadata.is_dir() || metadata.nlink() == 1
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_dir()
-    }
+    metadata.is_dir() || crate::platform::link_count(metadata) == Some(1)
 }
 
 fn ascii_case_rule(namespace: &Path) -> CaseRule {
     let mut dir = namespace.to_path_buf();
-    #[cfg(unix)]
     let mut device = None;
     loop {
         match fs::symlink_metadata(&dir) {
             Ok(metadata) if metadata.is_dir() => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
+                if let Some(current) = crate::platform::device(&metadata) {
                     // A mounted root follows the rule of its own volume, not
                     // of the directory that holds its name.
-                    if device.is_some_and(|device| device != metadata.dev()) {
+                    if device.is_some_and(|device| device != current) {
                         return CaseRule::Unknown;
                     }
-                    device = Some(metadata.dev());
+                    device = Some(current);
                 }
                 match observe_case_rule(&dir) {
                     CaseRule::Unknown => {}
@@ -431,88 +372,26 @@ fn observe_case_rule(dir: &Path) -> CaseRule {
         if !is_single_entry(&original) {
             continue;
         }
-        let identity = entry_identity(&original);
+        let identity = crate::platform::entry_identity(&original);
         let swapped = fs::symlink_metadata(dir.join(swapped));
         // The entry must outlive both lookups: a removal in between would
         // make a missing swapped name look like a case-distinct namespace.
         let Ok(retained) = fs::symlink_metadata(dir.join(&name)) else {
             continue;
         };
-        if entry_identity(&retained) != identity {
+        if crate::platform::entry_identity(&retained) != identity {
             continue;
         }
         match swapped {
-            Ok(alias) if entry_identity(&alias) == identity => return CaseRule::Folds,
+            Ok(alias) if crate::platform::entry_identity(&alias) == identity => {
+                return CaseRule::Folds;
+            }
             Ok(_) => return CaseRule::Distinct,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return CaseRule::Distinct,
             Err(_) => continue,
         }
     }
     CaseRule::Unknown
-}
-
-// The stored spelling of an existing entry, without following a symlink.
-// `None` means the entry is missing or its spelling cannot be observed.
-#[cfg(unix)]
-fn stored_entry_name(
-    dir: &Path,
-    name: &std::ffi::OsStr,
-    rule: CaseRule,
-) -> Option<std::ffi::OsString> {
-    use std::os::unix::fs::{DirEntryExt, MetadataExt};
-    // A concurrent replacement between the lookup and the listing yields a
-    // new identity; the second attempt observes the replaced entry.
-    for _ in 0..2 {
-        let metadata = fs::symlink_metadata(dir.join(name)).ok()?;
-        let identity = entry_identity(&metadata);
-        let mut candidates = fs::read_dir(dir)
-            .ok()?
-            .flatten()
-            .filter(|entry| {
-                entry.ino() == metadata.ino()
-                    && fs::symlink_metadata(entry.path())
-                        .is_ok_and(|listed| entry_identity(&listed) == identity)
-            })
-            .map(|entry| entry.file_name())
-            .collect::<Vec<_>>();
-        match candidates.len() {
-            0 => continue,
-            1 => return candidates.pop(),
-            _ => {}
-        }
-        // Hard links: the requested spelling selects one of the entries.
-        if let Some(exact) = candidates.iter().find(|candidate| *candidate == name) {
-            return Some(exact.clone());
-        }
-        let folded = rule.fold(name);
-        let mut matching = candidates
-            .iter()
-            .filter(|candidate| rule.fold(candidate) == folded);
-        return match (matching.next(), matching.next()) {
-            (Some(candidate), None) => Some(candidate.clone()),
-            _ => Some(name.to_os_string()),
-        };
-    }
-    Some(name.to_os_string())
-}
-
-#[cfg(not(unix))]
-fn stored_entry_name(
-    dir: &Path,
-    name: &std::ffi::OsStr,
-    _rule: CaseRule,
-) -> Option<std::ffi::OsString> {
-    let metadata = fs::symlink_metadata(dir.join(name)).ok()?;
-    if metadata.is_symlink() {
-        return Some(name.to_os_string());
-    }
-    Some(
-        dir.join(name)
-            .canonicalize()
-            .ok()
-            .and_then(|canonical| canonical.file_name().map(std::ffi::OsStr::to_os_string))
-            .unwrap_or_else(|| name.to_os_string()),
-    )
 }
 
 impl StaticRuntime {
@@ -1091,33 +970,10 @@ mod verified {
     use super::*;
     use std::collections::HashMap;
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub(super) struct Identity {
-        device: u64,
-        inode: u64,
-        length: u64,
-        changed: (i64, i64),
-        modified: (i64, i64),
-    }
+    type Identity = crate::platform::FileIdentity;
 
     pub(super) fn identity(file: &fs::File) -> io::Result<Option<Identity>> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = file.metadata()?;
-            Ok(Some(Identity {
-                device: metadata.dev(),
-                inode: metadata.ino(),
-                length: metadata.len(),
-                changed: (metadata.ctime(), metadata.ctime_nsec()),
-                modified: (metadata.mtime(), metadata.mtime_nsec()),
-            }))
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = file;
-            Ok(None)
-        }
+        crate::platform::file_identity(file)
     }
 
     struct Entry {
@@ -1367,13 +1223,11 @@ async fn write_static_route_managed(
         let _publication = publication_lock(dir, true)?;
         dir.create_dir_all(METADATA_DIRECTORY)?;
         staged_metadata.publish()?;
-        #[cfg(unix)]
-        crate::fs_boundary::sync_dir(&dir.open_dir(METADATA_DIRECTORY)?)?;
+        crate::platform::sync_dir(&dir.open_dir(METADATA_DIRECTORY)?)?;
         #[cfg(test)]
         crate::checkpoint::blocking(BlockingStep::MetadataCommitted, Key::path(&file_path))?;
         staged_html.publish()?;
-        #[cfg(unix)]
-        crate::fs_boundary::sync_dir(dir)?;
+        crate::platform::sync_dir(dir)?;
         // The pair is published at this point. A pair that this cannot record
         // is verified by its first read instead, so a failure here does not
         // fail the publication.
@@ -1806,7 +1660,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(test, unix))]
     mod unix {
         use super::*;
         use std::io::Read;
@@ -2406,11 +2260,11 @@ mod publication_namespace_specs {
     enum Names {
         ShortCase,
         LongCase,
-        #[cfg(target_os = "macos")]
+        #[cfg(all(test, target_os = "macos"))]
         Unicode,
-        #[cfg(target_os = "macos")]
+        #[cfg(all(test, target_os = "macos"))]
         ShortThenLong,
-        #[cfg(target_os = "macos")]
+        #[cfg(all(test, target_os = "macos"))]
         LongThenShort,
     }
     impl Names {
@@ -2421,11 +2275,11 @@ mod publication_namespace_specs {
                     format!("P{}", "a".repeat(249)),
                     format!("p{}", "a".repeat(249)),
                 ),
-                #[cfg(target_os = "macos")]
+                #[cfg(all(test, target_os = "macos"))]
                 Self::Unicode => ("é".repeat(125), "e\u{301}".repeat(125)),
-                #[cfg(target_os = "macos")]
+                #[cfg(all(test, target_os = "macos"))]
                 Self::ShortThenLong => ("é".repeat(110), "e\u{301}".repeat(110)),
-                #[cfg(target_os = "macos")]
+                #[cfg(all(test, target_os = "macos"))]
                 Self::LongThenShort => ("e\u{301}".repeat(110), "é".repeat(110)),
             }
         }
@@ -2544,7 +2398,7 @@ mod publication_namespace_specs {
             }
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(all(test, target_os = "macos"))]
     lets_expect! {
         expect(run_ntex(successive_publications(names))) as unicode_static_publications {
             let names = Names::Unicode;
