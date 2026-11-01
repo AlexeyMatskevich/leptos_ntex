@@ -62,15 +62,16 @@ use or_poisoned::OrPoisoned;
 ///
 /// # Methods other than `GET` and `HEAD`
 ///
-/// The route of the scope takes a request of every method whose path is
-/// below the served directory: for the `site_pkg_dir` `pkg`, a path that
-/// begins with `/pkg/`. It answers such a request whose method is neither
-/// `GET` nor `HEAD` with `405 Method Not Allowed` and the field
-/// `Allow: GET, HEAD`. The rustdoc of
+/// The route of the scope takes a request of every method whose path matched
+/// the resource of the scope, a tail match of the path after the name of the
+/// served directory. The handler of the route answers such a request whose
+/// method is neither `GET` nor `HEAD` with `405 Method Not Allowed` and the
+/// field `Allow: GET, HEAD`. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what the route does with the body of an HTTP/1 request that nothing
 /// reads, and what it answers when that body fails before its handler
-/// answered.
+/// answered, and the section "Runtime and context" of the documentation of
+/// the crate what a panic of that body does.
 /// Registered with `App::service`, the scope for the
 /// `site_pkg_dir` `pkg` hands a request of each method for `/pkg`, the path
 /// of the directory without a trailing `/`, to the `default_service` of the
@@ -94,20 +95,14 @@ where
     // as `ntex_files::Files::new`, which canonicalizes its base at
     // construction: a deploy that swaps the root symlink needs a restart.
     let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
-    let scope = ntex::web::scope(prefix.clone());
+    let scope = ntex::web::scope(prefix);
     let route = crate::entry::plain_route::<Err, _, _, _>(
         crate::entry::Methods::GetAndHead,
         move |req: HttpRequest, ()| {
             let dir = dir.clone();
-            let prefix = prefix.clone();
             let canon_root = canon_root.clone();
             async move {
-                let raw_path = req
-                    .uri()
-                    .path()
-                    .strip_prefix(&prefix)
-                    .unwrap_or("/")
-                    .to_owned();
+                let raw_path = package_tail(&req).to_owned();
                 let encodings = accepted_encodings(&req);
                 let opened = ntex::rt::spawn_blocking(move || {
                     let asset = crate::path::AssetPath::parse(&raw_path, depth).ok()?;
@@ -133,10 +128,27 @@ where
         },
     );
     scope.service(crate::entry::resource(
-        "/{tail}*",
+        &format!("/{{{PACKAGE_TAIL}}}*"),
         vec![route],
         crate::entry::Unlisted::MethodNotAllowed,
     ))
+}
+
+/// The name of the tail match of the resource of [`site_pkg_dir_service`].
+const PACKAGE_TAIL: &str = "tail";
+
+/// The percent-encoded part of the path of `req` that the tail match of the
+/// resource of [`site_pkg_dir_service`] took: the last parameter named
+/// [`PACKAGE_TAIL`] in the match of `req`. ntex-router 1.1.0 appends the
+/// parameters of each scope and resource of a match in the order in which
+/// they match, so a scope around the package scope with a parameter of that
+/// name puts its own before the one of the resource.
+fn package_tail(req: &HttpRequest) -> &str {
+    req.match_info()
+        .iter()
+        .filter(|(name, _)| *name == PACKAGE_TAIL)
+        .last()
+        .map_or("", |(_, value)| value)
 }
 
 /// A [`Route`] for requests of every method. To a `GET` or `HEAD` request it

@@ -1,0 +1,38 @@
+about = "the route of the package scope names the file by the request path after the prefix of the package scope cut from the start of the whole path, so a scope around it at a place that Mount of the spec names, or the spelling %70kg of the directory pkg, leaves the path of another file or of no file"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    let scope = ntex::web::scope(prefix);"
+replace = "    let scope = ntex::web::scope(prefix.clone());"
+
+[[edit]]
+file = "src/files.rs"
+find = """
+            let canon_root = canon_root.clone();
+            async move {
+                let raw_path = package_tail(&req).to_owned();
+"""
+replace = """
+            let canon_root = canon_root.clone();
+            let prefix = prefix.clone();
+            async move {
+                let raw_path = req
+                    .uri()
+                    .path()
+                    .strip_prefix(&prefix)
+                    .unwrap_or("/")
+                    .to_owned();
+"""

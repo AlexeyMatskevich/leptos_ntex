@@ -320,9 +320,10 @@ the 101: ntex discards that response once the connection is taken.
 
 ## File serving and static publication
 
-URL components are decoded once and reject `..`, hidden names, separators
-and control characters; `.well-known` is allowed only as the directory in the
-first segment. The actual opens are relative to directory capabilities:
+The segments of a request path by which the adapter names a file are decoded
+once and reject `..`, hidden names, separators and control characters;
+`.well-known` is allowed only as the directory in the first segment below the
+site root. The actual opens are relative to directory capabilities:
 canonicalization alone is not an authorization check across a concurrent path
 replacement. Internal symlinks remain usable when their resolved target is
 inside the root. On Unix, nonblocking opens followed by regular-file checks

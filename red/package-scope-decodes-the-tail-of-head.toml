@@ -1,0 +1,20 @@
+about = "the route of the package scope percent-decodes the value of its tail match before it names the file for a HEAD request alone, so for HEAD %2561pp.js names the file app.js instead of %61pp.js while GET is answered as before, with the package scope registered at each place that Mount of the spec names"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_package_scope_mount::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                let raw_path = package_tail(&req).to_owned();\n"
+replace = "                let raw_path = if req.method() == ntex::http::Method::HEAD {\n                    percent_encoding::percent_decode_str(package_tail(&req))\n                        .decode_utf8_lossy()\n                        .into_owned()\n                } else {\n                    package_tail(&req).to_owned()\n                };\n"

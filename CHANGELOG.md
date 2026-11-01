@@ -83,7 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before the last one that ends with `.html` another name, for example
   `/docs/guide/x` in place of `/docs/guide.html/x`.
 - Refuse a path whose decoded segments hold a control character in static
-  routes, `file_and_error_handler`, `file_and_error_handler_with_context` and
+  routes, `file_and_error_handler` and `file_and_error_handler_with_context`,
+  and a path below the package directory whose decoded segments hold one in
   `site_pkg_dir_service`. A static route answers such a request with 404
   without rendering, and `StaticRouteGenerator::try_generate` returns such a
   resolved path among its failures without publishing it. 0.8.0 refused only
@@ -844,6 +845,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of its response sees then, and when the regeneration streams of a static
   page that wait then are dropped. In 0.8.0 the close of a `RequestScope`
   marked it closed and released its native requests.
+- Name the file in the route of `site_pkg_dir_service` by the part of the
+  request path that the tail match of its own resource took, not by the
+  request path after `/` and the name of the directory. For the
+  `site_pkg_dir` `pkg`, 0.8.0 answered `GET /app/pkg/app.js` with 404 inside
+  `scope("/app")`, and looked for the file `pkg/pkg/app.js` of the site root
+  for `GET /pkg/pkg/app.js` inside `scope("/pkg")`.
 
 ### Changed
 

@@ -1,0 +1,20 @@
+about = "the route of the package scope takes the first parameter named tail of the match, so inside scope(\"/{tail}\"), the place that Mount of the spec names whose parameter has that name, asked with the value app.js, it names the file app.js for each path below the directory that the spec asks for"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = """
+    req.match_info()
+        .iter()
+        .filter(|(name, _)| *name == PACKAGE_TAIL)
+        .last()
+        .map_or("", |(_, value)| value)
+"""
+replace = """
+    req.match_info().get(PACKAGE_TAIL).unwrap_or("")
+"""

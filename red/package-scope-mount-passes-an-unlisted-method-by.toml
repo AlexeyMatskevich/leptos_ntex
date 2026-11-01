@@ -1,0 +1,20 @@
+about = "the resource of site_pkg_dir_service is built for Unlisted::ToFallback, so a request whose method its route does not take passes the resource by, with the package scope registered at each place that Mount of the spec names"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_package_scope_mount::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        vec![route],\n        crate::entry::Unlisted::MethodNotAllowed,\n"
+replace = "        vec![route],\n        crate::entry::Unlisted::ToFallback,\n"

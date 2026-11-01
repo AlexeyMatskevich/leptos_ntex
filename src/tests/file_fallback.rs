@@ -1,7 +1,11 @@
 use super::*;
 use lets_expect::lets_expect;
 use ntex::{
-    http::{Method as HttpMethod, StatusCode, header},
+    http::{
+        Method as HttpMethod, StatusCode,
+        body::{BodySize, MessageBody},
+        header,
+    },
     web::{App as NtexApp, test},
 };
 
@@ -2046,6 +2050,252 @@ mod methods {
             when the_path_is_a_file_of_the_package_directory {
                 let target = Target::AFileOfThePackageDirectory;
                 to are_both_405 { equal(Ok(vec![405, 405])) }
+            }
+        }
+    }
+}
+
+/// Where the application registers `site_pkg_dir_service` for the directory
+/// `pkg`.
+#[derive(Clone, Copy, Debug)]
+enum Mount {
+    /// With `App::service`.
+    TheApp,
+    /// Inside `scope("/app")`.
+    AScope,
+    /// Inside `scope("/pkg")`, a scope with the name of the directory.
+    AScopeWithTheNameOfTheDirectory,
+    /// Inside `scope("/{tail}")`, a scope whose path is a parameter with the
+    /// name of the tail match of the route of the package scope, asked with
+    /// the value `app.js`, the name of a file of the directory.
+    AScopeOfAParameterNamedTail,
+    /// Inside `scope("/v1")`, inside `scope("/app")`.
+    TwoScopes,
+}
+
+/// How the path of a request spells the segment of the directory `pkg`.
+#[derive(Clone, Copy, Debug)]
+enum Spelling {
+    /// `pkg`.
+    AsNamed,
+    /// `%70kg`, which percent-encodes its first letter.
+    PercentEncoded,
+}
+
+/// The paths below the directory that [`package_mount_answers`] asks for,
+/// in the order of its answers: paths of one and of three segments, the
+/// directory itself, and paths of one and of two segments whose last
+/// segment `%2561pp.js` is `%61pp.js` decoded once and `app.js` decoded
+/// twice, where the directory holds a file for each of the four names.
+const BELOW_THE_PACKAGE_DIRECTORY: [&str; 5] = [
+    "app.js",
+    "snippets/dep/inline0.js",
+    "",
+    "%2561pp.js",
+    "snippets/%2561pp.js",
+];
+
+/// The files of the directory `pkg` of [`package_mount_answers`]. The body
+/// of each is `FILE pkg/` and its name, so their lengths differ from each
+/// other.
+const PACKAGE_FILES: [&str; 6] = [
+    "app.js",
+    "snippets/dep/inline0.js",
+    "pkg/app.js",
+    "%61pp.js",
+    "snippets/%61pp.js",
+    "snippets/app.js",
+];
+
+/// The methods other than `GET` and `HEAD` of the requests of
+/// [`package_mount_answers`], in the order of its answers.
+const OTHER_METHODS: [&str; 6] = ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"];
+
+/// The answers of [`package_mount_answers`].
+#[derive(Debug)]
+struct MountAnswers {
+    /// For each path below the directory, the method, the status, the size
+    /// of the body that the response reports and the body of the answer to
+    /// `GET` and to `HEAD`.
+    files: Vec<(&'static str, &'static str, u16, BodySize, String)>,
+    /// For each path below the directory, each method of [`OTHER_METHODS`],
+    /// the status and the `Allow` field of the answer.
+    other_methods: Vec<(&'static str, &'static str, u16, Option<String>)>,
+}
+
+/// The answers to requests of `GET`, `HEAD` and each method of
+/// [`OTHER_METHODS`] for each path of [`BELOW_THE_PACKAGE_DIRECTORY`] below
+/// the directory `pkg`, spelled as `spelling` says, from an application
+/// whose default service answers `418` and which registers
+/// `site_pkg_dir_service` for that directory where `mount` says. The
+/// directory holds the files of [`PACKAGE_FILES`].
+async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers {
+    let root = temp_site_root("package_mount");
+    for file in PACKAGE_FILES {
+        let path = root.join("pkg").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("FILE pkg/{file}")).unwrap();
+    }
+    let options = LeptosOptions::builder()
+        .output_name("package_mount")
+        .site_root(root.to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build();
+    let package = crate::site_pkg_dir_service::<ntex::web::DefaultError>(&options);
+    let app = NtexApp::new().default_service(ntex::web::to(|| async {
+        ntex::web::HttpResponse::build(StatusCode::IM_A_TEAPOT).finish()
+    }));
+    // The part of the path of a request before the segment of the directory.
+    let prefix = match mount {
+        Mount::TheApp => "",
+        Mount::AScope => "/app",
+        Mount::AScopeWithTheNameOfTheDirectory => "/pkg",
+        Mount::AScopeOfAParameterNamedTail => "/app.js",
+        Mount::TwoScopes => "/app/v1",
+    };
+    let app = match mount {
+        Mount::TheApp => app.service(package),
+        Mount::AScope => app.service(ntex::web::scope("/app").service(package)),
+        Mount::AScopeWithTheNameOfTheDirectory => {
+            app.service(ntex::web::scope("/pkg").service(package))
+        }
+        Mount::AScopeOfAParameterNamedTail => {
+            app.service(ntex::web::scope("/{tail}").service(package))
+        }
+        Mount::TwoScopes => {
+            app.service(ntex::web::scope("/app").service(ntex::web::scope("/v1").service(package)))
+        }
+    };
+    let directory = match spelling {
+        Spelling::AsNamed => "pkg",
+        Spelling::PercentEncoded => "%70kg",
+    };
+    let app = test::init_service(app).await;
+    let mut answers = MountAnswers {
+        files: Vec::new(),
+        other_methods: Vec::new(),
+    };
+    for below in BELOW_THE_PACKAGE_DIRECTORY {
+        for method in ["GET", "HEAD"].into_iter().chain(OTHER_METHODS) {
+            let request = test::TestRequest::with_uri(&format!("{prefix}/{directory}/{below}"))
+                .method(HttpMethod::from_bytes(method.as_bytes()).unwrap())
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            let status = response.status().as_u16();
+            let size = response.response().body().size();
+            let allow = response
+                .headers()
+                .get(header::ALLOW)
+                .map(|value| value.to_str().unwrap().to_owned());
+            let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+            if OTHER_METHODS.contains(&method) {
+                answers.other_methods.push((below, method, status, allow));
+            } else {
+                answers.files.push((below, method, status, size, body));
+            }
+        }
+    }
+    drop(root);
+    answers
+}
+
+/// The answers to `GET` and `HEAD` of [`package_mount_answers`] that serve
+/// the file of the directory that each path below it names, with the size of
+/// that file and with its body for `GET` alone, and answer the path of the
+/// directory itself with the `404` of the package scope.
+fn the_files_below_the_package_directory()
+-> Vec<(&'static str, &'static str, u16, BodySize, String)> {
+    let mut answers = Vec::new();
+    for (below, body) in [
+        ("app.js", "FILE pkg/app.js"),
+        (
+            "snippets/dep/inline0.js",
+            "FILE pkg/snippets/dep/inline0.js",
+        ),
+        ("", ""),
+        ("%2561pp.js", "FILE pkg/%61pp.js"),
+        ("snippets/%2561pp.js", "FILE pkg/snippets/%61pp.js"),
+    ] {
+        if body.is_empty() {
+            answers.push((below, "GET", 404, BodySize::Empty, String::new()));
+            answers.push((below, "HEAD", 404, BodySize::Empty, String::new()));
+        } else {
+            let size = BodySize::Sized(body.len() as u64);
+            answers.push((below, "GET", 200, size, body.to_owned()));
+            answers.push((below, "HEAD", 200, size, String::new()));
+        }
+    }
+    answers
+}
+
+/// The answers to each method of [`OTHER_METHODS`] of
+/// [`package_mount_answers`]: for each path below the directory, a `405`
+/// that allows `GET` and `HEAD`.
+fn a_405_below_the_package_directory() -> Vec<(&'static str, &'static str, u16, Option<String>)> {
+    let mut answers = Vec::new();
+    for below in [
+        "app.js",
+        "snippets/dep/inline0.js",
+        "",
+        "%2561pp.js",
+        "snippets/%2561pp.js",
+    ] {
+        for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"] {
+            answers.push((below, method, 405, Some("GET, HEAD".to_owned())));
+        }
+    }
+    answers
+}
+
+lets_expect! {
+    expect(run_ntex(package_mount_answers(mount, spelling))) as the_package_scope_mount {
+        let mount = Mount::TheApp;
+        let spelling = Spelling::AsNamed;
+        to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+        to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+        when the_path_percent_encodes_the_segment_of_the_directory {
+            let spelling = Spelling::PercentEncoded;
+            to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+            to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+        }
+        when the_scope_is_inside_a_scope {
+            let mount = Mount::AScope;
+            to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+            to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+            when the_path_percent_encodes_the_segment_of_the_directory {
+                let spelling = Spelling::PercentEncoded;
+                to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+                to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+            }
+        }
+        when the_scope_is_inside_a_scope_with_the_name_of_the_directory {
+            let mount = Mount::AScopeWithTheNameOfTheDirectory;
+            to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+            to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+            when the_path_percent_encodes_the_segment_of_the_directory {
+                let spelling = Spelling::PercentEncoded;
+                to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+                to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+            }
+        }
+        when the_scope_is_inside_a_scope_of_a_parameter_named_tail {
+            let mount = Mount::AScopeOfAParameterNamedTail;
+            to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+            to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+            when the_path_percent_encodes_the_segment_of_the_directory {
+                let spelling = Spelling::PercentEncoded;
+                to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+                to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+            }
+        }
+        when the_scope_is_inside_two_scopes {
+            let mount = Mount::TwoScopes;
+            to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+            to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
+            when the_path_percent_encodes_the_segment_of_the_directory {
+                let spelling = Spelling::PercentEncoded;
+                to serves_the_files_that_the_paths_below_the_directory_name { have(files) equal(the_files_below_the_package_directory()) }
+                to answers_another_method_with_a_405_that_allows_get_and_head { have(other_methods) equal(a_405_below_the_package_directory()) }
             }
         }
     }
