@@ -1,0 +1,42 @@
+about = "the scope of site_pkg_dir_service has no resource for the path of its directory without a trailing slash, so ntex hands that path to the default service of the application, with the package scope registered at each place that Mount of the spec names"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_package_scope_mount::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_of_a_parameter_named_tail::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_a_scope_with_the_name_of_the_directory::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::when_the_path_percent_encodes_the_segment_of_the_directory::to_answers_another_method_with_a_405_that_allows_get_and_head",
+    "tests::file_fallback::expect_the_package_scope_mount::when_the_scope_is_inside_two_scopes::when_the_path_percent_encodes_the_segment_of_the_directory::to_serves_the_files_that_the_paths_below_the_directory_name",
+    "tests::file_fallback::methods::expect_the_answers_to_two_posts_with_a_body_on_one_connection::when_the_path_is_the_package_directory_without_a_trailing_slash::to_are_both_405",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = """
+        ))
+        .service(crate::entry::resource(
+            "",
+            vec![directory],
+            crate::entry::Unlisted::MethodNotAllowed,
+        ))
+}
+"""
+replace = """
+        ))
+}
+"""

@@ -1,4 +1,4 @@
-about = "the resource of site_pkg_dir_service is built for Unlisted::ToFallback, so a request whose method its route does not take passes the resource by, with the package scope registered at each place that Mount of the spec names"
+about = "the resource of the tail match of site_pkg_dir_service is built for Unlisted::ToFallback, so a request whose method its route does not take passes the resource by, with the package scope registered at each place that Mount of the spec names"
 spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
@@ -16,5 +16,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "        vec![route],\n        crate::entry::Unlisted::MethodNotAllowed,\n"
-replace = "        vec![route],\n        crate::entry::Unlisted::ToFallback,\n"
+find = "            vec![route],\n            crate::entry::Unlisted::MethodNotAllowed,\n"
+replace = "            vec![route],\n            crate::entry::Unlisted::ToFallback,\n"

@@ -65,25 +65,24 @@ use or_poisoned::OrPoisoned;
 ///
 /// # Methods other than `GET` and `HEAD`
 ///
-/// The route of the scope takes a request of every method whose path matched
-/// the resource of the scope, a tail match of the path after the name of the
-/// served directory. The handler of the route answers such a request whose
-/// method is neither `GET` nor `HEAD` with `405 Method Not Allowed` and the
-/// field `Allow: GET, HEAD`. The rustdoc of
+/// The routes of the scope take a request of every method whose path matched
+/// a resource of the scope: a tail match of the path after the name of the
+/// served directory, or the empty pattern after that name. The route of the
+/// empty pattern answers `GET` and `HEAD` with `404 Not Found`. The handlers
+/// of the routes answer a request whose method is neither `GET` nor `HEAD`
+/// with `405 Method Not Allowed` and the field `Allow: GET, HEAD`. The
+/// rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
-/// says what the route does with the body of an HTTP/1 request that nothing
+/// says what each route does with the body of an HTTP/1 request that nothing
 /// reads, and what it answers when that body fails before its handler
 /// answered, and the section "Runtime and context" of the documentation of
 /// the crate what a panic of that body does.
-/// Registered with `App::service`, the scope for the
-/// `site_pkg_dir` `pkg` hands a request of each method for `/pkg`, the path
-/// of the directory without a trailing `/`, to the `default_service` of the
-/// `App`.
 pub fn site_pkg_dir_service<Err>(options: &LeptosOptions) -> ntex::web::Scope<Err>
 where
     Err: ErrorRenderer,
 {
-    let pkg_segment = options.site_pkg_dir.trim_start_matches('/');
+    // The directory that `site_pkg_dir` names, without a `/` at either end.
+    let pkg_segment = options.site_pkg_dir.trim_matches('/');
     let prefix = format!("/{pkg_segment}");
     // The number of path segments between the site root and the served
     // directory, where the names of a request start.
@@ -127,17 +126,28 @@ where
             }
         },
     );
-    scope.service(crate::entry::resource(
-        &format!("/{{{PACKAGE_TAIL}}}*"),
-        vec![route],
-        crate::entry::Unlisted::MethodNotAllowed,
-    ))
+    // The path of the directory itself names no file.
+    let directory = crate::entry::plain_route::<Err, _, _, _>(
+        crate::entry::Methods::GetAndHead,
+        |_: HttpRequest, ()| async { Reply::refused(Refusal::NotFound, None) },
+    );
+    scope
+        .service(crate::entry::resource(
+            &format!("/{{{PACKAGE_TAIL}}}*"),
+            vec![route],
+            crate::entry::Unlisted::MethodNotAllowed,
+        ))
+        .service(crate::entry::resource(
+            "",
+            vec![directory],
+            crate::entry::Unlisted::MethodNotAllowed,
+        ))
 }
 
-/// The name of the tail match of the resource of [`site_pkg_dir_service`].
+/// The name of the tail match of a resource of [`site_pkg_dir_service`].
 const PACKAGE_TAIL: &str = "tail";
 
-/// The percent-encoded part of the path of `req` that the tail match of the
+/// The percent-encoded part of the path of `req` that the tail match of a
 /// resource of [`site_pkg_dir_service`] took: the last parameter named
 /// [`PACKAGE_TAIL`] in the match of `req`. ntex-router 1.1.0 appends the
 /// parameters of each scope and resource of a match in the order in which

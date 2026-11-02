@@ -1416,6 +1416,9 @@ mod methods {
         /// `site_pkg_dir_service`, which the application of
         /// [`two_posts_on_one_connection`] registers.
         AFileOfThePackageDirectory,
+        /// `/pkg`: the path of the package directory of that scope without
+        /// a trailing `/`.
+        ThePackageDirectory,
     }
 
     impl Target {
@@ -1445,6 +1448,7 @@ mod methods {
                 Self::APageOfEachMode => return modes().iter().map(mode_template).collect(),
                 Self::AnApplicationRoute => "/rendered",
                 Self::AFileOfThePackageDirectory => "/pkg/app.js",
+                Self::ThePackageDirectory => "/pkg",
             };
             vec![path]
         }
@@ -1464,7 +1468,8 @@ mod methods {
                 | Self::APageOfEachMode
                 | Self::AFileWhoseCodingsTheRequestRefuses
                 | Self::AnApplicationRoute
-                | Self::AFileOfThePackageDirectory => Some("POST"),
+                | Self::AFileOfThePackageDirectory
+                | Self::ThePackageDirectory => Some("POST"),
                 Self::AParameterTemplate
                 | Self::ATailTemplate
                 | Self::TwoTemplates
@@ -2175,6 +2180,10 @@ mod methods {
                 let target = Target::AFileOfThePackageDirectory;
                 to are_both_405 { equal(Ok(vec![405, 405])) }
             }
+            when the_path_is_the_package_directory_without_a_trailing_slash {
+                let target = Target::ThePackageDirectory;
+                to are_both_405 { equal(Ok(vec![405, 405])) }
+            }
         }
     }
 }
@@ -2206,17 +2215,19 @@ enum Spelling {
     PercentEncoded,
 }
 
-/// The paths below the directory that [`package_mount_answers`] asks for,
-/// in the order of its answers: paths of one and of three segments, the
-/// directory itself, and paths of one and of two segments whose last
-/// segment `%2561pp.js` is `%61pp.js` decoded once and `app.js` decoded
-/// twice, where the directory holds a file for each of the four names.
-const BELOW_THE_PACKAGE_DIRECTORY: [&str; 5] = [
-    "app.js",
-    "snippets/dep/inline0.js",
+/// What follows the segment of the directory in the paths that
+/// [`package_mount_answers`] asks for, in the order of its answers: paths of
+/// one and of three segments, the directory itself with and without a
+/// trailing `/`, and paths of one and of two segments whose last segment
+/// `%2561pp.js` is `%61pp.js` decoded once and `app.js` decoded twice, where
+/// the directory holds a file for each of the four names.
+const BELOW_THE_PACKAGE_DIRECTORY: [&str; 6] = [
+    "/app.js",
+    "/snippets/dep/inline0.js",
+    "/",
     "",
-    "%2561pp.js",
-    "snippets/%2561pp.js",
+    "/%2561pp.js",
+    "/snippets/%2561pp.js",
 ];
 
 /// The files of the directory `pkg` of [`package_mount_answers`]. The body
@@ -2301,7 +2312,7 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
     };
     for below in BELOW_THE_PACKAGE_DIRECTORY {
         for method in ["GET", "HEAD"].into_iter().chain(OTHER_METHODS) {
-            let request = test::TestRequest::with_uri(&format!("{prefix}/{directory}/{below}"))
+            let request = test::TestRequest::with_uri(&format!("{prefix}/{directory}{below}"))
                 .method(HttpMethod::from_bytes(method.as_bytes()).unwrap())
                 .to_request();
             let response = test::call_service(&app, request).await;
@@ -2326,19 +2337,21 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
 /// The answers to `GET` and `HEAD` of [`package_mount_answers`] that serve
 /// the file of the directory that each path below it names, with the size of
 /// that file and with its body for `GET` alone, and answer the path of the
-/// directory itself with the `404` of the package scope.
+/// directory itself, with and without a trailing `/`, with the `404` of the
+/// package scope.
 fn the_files_below_the_package_directory()
 -> Vec<(&'static str, &'static str, u16, BodySize, String)> {
     let mut answers = Vec::new();
     for (below, body) in [
-        ("app.js", "FILE pkg/app.js"),
+        ("/app.js", "FILE pkg/app.js"),
         (
-            "snippets/dep/inline0.js",
+            "/snippets/dep/inline0.js",
             "FILE pkg/snippets/dep/inline0.js",
         ),
+        ("/", ""),
         ("", ""),
-        ("%2561pp.js", "FILE pkg/%61pp.js"),
-        ("snippets/%2561pp.js", "FILE pkg/snippets/%61pp.js"),
+        ("/%2561pp.js", "FILE pkg/%61pp.js"),
+        ("/snippets/%2561pp.js", "FILE pkg/snippets/%61pp.js"),
     ] {
         if body.is_empty() {
             answers.push((below, "GET", 404, BodySize::Empty, String::new()));
@@ -2358,11 +2371,12 @@ fn the_files_below_the_package_directory()
 fn a_405_below_the_package_directory() -> Vec<(&'static str, &'static str, u16, Option<String>)> {
     let mut answers = Vec::new();
     for below in [
-        "app.js",
-        "snippets/dep/inline0.js",
+        "/app.js",
+        "/snippets/dep/inline0.js",
+        "/",
         "",
-        "%2561pp.js",
-        "snippets/%2561pp.js",
+        "/%2561pp.js",
+        "/snippets/%2561pp.js",
     ] {
         for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"] {
             answers.push((below, method, 405, Some("GET, HEAD".to_owned())));

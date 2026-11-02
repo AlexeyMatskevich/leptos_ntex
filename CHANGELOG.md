@@ -805,6 +805,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gives the paths that the route takes and how it answers such a request,
   and the rustdoc of `LeptosServerFnConfig::payload_limit` what it does with
   the body of an HTTP/1 request that nothing reads.
+- Answer in the scope of `site_pkg_dir_service` a request for the path of
+  the served directory without a trailing `/`: `/pkg` or `/pkg?x=1` with the
+  `site_pkg_dir` `pkg`, `/pkg`, `pkg/` or `/pkg/`, and `/a/pkg` or
+  `/a/pkg?x=1` with `a/pkg`. In 0.8.0 no route of the scope answered such a
+  request, which ntex 3.12.3 then sent on as the section "Recommended ntex
+  wiring" of the README says. The section "Methods other than `GET` and
+  `HEAD`" of the rustdoc of `site_pkg_dir_service` gives the routes of the
+  scope and how they answer.
 - Answer a request whose head has the upgrade flag that
   `RequestHead::upgrade` reads without reading its body first, in the route
   of `handle_server_fns_with_context` when no server function at its path

@@ -26,7 +26,10 @@
 //! [`package_answers`] asks the package scope, beside the default service
 //! and a route of the application at `/{tail}*` registered after it, for
 //! paths that its prefix takes and for a path that only begins with the name
-//! of its directory.
+//! of its directory. The table of [`on_one_connection`] asks it over HTTP/1.1
+//! for each value of `site_pkg_dir` of its area, with and without a default
+//! service of the application, and reads the response that follows on the
+//! same connection.
 //!
 //! The third table registers a route of ntex for `GET` by each method of
 //! ntex that registers a route and asks it for `PUT`.
@@ -406,6 +409,9 @@ enum Refuser {
     /// `site_pkg_dir_service` for the directory `pkg`, asked for
     /// `/pkg/app.js`, a path without a file.
     ThePackageScope,
+    /// `site_pkg_dir_service` for the directory `pkg`, asked for `/pkg`, the
+    /// path of the directory without a trailing `/`.
+    TheDirectoryOfThePackageScope,
 }
 
 /// The status of the answer to a `POST` to the path of `refuser`, whose
@@ -428,7 +434,7 @@ async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize, upgrade: bo
             )),
             "/resource",
         ),
-        Refuser::ThePackageScope => (
+        Refuser::ThePackageScope | Refuser::TheDirectoryOfThePackageScope => (
             app.service(crate::site_pkg_dir_service(
                 &LeptosOptions::builder()
                     .output_name("method_ownership")
@@ -436,7 +442,10 @@ async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize, upgrade: bo
                     .site_pkg_dir("pkg")
                     .build(),
             )),
-            "/pkg/app.js",
+            match refuser {
+                Refuser::TheDirectoryOfThePackageScope => "/pkg",
+                _ => "/pkg/app.js",
+            },
         ),
     };
     let app = test::init_service(app).await;
@@ -509,6 +518,202 @@ async fn package_answers(path: &'static str) -> Vec<(&'static str, u16, Option<S
         let _ = test::read_body(response).await;
     }
     answers
+}
+
+/// The default service of the application of [`on_one_connection`].
+#[derive(Clone, Copy, Debug)]
+enum Fallback {
+    /// None: the default service of ntex answers what reaches it.
+    OfNtex,
+    /// One that reads the body of the request to its end and answers
+    /// [`DEFAULT`] with the body `default`.
+    OfItsOwn,
+}
+
+/// A request of [`on_one_connection`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    Get,
+    Head,
+    /// A `POST` whose body is [`POSTED`] bytes, with `content-length`.
+    PostWithABody,
+    /// A `POST` without a body and without `content-length`.
+    PostWithoutABody,
+}
+
+/// The size of the body of [`Sent::PostWithABody`]: less than the payload
+/// limit of server functions that the application of [`on_one_connection`]
+/// keeps, [`crate::DEFAULT_PAYLOAD_LIMIT`].
+const POSTED: usize = 1024 * 1024;
+
+/// What a client reads on one HTTP/1.1 connection that carries a request
+/// and after it `GET /next` with `connection: close`.
+#[derive(Debug, PartialEq, Eq)]
+struct OnTheConnection {
+    sent: Sent,
+    status: u16,
+    allow: Option<String>,
+    /// The body of the answer; empty for an answer to `HEAD`.
+    body: String,
+    /// The status and the bytes after the head of the response that
+    /// follows; `None` when the connection carried no second response.
+    next: Option<(u16, String)>,
+}
+
+/// What a client reads by [`OnTheConnection`] on a connection of its own
+/// for each request of `Sent` to `path`, in the order of `Sent`, from an
+/// application that registers, in this order, `site_pkg_dir_service` for the
+/// `site_pkg_dir` `site_pkg_dir`, a route at `/next` that answers `200` with
+/// the body `next`, and the default service of `fallback`. The directory of
+/// `site_pkg_dir` in the site holds `app.js`.
+///
+/// The area of the table: the spellings of `site_pkg_dir` that Leptos takes
+/// for one directory, since `LeptosOptions::site_pkg_dir_route_base` of
+/// leptos_config 0.8.10 adds a leading and a trailing `/` where the value
+/// lacks them. So: `pkg`, `/pkg`, `pkg/` and `/pkg/`, the directory `pkg`
+/// with no `/`, a leading one, a trailing one and both; `a/pkg`, a directory
+/// of two segments; and the empty value, the site root.
+async fn on_one_connection(
+    site_pkg_dir: &'static str,
+    fallback: Fallback,
+    path: &'static str,
+) -> Vec<OnTheConnection> {
+    use crate::tests::support::{
+        http::Call,
+        wire::{self, Framing, MemoryPeer, Version},
+    };
+    let root = crate::tests::temp_site_root("method_ownership_one_connection");
+    let directory = root.join(site_pkg_dir.trim_matches('/'));
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("app.js"), "console.log(1);").unwrap();
+    let app = App::new()
+        .service(crate::site_pkg_dir_service::<DefaultError>(
+            &LeptosOptions::builder()
+                .output_name("method_ownership")
+                .site_root(root.to_string_lossy().into_owned())
+                .site_pkg_dir(site_pkg_dir)
+                .build(),
+        ))
+        .route(
+            "/next",
+            ntex::web::get().to(async || HttpResponse::Ok().body("next")),
+        );
+    let app = match fallback {
+        Fallback::OfNtex => app,
+        Fallback::OfItsOwn => app.default_service(ntex::web::to(
+            |mut body: ntex::web::types::Payload| async move {
+                while let Some(Ok(_)) = ntex::util::stream_recv(&mut body).await {}
+                HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).body("default")
+            },
+        )),
+    };
+    let sent = [
+        Sent::Get,
+        Sent::Head,
+        Sent::PostWithABody,
+        Sent::PostWithoutABody,
+    ];
+    let peers: [MemoryPeer; 4] = MemoryPeer::serve_each(app).await;
+    let next = Call::get("/next").header("connection", "close");
+    let mut answers = Vec::new();
+    for (sent, mut peer) in sent.into_iter().zip(peers) {
+        let call = match sent {
+            Sent::Get => Call::get(path),
+            Sent::Head => Call::head(path),
+            Sent::PostWithABody => Call::post(path).body([vec![b'a'; POSTED]]),
+            Sent::PostWithoutABody => Call::post(path),
+        };
+        let mut bytes = wire::request(&call, Version::Http11, Framing::ContentLength);
+        bytes.extend(wire::request(
+            &next,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        peer.send(&bytes);
+        let response = peer.response(&call).await;
+        let ended = peer.read_to_end().await;
+        answers.push(OnTheConnection {
+            sent,
+            status: response.head.status,
+            allow: response
+                .head
+                .values("allow")
+                .first()
+                .map(|value| String::from_utf8_lossy(value).into_owned()),
+            body: match response.body {
+                wire::Body::Complete(body) => String::from_utf8_lossy(&body).into_owned(),
+                wire::Body::Forbidden => String::new(),
+            },
+            next: ended.head.map(|head| {
+                (
+                    head.status,
+                    String::from_utf8_lossy(&ended.after_head).into_owned(),
+                )
+            }),
+        });
+    }
+    drop(root);
+    answers
+}
+
+/// The response to `GET /next` of [`on_one_connection`] from its route.
+const THE_ROUTE: (u16, &str) = (200, "next");
+/// The response to `GET /next` of [`on_one_connection`] from the package
+/// scope of the empty `site_pkg_dir`, whose prefix `/` takes that path: the
+/// directory holds no file `next`.
+const THE_PACKAGE_SCOPE: (u16, &str) = (404, "");
+
+/// An answer of [`on_one_connection`] to `sent` that `next`, the response to
+/// `GET /next`, follows.
+fn served(
+    sent: Sent,
+    status: u16,
+    allow: Option<&str>,
+    body: &str,
+    next: (u16, &str),
+) -> OnTheConnection {
+    OnTheConnection {
+        sent,
+        status,
+        allow: allow.map(str::to_owned),
+        body: body.to_owned(),
+        next: Some((next.0, next.1.to_owned())),
+    }
+}
+
+/// The answers of [`on_one_connection`] of the package scope to a path
+/// without a file: `404` to `GET` and `HEAD`, and a `405` that allows them
+/// otherwise, each followed by `next`.
+fn refused_by_the_package_scope(next: (u16, &str)) -> Vec<OnTheConnection> {
+    vec![
+        served(Sent::Get, 404, None, "", next),
+        served(Sent::Head, 404, None, "", next),
+        served(Sent::PostWithABody, 405, Some("GET, HEAD"), "", next),
+        served(Sent::PostWithoutABody, 405, Some("GET, HEAD"), "", next),
+    ]
+}
+
+/// The answers of [`on_one_connection`] of the package scope to the path of
+/// `app.js`, each followed by `next`.
+fn the_file_of_the_package_scope(next: (u16, &str)) -> Vec<OnTheConnection> {
+    vec![
+        served(Sent::Get, 200, None, "console.log(1);", next),
+        served(Sent::Head, 200, None, "", next),
+        served(Sent::PostWithABody, 405, Some("GET, HEAD"), "", next),
+        served(Sent::PostWithoutABody, 405, Some("GET, HEAD"), "", next),
+    ]
+}
+
+/// The answers of [`on_one_connection`] of the default service of
+/// [`Fallback::OfItsOwn`], each followed by the response of the route at
+/// `/next`.
+fn the_default_service_of_the_application() -> Vec<OnTheConnection> {
+    vec![
+        served(Sent::Get, DEFAULT, None, "default", THE_ROUTE),
+        served(Sent::Head, DEFAULT, None, "", THE_ROUTE),
+        served(Sent::PostWithABody, DEFAULT, None, "default", THE_ROUTE),
+        served(Sent::PostWithoutABody, DEFAULT, None, "default", THE_ROUTE),
+    ]
 }
 
 /// The type whose method `route` registers the route of
@@ -1008,6 +1213,18 @@ lets_expect! {
                 let upgrade = true;
                 to is_not_read_before_the_405 { equal((405, false)) }
             }
+            when the_path_is_the_directory_without_a_trailing_slash {
+                let refuser = Refuser::TheDirectoryOfThePackageScope;
+                to is_read_to_its_end_before_the_405 { equal((405, true)) }
+                when it_exceeds_the_payload_limit_of_server_functions {
+                    let chunks = 8;
+                    to is_left_at_the_limit_before_the_405 { equal((405, false)) }
+                }
+                when the_request_carries_the_connection {
+                    let upgrade = true;
+                    to is_not_read_before_the_405 { equal((405, false)) }
+                }
+            }
         }
     }
 
@@ -1034,18 +1251,265 @@ lets_expect! {
                 answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
             }
         }
-        // The scope takes `/pkg` by its prefix, and no route of it matches
-        // that path.
         when the_path_is_the_directory_without_a_trailing_slash {
             let path = "/pkg";
-            to is_the_default_service_of_the_application_for_each_method {
-                answer(vec![("GET", 418, None), ("HEAD", 418, None), ("POST", 418, None), ("PUT", 418, None), ("DELETE", 418, None), ("PATCH", 418, None), ("OPTIONS", 418, None), ("PURGE", 418, None)])
+            to is_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise {
+                answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
+            }
+            when it_has_a_query {
+                let path = "/pkg?x=1";
+                to is_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise {
+                    answer(vec![("GET", 404, None), ("HEAD", 404, None), ("POST", 405, Some("GET, HEAD")), ("PUT", 405, Some("GET, HEAD")), ("DELETE", 405, Some("GET, HEAD")), ("PATCH", 405, Some("GET, HEAD")), ("OPTIONS", 405, Some("GET, HEAD")), ("PURGE", 405, Some("GET, HEAD"))])
+                }
             }
         }
         when the_path_only_begins_with_the_name_of_the_directory {
             let path = "/pkgx";
             to is_the_route_of_the_application_after_the_scope_for_each_method {
                 answer(vec![("GET", 299, None), ("HEAD", 299, None), ("POST", 299, None), ("PUT", 299, None), ("DELETE", 299, None), ("PATCH", 299, None), ("OPTIONS", 299, None), ("PURGE", 299, None)])
+            }
+        }
+    }
+
+    expect(run_ntex(on_one_connection(site_pkg_dir, fallback, path))) as the_answers_on_one_connection_by_the_path_of_the_package_directory {
+        let site_pkg_dir = "pkg";
+        let fallback = Fallback::OfItsOwn;
+        let path = "/pkg";
+        to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+        when the_path_has_a_query {
+            let path = "/pkg?x=1";
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+        }
+        when the_path_ends_with_a_slash {
+            let path = "/pkg/";
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+        }
+        when the_path_names_a_file {
+            let path = "/pkg/app.js";
+            to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+        }
+        when the_path_names_no_file {
+            let path = "/pkg/missing.js";
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+        }
+        when the_application_has_no_default_service {
+            let fallback = Fallback::OfNtex;
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            when the_path_has_a_query {
+                let path = "/pkg?x=1";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_ends_with_a_slash {
+                let path = "/pkg/";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_a_file {
+                let path = "/pkg/app.js";
+                to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_no_file {
+                let path = "/pkg/missing.js";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+        }
+        when the_site_pkg_dir_begins_with_a_slash {
+            let site_pkg_dir = "/pkg";
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            when the_path_has_a_query {
+                let path = "/pkg?x=1";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_ends_with_a_slash {
+                let path = "/pkg/";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_a_file {
+                let path = "/pkg/app.js";
+                to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_no_file {
+                let path = "/pkg/missing.js";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_application_has_no_default_service {
+                let fallback = Fallback::OfNtex;
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                when the_path_has_a_query {
+                    let path = "/pkg?x=1";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_ends_with_a_slash {
+                    let path = "/pkg/";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_names_a_file {
+                    let path = "/pkg/app.js";
+                    to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_names_no_file {
+                    let path = "/pkg/missing.js";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+            }
+        }
+        when the_site_pkg_dir_has_two_segments {
+            let site_pkg_dir = "a/pkg";
+            let path = "/a/pkg";
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            when the_path_has_a_query {
+                let path = "/a/pkg?x=1";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_ends_with_a_slash {
+                let path = "/a/pkg/";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_a_file {
+                let path = "/a/pkg/app.js";
+                to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_no_file {
+                let path = "/a/pkg/missing.js";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_application_has_no_default_service {
+                let fallback = Fallback::OfNtex;
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                when the_path_has_a_query {
+                    let path = "/a/pkg?x=1";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_ends_with_a_slash {
+                    let path = "/a/pkg/";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_names_a_file {
+                    let path = "/a/pkg/app.js";
+                    to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_names_no_file {
+                    let path = "/a/pkg/missing.js";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+            }
+        }
+        when the_site_pkg_dir_ends_with_a_slash {
+            let site_pkg_dir = "pkg/";
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            when the_path_has_a_query {
+                let path = "/pkg?x=1";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_ends_with_a_slash {
+                let path = "/pkg/";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_a_file {
+                let path = "/pkg/app.js";
+                to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_no_file {
+                let path = "/pkg/missing.js";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_only_begins_with_the_name_of_the_directory {
+                let path = "/pkgx";
+                to are_the_default_service_of_the_application { equal(the_default_service_of_the_application()) }
+            }
+            when the_application_has_no_default_service {
+                let fallback = Fallback::OfNtex;
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                when the_path_has_a_query {
+                    let path = "/pkg?x=1";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_ends_with_a_slash {
+                    let path = "/pkg/";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_names_a_file {
+                    let path = "/pkg/app.js";
+                    to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_names_no_file {
+                    let path = "/pkg/missing.js";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+            }
+        }
+        when the_site_pkg_dir_begins_and_ends_with_a_slash {
+            let site_pkg_dir = "/pkg/";
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            when the_path_has_a_query {
+                let path = "/pkg?x=1";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_ends_with_a_slash {
+                let path = "/pkg/";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_a_file {
+                let path = "/pkg/app.js";
+                to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+            }
+            when the_path_names_no_file {
+                let path = "/pkg/missing.js";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+            }
+            when the_application_has_no_default_service {
+                let fallback = Fallback::OfNtex;
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                when the_path_has_a_query {
+                    let path = "/pkg?x=1";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_ends_with_a_slash {
+                    let path = "/pkg/";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_names_a_file {
+                    let path = "/pkg/app.js";
+                    to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_ROUTE)) }
+                }
+                when the_path_names_no_file {
+                    let path = "/pkg/missing.js";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_ROUTE)) }
+                }
+            }
+        }
+        // The prefix of the scope is `/`: the directory is the site root,
+        // and its path ends with a slash.
+        when the_site_pkg_dir_is_empty {
+            let site_pkg_dir = "";
+            let path = "/";
+            to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_PACKAGE_SCOPE)) }
+            when the_path_has_a_query {
+                let path = "/?x=1";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_PACKAGE_SCOPE)) }
+            }
+            when the_path_names_a_file {
+                let path = "/app.js";
+                to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_PACKAGE_SCOPE)) }
+            }
+            when the_path_names_no_file {
+                let path = "/missing.js";
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_PACKAGE_SCOPE)) }
+            }
+            when the_application_has_no_default_service {
+                let fallback = Fallback::OfNtex;
+                to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_PACKAGE_SCOPE)) }
+                when the_path_has_a_query {
+                    let path = "/?x=1";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_PACKAGE_SCOPE)) }
+                }
+                when the_path_names_a_file {
+                    let path = "/app.js";
+                    to are_the_file_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(the_file_of_the_package_scope(THE_PACKAGE_SCOPE)) }
+                }
+                when the_path_names_no_file {
+                    let path = "/missing.js";
+                    to are_the_404_of_the_scope_for_get_and_head_and_a_405_that_allows_them_otherwise { equal(refused_by_the_package_scope(THE_PACKAGE_SCOPE)) }
+                }
             }
         }
     }

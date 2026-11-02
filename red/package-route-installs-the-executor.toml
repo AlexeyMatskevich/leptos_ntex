@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    let pkg_segment = options.site_pkg_dir.trim_start_matches('/');\n"
-replace = "    crate::entry::process();\n    let pkg_segment = options.site_pkg_dir.trim_start_matches('/');\n"
+find = "    let pkg_segment = options.site_pkg_dir.trim_matches('/');\n"
+replace = "    crate::entry::process();\n    let pkg_segment = options.site_pkg_dir.trim_matches('/');\n"

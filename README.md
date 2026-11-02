@@ -141,26 +141,7 @@ takes by its path while no service of the scope takes it, goes to the
 without reading its body. A scope with a `default_service` of its own hands
 such a request to that service, and a resource that takes a request by its
 path and has no route for its method answers it as the documentation of
-`Resource::default_service` says. The scope of `site_pkg_dir_service` has no
-`default_service` of its own, and the documentation of
-`site_pkg_dir_service` names the paths that its route takes. With the wiring
-above on ntex 3.12.3 and the `site_pkg_dir` `pkg`, a `POST` request over
-HTTP/1.1 with a body of 1 MiB to `/pkg`, the path of the package directory
-without a trailing `/`, was answered with that `404`, and then the same
-connection sent a second response, `431 Request Header Fields Too Large`.
-With a `default_service` that reads the body before it answers, the same
-request was answered with the `404` alone:
-
-```rust,no_run
-use ntex::web::{self, App as NtexApp, HttpResponse};
-
-let _app = NtexApp::new().default_service(web::to(
-    |mut body: web::types::Payload| async move {
-        while let Some(Ok(_)) = ntex::util::stream_recv(&mut body).await {}
-        HttpResponse::NotFound().finish()
-    },
-));
-```
+`Resource::default_service` says.
 
 The `Compress` middleware of ntex 3.12.3 does not encode a response that has a
 `Content-Encoding` field, and to a response that it encodes it adds
