@@ -1,0 +1,44 @@
+about = "the file fallback, the package service and a static route do not keep the root that they resolved, so each of their reads resolves the path again and reads the directory that the path names at that read"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads::when_the_directory_is_replaced_by_one_with_the_file::to_serves_the_file_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads::when_the_directory_is_replaced_by_one_without_the_file::to_serves_the_file_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads::when_the_directory_is_moved_away::to_serves_the_file_of_the_moved_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_package_service_reads::when_the_directory_is_replaced_by_one_with_the_file::to_serves_the_file_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_package_service_reads::when_the_directory_is_replaced_by_one_without_the_file::to_serves_the_file_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_package_service_reads::when_the_directory_is_moved_away::to_serves_the_file_of_the_moved_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_directory_is_replaced_by_one_with_the_page::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_directory_is_replaced_by_one_without_the_page::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_directory_is_moved_away::to_serves_the_page_of_the_moved_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads::when_the_root_symlink_is_repointed::to_serves_the_file_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_package_service_reads::when_the_root_symlink_is_repointed::to_serves_the_file_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_root_symlink_is_repointed::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_a_precompressed_sibling::when_the_directory_is_replaced_by_one_with_the_sibling::to_serves_the_sibling_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_a_precompressed_sibling::when_the_directory_is_replaced_by_one_without_the_sibling::to_serves_the_sibling_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_a_precompressed_sibling::when_the_directory_is_moved_away::to_serves_the_sibling_of_the_moved_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_a_precompressed_sibling::when_the_root_symlink_is_repointed::to_serves_the_sibling_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_package_service_reads_a_precompressed_sibling::when_the_directory_is_replaced_by_one_with_the_sibling::to_serves_the_sibling_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_package_service_reads_a_precompressed_sibling::when_the_directory_is_replaced_by_one_without_the_sibling::to_serves_the_sibling_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_package_service_reads_a_precompressed_sibling::when_the_directory_is_moved_away::to_serves_the_sibling_of_the_moved_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_package_service_reads_a_precompressed_sibling::when_the_root_symlink_is_repointed::to_serves_the_sibling_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_under_the_publication_lock::when_the_directory_is_replaced_by_one_with_the_page::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_under_the_publication_lock::when_the_directory_is_replaced_by_one_without_the_page::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_under_the_publication_lock::when_the_directory_is_moved_away::to_serves_the_page_of_the_moved_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_under_the_publication_lock::when_the_root_symlink_is_repointed::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_without_a_publication_lock::when_the_directory_is_replaced_by_one_with_the_page::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_without_a_publication_lock::when_the_directory_is_replaced_by_one_without_the_page::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_without_a_publication_lock::when_the_directory_is_moved_away::to_serves_the_page_of_the_moved_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_without_a_publication_lock::when_the_root_symlink_is_repointed::to_serves_the_page_of_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_through_an_absolute_symlink::when_the_directory_is_replaced_by_one_with_the_symlink::to_serves_the_target_in_the_first_directory",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_through_an_absolute_symlink::when_the_root_symlink_is_repointed::to_answers_404",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+        Ok(cell.get_or_init(|| root).clone())
+"""
+replace = """
+        Ok(root)
+"""

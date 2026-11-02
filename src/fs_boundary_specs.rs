@@ -1,0 +1,962 @@
+//! What [`SiteRoot::locate`] finds and [`Located::open`] opens, by what
+//! the path names; which root [`SiteRoot::resolve`] returns, by the path
+//! that it is given and by what becomes of the path while another call
+//! for it runs; and which directory the readers of the site root read:
+//! the answer of a reader after a first answer of the same or another
+//! reader, by what the path of the site root names after the first answer.
+
+use super::*;
+use crate::LeptosRoutes;
+use crate::tests::{run_ntex, temp_site_root};
+use leptos::{config::LeptosOptions, prelude::*};
+use leptos_router::{
+    SsrMode,
+    components::{Route, Router, Routes},
+    path,
+    static_routes::StaticRoute,
+};
+use lets_expect::lets_expect;
+use ntex::web::{App, DefaultError, test};
+
+/// What the path that [`SiteRoot::locate`] is given names, in a site
+/// root `site` that holds the regular file `file` ("INSIDE") and the
+/// directory `folder` with the regular file `folder/file` ("INSIDE"),
+/// next to a directory `outside` with the regular file `outside/file`
+/// ("OUTSIDE").
+#[derive(Clone, Copy)]
+enum Entry {
+    /// `file`.
+    RegularFile,
+    /// `missing`, which is not there.
+    Missing,
+    /// `missing/file`, below a directory that is not there.
+    BelowAMissingDirectory,
+    /// `file/below`, below a regular file.
+    BelowARegularFile,
+    /// A name of 256 bytes, longer than a name of the filesystem can be.
+    OverlongName,
+    /// `folder`.
+    Directory,
+    /// `pipe`, a FIFO.
+    Fifo,
+    /// `link`, a relative symlink to `file`.
+    RelativeSymlink,
+    /// `link`, an absolute symlink to `file`.
+    AbsoluteSymlink,
+    /// `link`, a symlink to `nothing`, which is not there.
+    DanglingSymlink,
+    /// `link`, a symlink to `folder`.
+    SymlinkToADirectory,
+    /// `link`, a symlink to `.`, the site root.
+    SymlinkToTheRoot,
+    /// `link`, a symlink to `outside/file`.
+    SymlinkOutOfTheRoot,
+    /// `alias/file`, where `alias` is a relative symlink to `folder`.
+    BehindARelativeDirectorySymlink,
+    /// `alias/file`, where `alias` is an absolute symlink to `folder`.
+    BehindAnAbsoluteDirectorySymlink,
+    /// `alias/file`, where `alias` is a symlink to `outside`.
+    BehindADirectorySymlinkOutOfTheRoot,
+    /// `locked/file`, where `locked` is a directory without search
+    /// permission.
+    InADirectoryWithoutSearchPermission,
+}
+
+/// The class of an [`OpenFault`].
+#[derive(Debug, PartialEq, Eq)]
+enum Fault {
+    Absent,
+    Refused,
+    Failed,
+}
+
+struct RestoreMode(PathBuf);
+impl Drop for RestoreMode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// The class of `fault`.
+fn class(fault: OpenFault) -> Fault {
+    match fault {
+        OpenFault::Absent(_) => Fault::Absent,
+        OpenFault::Refused(_) => Fault::Refused,
+        OpenFault::Failed(_) => Fault::Failed,
+    }
+}
+
+/// The content of the file at the [`Located::path`] of the file that
+/// [`SiteRoot::locate`] finds for `entry`, or the kind of the error of
+/// its read, or the class of the fault of the locate.
+fn located(entry: Entry) -> Result<String, Fault> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let parent = temp_site_root("located_entry");
+    let site = parent.join("site");
+    fs::create_dir_all(site.join("folder")).unwrap();
+    fs::create_dir(parent.join("outside")).unwrap();
+    fs::write(site.join("file"), "INSIDE").unwrap();
+    fs::write(site.join("folder/file"), "INSIDE").unwrap();
+    fs::write(parent.join("outside/file"), "OUTSIDE").unwrap();
+    let overlong = "n".repeat(256);
+    let mut _restore = None;
+    let path = match entry {
+        Entry::RegularFile => "file",
+        Entry::Missing => "missing",
+        Entry::BelowAMissingDirectory => "missing/file",
+        Entry::BelowARegularFile => "file/below",
+        Entry::OverlongName => &overlong,
+        Entry::Directory => "folder",
+        Entry::Fifo => {
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(site.join("pipe"))
+                    .status()
+                    .unwrap()
+                    .success(),
+                "FIFO fixture must be created"
+            );
+            "pipe"
+        }
+        Entry::RelativeSymlink => {
+            symlink("file", site.join("link")).unwrap();
+            "link"
+        }
+        Entry::AbsoluteSymlink => {
+            symlink(site.join("file"), site.join("link")).unwrap();
+            "link"
+        }
+        Entry::DanglingSymlink => {
+            symlink("nothing", site.join("link")).unwrap();
+            "link"
+        }
+        Entry::SymlinkToADirectory => {
+            symlink("folder", site.join("link")).unwrap();
+            "link"
+        }
+        Entry::SymlinkToTheRoot => {
+            symlink(".", site.join("link")).unwrap();
+            "link"
+        }
+        Entry::SymlinkOutOfTheRoot => {
+            symlink("../outside/file", site.join("link")).unwrap();
+            "link"
+        }
+        Entry::BehindARelativeDirectorySymlink => {
+            symlink("folder", site.join("alias")).unwrap();
+            "alias/file"
+        }
+        Entry::BehindAnAbsoluteDirectorySymlink => {
+            symlink(site.join("folder"), site.join("alias")).unwrap();
+            "alias/file"
+        }
+        Entry::BehindADirectorySymlinkOutOfTheRoot => {
+            symlink(parent.join("outside"), site.join("alias")).unwrap();
+            "alias/file"
+        }
+        Entry::InADirectoryWithoutSearchPermission => {
+            fs::create_dir(site.join("locked")).unwrap();
+            fs::write(site.join("locked/file"), "INSIDE").unwrap();
+            _restore = Some(RestoreMode(site.join("locked")));
+            fs::set_permissions(site.join("locked"), fs::Permissions::from_mode(0o0)).unwrap();
+            "locked/file"
+        }
+    };
+    let relative = crate::path::AssetPath::parse(path, 0).expect("an accepted path");
+    let root = SiteRoot::resolve(&site).unwrap();
+    let located = root.locate(relative.relative()).map_err(class)?;
+    Ok(fs::read_to_string(located.path())
+        .unwrap_or_else(|error| format!("unreadable: {:?}", error.kind())))
+}
+
+/// What is at the entry `file` of a site root between the moment that
+/// [`SiteRoot::locate`] finds it as a regular file and the open of the
+/// [`Located`].
+#[derive(Clone, Copy)]
+enum Since {
+    /// The regular file.
+    Nothing,
+    /// A directory.
+    ReplacedByADirectory,
+    /// A FIFO.
+    ReplacedByAFifo,
+    /// Nothing.
+    Removed,
+}
+
+/// What [`Located::open`] gives for the entry `file`, which `since`
+/// says what becomes of after [`SiteRoot::locate`] found it: `Ok` when
+/// it opens a file, or the class of its fault.
+fn opened(since: Since) -> Result<(), Fault> {
+    let site = temp_site_root("opened_entry");
+    fs::write(site.join("file"), "INSIDE").unwrap();
+    let root = SiteRoot::resolve(&site).unwrap();
+    let file = crate::path::AssetPath::parse("file", 0).expect("an accepted path");
+    let located = root
+        .locate(file.relative())
+        .expect("the regular file is located");
+    match since {
+        Since::Nothing => {}
+        Since::ReplacedByADirectory => {
+            fs::remove_file(site.join("file")).unwrap();
+            fs::create_dir(site.join("file")).unwrap();
+        }
+        Since::ReplacedByAFifo => {
+            fs::remove_file(site.join("file")).unwrap();
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(site.join("file"))
+                    .status()
+                    .unwrap()
+                    .success(),
+                "FIFO fixture must be created"
+            );
+        }
+        Since::Removed => fs::remove_file(site.join("file")).unwrap(),
+    }
+    located.open().map(|_| ()).map_err(class)
+}
+
+/// Which path the second call of [`SiteRoot::resolve`] is given, while the
+/// root that the first call returned for the directory `site` lives.
+#[derive(Clone, Copy)]
+enum Second {
+    /// `site`.
+    TheSamePath,
+    /// `alias`, a symlink to `site`.
+    ASymlinkToTheDirectory,
+    /// `other`, another directory.
+    AnotherDirectory,
+}
+
+/// Whether the second call of [`SiteRoot::resolve`], given the path that
+/// `second` says, returns the root of the first call, which lives.
+fn resolved_again(second: Second) -> bool {
+    let parent = temp_site_root("resolved_site_root");
+    let site = parent.join("site");
+    fs::create_dir(&site).unwrap();
+    fs::create_dir(parent.join("other")).unwrap();
+    std::os::unix::fs::symlink(&site, parent.join("alias")).unwrap();
+    let first = SiteRoot::resolve(&site).unwrap();
+    let path = match second {
+        Second::TheSamePath => site.clone(),
+        Second::ASymlinkToTheDirectory => parent.join("alias"),
+        Second::AnotherDirectory => parent.join("other"),
+    };
+    Arc::ptr_eq(&first, &SiteRoot::resolve(&path).unwrap())
+}
+
+/// What becomes of the path `site`, a symlink to the directory `first`,
+/// after a call A of [`SiteRoot::resolve`] for `site` found no root for it
+/// and before A opens the directory.
+#[derive(Clone, Copy)]
+enum BeforeTheOpen {
+    /// Nothing; a call B for `site` comes after A returned.
+    Nothing,
+    /// A call B for `site` returns.
+    ResolvedByAnotherCall,
+    /// A call B for `site` returns, and `site` is re-pointed to the
+    /// directory `second`.
+    ResolvedAndRepointed,
+    /// A call B for `site` returns, and `site` is removed.
+    ResolvedAndRemoved,
+}
+
+/// Whether the call A of [`SiteRoot::resolve`] for `site` returns the root
+/// that the call B returned, which lives, when `site` becomes what
+/// `before_the_open` says before A opens the directory; or the kind of the
+/// error of A.
+fn resolved_concurrently(before_the_open: BeforeTheOpen) -> Result<bool, io::ErrorKind> {
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, arm_blocking};
+    use std::os::unix::fs::symlink;
+    let parent = temp_site_root("concurrent_site_root");
+    let site = parent.join("site");
+    fs::create_dir(parent.join("first")).unwrap();
+    fs::create_dir(parent.join("second")).unwrap();
+    symlink(parent.join("first"), &site).unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    let _armed = arm_blocking(
+        BlockingStep::SiteRootOpening,
+        Key::path(&site),
+        BlockingAction::Run(Box::new({
+            let site = site.clone();
+            let second = parent.join("second");
+            move || {
+                if let BeforeTheOpen::Nothing = before_the_open {
+                    return Ok(());
+                }
+                let other = SiteRoot::resolve(&site)?;
+                match before_the_open {
+                    BeforeTheOpen::ResolvedAndRepointed => {
+                        fs::remove_file(&site)?;
+                        symlink(&second, &site)?;
+                    }
+                    BeforeTheOpen::ResolvedAndRemoved => fs::remove_file(&site)?,
+                    BeforeTheOpen::Nothing | BeforeTheOpen::ResolvedByAnotherCall => {}
+                }
+                sent.send(other).map_err(io::Error::other)
+            }
+        })),
+    );
+    let first = SiteRoot::resolve(&site).map_err(|error| error.kind())?;
+    let other = match received.try_recv() {
+        Ok(other) => other,
+        Err(_) => SiteRoot::resolve(&site).expect("the later call resolves the path"),
+    };
+    Ok(Arc::ptr_eq(&first, &other))
+}
+
+/// A route that gives an answer of a row, and what it reads for the second
+/// request.
+#[derive(Clone, Copy, Debug)]
+enum Reader {
+    /// `file_and_error_handler`, for `/pin.txt` and then `/hello.txt`.
+    FallbackFile,
+    /// `file_and_error_handler`, for `/pin.txt` and then `/sibling.txt`
+    /// with `Accept-Encoding: br`, whose sibling `sibling.txt.br` holds the
+    /// file of the second request; `sibling.txt` holds neither file.
+    FallbackSibling,
+    /// `file_and_error_handler`, for `/pin.txt` and then `/link.txt`, an
+    /// absolute symlink to `real.txt` under the path of the site root.
+    FallbackAbsoluteSymlink,
+    /// `site_pkg_dir_service` of the directory `pkg`, for `/pkg/pin.js` and
+    /// then `/pkg/app.js`.
+    PackageFile,
+    /// `site_pkg_dir_service` of the directory `pkg`, for `/pkg/pin.js` and
+    /// then `/pkg/sibling.js` with `Accept-Encoding: br`, whose sibling
+    /// `sibling.js.br` holds the file of the second request;
+    /// `sibling.js` holds neither file.
+    PackageSibling,
+    /// The static routes `/pin` and `/about`, whose pages are stored as HTML
+    /// files without metadata, for `/pin` and then `/about`.
+    StaticHit,
+    /// [`Reader::StaticHit`], with the pages stored with their metadata
+    /// and the publication lock in the directory of the pages.
+    StaticPairUnderTheLock,
+    /// [`Reader::StaticHit`], with the pages stored with their metadata
+    /// and without a publication lock.
+    StaticPairWithoutTheLock,
+}
+
+impl Reader {
+    /// The request of the first answer: a file that the directory at the
+    /// path of the site root holds when the row has one there.
+    fn first(self) -> &'static str {
+        match self {
+            Self::FallbackFile | Self::FallbackSibling | Self::FallbackAbsoluteSymlink => {
+                "/pin.txt"
+            }
+            Self::PackageFile | Self::PackageSibling => "/pkg/pin.js",
+            Self::StaticHit | Self::StaticPairUnderTheLock | Self::StaticPairWithoutTheLock => {
+                "/pin"
+            }
+        }
+    }
+
+    /// The request of the second answer.
+    fn second(self) -> test::TestRequest {
+        let (uri, encoding) = match self {
+            Self::FallbackFile => ("/hello.txt", None),
+            Self::FallbackSibling => ("/sibling.txt", Some("br")),
+            Self::FallbackAbsoluteSymlink => ("/link.txt", None),
+            Self::PackageFile => ("/pkg/app.js", None),
+            Self::PackageSibling => ("/pkg/sibling.js", Some("br")),
+            Self::StaticHit | Self::StaticPairUnderTheLock | Self::StaticPairWithoutTheLock => {
+                ("/about", None)
+            }
+        };
+        let request = test::TestRequest::with_uri(uri);
+        match encoding {
+            Some(encoding) => request.header("accept-encoding", encoding),
+            None => request,
+        }
+    }
+
+    /// How the static pages of the row are stored.
+    fn storage(self) -> Storage {
+        match self {
+            Self::StaticPairUnderTheLock => Storage::PairsUnderTheLock,
+            Self::StaticPairWithoutTheLock => Storage::PairsWithoutTheLock,
+            Self::FallbackFile
+            | Self::FallbackSibling
+            | Self::FallbackAbsoluteSymlink
+            | Self::PackageFile
+            | Self::PackageSibling
+            | Self::StaticHit => Storage::Legacy,
+        }
+    }
+}
+
+/// How [`plant`] stores the static pages.
+#[derive(Clone, Copy, Debug)]
+enum Storage {
+    /// HTML files without metadata.
+    Legacy,
+    /// HTML files with their metadata, and the publication lock.
+    PairsUnderTheLock,
+    /// HTML files with their metadata, without a publication lock.
+    PairsWithoutTheLock,
+}
+
+/// What becomes of the path of the site root between the two answers.
+#[derive(Clone, Copy, Debug)]
+enum Between {
+    /// The directory stays.
+    Nothing,
+    /// The directory is renamed to another path, and a new directory, which
+    /// holds the file of the second request as [`Holds`] says, is made at
+    /// the path.
+    Replaced(Holds),
+    /// The directory is renamed to another path, and nothing is at the path.
+    MovedAway,
+    /// The directory is removed with its files.
+    Removed,
+    /// Nothing is at the path at the first answer; after it, a directory
+    /// with the file of the second request is made there.
+    Created,
+    /// The path is a symlink to the directory, which is re-pointed to a new
+    /// directory with the file of the second request.
+    Repointed,
+}
+
+/// Which directory holds the file of the second request when the site root
+/// is replaced.
+#[derive(Clone, Copy, Debug)]
+enum Holds {
+    Both,
+    TheFirst,
+    TheNew,
+}
+
+/// Which file the body of the second answer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Body {
+    /// The file of the directory that was at the path at the first answer.
+    Before,
+    /// The file of the directory made at the path after the first answer.
+    After,
+    /// Neither: a shell, a rendered page, or no body.
+    Other,
+}
+
+/// Writes the files of the readers into the directory `site`, which it
+/// creates: the files of the first requests, unless `pins` is false, and
+/// the files of the second requests with the content `content`, unless it
+/// is `None`. The static pages are stored as `storage` says, and `link.txt`
+/// is a symlink to `real.txt` under `configured`, the path of the site
+/// root.
+fn plant(site: &Path, configured: &Path, pins: bool, content: Option<&str>, storage: Storage) {
+    fs::create_dir_all(site.join("pkg")).expect("the directories of the site");
+    let mut stored = Vec::new();
+    if pins {
+        fs::write(site.join("pin.txt"), "PIN").expect("a file of the site");
+        fs::write(site.join("pkg/pin.js"), "PIN").expect("a file of the site");
+        stored.push(("pin.html", "PIN"));
+    }
+    if let Some(content) = content {
+        fs::write(site.join("hello.txt"), content).expect("a file of the site");
+        fs::write(site.join("sibling.txt"), "PLAIN").expect("a file of the site");
+        fs::write(site.join("sibling.txt.br"), content).expect("a file of the site");
+        fs::write(site.join("real.txt"), content).expect("a file of the site");
+        std::os::unix::fs::symlink(configured.join("real.txt"), site.join("link.txt"))
+            .expect("a symlink of the site");
+        fs::write(site.join("pkg/app.js"), content).expect("a file of the site");
+        fs::write(site.join("pkg/sibling.js"), "PLAIN").expect("a file of the site");
+        fs::write(site.join("pkg/sibling.js.br"), content).expect("a file of the site");
+        stored.push(("about.html", content));
+    }
+    for (name, html) in stored {
+        fs::write(site.join(name), html).expect("a page of the site");
+        if let Storage::PairsUnderTheLock | Storage::PairsWithoutTheLock = storage {
+            use sha2::Digest;
+            let digest = format!("{:x}", sha2::Sha256::digest(html.as_bytes()));
+            let metadata = (1_u8, digest, None::<u16>, Vec::<(String, Vec<u8>)>::new());
+            fs::create_dir_all(site.join(".leptos-static-metadata"))
+                .expect("the metadata directory");
+            fs::write(
+                site.join(".leptos-static-metadata").join(name),
+                serde_json::to_vec(&metadata).expect("the metadata of a page"),
+            )
+            .expect("the metadata of a page");
+        }
+    }
+    if let Storage::PairsUnderTheLock = storage {
+        fs::write(site.join(".leptos-static-publish.lock"), "").expect("the publication lock");
+    }
+}
+
+/// The static routes of [`Reader::StaticHit`].
+#[component]
+fn Pages() -> impl IntoView {
+    view! {
+        <Router>
+            <Routes fallback=|| ()>
+                <Route
+                    path=path!("/pin")
+                    ssr=SsrMode::Static(StaticRoute::new())
+                    view=|| view! { <p>"Rendered"</p> }
+                />
+                <Route
+                    path=path!("/about")
+                    ssr=SsrMode::Static(StaticRoute::new())
+                    view=|| view! { <p>"Rendered"</p> }
+                />
+            </Routes>
+        </Router>
+    }
+}
+
+/// The status and the body of the answer of `second`, when the path of the
+/// site root becomes what `between` says after an answer of `first`, the
+/// first answer of the application.
+async fn second_answer(first: Reader, second: Reader, between: Between) -> (u16, Body) {
+    let parent = temp_site_root("site_root_representative");
+    let site = parent.join("site");
+    let before = match between {
+        Between::Replaced(Holds::TheNew) => None,
+        _ => Some("BEFORE"),
+    };
+    let storage = second.storage();
+    match between {
+        Between::Created => {}
+        Between::Repointed => {
+            plant(&parent.join("first"), &site, true, before, storage);
+            std::os::unix::fs::symlink(parent.join("first"), &site).expect("the root symlink");
+        }
+        _ => plant(&site, &site, true, before, storage),
+    }
+    let options = LeptosOptions::builder()
+        .output_name("site_root_representative")
+        .site_root(site.to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build();
+    let (pages, _) = crate::generate_route_list_with_ssg(Pages);
+    let app = test::init_service(
+        App::new()
+            .state(options.clone())
+            .service(crate::site_pkg_dir_service::<DefaultError>(&options))
+            .leptos_routes(pages, Pages)
+            .route(
+                "/{tail}*",
+                crate::file_and_error_handler::<_, DefaultError>(|_: LeptosOptions| {
+                    view! { <p>"Shell"</p> }
+                }),
+            ),
+    )
+    .await;
+    let request = test::TestRequest::with_uri(first.first()).to_request();
+    test::call_service(&app, request).await;
+    let moved = parent.join("moved");
+    match between {
+        Between::Nothing => {}
+        Between::Replaced(holds) => {
+            fs::rename(&site, &moved).expect("the site root moves");
+            let after = match holds {
+                Holds::Both | Holds::TheNew => Some("AFTER"),
+                Holds::TheFirst => None,
+            };
+            plant(&site, &site, false, after, storage);
+        }
+        Between::MovedAway => fs::rename(&site, &moved).expect("the site root moves"),
+        Between::Removed => fs::remove_dir_all(&site).expect("the site root is removed"),
+        Between::Created => plant(&site, &site, false, Some("AFTER"), storage),
+        Between::Repointed => {
+            plant(&parent.join("second"), &site, false, Some("AFTER"), storage);
+            fs::remove_file(&site).expect("the root symlink is removed");
+            std::os::unix::fs::symlink(parent.join("second"), &site).expect("the root symlink");
+        }
+    }
+    let request = second.second().to_request();
+    let response = test::call_service(&app, request).await;
+    let status = response.status().as_u16();
+    let body = match &test::read_body(response).await[..] {
+        b"BEFORE" => Body::Before,
+        b"AFTER" => Body::After,
+        _ => Body::Other,
+    };
+    (status, body)
+}
+
+/// The status and the body of the answer of `site_pkg_dir_service` to
+/// `/pkg/app.js`, when `pkg` in the site root is a symlink to a directory
+/// outside it that holds `app.js`.
+async fn package_through_a_link() -> (u16, Body) {
+    let parent = temp_site_root("site_root_package_link");
+    let site = parent.join("site");
+    let outside = parent.join("outside");
+    fs::create_dir_all(&site).expect("the site root");
+    fs::create_dir_all(&outside).expect("the package directory");
+    fs::write(outside.join("app.js"), "BEFORE").expect("a file of the package");
+    std::os::unix::fs::symlink(&outside, site.join("pkg")).expect("the link of the package");
+    let options = LeptosOptions::builder()
+        .output_name("site_root_package_link")
+        .site_root(site.to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build();
+    let app = test::init_service(
+        App::new()
+            .state(options.clone())
+            .service(crate::site_pkg_dir_service::<DefaultError>(&options)),
+    )
+    .await;
+    let request = test::TestRequest::with_uri("/pkg/app.js").to_request();
+    let response = test::call_service(&app, request).await;
+    let status = response.status().as_u16();
+    let body = match &test::read_body(response).await[..] {
+        b"BEFORE" => Body::Before,
+        _ => Body::Other,
+    };
+    (status, body)
+}
+
+lets_expect! {
+    expect(run_ntex(second_answer(first, reader, between))) as the_site_root_representative {
+        let first = reader;
+        let between = Between::Nothing;
+
+        when the_file_fallback_reads {
+            let reader = Reader::FallbackFile;
+            to serves_the_file_of_the_directory { equal((200, Body::Before)) }
+            when the_directory_is_replaced_by_one_with_the_file {
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_without_the_file {
+                let between = Between::Replaced(Holds::TheFirst);
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_without_the_file_is_replaced_by_one_with_it {
+                let between = Between::Replaced(Holds::TheNew);
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_moved_away {
+                let between = Between::MovedAway;
+                to serves_the_file_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_removed {
+                let between = Between::Removed;
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_made_after_the_first_answer {
+                let between = Between::Created;
+                to serves_the_file_of_the_made_directory { equal((200, Body::After)) }
+            }
+            when the_root_symlink_is_repointed {
+                let between = Between::Repointed;
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when a_static_route_answered_first_and_the_directory_is_replaced {
+                let first = Reader::StaticHit;
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+        }
+
+        when the_package_service_reads {
+            let reader = Reader::PackageFile;
+            to serves_the_file_of_the_directory { equal((200, Body::Before)) }
+            when the_directory_is_replaced_by_one_with_the_file {
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_without_the_file {
+                let between = Between::Replaced(Holds::TheFirst);
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_without_the_file_is_replaced_by_one_with_it {
+                let between = Between::Replaced(Holds::TheNew);
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_moved_away {
+                let between = Between::MovedAway;
+                to serves_the_file_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_removed {
+                let between = Between::Removed;
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_made_after_the_first_answer {
+                let between = Between::Created;
+                to serves_the_file_of_the_made_directory { equal((200, Body::After)) }
+            }
+            when the_root_symlink_is_repointed {
+                let between = Between::Repointed;
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_file_fallback_answered_first_and_the_directory_is_replaced {
+                let first = Reader::FallbackFile;
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_file_of_the_new_directory { equal((200, Body::After)) }
+            }
+        }
+
+        when a_static_route_reads_its_stored_page {
+            let reader = Reader::StaticHit;
+            to serves_the_page_of_the_directory { equal((200, Body::Before)) }
+            when the_directory_is_replaced_by_one_with_the_page {
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_without_the_page {
+                let between = Between::Replaced(Holds::TheFirst);
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_without_the_page_is_replaced_by_one_with_it {
+                let between = Between::Replaced(Holds::TheNew);
+                to answers_500 { equal((500, Body::Other)) }
+            }
+            when the_directory_is_moved_away {
+                let between = Between::MovedAway;
+                to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_removed {
+                let between = Between::Removed;
+                to answers_500 { equal((500, Body::Other)) }
+            }
+            when the_directory_is_made_after_the_first_answer {
+                let between = Between::Created;
+                to serves_the_page_of_the_made_directory { equal((200, Body::After)) }
+            }
+            when the_file_fallback_answered_first_and_the_directory_is_replaced {
+                let first = Reader::FallbackFile;
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_file_fallback_answered_first_and_the_directory_is_moved_away {
+                let first = Reader::FallbackFile;
+                let between = Between::MovedAway;
+                to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_root_symlink_is_repointed {
+                let between = Between::Repointed;
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_file_fallback_answered_first_and_the_root_symlink_is_repointed {
+                let first = Reader::FallbackFile;
+                let between = Between::Repointed;
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+        }
+
+        when the_file_fallback_reads_a_precompressed_sibling {
+            let reader = Reader::FallbackSibling;
+            to serves_the_sibling_of_the_directory { equal((200, Body::Before)) }
+            when the_directory_is_replaced_by_one_with_the_sibling {
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_without_the_sibling {
+                let between = Between::Replaced(Holds::TheFirst);
+                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_without_the_sibling_is_replaced_by_one_with_it {
+                let between = Between::Replaced(Holds::TheNew);
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_moved_away {
+                let between = Between::MovedAway;
+                to serves_the_sibling_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_removed {
+                let between = Between::Removed;
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_made_after_the_first_answer {
+                let between = Between::Created;
+                to serves_the_sibling_of_the_made_directory { equal((200, Body::After)) }
+            }
+            when the_root_symlink_is_repointed {
+                let between = Between::Repointed;
+                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+            }
+        }
+
+        when the_file_fallback_reads_through_an_absolute_symlink {
+            let reader = Reader::FallbackAbsoluteSymlink;
+            to serves_the_target { equal((200, Body::Before)) }
+            when the_directory_is_replaced_by_one_with_the_symlink {
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_without_the_symlink {
+                let between = Between::Replaced(Holds::TheFirst);
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_without_the_symlink_is_replaced_by_one_with_it {
+                let between = Between::Replaced(Holds::TheNew);
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_moved_away {
+                let between = Between::MovedAway;
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_removed {
+                let between = Between::Removed;
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_made_after_the_first_answer {
+                let between = Between::Created;
+                to serves_the_target_in_the_made_directory { equal((200, Body::After)) }
+            }
+            when the_root_symlink_is_repointed {
+                let between = Between::Repointed;
+                to answers_404 { equal((404, Body::Other)) }
+            }
+        }
+
+        when the_package_service_reads_a_precompressed_sibling {
+            let reader = Reader::PackageSibling;
+            to serves_the_sibling_of_the_directory { equal((200, Body::Before)) }
+            when the_directory_is_replaced_by_one_with_the_sibling {
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_without_the_sibling {
+                let between = Between::Replaced(Holds::TheFirst);
+                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_without_the_sibling_is_replaced_by_one_with_it {
+                let between = Between::Replaced(Holds::TheNew);
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_moved_away {
+                let between = Between::MovedAway;
+                to serves_the_sibling_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_removed {
+                let between = Between::Removed;
+                to answers_404 { equal((404, Body::Other)) }
+            }
+            when the_directory_is_made_after_the_first_answer {
+                let between = Between::Created;
+                to serves_the_sibling_of_the_made_directory { equal((200, Body::After)) }
+            }
+            when the_root_symlink_is_repointed {
+                let between = Between::Repointed;
+                to serves_the_sibling_of_the_first_directory { equal((200, Body::Before)) }
+            }
+        }
+
+        when a_static_route_reads_its_page_stored_with_metadata_under_the_publication_lock {
+            let reader = Reader::StaticPairUnderTheLock;
+            to serves_the_page_of_the_directory { equal((200, Body::Before)) }
+            when the_directory_is_replaced_by_one_with_the_page {
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_without_the_page {
+                let between = Between::Replaced(Holds::TheFirst);
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_without_the_page_is_replaced_by_one_with_it {
+                let between = Between::Replaced(Holds::TheNew);
+                to answers_500 { equal((500, Body::Other)) }
+            }
+            when the_directory_is_moved_away {
+                let between = Between::MovedAway;
+                to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_removed {
+                let between = Between::Removed;
+                to answers_500 { equal((500, Body::Other)) }
+            }
+            when the_directory_is_made_after_the_first_answer {
+                let between = Between::Created;
+                to serves_the_page_of_the_made_directory { equal((200, Body::After)) }
+            }
+            when the_root_symlink_is_repointed {
+                let between = Between::Repointed;
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+        }
+
+        when a_static_route_reads_its_page_stored_with_metadata_without_a_publication_lock {
+            let reader = Reader::StaticPairWithoutTheLock;
+            to serves_the_page_of_the_directory { equal((200, Body::Before)) }
+            when the_directory_is_replaced_by_one_with_the_page {
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_without_the_page {
+                let between = Between::Replaced(Holds::TheFirst);
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_without_the_page_is_replaced_by_one_with_it {
+                let between = Between::Replaced(Holds::TheNew);
+                to answers_500 { equal((500, Body::Other)) }
+            }
+            when the_directory_is_moved_away {
+                let between = Between::MovedAway;
+                to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_removed {
+                let between = Between::Removed;
+                to answers_500 { equal((500, Body::Other)) }
+            }
+            when the_directory_is_made_after_the_first_answer {
+                let between = Between::Created;
+                to serves_the_page_of_the_made_directory { equal((200, Body::After)) }
+            }
+            when the_root_symlink_is_repointed {
+                let between = Between::Repointed;
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+        }
+    }
+
+    expect(run_ntex(package_through_a_link())) as the_package_directory_behind_a_link {
+        to serves_the_file_of_the_linked_directory { equal((200, Body::Before)) }
+    }
+
+
+    expect(located(entry)) as the_located_entry {
+        let entry = Entry::RegularFile;
+        to finds_the_regular_file { equal(Ok("INSIDE".to_owned())) }
+        when the_name_is_missing { let entry = Entry::Missing; to is_absent { equal(Err(Fault::Absent)) } }
+        when the_directory_of_the_name_is_missing { let entry = Entry::BelowAMissingDirectory; to is_absent { equal(Err(Fault::Absent)) } }
+        when the_name_is_below_a_regular_file { let entry = Entry::BelowARegularFile; to is_absent { equal(Err(Fault::Absent)) } }
+        when the_name_is_longer_than_the_filesystem_takes { let entry = Entry::OverlongName; to is_absent { equal(Err(Fault::Absent)) } }
+        when the_entry_is_a_directory { let entry = Entry::Directory; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_entry_is_a_fifo { let entry = Entry::Fifo; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_entry_is_a_relative_symlink_to_a_file_of_the_root { let entry = Entry::RelativeSymlink; to finds_the_target { equal(Ok("INSIDE".to_owned())) } }
+        when the_entry_is_an_absolute_symlink_to_a_file_of_the_root { let entry = Entry::AbsoluteSymlink; to finds_the_target { equal(Ok("INSIDE".to_owned())) } }
+        when the_entry_is_a_symlink_to_nothing { let entry = Entry::DanglingSymlink; to is_absent { equal(Err(Fault::Absent)) } }
+        when the_entry_is_a_symlink_to_a_directory { let entry = Entry::SymlinkToADirectory; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_entry_is_a_symlink_to_the_root { let entry = Entry::SymlinkToTheRoot; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_entry_is_a_symlink_out_of_the_root { let entry = Entry::SymlinkOutOfTheRoot; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_directory_is_a_relative_symlink_to_a_directory_of_the_root { let entry = Entry::BehindARelativeDirectorySymlink; to finds_the_file_of_the_target { equal(Ok("INSIDE".to_owned())) } }
+        when the_directory_is_an_absolute_symlink_to_a_directory_of_the_root { let entry = Entry::BehindAnAbsoluteDirectorySymlink; to finds_the_file_of_the_target { equal(Ok("INSIDE".to_owned())) } }
+        when the_directory_is_a_symlink_out_of_the_root { let entry = Entry::BehindADirectorySymlinkOutOfTheRoot; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_directory_cannot_be_searched { let entry = Entry::InADirectoryWithoutSearchPermission; to fails { equal(Err(Fault::Failed)) } }
+    }
+    expect(resolved_again(second)) as the_resolved_site_root {
+        let second = Second::TheSamePath;
+        to is_the_living_root { be_true }
+        when a_symlink_to_the_directory_is_given { let second = Second::ASymlinkToTheDirectory; to is_the_living_root { be_true } }
+        when another_directory_is_given { let second = Second::AnotherDirectory; to is_another_root { be_false } }
+    }
+    expect(resolved_concurrently(before_the_open)) as the_concurrently_resolved_site_root {
+        let before_the_open = BeforeTheOpen::Nothing;
+        to is_the_root_of_the_later_call { equal(Ok(true)) }
+        when another_call_resolves_the_path_before_the_open {
+            let before_the_open = BeforeTheOpen::ResolvedByAnotherCall;
+            to is_the_root_of_the_other_call { equal(Ok(true)) }
+        }
+        when another_call_resolves_the_path_and_the_symlink_is_repointed_before_the_open {
+            let before_the_open = BeforeTheOpen::ResolvedAndRepointed;
+            to is_the_root_of_the_other_call { equal(Ok(true)) }
+        }
+        when another_call_resolves_the_path_and_the_path_is_removed_before_the_open {
+            let before_the_open = BeforeTheOpen::ResolvedAndRemoved;
+            to is_the_root_of_the_other_call { equal(Ok(true)) }
+        }
+    }
+    expect(opened(since)) as the_opened_located_entry {
+        let since = Since::Nothing;
+        to opens_the_file { equal(Ok(())) }
+        when a_directory_replaced_the_file { let since = Since::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
+        when a_fifo_replaced_the_file { let since = Since::ReplacedByAFifo; to is_refused_without_waiting_for_a_writer { equal(Err(Fault::Refused)) } }
+        when the_file_was_removed { let since = Since::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+    }
+}

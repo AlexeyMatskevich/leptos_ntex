@@ -74,6 +74,9 @@ pub(crate) enum BlockingStep {
     AssetOpening,
     /// `Storage::open`, the open of the storage of a static policy, starts.
     PolicyStorageOpening,
+    /// `SiteRoot::resolve` found no root for its path, and opens the
+    /// directory at the path next.
+    SiteRootOpening,
 }
 
 /// What a [`BlockingStep`] does when it is passed.

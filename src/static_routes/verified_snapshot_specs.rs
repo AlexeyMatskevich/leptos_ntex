@@ -94,7 +94,7 @@ async fn repeated_reads(writer: Writer, change: Change) -> Observation {
         crate::checkpoint::Observed::DigestVerified,
         crate::checkpoint::Key::path(&canonical),
     );
-    read_paired_static_file(&root, &path).unwrap();
+    read_page(&root, &path).unwrap();
     let first = digests.passes();
     match change {
         Change::None => {}
@@ -105,7 +105,7 @@ async fn repeated_reads(writer: Writer, change: Change) -> Observation {
                 .unwrap();
         }
     }
-    let second = read_paired_static_file(&root, &path)
+    let second = read_page(&root, &path)
         .map(|(_, parts)| parts.and_then(|parts| parts.status))
         .map_err(|error| error.kind());
     Ok((first, digests.passes() - first, second))

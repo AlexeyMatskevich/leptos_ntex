@@ -1,0 +1,16 @@
+about = "the package service opens its files through the site root in place of its own directory, so a package directory that is a symlink out of the site root serves nothing"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = ["fs_boundary::specs::expect_the_package_directory_behind_a_link::to_serves_the_file_of_the_linked_directory"]
+
+[[edit]]
+file = "src/files.rs"
+find = """
+                    let asset = crate::path::AssetPath::parse(&raw_path, depth).ok()?;
+                    let root = SiteRoot::held(&canon_root, &dir).ok()?;
+"""
+replace = """
+                    let asset = crate::path::AssetPath::parse(&format!("pkg/{raw_path}"), 0).ok()?;
+                    let _ = depth;
+                    let root = SiteRoot::held(&canon_root, dir.parent()?).ok()?;
+"""

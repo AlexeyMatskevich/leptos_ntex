@@ -383,7 +383,7 @@ async fn unreadable_stored_page() -> Served {
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     let _pin = crate::checkpoint::arm_blocking(
         crate::checkpoint::BlockingStep::LocklessHtmlPinned,
-        crate::checkpoint::Key::Path(file),
+        crate::checkpoint::Key::Path(file.canonicalize().unwrap()),
         crate::checkpoint::BlockingAction::Run(Box::new(|| {
             Err(io::Error::other("the stored page cannot be read"))
         })),
@@ -408,14 +408,21 @@ pub(super) enum AtRead {
 
 impl AtRead {
     /// Arms `looks` in order at the starts of the next reads of the stored
-    /// page `file`, one for each read.
+    /// page `file`, one for each read. A read names its start by the path of
+    /// the page under the canonical path of the site root.
     pub(super) fn at_reads(file: &Path, looks: &[Self]) -> Vec<crate::checkpoint::Armed> {
+        let (canonical, missing) =
+            crate::fs_boundary::canonicalize_existing_prefix(file, |error| {
+                error.kind() == io::ErrorKind::NotFound
+            })
+            .unwrap();
+        let read = missing.iter().fold(canonical, |path, name| path.join(name));
         looks
             .iter()
             .map(|look| {
                 crate::checkpoint::arm_blocking(
                     crate::checkpoint::BlockingStep::ReadStarting,
-                    crate::checkpoint::Key::path(file),
+                    crate::checkpoint::Key::path(&read),
                     crate::checkpoint::BlockingAction::Run(look.action(file.to_path_buf())),
                 )
             })

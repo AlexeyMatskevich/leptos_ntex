@@ -960,12 +960,14 @@ type StoredResponse = (u8, String, Option<u16>, Vec<(String, Vec<u8>)>);
 /// The digest check is a pure function of the two files' bytes, and a file's
 /// identity (device, inode, length, change and modification times) pins those
 /// bytes: publication replaces inodes, and any in-place edit moves the
-/// change time. An entry holds the identities of a pair and its parts, and
-/// two places record one: [`parse_static_snapshot`] after it verified the
-/// pair, and [`remember_published`] after the publisher of this process
-/// renamed the pair into place. A read whose two identities equal those of
-/// the entry of its canonical file therefore reuses the parts instead of
-/// hashing the body and parsing the metadata again.
+/// change time. An entry holds the identities of a pair and its parts under
+/// the [`Located::path`](crate::fs_boundary::Located::path) of the HTML file
+/// of the pair, and two places record one: [`parse_static_snapshot`] after
+/// it verified the pair, and [`remember_published`] after the publisher of
+/// this process renamed the pair into place. A read whose two identities
+/// equal those of the entry of the `Located::path` of its HTML file
+/// therefore reuses the parts instead of hashing the body and parsing the
+/// metadata again.
 mod verified {
     use super::*;
     use std::collections::HashMap;
@@ -986,31 +988,22 @@ mod verified {
     static ENTRIES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Entry>>> =
         std::sync::LazyLock::new(Mutex::default);
 
-    pub(super) fn lookup(
-        canonical: &Path,
-        html: Identity,
-        metadata: Identity,
-    ) -> Option<ResponseParts> {
+    pub(super) fn lookup(path: &Path, html: Identity, metadata: Identity) -> Option<ResponseParts> {
         ENTRIES
             .lock()
             .or_poisoned()
-            .get(canonical)
+            .get(path)
             .filter(|entry| entry.html == html && entry.metadata == metadata)
             .map(|entry| entry.parts.clone())
     }
 
-    pub(super) fn remember(
-        canonical: &Path,
-        html: Identity,
-        metadata: Identity,
-        parts: &ResponseParts,
-    ) {
+    pub(super) fn remember(path: &Path, html: Identity, metadata: Identity, parts: &ResponseParts) {
         let mut entries = ENTRIES.lock().or_poisoned();
-        if entries.len() >= CAPACITY && !entries.contains_key(canonical) {
+        if entries.len() >= CAPACITY && !entries.contains_key(path) {
             entries.clear();
         }
         entries.insert(
-            canonical.to_path_buf(),
+            path.to_path_buf(),
             Entry {
                 html,
                 metadata,
@@ -1021,15 +1014,18 @@ mod verified {
 }
 
 fn read_paired_static_file(
-    root: &Path,
-    file_path: &Path,
+    root: &crate::fs_boundary::SiteRoot,
+    file: &crate::path::Relative,
 ) -> io::Result<(ntex_files::NamedFile, Option<ResponseParts>)> {
     #[cfg(test)]
+    let file_path = &root.canonical().join(file.as_path());
+    #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::ReadStarting, Key::path(file_path))?;
-    let root = crate::fs_boundary::SiteRoot::open(root)?;
-    let canonical = root.canonical_file(file_path)?;
-    let (dir, name) = root.parent(&canonical, false)?;
-    let lock = match publication_lock(&dir, false) {
+    let located = root
+        .locate(file)
+        .map_err(crate::fs_boundary::OpenFault::into_error)?;
+    let (path, dir, name) = (located.path(), located.dir(), located.name());
+    let lock = match publication_lock(dir, false) {
         Ok(lock) => Some(lock),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
@@ -1040,14 +1036,14 @@ fn read_paired_static_file(
     let pin_snapshot = |_lockless: bool| -> io::Result<(fs::File, Option<fs::File>)> {
         // Open HTML first: absence of metadata then identifies a pinned legacy
         // generation, since publishers always commit metadata before HTML.
-        let file = crate::fs_boundary::open_regular(&dir, &name)?;
+        let file = crate::fs_boundary::open_regular(dir, name)?;
         #[cfg(test)]
         crate::checkpoint::blocking_when(
             _lockless,
             BlockingStep::LocklessHtmlPinned,
             Key::path(file_path),
         )?;
-        let metadata = open_static_metadata(&dir, &name)?;
+        let metadata = open_static_metadata(dir, name)?;
         Ok((file, metadata))
     };
     let pinned = pin_snapshot(lockless);
@@ -1059,7 +1055,7 @@ fn read_paired_static_file(
         .is_ok_and(|(_, metadata)| metadata.is_none());
     #[cfg(test)]
     crate::checkpoint::blocking_when(legacy, BlockingStep::LegacyClassified, Key::path(file_path))?;
-    let mut snapshot = pinned.and_then(|pinned| parse_static_snapshot(&canonical, pinned));
+    let mut snapshot = pinned.and_then(|pinned| parse_static_snapshot(path, pinned));
     if lockless && !legacy {
         #[cfg(test)]
         crate::checkpoint::blocking(
@@ -1068,22 +1064,37 @@ fn read_paired_static_file(
         )?;
         // Even a failed snapshot can overlap the first publisher. Recheck and
         // reopen both formats under its lock before returning that failure.
-        match publication_lock(&dir, false) {
+        match publication_lock(dir, false) {
             Ok(lock) => {
                 let pinned = pin_snapshot(false);
                 drop(lock);
-                snapshot = pinned.and_then(|pinned| parse_static_snapshot(&canonical, pinned));
+                snapshot = pinned.and_then(|pinned| parse_static_snapshot(path, pinned));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
     }
     let (file, parts) = snapshot?;
-    Ok((ntex_files::NamedFile::from_file(file, canonical)?, parts))
+    Ok((ntex_files::NamedFile::from_file(file, path)?, parts))
+}
+
+/// [`read_paired_static_file`] of the file at `file`, a path below `root`,
+/// under the site root that [`SiteRoot::resolve`](crate::fs_boundary::SiteRoot::resolve)
+/// gives for `root`.
+#[cfg(test)]
+fn read_page(
+    root: &Path,
+    file: &Path,
+) -> io::Result<(ntex_files::NamedFile, Option<ResponseParts>)> {
+    let below = file.strip_prefix(root).map_err(io::Error::other)?;
+    let asset = crate::path::AssetPath::parse(&below.to_string_lossy(), 0)
+        .map_err(|refusal| io::Error::other(format!("{refusal:?}")))?;
+    let site = crate::fs_boundary::SiteRoot::resolve(root)?;
+    read_paired_static_file(&site, asset.relative())
 }
 
 fn parse_static_snapshot(
-    canonical: &Path,
+    path: &Path,
     (mut file, metadata): (fs::File, Option<fs::File>),
 ) -> io::Result<(fs::File, Option<ResponseParts>)> {
     let Some(metadata) = metadata else {
@@ -1094,14 +1105,14 @@ fn parse_static_snapshot(
         _ => None,
     };
     if let Some((html, metadata)) = identities
-        && let Some(parts) = verified::lookup(canonical, html, metadata)
+        && let Some(parts) = verified::lookup(path, html, metadata)
     {
         return Ok((file, Some(parts)));
     }
     let (version, digest, status, headers): StoredResponse =
         serde_json::from_reader(std::io::BufReader::new(metadata))?;
     #[cfg(test)]
-    crate::checkpoint::observed(Observed::DigestVerified, Key::path(canonical));
+    crate::checkpoint::observed(Observed::DigestVerified, Key::path(path));
     if version != 1 || digest != body_digest(&mut file)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1110,7 +1121,7 @@ fn parse_static_snapshot(
     }
     let parts = stored_parts(status, &headers)?;
     if let Some((html, metadata)) = identities {
-        verified::remember(canonical, html, metadata, &parts);
+        verified::remember(path, html, metadata, &parts);
     }
     Ok((file, Some(parts)))
 }
@@ -1134,8 +1145,9 @@ fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Resul
     Ok(parts)
 }
 
-/// Records, on Unix, the pair that the publisher of `file_path` renamed into
-/// `dir` as verified, keyed by the canonical file as
+/// Records, on Unix, the pair that the publisher of `file_path`, the file
+/// `file` under the site root `root`, renamed into `dir` as verified, keyed
+/// by the [`Located::path`](crate::fs_boundary::Located::path) of `file` as
 /// [`read_paired_static_file`] keys it. The adapter renames files into `dir`
 /// only through [`scratch::Staged::publish`], which
 /// [`write_static_route_managed`] calls under the publication lock of `dir`,
@@ -1148,6 +1160,7 @@ fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Resul
 fn remember_published(
     root: &crate::fs_boundary::SiteRoot,
     file_path: &Path,
+    file: &crate::path::Relative,
     dir: &cap_std::fs::Dir,
     metadata: &StoredResponse,
 ) -> io::Result<()> {
@@ -1163,8 +1176,15 @@ fn remember_published(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "published metadata is absent"))?;
     if let (Some(html), Some(stored)) = (verified::identity(&html)?, verified::identity(&stored)?) {
         let (_, _, status, headers) = metadata;
-        let canonical = root.canonical_file(file_path)?;
-        verified::remember(&canonical, html, stored, &stored_parts(*status, headers)?);
+        let located = root
+            .locate(file)
+            .map_err(crate::fs_boundary::OpenFault::into_error)?;
+        verified::remember(
+            located.path(),
+            html,
+            stored,
+            &stored_parts(*status, headers)?,
+        );
     }
     Ok(())
 }
@@ -1231,7 +1251,7 @@ async fn write_static_route_managed(
         // The pair is published at this point. A pair that this cannot record
         // is verified by its first read instead, so a failure here does not
         // fail the publication.
-        let _ = remember_published(&root, &file_path, dir, &metadata);
+        let _ = remember_published(&root, &file_path, artifact.file(), dir, &metadata);
         coordination.commit();
         Ok::<_, StaticStorageError>(())
     })
@@ -1263,11 +1283,15 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
+    // The site root, which the first read that resolves it keeps for the
+    // reads after it.
+    let held: Arc<crate::fs_boundary::RootCell> = Arc::default();
     let handler = move |admission: crate::entry::Admission, ()| {
         let app_fn = app_fn.clone();
         let additional_context = additional_context.clone();
         let regenerate = regenerate.clone();
         let runtime = runtime.clone();
+        let held = held.clone();
         async move {
             let req = admission.http();
             let options = match crate::entry::options(req) {
@@ -1285,10 +1309,15 @@ where
                 return Reply::refused(Refusal::NotFound, None);
             }
             let root = PathBuf::from(&*options.site_root);
-            let file_path = root.join(artifact.file().as_path());
+            let file_path = artifact.file().clone();
             let page: Arc<str> = artifact.route().as_str().into();
-            let mut stored =
-                open_static_response(&runtime, &page, root.clone(), file_path.clone()).await;
+            let mut stored = open_static_response(
+                &runtime,
+                &page,
+                (held.clone(), root.clone()),
+                file_path.clone(),
+            )
+            .await;
             if !matches!(stored, Stored::Page(..)) {
                 #[cfg(test)]
                 crate::checkpoint::suspended(AsyncStep::CacheMissed, Key::path(&root)).await;
@@ -1331,7 +1360,8 @@ where
                             Key::path(&root),
                         )
                         .await;
-                        stored = open_static_response(&runtime, &page, root, file_path).await;
+                        stored =
+                            open_static_response(&runtime, &page, (held, root), file_path).await;
                     }
                 }
             }
@@ -1371,11 +1401,17 @@ pub(super) enum Stored {
     Unreadable(String),
 }
 
-/// Reads the stored page in `path` under `root` in a blocking task, as a
-/// cache hit reads it.
-pub(super) async fn read_stored(root: PathBuf, path: PathBuf) -> Stored {
+/// Reads the stored page in `file` under the site root at `site_root` in a
+/// blocking task, as a cache hit reads it, through the root that
+/// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held) gives for `held`
+/// and `site_root`.
+pub(super) async fn read_stored(
+    (held, site_root): (Arc<crate::fs_boundary::RootCell>, PathBuf),
+    file: crate::path::Relative,
+) -> Stored {
     match blocking("static page read", move || {
-        read_paired_static_file(&root, &path)
+        let root = crate::fs_boundary::SiteRoot::held(&held, &site_root)?;
+        read_paired_static_file(&root, &file)
     })
     .await
     {
@@ -1386,17 +1422,17 @@ pub(super) async fn read_stored(root: PathBuf, path: PathBuf) -> Stored {
     }
 }
 
-/// The stored page of `page` in `path` under `root`, read for a request as
+/// The stored page of `page` in `file` under `root`, read for a request as
 /// [`read_stored`] reads it. A read that finds the page
 /// [`Stored::Unreadable`] is reported here, once for each read; an absent
 /// page is not, since the request decides what its absence means.
 async fn open_static_response(
     runtime: &StaticRuntime,
     page: &Arc<str>,
-    root: PathBuf,
-    path: PathBuf,
+    root: (Arc<crate::fs_boundary::RootCell>, PathBuf),
+    file: crate::path::Relative,
 ) -> Stored {
-    let stored = read_stored(root, path).await;
+    let stored = read_stored(root, file).await;
     if let Stored::Unreadable(error) = &stored {
         runtime.emit(&Report::Unserved {
             path: page.clone(),
@@ -1555,7 +1591,7 @@ mod tests {
         )
         .await
         .map_err(|error| format!("publication failed: {error}"))?;
-        let (mut file, parts) = read_paired_static_file(&root, &root.join(file_name))
+        let (mut file, parts) = read_page(&root, &root.join(file_name))
             .map_err(|error| format!("durable read failed: {error}"))?;
         let parts = parts.ok_or("published response has no durable metadata")?;
         let mut body = String::new();
@@ -1625,7 +1661,7 @@ mod tests {
         publish(&options, response, "/page", "published-body".into())
             .await
             .unwrap();
-        let (mut file, parts) = read_paired_static_file(&root, &root.join("page.html")).unwrap();
+        let (mut file, parts) = read_page(&root, &root.join("page.html")).unwrap();
         let mut body = String::new();
         file.read_to_string(&mut body).unwrap();
         let parts = parts.unwrap();
@@ -1695,7 +1731,7 @@ mod tests {
                 .await
                 .unwrap();
             let (mut file, parts) =
-                read_paired_static_file(&root, &static_path(&first, first_path).unwrap()).unwrap();
+                read_page(&root, &static_path(&first, first_path).unwrap()).unwrap();
             let mut html = String::new();
             file.read_to_string(&mut html).unwrap();
             (html, parts.and_then(|parts| parts.status))
@@ -1750,7 +1786,7 @@ mod tests {
                 result.is_err(),
                 "the injected publication interruption must be reached"
             );
-            incomplete_rejected = read_paired_static_file(&root, &path)
+            incomplete_rejected = read_page(&root, &path)
                 .is_err_and(|error| error.kind() == io::ErrorKind::InvalidData);
         } else {
             let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
@@ -1779,7 +1815,7 @@ mod tests {
                     panic!("writer ended before the publication checkpoint: {result:?}")
                 }
             };
-            let site = crate::fs_boundary::SiteRoot::open(&root).unwrap();
+            let site = crate::fs_boundary::SiteRoot::resolve(&root).unwrap();
             let (parent, _) = site.parent(&path, false).unwrap();
             let lock =
                 crate::fs_boundary::open_regular(&parent, Path::new(PUBLICATION_LOCK)).unwrap();
@@ -1797,7 +1833,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let (mut file, parts) = read_paired_static_file(&root, &path).unwrap();
+        let (mut file, parts) = read_page(&root, &path).unwrap();
         let mut body = String::new();
         file.read_to_string(&mut body).unwrap();
         CommitObservation {
@@ -1833,7 +1869,7 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let _legacy = crate::checkpoint::arm_blocking(
             crate::checkpoint::BlockingStep::LegacyClassified,
-            crate::checkpoint::Key::Path(path.clone()),
+            crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
             crate::checkpoint::BlockingAction::Run(Box::new(move || {
                 let _ = entered_tx.send(());
                 release_rx.recv().map_err(io::Error::other)
@@ -1841,7 +1877,7 @@ mod tests {
         );
         let reading_root = root.clone();
         let reader = ntex::rt::spawn_blocking(move || {
-            let (mut file, parts) = read_paired_static_file(&reading_root, &path).unwrap();
+            let (mut file, parts) = read_page(&reading_root, &path).unwrap();
             let mut body = String::new();
             file.read_to_string(&mut body).unwrap();
             (body, parts.and_then(|parts| parts.status))
@@ -1914,7 +1950,7 @@ mod lockless_read_tests {
         let (continue_read_tx, continue_read_rx) = std::sync::mpsc::channel();
         let _pin = crate::checkpoint::arm_blocking(
             crate::checkpoint::BlockingStep::LocklessHtmlPinned,
-            crate::checkpoint::Key::Path(path.clone()),
+            crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
             crate::checkpoint::BlockingAction::Run(Box::new(move || {
                 pinned_tx
                     .send(())
@@ -1927,7 +1963,7 @@ mod lockless_read_tests {
         let (validated_tx, validated_rx) = futures::channel::oneshot::channel();
         let _validation = crate::checkpoint::arm_blocking(
             crate::checkpoint::BlockingStep::LocklessSnapshotValidated,
-            crate::checkpoint::Key::Path(path.clone()),
+            crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
             crate::checkpoint::BlockingAction::Run(Box::new(move || {
                 validated_tx
                     .send(())
@@ -1944,7 +1980,7 @@ mod lockless_read_tests {
         let reader = ntex::rt::spawn_blocking({
             let root = root.clone();
             let path = path.clone();
-            move || read_paired_static_file(&root, &path)
+            move || read_page(&root, &path)
         });
         let reader = match futures::future::select(Box::pin(pinned_rx), Box::pin(reader)).await {
             futures::future::Either::Left((Ok(()), reader)) => reader,
@@ -1981,7 +2017,7 @@ mod lockless_read_tests {
                 });
             }
         };
-        let site = crate::fs_boundary::SiteRoot::open(&root).unwrap();
+        let site = crate::fs_boundary::SiteRoot::resolve(&root).unwrap();
         let (dir, _) = site.parent(&path, false).unwrap();
         let lock = crate::fs_boundary::open_regular(&dir, Path::new(PUBLICATION_LOCK)).unwrap();
         let writer_holds_exclusive_lock = matches!(
@@ -2129,7 +2165,7 @@ mod digest_specs {
         digest.reached("the writer reaches the digest step").await;
         let reader_root = root.clone();
         let observed = ntex::rt::spawn_blocking(move || -> io::Result<Option<Snapshot>> {
-            let site = crate::fs_boundary::SiteRoot::open(&reader_root)?;
+            let site = crate::fs_boundary::SiteRoot::resolve(&reader_root)?;
             let (dir, _) = site.parent(&reader_path, false)?;
             let shared = crate::fs_boundary::open_regular(&dir, Path::new(PUBLICATION_LOCK))?;
             match fs4::FileExt::try_lock_shared(&shared) {
@@ -2139,7 +2175,7 @@ mod digest_specs {
             }
             // The writer stays at its gate until this real read
             // finishes; checking availability alone would not prove the pair.
-            let (mut file, parts) = read_paired_static_file(&reader_root, &reader_path)?;
+            let (mut file, parts) = read_page(&reader_root, &reader_path)?;
             let mut body = String::new();
             file.read_to_string(&mut body)?;
             let parts = parts.ok_or_else(|| io::Error::other("expected generated metadata"))?;
@@ -2229,8 +2265,7 @@ mod metadata_directory_specs {
                 static_path(&options, &second).unwrap()
             }
         };
-        let (mut file, parts) =
-            read_paired_static_file(&root, &read_path).map_err(|error| error.to_string())?;
+        let (mut file, parts) = read_page(&root, &read_path).map_err(|error| error.to_string())?;
         let mut body = String::new();
         file.read_to_string(&mut body).unwrap();
         let metadata_count = fs::read_dir(root.join(METADATA_DIRECTORY))
@@ -2318,8 +2353,7 @@ mod publication_namespace_specs {
         }
     }
     fn snapshot(root: &Path, segment: &str) -> io::Result<(String, Option<StatusCode>)> {
-        let (mut file, parts) =
-            read_paired_static_file(root, &root.join(format!("{segment}.html")))?;
+        let (mut file, parts) = read_page(root, &root.join(format!("{segment}.html")))?;
         let mut body = String::new();
         file.read_to_string(&mut body)?;
         Ok((body, parts.and_then(|parts| parts.status)))
@@ -2683,8 +2717,7 @@ mod publication_process_specs {
             first_worker.finish() && second_worker.finish()
         };
         let read = |segment: &str| -> io::Result<(String, Option<StatusCode>)> {
-            let (mut file, parts) =
-                read_paired_static_file(&root, &root.join(format!("{segment}.html")))?;
+            let (mut file, parts) = read_page(&root, &root.join(format!("{segment}.html")))?;
             let mut body = String::new();
             file.read_to_string(&mut body)?;
             Ok((body, parts.and_then(|parts| parts.status)))

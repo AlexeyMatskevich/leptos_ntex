@@ -398,7 +398,7 @@ fn waiting_place(entry: Waiting, site: &Site, pass: Pass) -> Option<crate::check
         ),
         Waiting::StaticHit => arm_blocking(
             BlockingStep::ReadStarting,
-            Key::path(&root.join("about.html")),
+            Key::path(&canonical(&root).join("about.html")),
             BlockingAction::Hold(pass),
         ),
         Waiting::FallbackFile => arm_blocking(

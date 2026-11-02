@@ -1,0 +1,16 @@
+about = "the open of a located file does not check that it opened a regular file, so it opens a directory or a FIFO that replaced the file after the locate"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_directory_replaced_the_file::to_is_refused",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_a_fifo_replaced_the_file::to_is_refused_without_waiting_for_a_writer",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+    if !file.metadata()?.is_file() {
+"""
+replace = """
+    if !file.metadata()?.is_file() && false {
+"""

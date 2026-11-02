@@ -320,6 +320,13 @@ are still captured, including `Set-Cookie`. Setting `Cache-Control: private` or
 `no-store` controls downstream HTTP caches; it does not switch a static route to
 per-user rendering or prevent the origin from saving its generated artifact.
 
+`file_and_error_handler`, `file_and_error_handler_with_context` and static
+routes open the directory at `site_root` when the first of them reads a file
+or a stored page, and `site_pkg_dir_service` opens its directory
+`site_pkg_dir` under `site_root` when it first reads a file. Their later
+reads open files and stored pages through the directory opened then; while
+no directory could be opened, each read tries to open it again.
+
 Deploy each generated HTML file together with its hidden metadata, stored as
 `.leptos-static-metadata/<HTML filename>` in the same parent directory. The
 metadata entry follows the same filename limits and case/Unicode equivalence

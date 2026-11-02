@@ -356,11 +356,10 @@ different preparation buckets. Its exclusive section covers metadata destination
 selection, both replacements and directory synchronization; hashing and staging
 are already complete. Readers hold the shared publication lock only while
 opening both files and validate the pinned contents after releasing it.
-Legacy HTML without metadata keeps plain-file behavior. Changing a root symlink
-requires rebuilding the file-serving handler, which caches the canonical root.
-Directory capabilities are opened for individual filesystem operations.
-Already cached canonical roots are not resolved again when opening the
-capability. Compressed siblings still pass through its containment check.
+Legacy HTML without metadata keeps plain-file behavior.
+The section "Static routes and deployment" of [README.md](README.md) gives
+the directory through which the file routes and static routes read their
+files.
 Conditional/range request projection contains only fields consumed by
 ntex-files; requests without those controls use the original request directly.
 

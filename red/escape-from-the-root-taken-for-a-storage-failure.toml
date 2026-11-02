@@ -1,0 +1,17 @@
+about = "a symlink at the name or at its directory that leads outside the site root is classified as a failure of the storage in place of a refused file"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_located_entry::when_the_entry_is_a_symlink_out_of_the_root::to_is_refused",
+    "fs_boundary::specs::expect_the_located_entry::when_the_directory_is_a_symlink_out_of_the_root::to_is_refused",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+        if escapes(&error)
+            || error
+"""
+replace = """
+        if error
+"""

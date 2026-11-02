@@ -10,8 +10,8 @@ replace = "            let mut missed_get = false;\n            if !matches!(sto
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                        stored = open_static_response(&runtime, &page, root, file_path).await;\n"
-replace = "                        stored = open_static_response(&runtime, &page, root, file_path).await;\n                        missed_get = req.method() == ntex::http::Method::GET;\n"
+find = "                            open_static_response(&runtime, &page, (held, root), file_path).await;\n"
+replace = "                            open_static_response(&runtime, &page, (held, root), file_path).await;\n                        missed_get = req.method() == ntex::http::Method::GET;\n"
 
 [[edit]]
 file = "src/static_routes.rs"

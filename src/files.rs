@@ -9,16 +9,19 @@ use ntex::http::{
     header::{self, ContentEncoding, HeaderValue},
 };
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::entry::{Admission, Refusal, Reply};
+use crate::fs_boundary::{OpenFault, RootCell, SiteRoot};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::response::{ResponseOptions, ResponseParts};
 use or_poisoned::OrPoisoned;
 
 /// Creates a file-serving ntex scope for the
-/// `options.site_pkg_dir` directory under `options.site_root`.
+/// `options.site_pkg_dir` directory under `options.site_root`, which it
+/// opens as the section "Static routes and deployment" of
+/// [the crate documentation](crate) says.
 ///
 /// Handy for registering the JS/WASM/CSS assets produced by `cargo-leptos`:
 ///
@@ -89,12 +92,9 @@ where
         .filter(|segment| !segment.is_empty())
         .count();
     let dir = PathBuf::from(&*options.site_root).join(pkg_segment);
-    // Canonicalize the served directory ONCE (lazily, on the first request
-    // that finds it on disk) and reuse it, instead of re-resolving the whole
-    // root realpath on every asset request. Same lifetime/symlink semantics
-    // as `ntex_files::Files::new`, which canonicalizes its base at
-    // construction: a deploy that swaps the root symlink needs a restart.
-    let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
+    // The served directory, which the first request that resolves it keeps
+    // for the requests after it.
+    let canon_root: Arc<RootCell> = Arc::default();
     let scope = ntex::web::scope(prefix);
     let route = crate::entry::plain_route::<Err, _, _, _>(
         crate::entry::Methods::GetAndHead,
@@ -106,7 +106,7 @@ where
                 let encodings = accepted_encodings(&req);
                 let opened = ntex::rt::spawn_blocking(move || {
                     let asset = crate::path::AssetPath::parse(&raw_path, depth).ok()?;
-                    let root = cached_site_root(&canon_root, &dir)?;
+                    let root = SiteRoot::held(&canon_root, &dir).ok()?;
                     open_static_file(&root, &asset, encodings)
                 })
                 .await
@@ -152,8 +152,10 @@ fn package_tail(req: &HttpRequest) -> &str {
 }
 
 /// A [`Route`] for requests of every method. To a `GET` or `HEAD` request it
-/// first tries to serve a file from `options.site_root` matching the request
-/// URI, and falls back to rendering `shell` with a `404 Not Found` status if
+/// first tries to serve a file matching the request URI from the directory
+/// of `options.site_root`, which it opens as the section "Static routes and
+/// deployment" of [the crate documentation](crate) says, and falls back to
+/// rendering `shell` with a `404 Not Found` status if
 /// the file is missing, other than to a request to which the section "Static
 /// routes and deployment" of [the crate documentation](crate) gives the
 /// answer without the shell. That section also gives the path that the
@@ -209,25 +211,6 @@ where
     file_and_error_handler_with_context(|| {}, shell)
 }
 
-/// Resolves the file that `asset` names to an absolute path under the
-/// already-canonical served directory `canon_root`, returning `None` when the
-/// target is not a regular file or resolves outside the directory.
-///
-/// The names of `asset` already follow [`crate::path::storable`]. The resolved
-/// target is canonicalized and checked against `canon_root` as a defense
-/// against an escape through a symlink.
-///
-/// This is blocking I/O (`canonicalize` for the target). Callers must run it
-/// on a blocking executor via [`ntex::rt::spawn_blocking`].
-fn safe_subpath(canon_root: &Path, asset: &crate::path::AssetPath) -> Option<PathBuf> {
-    let candidate = canon_root.join(asset.relative().as_path());
-    let canon_target = candidate.canonicalize().ok()?;
-    if !canon_target.is_file() {
-        return None;
-    }
-    canon_target.starts_with(canon_root).then_some(canon_target)
-}
-
 struct OpenedStaticFile {
     file: ntex_files::NamedFile,
     coding: Coding,
@@ -253,13 +236,6 @@ impl Coding {
             Self::Identity | Self::Precompressed(_) => true,
         }
     }
-}
-
-fn compressed_path(path: &Path, extension: &str) -> PathBuf {
-    let mut path = path.as_os_str().to_os_string();
-    path.push(".");
-    path.push(extension);
-    PathBuf::from(path)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -381,32 +357,6 @@ fn accepted_encodings(req: &HttpRequest) -> AcceptedEncodings {
     }
 }
 
-/// Returns the canonicalized `dir`, resolving it at most once and caching it
-/// in `cache`. The root never changes for the life of the app, so re-running
-/// the full realpath walk on every request is unnecessary. Per-request target
-/// resolution proposes a relative path; the final capability-relative open
-/// enforces containment even if the namespace changes afterward. Blocking I/O —
-/// only call from a blocking executor. Caching is lazy because the directory
-/// may not exist when the service is built.
-/// The served root, resolved and opened once: its canonical path anchors
-/// request-path validation and its directory capability opens every file, so
-/// a request pays neither a realpath walk nor a directory open.
-type RootCache = OnceLock<Arc<crate::fs_boundary::SiteRoot>>;
-
-fn cached_site_root(cache: &RootCache, dir: &Path) -> Option<Arc<crate::fs_boundary::SiteRoot>> {
-    if let Some(root) = cache.get() {
-        return Some(root.clone());
-    }
-    let root = Arc::new(crate::fs_boundary::SiteRoot::open(dir).ok()?);
-    // A racing worker may win `set`. Return the STORED value rather than this
-    // call's root, so every caller observes the one cached root even if the
-    // root symlink changed between two concurrent first-resolutions. `set`
-    // either stores `root` or fails because a value is already present —
-    // either way the cache now holds exactly one root, so `get` yields it.
-    let _ = cache.set(root);
-    cache.get().cloned()
-}
-
 /// Logs a `spawn_blocking` join failure (a panic in the blocking task, or the
 /// blocking pool shutting down) consistently with the rest of the crate — via
 /// `tracing` when the feature is on, else stderr — so a serve-path degradation
@@ -419,7 +369,7 @@ pub(crate) fn warn_blocking_join_failed(context: &str, err: &impl std::fmt::Disp
 }
 
 fn open_static_file(
-    root: &crate::fs_boundary::SiteRoot,
+    root: &SiteRoot,
     asset: &crate::path::AssetPath,
     accepted_encodings: AcceptedEncodings,
 ) -> Option<Result<OpenedStaticFile, ()>> {
@@ -429,7 +379,8 @@ fn open_static_file(
         crate::checkpoint::Key::path(root.canonical()),
     )
     .ok()?;
-    let safe = safe_subpath(root.canonical(), asset)?;
+    let located = root.locate(asset.relative()).ok()?;
+    let safe = located.path();
     let mime = safe
         .extension()
         .and_then(|ext| ext.to_str())
@@ -447,10 +398,11 @@ fn open_static_file(
         {
             continue;
         }
-        let compressed = compressed_path(&safe, variant.extension());
         if let Ok(mut file) = root
-            .open_file(&compressed)
-            .and_then(|file| ntex_files::NamedFile::from_file(file, &safe))
+            .sibling(&located, variant.extension())
+            .and_then(|sibling| sibling.open())
+            .map_err(OpenFault::into_error)
+            .and_then(|file| ntex_files::NamedFile::from_file(file, safe))
         {
             file = file.set_content_encoding(variant.content_encoding());
             if let Some(mime) = mime.clone() {
@@ -467,7 +419,7 @@ fn open_static_file(
         return Some(Err(()));
     }
     Some(Ok(OpenedStaticFile {
-        file: ntex_files::NamedFile::from_file(root.open_file(&safe).ok()?, &safe).ok()?,
+        file: ntex_files::NamedFile::from_file(located.open().ok()?, safe).ok()?,
         coding: Coding::Identity,
     }))
 }
@@ -904,8 +856,9 @@ where
     IV: IntoView + 'static,
     Err: ErrorRenderer,
 {
-    // Cache the opened site root across requests (see `cached_site_root`).
-    let canon_root: Arc<RootCache> = Arc::new(OnceLock::new());
+    // The site root, which the first request that resolves it keeps for the
+    // requests after it.
+    let canon_root: Arc<RootCell> = Arc::default();
     let handler = move |admission: Admission, ()| {
         let shell = shell.clone();
         let additional_context = additional_context.clone();
@@ -924,7 +877,7 @@ where
 /// request of `GET` or `HEAD`.
 async fn serve_get_or_head<IV>(
     admission: Admission,
-    canon_root: Arc<RootCache>,
+    canon_root: Arc<RootCell>,
     additional_context: impl Fn() + 'static + Clone + Send,
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
 ) -> Reply
@@ -1011,7 +964,7 @@ where
 /// [`site_file`] finds a file at the path of `req`, then the methods of
 /// [`passed`](crate::entry::passed) for `req` that it does not hold yet, in
 /// their order.
-async fn unlisted_method(req: &HttpRequest, canon_root: &Arc<RootCache>) -> Reply {
+async fn unlisted_method(req: &HttpRequest, canon_root: &Arc<RootCell>) -> Reply {
     let options = match crate::entry::options(req) {
         Ok(options) => options,
         Err(refusal) => return Reply::refused(refusal, None),
@@ -1034,12 +987,12 @@ async fn unlisted_method(req: &HttpRequest, canon_root: &Arc<RootCache>) -> Repl
 
 /// The file of the site at the path of `req`, which [`open_static_file`]
 /// opens for the `Accept-Encoding` of `req` under the site root of
-/// `options`, kept in `canon_root` as [`cached_site_root`] says; `None`
+/// `options`, which `canon_root` keeps as [`SiteRoot::held`] says; `None`
 /// when it finds none.
 async fn site_file(
     req: &HttpRequest,
     options: &LeptosOptions,
-    canon_root: &Arc<RootCache>,
+    canon_root: &Arc<RootCell>,
 ) -> Option<Result<OpenedStaticFile, ()>> {
     let site_root = PathBuf::from(&*options.site_root);
     let uri_path = req.uri().path().to_owned();
@@ -1047,7 +1000,7 @@ async fn site_file(
     let canon_root = canon_root.clone();
     ntex::rt::spawn_blocking(move || {
         let asset = crate::path::AssetPath::parse(&uri_path, 0).ok()?;
-        let root = cached_site_root(&canon_root, &site_root)?;
+        let root = SiteRoot::held(&canon_root, &site_root).ok()?;
         open_static_file(&root, &asset, encodings)
     })
     .await

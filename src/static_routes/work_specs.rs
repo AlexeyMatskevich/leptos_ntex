@@ -774,10 +774,10 @@ async fn canceled_publication() -> (bool, bool) {
     let valid = ntex::rt::spawn_blocking(move || {
         // The first HTML inode does not exist at the metadata checkpoint yet. Wait
         // for that publication lock before asking the reader to canonicalize it.
-        let root = crate::fs_boundary::SiteRoot::open(&read_root).unwrap();
+        let root = crate::fs_boundary::SiteRoot::resolve(&read_root).unwrap();
         let (dir, _) = root.parent(&path, false).unwrap();
         drop(publication_lock(&dir, false).unwrap());
-        read_paired_static_file(&read_root, &path).is_ok()
+        read_page(&read_root, &path).is_ok()
     })
     .await
     .unwrap();
@@ -911,7 +911,7 @@ async fn pending_regeneration() -> (bool, usize, bool) {
     drop(held);
     published_rx.await.unwrap();
     let root = live.root.to_path_buf();
-    let valid = ntex::rt::spawn_blocking(move || read_paired_static_file(&root, &path).is_ok())
+    let valid = ntex::rt::spawn_blocking(move || read_page(&root, &path).is_ok())
         .await
         .unwrap();
     let renders = live.renders.load(Ordering::SeqCst);
@@ -1212,7 +1212,7 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
         .unwrap();
     published_rx.await.unwrap();
     let root = live.root.to_path_buf();
-    let valid = ntex::rt::spawn_blocking(move || read_paired_static_file(&root, &path).is_ok())
+    let valid = ntex::rt::spawn_blocking(move || read_page(&root, &path).is_ok())
         .await
         .unwrap();
     live.signals.close();

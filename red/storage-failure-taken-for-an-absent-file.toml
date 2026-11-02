@@ -1,0 +1,13 @@
+about = "the error of a directory without search permission above the name is classified as an absent file in place of a failure of the storage"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = ["fs_boundary::specs::expect_the_located_entry::when_the_directory_cannot_be_searched::to_fails"]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            _ => Self::Failed(error),
+"""
+replace = """
+            _ => Self::Absent(error),
+"""

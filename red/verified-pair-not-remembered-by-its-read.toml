@@ -9,7 +9,7 @@ fails = [
 file = "src/static_routes.rs"
 find = """    let parts = stored_parts(status, &headers)?;
     if let Some((html, metadata)) = identities {
-        verified::remember(canonical, html, metadata, &parts);
+        verified::remember(path, html, metadata, &parts);
     }
 """
 replace = """    let parts = stored_parts(status, &headers)?;

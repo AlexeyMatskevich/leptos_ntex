@@ -4,37 +4,115 @@ use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
 };
+use or_poisoned::OrPoisoned;
 use std::{
+    collections::HashMap,
     ffi::OsString,
-    fs, io,
+    fmt, fs, io,
     path::{Component, Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
 };
 
+/// An opened site root: the directory capability through which the files
+/// below the root are opened, and the canonical path of the root.
 pub(crate) struct SiteRoot {
     dir: Dir,
     canonical: PathBuf,
 }
+
+/// The site roots that [`SiteRoot::resolve`] opened, by the path that it
+/// was given and by the canonical path of the root. An entry gives its root
+/// while an `Arc` of the root lives.
+#[derive(Default)]
+struct Roots {
+    by_configured: HashMap<PathBuf, Weak<SiteRoot>>,
+    by_canonical: HashMap<PathBuf, Weak<SiteRoot>>,
+}
+
+impl Roots {
+    /// The root of the entry of `path` by the path that it was given, while
+    /// an `Arc` of the root lives.
+    fn kept(&self, path: &Path) -> Option<Arc<SiteRoot>> {
+        self.by_configured.get(path).and_then(Weak::upgrade)
+    }
+}
+
+static ROOTS: LazyLock<Mutex<Roots>> = LazyLock::new(Mutex::default);
+
+/// Where a handler keeps the site root that [`SiteRoot::held`] resolved for
+/// it.
+pub(crate) type RootCell = OnceLock<Arc<SiteRoot>>;
 
 impl SiteRoot {
     pub(crate) fn from_capability(dir: Dir, canonical: PathBuf) -> Self {
         Self { dir, canonical }
     }
 
-    pub(crate) fn open(root: &Path) -> io::Result<Self> {
+    /// The site root at `path`: the root that a call returned for `path`,
+    /// while an `Arc` of it lives. Otherwise it canonicalizes `path` and
+    /// returns the root whose canonical path that is, while an `Arc` of one
+    /// lives, and else opens the directory and returns it as a new root. A
+    /// failure keeps nothing. Blocking I/O.
+    pub(crate) fn resolve(path: &Path) -> io::Result<Arc<Self>> {
+        if let Some(root) = ROOTS.lock().or_poisoned().kept(path) {
+            return Ok(root);
+        }
+        #[cfg(test)]
+        crate::checkpoint::blocking(
+            crate::checkpoint::BlockingStep::SiteRootOpening,
+            crate::checkpoint::Key::path(path),
+        )?;
+        // The directory is opened without the lock, so another call for
+        // `path` can return before the lock is taken again.
+        let opened = Self::open(path);
+        let mut roots = ROOTS.lock().or_poisoned();
+        if let Some(root) = roots.kept(path) {
+            return Ok(root);
+        }
+        let opened = opened?;
+        roots
+            .by_configured
+            .retain(|_, root| root.strong_count() > 0);
+        roots.by_canonical.retain(|_, root| root.strong_count() > 0);
+        let root = match roots
+            .by_canonical
+            .get(&opened.canonical)
+            .and_then(Weak::upgrade)
+        {
+            Some(root) => root,
+            None => {
+                let root = Arc::new(opened);
+                roots
+                    .by_canonical
+                    .insert(root.canonical.clone(), Arc::downgrade(&root));
+                root
+            }
+        };
+        roots
+            .by_configured
+            .insert(path.to_path_buf(), Arc::downgrade(&root));
+        Ok(root)
+    }
+
+    /// The root in `cell`; when `cell` holds none, [`SiteRoot::resolve`] of
+    /// `path`, which `cell` keeps when it succeeds. Blocking I/O.
+    pub(crate) fn held(cell: &RootCell, path: &Path) -> io::Result<Arc<Self>> {
+        if let Some(root) = cell.get() {
+            return Ok(root.clone());
+        }
+        let root = Self::resolve(path)?;
+        Ok(cell.get_or_init(|| root).clone())
+    }
+
+    fn open(root: &Path) -> io::Result<Self> {
         let canonical = root.canonicalize()?;
-        Self::open_canonical(&canonical)
+        let dir = Dir::open_ambient_dir(&canonical, ambient_authority())?;
+        Ok(Self { dir, canonical })
     }
 
-    // The caller supplies a canonical path captured by its root cache. Open a
-    // fresh capability without resolving that cached root a second time.
-    pub(crate) fn open_canonical(canonical: &Path) -> io::Result<Self> {
-        let dir = Dir::open_ambient_dir(canonical, ambient_authority())?;
-        Ok(Self {
-            dir,
-            canonical: canonical.to_path_buf(),
-        })
-    }
-
+    /// The canonical path of the root, by which the pause points of test
+    /// builds name the reads below it.
+    #[cfg(test)]
     pub(crate) fn canonical(&self) -> &Path {
         &self.canonical
     }
@@ -62,22 +140,74 @@ impl SiteRoot {
         Ok(relative)
     }
 
-    /// Opens a regular file below the root. A lexical descendant of the
-    /// canonical root is opened through the capability directly; only paths
-    /// that cannot be resolved that way (absolute in-root symlinks, aliases)
-    /// pay for ambient canonicalization before the capability open.
-    pub(crate) fn open_file(&self, path: &Path) -> io::Result<fs::File> {
-        if let Ok(relative) = path.strip_prefix(&self.canonical)
-            && !relative.as_os_str().is_empty()
-            && relative
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)))
-            && let Ok(file) = open_regular(&self.dir, relative)
-        {
-            return Ok(file);
+    /// The regular file that `relative` names below the root.
+    ///
+    /// The directory of the entry is opened through the capability of the
+    /// root, and the entry is looked at without being followed; an entry
+    /// that is a symlink stands for its target, which the capability
+    /// resolves. When one of these steps fails with an error for which
+    /// [`escapes`] holds, the path is canonicalized with ambient authority
+    /// and taken relative to the canonical path of the root, and the steps
+    /// run again at that path. [`OpenFault::of`] classifies the error of the
+    /// step that fails.
+    pub(crate) fn locate(&self, relative: &crate::path::Relative) -> Result<Located, OpenFault> {
+        self.locate_path(relative.as_path())
+    }
+
+    /// The regular file `<name>.<extension>` next to the file of `located`,
+    /// found as [`SiteRoot::locate`] finds a file.
+    pub(crate) fn sibling(&self, located: &Located, extension: &str) -> Result<Located, OpenFault> {
+        let mut path = located.entry.clone().into_os_string();
+        path.push(".");
+        path.push(extension);
+        self.locate_path(Path::new(&path))
+    }
+
+    fn locate_path(&self, path: &Path) -> Result<Located, OpenFault> {
+        match self.located(path) {
+            Err(error) if escapes(&error) => {
+                let resolved = self
+                    .relative(&self.canonical.join(path), false)
+                    .map_err(OpenFault::of)?;
+                self.located(&resolved).map_err(OpenFault::of)
+            }
+            located => located.map_err(OpenFault::of),
         }
-        let relative = self.relative(path, false)?;
-        open_regular(&self.dir, &relative)
+    }
+
+    fn located(&self, path: &Path) -> io::Result<Located> {
+        let (dir, name) = self.directory_of(path)?;
+        let metadata = dir.symlink_metadata(&name)?;
+        let (dir, name, entry) = if metadata.is_symlink() {
+            let target = self.dir.canonicalize(path)?;
+            let (dir, name) = self.directory_of(&target)?;
+            if !dir.symlink_metadata(&name)?.is_file() {
+                return Err(not_regular());
+            }
+            (dir, name, target)
+        } else if metadata.is_file() {
+            (dir, name, path.to_path_buf())
+        } else {
+            return Err(not_regular());
+        };
+        Ok(Located {
+            path: self.canonical.join(&entry),
+            dir,
+            name,
+            entry,
+        })
+    }
+
+    /// The directory that holds the entry `path`, opened through the
+    /// capability, and the name of the entry in it. A path without a last
+    /// name is the root, which is not a regular file.
+    fn directory_of(&self, path: &Path) -> io::Result<(Dir, OsString)> {
+        let name = path.file_name().ok_or_else(not_regular)?;
+        let parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        Ok((self.dir.open_dir(parent)?, name.to_os_string()))
     }
 
     pub(crate) fn parent(&self, path: &Path, create: bool) -> io::Result<(Dir, PathBuf)> {
@@ -99,10 +229,106 @@ impl SiteRoot {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no name"))?;
         Ok((dir, PathBuf::from(name)))
     }
+}
 
-    pub(crate) fn canonical_file(&self, path: &Path) -> io::Result<PathBuf> {
-        Ok(self.canonical.join(self.relative(path, false)?))
+/// A regular file below a site root, as [`SiteRoot::locate`] found it.
+pub(crate) struct Located {
+    /// The directory that holds the entry, opened through the root.
+    dir: Dir,
+    /// The name of the entry in `dir`.
+    name: OsString,
+    /// The path of the entry below the root.
+    entry: PathBuf,
+    /// `entry` under the canonical path of the root.
+    path: PathBuf,
+}
+
+impl Located {
+    /// Opens the file, as [`open_regular`] opens it; [`OpenFault::of`]
+    /// classifies its error.
+    pub(crate) fn open(&self) -> Result<fs::File, OpenFault> {
+        open_regular(&self.dir, Path::new(&self.name)).map_err(OpenFault::of)
     }
+
+    /// The directory that holds the entry.
+    pub(crate) fn dir(&self) -> &Dir {
+        &self.dir
+    }
+
+    /// The name of the entry in [`Located::dir`].
+    pub(crate) fn name(&self) -> &Path {
+        Path::new(&self.name)
+    }
+
+    /// The path of the entry below the root, under the canonical path of
+    /// the root.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Why [`SiteRoot::locate`] or [`Located::open`] gives no file, with the
+/// error of the step that failed.
+#[derive(Debug)]
+pub(crate) enum OpenFault {
+    /// An error that [`OpenFault::of`] takes for an absent entry.
+    Absent(io::Error),
+    /// An error that [`OpenFault::of`] takes for a refused entry.
+    Refused(io::Error),
+    /// Any other error.
+    Failed(io::Error),
+}
+
+impl OpenFault {
+    /// The fault of `error`. An error of [`not_regular`], and an error for
+    /// which [`escapes`] holds, are [`OpenFault::Refused`]. An error of the
+    /// kind `NotFound`, `NotADirectory` or `InvalidFilename` is
+    /// [`OpenFault::Absent`]. Any other error is [`OpenFault::Failed`].
+    pub(crate) fn of(error: io::Error) -> Self {
+        if escapes(&error)
+            || error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<NotRegular>())
+        {
+            return Self::Refused(error);
+        }
+        match error.kind() {
+            io::ErrorKind::NotFound
+            | io::ErrorKind::NotADirectory
+            | io::ErrorKind::InvalidFilename => Self::Absent(error),
+            _ => Self::Failed(error),
+        }
+    }
+
+    /// The error of the step that failed.
+    pub(crate) fn into_error(self) -> io::Error {
+        match self {
+            Self::Absent(error) | Self::Refused(error) | Self::Failed(error) => error,
+        }
+    }
+}
+
+/// Whether `error` is of the kind `PermissionDenied` without an error code
+/// of the operating system.
+fn escapes(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied && error.raw_os_error().is_none()
+}
+
+/// The entry is not a regular file.
+#[derive(Debug)]
+struct NotRegular;
+
+impl fmt::Display for NotRegular {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a regular file")
+    }
+}
+
+impl std::error::Error for NotRegular {}
+
+/// The error of an entry that is not a regular file.
+fn not_regular() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, NotRegular)
 }
 
 /// Canonicalizes the longest prefix of `path` that resolves, popping trailing
@@ -152,10 +378,7 @@ pub(crate) fn open_regular(dir: &Dir, path: &Path) -> io::Result<fs::File> {
     crate::platform::nonblocking(&mut options);
     let file = dir.open_with(path, &options)?.into_std();
     if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
+        return Err(not_regular());
     }
     Ok(file)
 }
@@ -336,7 +559,6 @@ mod tests {
     use super::*;
     use crate::tests::temp_site_root;
     use lets_expect::lets_expect;
-    use std::io::Read;
 
     fn swapped_ancestor() -> (bool, String) {
         let parent = temp_site_root("capability_swap");
@@ -347,48 +569,13 @@ mod tests {
         fs::write(site.join("folder/file"), "INSIDE").unwrap();
         fs::write(outside.join("file"), "OUTSIDE").unwrap();
         let root = SiteRoot::open(&site).unwrap();
-        // These are the two production steps in open_file, with the
-        // namespace replacement deliberately placed between them.
+        // An ambient resolution proposes the relative path, the namespace is
+        // replaced, and the capability opens the proposed path.
         let relative = root.relative(&site.join("folder/file"), false).unwrap();
         fs::rename(site.join("folder"), site.join("old-folder")).unwrap();
         std::os::unix::fs::symlink(&outside, site.join("folder")).unwrap();
         let refused = open_regular(&root.dir, &relative).is_err();
         (refused, fs::read_to_string(outside.join("file")).unwrap())
-    }
-
-    fn internal_symlink(absolute: bool) -> String {
-        let site = temp_site_root("capability_internal_symlink");
-        fs::write(site.join("actual"), "INSIDE").unwrap();
-        let target = if absolute {
-            site.join("actual")
-        } else {
-            PathBuf::from("actual")
-        };
-        std::os::unix::fs::symlink(target, site.join("link")).unwrap();
-        let mut file = SiteRoot::open(&site)
-            .unwrap()
-            .open_file(&site.join("link"))
-            .unwrap();
-        let mut body = String::new();
-        file.read_to_string(&mut body).unwrap();
-        body
-    }
-
-    fn fifo_open() -> bool {
-        let site = temp_site_root("capability_fifo");
-        let path = site.join("pipe");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success(),
-            "FIFO fixture must be created"
-        );
-        SiteRoot::open(&site)
-            .unwrap()
-            .open_file(&path)
-            .is_err_and(|error| error.kind() == io::ErrorKind::InvalidInput)
     }
 
     #[derive(Clone, Copy)]
@@ -460,16 +647,9 @@ mod tests {
         expect(swapped_ancestor()) as the_replaced_path_ancestor {
             to does_not_follow_the_new_outside_target { equal((true, "OUTSIDE".to_owned())) }
         }
-        expect(internal_symlink(absolute)) as the_internal_symlink {
-            let absolute = false;
-            to serves_the_internal_file { equal("INSIDE".to_owned()) }
-            when the_link_target_is_absolute {
-                let absolute = true;
-                to preserves_internal_symlink_compatibility { equal("INSIDE".to_owned()) }
-            }
-        }
-        expect(fifo_open()) as the_fifo_target {
-            to rejects_without_waiting_for_a_writer { be_true }
-        }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "fs_boundary_specs.rs"]
+mod specs;

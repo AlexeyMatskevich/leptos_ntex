@@ -1,0 +1,13 @@
+about = "the locate of a file takes a directory that a symlink at the name leads to for a regular file"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = ["fs_boundary::specs::expect_the_located_entry::when_the_entry_is_a_symlink_to_a_directory::to_is_refused"]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            if !dir.symlink_metadata(&name)?.is_file() {
+"""
+replace = """
+            if dir.symlink_metadata(&name)?.is_symlink() {
+"""

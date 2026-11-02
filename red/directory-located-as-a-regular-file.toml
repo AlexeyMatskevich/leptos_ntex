@@ -1,0 +1,13 @@
+about = "the locate of a file takes a directory at the name for a regular file"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = ["fs_boundary::specs::expect_the_located_entry::when_the_entry_is_a_directory::to_is_refused"]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+        } else if metadata.is_file() {
+"""
+replace = """
+        } else if metadata.is_file() || metadata.is_dir() {
+"""

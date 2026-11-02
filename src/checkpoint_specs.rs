@@ -321,7 +321,8 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::MetadataCommitted
         | BlockingStep::PairRecording
         | BlockingStep::AssetOpening
-        | BlockingStep::PolicyStorageOpening => (),
+        | BlockingStep::PolicyStorageOpening
+        | BlockingStep::SiteRootOpening => (),
     }
 }
 const _: fn(BlockingStep) = listed_blocking_step;

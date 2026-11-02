@@ -1,7 +1,12 @@
-about = "a file opened as a regular file is not checked to be one, so the read of a page whose name a directory holds opens the directory"
+about = "neither the locate nor the open of a file checks that the entry is a regular file, so the read of a page whose name a directory holds opens the directory"
 spec = "src/static_routes/publication_specs.rs"
 target = "lib"
 fails = ["static_routes::publication_specs::expect_the_read_of_a_stored_page::when_a_directory_has_the_name_of_the_page::to_refuses_it_as_not_a_regular_file"]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        } else if metadata.is_file() {\n"
+replace = "        } else if metadata.is_file() || metadata.is_dir() {\n"
 
 [[edit]]
 file = "src/fs_boundary.rs"

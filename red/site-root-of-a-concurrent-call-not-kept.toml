@@ -1,0 +1,21 @@
+about = "the resolution of a site root does not look again for the root that another call returned for the same path while it opened the directory, so a call that opens the directory after another call returned a root for the path returns a second root when the symlink at the path was re-pointed, and fails when the path was removed"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_concurrently_resolved_site_root::when_another_call_resolves_the_path_and_the_symlink_is_repointed_before_the_open::to_is_the_root_of_the_other_call",
+    "fs_boundary::specs::expect_the_concurrently_resolved_site_root::when_another_call_resolves_the_path_and_the_path_is_removed_before_the_open::to_is_the_root_of_the_other_call",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+        let mut roots = ROOTS.lock().or_poisoned();
+        if let Some(root) = roots.kept(path) {
+            return Ok(root);
+        }
+        let opened = opened?;
+"""
+replace = """
+        let mut roots = ROOTS.lock().or_poisoned();
+        let opened = opened?;
+"""

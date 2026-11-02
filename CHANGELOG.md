@@ -1297,6 +1297,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route of `handle_server_fns_with_context` for a request that the route
   answers with `500` because no request scope is open on its thread. In 0.8.0
   the route evaluated them before it answered such a request.
+- Make `file_and_error_handler`, `file_and_error_handler_with_context`,
+  static routes and `site_pkg_dir_service` read their files and stored
+  pages through the directory that they opened first, as the section
+  "Static routes and deployment" of the README says. After the directory at
+  `site_root` was renamed, 0.8.0 answered `404` from
+  `file_and_error_handler` and `site_pkg_dir_service` for a file of that
+  directory that no directory at the path held, and a static route rendered
+  its page again, or, when a directory with the page was made at the path,
+  read the page of that directory.
 
 ### Removed
 

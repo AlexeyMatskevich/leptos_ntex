@@ -1,0 +1,16 @@
+about = "the resolution of a site root does not look up the root of the canonical path of the path that it is given, so a symlink to a directory whose root lives resolves to a second root"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = ["fs_boundary::specs::expect_the_resolved_site_root::when_a_symlink_to_the_directory_is_given::to_is_the_living_root"]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            .get(&opened.canonical)
+            .and_then(Weak::upgrade)
+"""
+replace = """
+            .get(&opened.canonical)
+            .and_then(Weak::upgrade)
+            .filter(|_| false)
+"""

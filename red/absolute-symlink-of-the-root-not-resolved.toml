@@ -1,0 +1,16 @@
+about = "the locate of a file does not resolve a path that the capability refuses through the ambient filesystem, so an absolute symlink to a file or directory inside the root finds nothing"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_located_entry::when_the_entry_is_an_absolute_symlink_to_a_file_of_the_root::to_finds_the_target",
+    "fs_boundary::specs::expect_the_located_entry::when_the_directory_is_an_absolute_symlink_to_a_directory_of_the_root::to_finds_the_file_of_the_target",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            Err(error) if escapes(&error) => {
+"""
+replace = """
+            Err(error) if false && escapes(&error) => {
+"""

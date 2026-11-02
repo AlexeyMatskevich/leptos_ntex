@@ -1,0 +1,20 @@
+about = "an error that the name causes, NotFound, NotADirectory or InvalidFilename, is classified as a failure of the storage in place of an absent file"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_located_entry::when_the_name_is_missing::to_is_absent",
+    "fs_boundary::specs::expect_the_located_entry::when_the_directory_of_the_name_is_missing::to_is_absent",
+    "fs_boundary::specs::expect_the_located_entry::when_the_name_is_below_a_regular_file::to_is_absent",
+    "fs_boundary::specs::expect_the_located_entry::when_the_name_is_longer_than_the_filesystem_takes::to_is_absent",
+    "fs_boundary::specs::expect_the_located_entry::when_the_entry_is_a_symlink_to_nothing::to_is_absent",
+    "fs_boundary::specs::expect_the_opened_located_entry::when_the_file_was_removed::to_is_absent",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            | io::ErrorKind::InvalidFilename => Self::Absent(error),
+"""
+replace = """
+            | io::ErrorKind::InvalidFilename => Self::Failed(error),
+"""

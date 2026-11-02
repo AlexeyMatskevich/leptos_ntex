@@ -358,8 +358,10 @@ fn page_on_disk(
 /// that as [`Rendered::page_unread`] and takes the page as not on disk.
 async fn stored(template: &RenderTemplate) -> Result<bool, String> {
     let root = std::path::PathBuf::from(&*template.options.site_root);
-    let file = root.join(template.artifact.file().as_path());
-    match read_stored(root, file).await {
+    let file = template.artifact.file().clone();
+    // An empty cell: the read takes the site root that `SiteRoot::resolve`
+    // gives.
+    match read_stored((Default::default(), root), file).await {
         Stored::Page(..) => Ok(true),
         Stored::Absent => Ok(false),
         Stored::Unreadable(error) => Err(error),

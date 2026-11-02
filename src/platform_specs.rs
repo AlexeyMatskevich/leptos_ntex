@@ -20,11 +20,11 @@ fn synced_directory(opened: Opened) -> Result<(), String> {
     let dir = match opened {
         Opened::FromItsPath => Dir::open_ambient_dir(&*site, ambient_authority()).unwrap(),
         Opened::AsTheSiteRootBeneathItself => {
-            let root = SiteRoot::open(&site).unwrap();
+            let root = SiteRoot::resolve(&site).unwrap();
             root.parent(&site.join("page.html"), true).unwrap().0
         }
         Opened::AsAFolderBeneathTheSiteRoot => {
-            let root = SiteRoot::open(&site).unwrap();
+            let root = SiteRoot::resolve(&site).unwrap();
             root.parent(&site.join("folder/page.html"), true).unwrap().0
         }
     };

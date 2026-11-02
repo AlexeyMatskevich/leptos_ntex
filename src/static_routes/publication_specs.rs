@@ -33,7 +33,7 @@ type Page = Result<(String, Option<StatusCode>), io::ErrorKind>;
 /// The body and the stored status of the page in `file` under `root`, as
 /// [`read_paired_static_file`] reads them.
 fn stored(root: &Path, file: &Path) -> Page {
-    let (mut html, parts) = read_paired_static_file(root, file).map_err(|error| error.kind())?;
+    let (mut html, parts) = read_page(root, file).map_err(|error| error.kind())?;
     let mut body = String::new();
     html.read_to_string(&mut body)
         .map_err(|error| error.kind())?;
