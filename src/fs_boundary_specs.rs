@@ -388,6 +388,17 @@ impl Reader {
     }
 }
 
+/// What holds the site root before its path changes.
+#[derive(Clone, Copy, Debug)]
+enum First {
+    /// The first answer of the application, by the route of the reader.
+    Answer(Reader),
+    /// A [`StaticRoutePolicy`](crate::StaticRoutePolicy) installed for the
+    /// site root, which lives until after the second answer; the
+    /// application answers no request before the second.
+    Policy,
+}
+
 /// How [`plant`] stores the static pages.
 #[derive(Clone, Copy, Debug)]
 enum Storage {
@@ -508,9 +519,8 @@ fn Pages() -> impl IntoView {
 }
 
 /// The status and the body of the answer of `second`, when the path of the
-/// site root becomes what `between` says after an answer of `first`, the
-/// first answer of the application.
-async fn second_answer(first: Reader, second: Reader, between: Between) -> (u16, Body) {
+/// site root becomes what `between` says after `first` holds the site root.
+async fn second_answer(first: First, second: Reader, between: Between) -> (u16, Body) {
     let parent = temp_site_root("site_root_representative");
     let site = parent.join("site");
     let before = match between {
@@ -545,8 +555,22 @@ async fn second_answer(first: Reader, second: Reader, between: Between) -> (u16,
             ),
     )
     .await;
-    let request = test::TestRequest::with_uri(first.first()).to_request();
-    test::call_service(&app, request).await;
+    let policy = match first {
+        First::Answer(reader) => {
+            let request = test::TestRequest::with_uri(reader.first()).to_request();
+            test::call_service(&app, request).await;
+            None
+        }
+        First::Policy => Some(
+            crate::StaticRoutePolicy::open(
+                &site,
+                crate::StaticStorageLimits::new(),
+                crate::StaticWorkLimits::new(),
+            )
+            .await
+            .expect("the policy installs"),
+        ),
+    };
     let moved = parent.join("moved");
     match between {
         Between::Nothing => {}
@@ -575,6 +599,7 @@ async fn second_answer(first: Reader, second: Reader, between: Between) -> (u16,
         b"AFTER" => Body::After,
         _ => Body::Other,
     };
+    drop(policy);
     (status, body)
 }
 
@@ -612,7 +637,7 @@ async fn package_through_a_link() -> (u16, Body) {
 
 lets_expect! {
     expect(run_ntex(second_answer(first, reader, between))) as the_site_root_representative {
-        let first = reader;
+        let first = First::Answer(reader);
         let between = Between::Nothing;
 
         when the_file_fallback_reads {
@@ -647,8 +672,18 @@ lets_expect! {
                 to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
             }
             when a_static_route_answered_first_and_the_directory_is_replaced {
-                let first = Reader::StaticHit;
+                let first = First::Answer(Reader::StaticHit);
                 let between = Between::Replaced(Holds::Both);
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when a_policy_was_installed_first_and_the_directory_is_replaced {
+                let first = First::Policy;
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when a_policy_was_installed_first_and_the_root_symlink_is_repointed {
+                let first = First::Policy;
+                let between = Between::Repointed;
                 to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
             }
         }
@@ -685,7 +720,7 @@ lets_expect! {
                 to serves_the_file_of_the_first_directory { equal((200, Body::Before)) }
             }
             when the_file_fallback_answered_first_and_the_directory_is_replaced {
-                let first = Reader::FallbackFile;
+                let first = First::Answer(Reader::FallbackFile);
                 let between = Between::Replaced(Holds::Both);
                 to serves_the_file_of_the_new_directory { equal((200, Body::After)) }
             }
@@ -704,7 +739,7 @@ lets_expect! {
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_500 { equal((500, Body::Other)) }
+                to serves_its_render { equal((200, Body::Other)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
@@ -719,21 +754,36 @@ lets_expect! {
                 to serves_the_page_of_the_made_directory { equal((200, Body::After)) }
             }
             when the_file_fallback_answered_first_and_the_directory_is_replaced {
-                let first = Reader::FallbackFile;
+                let first = First::Answer(Reader::FallbackFile);
                 let between = Between::Replaced(Holds::Both);
                 to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
             }
             when the_file_fallback_answered_first_and_the_directory_is_moved_away {
-                let first = Reader::FallbackFile;
+                let first = First::Answer(Reader::FallbackFile);
                 let between = Between::MovedAway;
                 to serves_the_page_of_the_moved_directory { equal((200, Body::Before)) }
+            }
+            when the_file_fallback_answered_first_and_the_directory_without_the_page_is_replaced_by_one_with_it {
+                let first = First::Answer(Reader::FallbackFile);
+                let between = Between::Replaced(Holds::TheNew);
+                to serves_its_render { equal((200, Body::Other)) }
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
                 to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
             }
             when the_file_fallback_answered_first_and_the_root_symlink_is_repointed {
-                let first = Reader::FallbackFile;
+                let first = First::Answer(Reader::FallbackFile);
+                let between = Between::Repointed;
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when a_policy_was_installed_first_and_the_directory_is_replaced {
+                let first = First::Policy;
+                let between = Between::Replaced(Holds::Both);
+                to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
+            }
+            when a_policy_was_installed_first_and_the_root_symlink_is_repointed {
+                let first = First::Policy;
                 let between = Between::Repointed;
                 to serves_the_page_of_the_first_directory { equal((200, Body::Before)) }
             }
@@ -851,7 +901,7 @@ lets_expect! {
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_500 { equal((500, Body::Other)) }
+                to serves_its_render { equal((200, Body::Other)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
@@ -884,7 +934,7 @@ lets_expect! {
             }
             when the_directory_without_the_page_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
-                to answers_500 { equal((500, Body::Other)) }
+                to serves_its_render { equal((200, Body::Other)) }
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;

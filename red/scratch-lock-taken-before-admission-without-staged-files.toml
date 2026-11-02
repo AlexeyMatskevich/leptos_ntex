@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "        if staged_files(&dir, &name)?.is_empty() {\n            return Ok(None);\n        }\n"
-replace = ""
+find = "        if !probe.missing.is_empty() || staged_files(&probe.deepest, &name)?.is_empty() {\n"
+replace = "        if !probe.missing.is_empty() {\n"

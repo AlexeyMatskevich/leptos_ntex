@@ -1,0 +1,12 @@
+about = "the key of the policy bindings of a site root is resolved at its path even while the process keeps the site root of that path, so after the root symlink is re-pointed a generation starts without the policy bound for the kept root"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::start::expect_the_generation_start::when_try_generate_starts_it::when_the_site_root_symlink_is_repointed_while_its_root_is_held::when_the_policy_is_bound_before::to_is_governed_by_it",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_a_cache_miss_starts_it::when_the_site_root_symlink_is_repointed_while_its_root_is_held::when_the_policy_is_bound_before::to_is_governed_by_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        if let Some(root) = ROOTS.lock().or_poisoned().kept(path) {\n            return Ok(Self::of_root(&root));\n        }\n"
+replace = ""

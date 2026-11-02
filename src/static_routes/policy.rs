@@ -1,6 +1,7 @@
 //! Opt-in storage and process-local static work admission.
 
 use super::{StaticRuntime, blocking, storage, work::Report};
+use crate::fs_boundary::RootKey;
 use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
@@ -15,11 +16,11 @@ pub use storage::{StaticStorageError, StaticStorageLimits};
 /// Optional process-local limits. Clones of one [`StaticRoutePolicy`] share
 /// these counters; independently opened policies have independent counters.
 ///
-/// A static generation is governed by the policy bound to the canonical
-/// `site_root` of the cache miss or the page of
+/// A static generation is governed by the policy bound for the `site_root`
+/// of the cache miss or the page of
 /// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
-/// that started it, and by no policy when that `site_root` cannot be
-/// canonicalized or has no policy bound. A caller that joins the generation
+/// that started it, and by no policy when none is bound for that
+/// `site_root`. A caller that joins the generation
 /// counts against the policy that governs it, not against the policy its
 /// own `site_root` resolves to.
 ///
@@ -192,9 +193,11 @@ struct PolicyInner {
 pub struct StaticRoutePolicy(Arc<PolicyInner>);
 
 impl StaticRoutePolicy {
-    /// Opens a writable site root and validates its immutable storage policy.
-    /// Missing directories and the stable control file may be created even if
-    /// installation subsequently fails. Existing data is not removed.
+    /// Installs the storage policy into the directory for `root` that the
+    /// section "Static routes and deployment" of the crate documentation
+    /// names, and validates its immutable storage policy. Missing directories
+    /// and the stable control file may be created even if installation
+    /// subsequently fails. Existing data is not removed.
     ///
     /// The installation is blocking work. Inside a running ntex System it runs
     /// on a thread other than the one that polls the future. Where no ntex
@@ -259,9 +262,9 @@ impl StaticRoutePolicy {
         state.bind(self);
         Ok(())
     }
-    /// The canonical site root this policy governs.
-    pub(super) fn root(&self) -> &Path {
-        self.0.storage.canonical()
+    /// The key of the site root this policy governs.
+    pub(super) fn key(&self) -> RootKey {
+        RootKey::of_root(self.0.storage.root())
     }
     pub(super) fn storage(&self) -> &storage::Storage {
         &self.0.storage
@@ -333,13 +336,13 @@ impl StaticRoutePolicy {
     }
 }
 
-/// Policy bindings of one runtime, keyed by the canonical site root they
-/// govern. Roots are the natural identity of static work: two applications or
-/// tests that share a runtime but publish into different roots never observe
-/// each other's bindings or start state.
+/// Policy bindings of one runtime, keyed by the [`RootKey`] of the site root
+/// they govern. Roots are the natural identity of static work: two
+/// applications or tests that share a runtime but publish into different
+/// roots never observe each other's bindings or start state.
 #[derive(Debug, Default)]
 pub(super) struct PolicyState {
-    bindings: std::collections::HashMap<std::path::PathBuf, Binding>,
+    bindings: std::collections::HashMap<RootKey, Binding>,
 }
 #[derive(Debug, Default)]
 struct Binding {
@@ -348,7 +351,7 @@ struct Binding {
 }
 impl PolicyState {
     fn check(&self, policy: &StaticRoutePolicy) -> Result<(), StaticPolicyError> {
-        let Some(binding) = self.bindings.get(policy.root()) else {
+        let Some(binding) = self.bindings.get(&policy.key()) else {
             return Ok(());
         };
         if binding.started {
@@ -364,24 +367,18 @@ impl PolicyState {
         Ok(())
     }
     fn bind(&mut self, policy: &StaticRoutePolicy) {
-        self.bindings
-            .entry(policy.root().to_path_buf())
-            .or_default()
-            .policy = Some(policy.clone());
+        self.bindings.entry(policy.key()).or_default().policy = Some(policy.clone());
     }
-    /// Marks generation into `site_root` as started and returns its policy.
-    /// A root that cannot be resolved has no installed policy: opening a policy
-    /// creates its root.
-    pub(super) fn start(&mut self, site_root: &Path) -> Option<StaticRoutePolicy> {
-        let canonical = site_root.canonicalize().ok()?;
-        let binding = self.bindings.entry(canonical).or_default();
+    /// Marks generation into the site root of `root` as started and returns
+    /// the policy bound for it.
+    pub(super) fn start(&mut self, root: &RootKey) -> Option<StaticRoutePolicy> {
+        let binding = self.bindings.entry(root.clone()).or_default();
         binding.started = true;
         binding.policy.clone()
     }
     #[cfg(test)]
-    pub(super) fn bound(&self, site_root: &Path) -> Option<StaticRoutePolicy> {
-        let canonical = site_root.canonicalize().ok()?;
-        self.bindings.get(&canonical)?.policy.clone()
+    pub(super) fn bound(&self, root: &RootKey) -> Option<StaticRoutePolicy> {
+        self.bindings.get(root)?.policy.clone()
     }
 }
 

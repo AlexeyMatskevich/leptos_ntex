@@ -1,9 +1,21 @@
 about = "a publication opens the directory of its page without creating the directories that are missing, so a page whose directories are missing is not published"
 spec = "src/static_routes/publication_specs.rs"
 target = "lib"
-fails = ["static_routes::publication_specs::expect_the_publication_of_a_static_page::when_the_directories_of_the_page_are_missing::to_creates_them_inside_the_root_and_stores_the_page"]
+fails = [
+    "static_routes::publication_specs::expect_the_publication_of_a_static_page::when_the_directories_of_the_page_are_missing::to_creates_them_inside_the_root_and_stores_the_page",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_a_directory::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_missing::to_makes_it_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_missing::when_the_page_is_in_a_missing_directory_below_it::to_makes_both_and_publishes_into_them",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_a_relative_symlink_to_a_directory_of_the_root::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_in_the_target_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_an_absolute_symlink_to_a_directory_of_the_root::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_in_the_target_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_a_directory::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_missing::to_makes_it_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_missing::when_the_page_is_in_a_missing_directory_below_it::to_makes_both_and_publishes_into_them",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_a_relative_symlink_to_a_directory_of_the_root::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_in_the_target_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_an_absolute_symlink_to_a_directory_of_the_root::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_in_the_target_and_publishes_into_it",
+]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "                let (dir, name) = root.parent(&file_path, true)?;\n"
-replace = "                let (dir, name) = root.parent(&file_path, false)?;\n"
+file = "src/fs_boundary.rs"
+find = "            match dir.create_dir(name) {\n                Ok(()) => {}\n                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}\n                Err(error) => return Err(error),\n            }\n"
+replace = ""

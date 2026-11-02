@@ -1,0 +1,18 @@
+about = "a step at a path below the site root does not resolve through the ambient filesystem a path that the capability refuses, so a publication whose page directory is an absolute symlink to a directory of the root fails"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_an_absolute_symlink_to_a_directory_of_the_root::to_publishes_into_the_target",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_an_absolute_symlink_to_a_directory_of_the_root::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_in_the_target_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_an_absolute_symlink_to_a_directory_of_the_root::to_publishes_into_the_target",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_an_absolute_symlink_to_a_directory_of_the_root::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_in_the_target_and_publishes_into_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            Err(error) if escapes(&error) => {
+"""
+replace = """
+            Err(error) if false && escapes(&error) => {
+"""

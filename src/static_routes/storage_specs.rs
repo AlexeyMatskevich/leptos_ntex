@@ -14,6 +14,15 @@ fn have_io_kind<T: fmt::Debug>(
     }
 }
 
+/// The path `path` below the site root.
+#[cfg(all(test, unix))]
+fn below(path: impl AsRef<Path>) -> crate::path::Relative {
+    crate::path::AssetPath::parse(path.as_ref().to_str().unwrap(), 0)
+        .unwrap()
+        .relative()
+        .clone()
+}
+
 #[cfg(all(test, unix))]
 fn exceeded(resource: &'static str, limit: u64, required: u64) -> StaticStorageError {
     StaticStorageError::LimitExceeded {
@@ -56,7 +65,9 @@ fn record(
 #[cfg(all(test, unix))]
 mod filesystem {
     use super::*;
+    use cap_std::ambient_authority;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::path::PathBuf;
 
     fn installed() -> (StaticStorageLimits, u64, usize) {
         let root = temp_site_root("static_storage_install");
@@ -146,7 +157,7 @@ mod filesystem {
         let storage = Storage::open(&root, limits).unwrap();
         let guard = coordinate(&root, Some(&storage)).unwrap();
         let before = inventory(guard.dir()).unwrap();
-        let result = guard.admit(&root.join("page.html"), html, 16);
+        let result = guard.admit(&below("page.html"), html, 16);
         (result, before == inventory(guard.dir()).unwrap())
     }
     #[derive(Clone, Copy)]
@@ -191,7 +202,7 @@ mod filesystem {
         .unwrap();
         let guard = coordinate(&root, Some(&storage)).unwrap();
         let before = inventory(guard.dir()).unwrap();
-        let result = guard.admit(&root.join(relative), 4, 2);
+        let result = guard.admit(&below(relative), 4, 2);
         (result, before == inventory(guard.dir()).unwrap())
     }
 
@@ -256,7 +267,6 @@ mod filesystem {
         Same,
         Alias,
         Other,
-        Escaped,
         ParentManaged,
         ChildManaged,
         ChildDestination,
@@ -270,24 +280,16 @@ mod filesystem {
         match which {
             Scope::Same => {
                 let storage = Storage::open(&root, limits)?;
-                coordinate(&root, Some(&storage))?.admit(&root.join("page.html"), 1, 1)
+                coordinate(&root, Some(&storage))?.admit(&below("page.html"), 1, 1)
             }
             Scope::Alias => {
                 let storage = Storage::open(&child, limits)?;
                 symlink(&child, root.join("alias")).unwrap();
-                coordinate(&root.join("alias"), Some(&storage))?.admit(
-                    &root.join("alias/page.html"),
-                    1,
-                    1,
-                )
+                coordinate(&root.join("alias"), Some(&storage))?.admit(&below("page.html"), 1, 1)
             }
             Scope::Other => {
                 let storage = Storage::open(&child, limits)?;
                 coordinate(&root, Some(&storage)).map(|_| ())
-            }
-            Scope::Escaped => {
-                let storage = Storage::open(&child, limits)?;
-                coordinate(&child, Some(&storage))?.admit(&root.join("page.html"), 1, 1)
             }
             Scope::ParentManaged => {
                 Storage::open(&root, limits)?;
@@ -299,11 +301,11 @@ mod filesystem {
             }
             Scope::ChildDestination => {
                 Storage::open(&child, limits)?;
-                coordinate(&root, None)?.admit(&child.join("new/page.html"), 1, 1)
+                coordinate(&root, None)?.admit(&below("child/new/page.html"), 1, 1)
             }
             Scope::SiblingDestination => {
                 Storage::open(&child, limits)?;
-                coordinate(&root, None)?.admit(&root.join("sibling/page.html"), 1, 1)
+                coordinate(&root, None)?.admit(&below("sibling/page.html"), 1, 1)
             }
         }
     }
@@ -378,7 +380,7 @@ mod filesystem {
         }
         let storage = Storage::open(&root, StaticStorageLimits::new()).unwrap();
         let guard = coordinate(&root, Some(&storage)).unwrap();
-        guard.admit(&root.join(relative), 32, 8).unwrap();
+        guard.admit(&below(relative), 32, 8).unwrap();
         publish_like_the_publisher(&root, relative, &[1; 32], &[2; 8]);
         if matches!(publication, Publication::Remnant) {
             fs::write(
@@ -405,11 +407,11 @@ mod filesystem {
         let theirs = Storage::open(&root, limits).unwrap();
         {
             let guard = coordinate(&root, Some(&theirs)).unwrap();
-            guard.admit(&root.join("page.html"), 60, 10).unwrap();
+            guard.admit(&below("page.html"), 60, 10).unwrap();
             publish_like_the_publisher(&root, Path::new("page.html"), &[1; 60], &[2; 10]);
             guard.commit();
         }
-        coordinate(&root, Some(&ours))?.admit(&root.join("other.html"), 40, 0)
+        coordinate(&root, Some(&ours))?.admit(&below("other.html"), 40, 0)
     }
     /// What the `reclaim` of [`PublicationGuard::reclaim_before_admission`]
     /// does with the files `a.tmp` and `b.tmp` of the site root, which its
@@ -483,10 +485,9 @@ mod filesystem {
                 .unwrap()
                 .generation
         };
-        let admitted =
-            coordinate(&root, Some(&storage))
-                .unwrap()
-                .admit(&root.join("page.html"), 7, 2);
+        let admitted = coordinate(&root, Some(&storage))
+            .unwrap()
+            .admit(&below("page.html"), 7, 2);
         AfterReclaim {
             generation,
             admitted,
@@ -504,9 +505,9 @@ mod filesystem {
         let limits = StaticStorageLimits::new();
         if bound {
             let storage = Storage::open(&site, limits)?;
-            coordinate(&site, Some(&storage))?.admit(&site.join("page.html"), 1, 1)
+            coordinate(&site, Some(&storage))?.admit(&below("page.html"), 1, 1)
         } else {
-            coordinate(&site, None)?.admit(&site.join("page.html"), 1, 1)
+            coordinate(&site, None)?.admit(&below("page.html"), 1, 1)
         }
     }
 
@@ -539,16 +540,50 @@ mod filesystem {
         attempt_while_held(held, move || coordinate(&owned, Some(&storage)).map(|_| ()))
     }
 
-    fn missing_managed_root(default: bool) -> (Result<(), StaticStorageError>, bool) {
-        let root = temp_site_root("static_storage_missing_root");
-        Storage::open(&root, StaticStorageLimits::new().with_namespace_entries(1)).unwrap();
-        let missing = root.join("new/child");
-        let result = if default {
-            coordinate(&missing, None).map(|_| ())
-        } else {
-            Storage::open(&missing, StaticStorageLimits::new()).map(|_| ())
+    /// The site root of a participant, below a directory that a policy
+    /// manages.
+    #[derive(Clone, Copy)]
+    enum ManagedAbove {
+        /// `new/child`, which does not exist.
+        Missing,
+        /// `child`, which exists.
+        Existing,
+        /// `child`, which exists, and whose site root the process keeps
+        /// from before the policy above it is installed.
+        Kept,
+    }
+    /// The outcome of the installation of a policy, or of a publication
+    /// without a policy when `default` is set, for the site root that
+    /// `site_root` names, and whether that left nothing in the directory
+    /// that the policy manages.
+    fn inside_managed_storage(
+        site_root: ManagedAbove,
+        default: bool,
+    ) -> (Result<(), StaticStorageError>, bool) {
+        let root = temp_site_root("static_storage_managed_above");
+        let child = match site_root {
+            ManagedAbove::Missing => root.join("new/child"),
+            ManagedAbove::Existing | ManagedAbove::Kept => {
+                fs::create_dir(root.join("child")).unwrap();
+                root.join("child")
+            }
         };
-        (result, !root.join("new").exists())
+        let held = matches!(site_root, ManagedAbove::Kept)
+            .then(|| crate::fs_boundary::SiteRoot::resolve(&child).unwrap());
+        Storage::open(&root, StaticStorageLimits::new()).unwrap();
+        let result = if default {
+            coordinate(&child, None).map(|_| ())
+        } else {
+            Storage::open(&child, StaticStorageLimits::new()).map(|_| ())
+        };
+        drop(held);
+        let untouched = match site_root {
+            ManagedAbove::Missing => !root.join("new").exists(),
+            ManagedAbove::Existing | ManagedAbove::Kept => {
+                fs::read_dir(&child).unwrap().count() == 0
+            }
+        };
+        (result, untouched)
     }
 
     fn duplicated_control(managed: bool) -> (Attempt, Result<(), StaticStorageError>) {
@@ -631,7 +666,7 @@ mod filesystem {
             if std::env::var_os(CRASH_ENV).is_some() {
                 // A cooperating publisher stages only after admission; the
                 // remnant therefore appears behind an announced publication.
-                guard.admit(&root.join("page.html"), 64, 16).unwrap();
+                guard.admit(&below("page.html"), 64, 16).unwrap();
                 fs::write(root.join(".abandoned-publication"), [0; 17]).unwrap();
             }
             println!("STORAGE_HELD");
@@ -708,7 +743,7 @@ mod filesystem {
             coordinate(&owned, Some(&competing)).map(|_| ())
         });
         let guard = coordinate(&root, Some(&storage)).unwrap();
-        let after = result.and_then(|()| guard.admit(&root.join("page.html"), 64, 16));
+        let after = result.and_then(|()| guard.admit(&below("page.html"), 64, 16));
         (during, after, inventory(guard.dir()).unwrap())
     }
 
@@ -839,10 +874,6 @@ mod filesystem {
                 let which = Scope::Other;
                 to refuses_the_other_identity { equal(Err(StaticStorageError::UnsupportedRoot)) }
             }
-            when the_destination_escapes_the_root {
-                let which = Scope::Escaped;
-                to preserves_the_capability_boundary { have_io_kind(io::ErrorKind::PermissionDenied) }
-            }
             when an_ancestor_is_managed {
                 let which = Scope::ParentManaged;
                 to refuses_a_nested_scope { equal(Err(StaticStorageError::UnsupportedRoot)) }
@@ -947,10 +978,23 @@ mod filesystem {
                 to requires_binding { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired))) }
             }
         }
-        expect(missing_managed_root(default)) as missing_root_inside_managed_storage {
+        expect(inside_managed_storage(site_root, default)) as a_site_root_inside_managed_storage {
             let default = false;
-            to refuses_installation_before_creating_directories { equal((Err(StaticStorageError::UnsupportedRoot), true)) }
-            when the_publisher_has_no_binding { let default = true; to refuses_publication_before_creating_directories { equal((Err(StaticStorageError::BindingRequired), true)) } }
+            when it_does_not_exist {
+                let site_root = ManagedAbove::Missing;
+                to refuses_installation_before_creating_directories { equal((Err(StaticStorageError::UnsupportedRoot), true)) }
+                when the_publisher_has_no_binding { let default = true; to refuses_publication_before_creating_directories { equal((Err(StaticStorageError::BindingRequired), true)) } }
+            }
+            when it_exists {
+                let site_root = ManagedAbove::Existing;
+                to refuses_installation_and_writes_nothing { equal((Err(StaticStorageError::UnsupportedRoot), true)) }
+                when the_publisher_has_no_binding { let default = true; to refuses_publication_and_writes_nothing { equal((Err(StaticStorageError::BindingRequired), true)) } }
+            }
+            when the_process_keeps_it_from_before_the_policy_above {
+                let site_root = ManagedAbove::Kept;
+                to refuses_installation_and_writes_nothing { equal((Err(StaticStorageError::UnsupportedRoot), true)) }
+                when the_publisher_has_no_binding { let default = true; to refuses_publication_and_writes_nothing { equal((Err(StaticStorageError::BindingRequired), true)) } }
+            }
         }
     }
 }

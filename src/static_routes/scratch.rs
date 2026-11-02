@@ -91,25 +91,25 @@ impl ScratchLock {
         })
     }
 
-    /// The directory of the page at `file_path` below `root` and the name of
-    /// the page in it, when a regular file is under one of the staging names
-    /// of the page; `None` when there is none or the directory does not
-    /// exist. It creates and removes nothing, so it can run before the
-    /// publication is announced, and [`ScratchLock::acquire`] over what it
-    /// returns removes those files.
+    /// The directory of the page `file` below `root` and the name of the
+    /// page in it, when a regular file is under one of the staging names of
+    /// the page; `None` when there is none or the directory does not exist.
+    /// It creates and removes nothing, so it can run before the publication
+    /// is announced, and [`ScratchLock::acquire`] over what it returns
+    /// removes those files.
     pub(super) fn find_staged_files(
         root: &crate::fs_boundary::SiteRoot,
-        file_path: &Path,
+        file: &crate::path::Relative,
     ) -> io::Result<Option<(cap_std::fs::Dir, PathBuf)>> {
-        let (dir, name) = match root.parent(file_path, false) {
-            Ok(found) => found,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let probe = root.probe(file)?;
+        let Some(name) = file.as_path().file_name() else {
+            return Ok(None);
         };
-        if staged_files(&dir, &name)?.is_empty() {
+        let name = PathBuf::from(name);
+        if !probe.missing.is_empty() || staged_files(&probe.deepest, &name)?.is_empty() {
             return Ok(None);
         }
-        Ok(Some((dir, name)))
+        Ok(Some((probe.deepest, name)))
     }
 
     /// The directory of the page file.

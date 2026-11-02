@@ -1,0 +1,19 @@
+about = "a publication without a policy opens the directory at the path of the site root again instead of taking the site root that the process keeps, so after the directory that a static route or the file fallback keeps is replaced, the render of a page that the kept directory lacks is published into the new directory and the route does not find it"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_directory_without_the_page_is_replaced_by_one_with_it::to_serves_its_render",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_under_the_publication_lock::when_the_directory_without_the_page_is_replaced_by_one_with_it::to_serves_its_render",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_page_stored_with_metadata_without_a_publication_lock::when_the_directory_without_the_page_is_replaced_by_one_with_it::to_serves_its_render",
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_file_fallback_answered_first_and_the_directory_without_the_page_is_replaced_by_one_with_it::to_serves_its_render",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let kept = ROOTS.lock().or_poisoned().kept(path);\n"
+replace = "        let kept = ROOTS.lock().or_poisoned().kept(path).filter(|_| false);\n"
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Ok(Self::resolve(path)?)\n    }\n"
+replace = "        Ok(Arc::new(Self::open(path)?))\n    }\n"

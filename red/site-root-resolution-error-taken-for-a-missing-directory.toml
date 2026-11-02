@@ -1,0 +1,14 @@
+about = "the key of the policy bindings of a site root takes every error of the resolution of the site root for a directory that does not exist, so a cache miss or try_generate whose site root is below a regular file or below a directory that the process cannot search renders its page"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::start::expect_the_generation_start::when_try_generate_starts_it::when_the_site_root_is_below_a_file::to_fails_before_rendering",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_try_generate_starts_it::when_the_site_root_is_below_an_unsearchable_directory::to_fails_before_rendering",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_a_cache_miss_starts_it::when_the_site_root_is_below_a_file::to_fails_before_rendering",
+    "static_routes::policy::specs::start::expect_the_generation_start::when_a_cache_miss_starts_it::when_the_site_root_is_below_an_unsearchable_directory::to_fails_before_rendering",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        anchored(path, |error| error.kind() == io::ErrorKind::NotFound).map(Self)\n"
+replace = "        anchored(path, |_| true).map(Self)\n"

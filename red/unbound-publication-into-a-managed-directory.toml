@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "            if active_policy(Anchor::Ambient(&canonical_parent))?\n"
-replace = "            if false\n"
+find = "                if active_policy(Anchor::Capability(&dir))? {\n"
+replace = "                if false && active_policy(Anchor::Capability(&dir))? {\n"

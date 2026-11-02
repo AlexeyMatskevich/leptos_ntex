@@ -1,0 +1,13 @@
+about = "a publication without a policy looks for the control file of each directory above the site root twice"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_a_publication_without_a_policy::when_its_page_is_in_the_site_root::to_looks_for_the_control_file_above_the_root_once",
+    "static_routes::publication_specs::unix::expect_a_publication_without_a_policy::when_its_page_is_in_an_existing_directory::to_looks_for_the_control_file_above_the_root_once",
+    "static_routes::publication_specs::unix::expect_a_publication_without_a_policy::when_its_page_is_in_a_missing_directory::to_looks_for_the_control_file_above_the_root_once",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        || ancestor_policy(existing)?\n"
+replace = "        || ancestor_policy(existing)?\n        || ancestor_policy(existing)?\n"

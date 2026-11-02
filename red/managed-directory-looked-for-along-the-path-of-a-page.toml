@@ -1,0 +1,23 @@
+about = "a publisher that no policy binds looks for a policy in the directories that the path of its page names instead of the directories that hold the directory of its page, so through a symlink it publishes into a directory that a policy manages and is refused beside one"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_a_page_published_without_a_policy_into_the_directory_d::when_its_path_reaches_d_through_a_relative_symlink::when_the_directory_that_holds_d_and_that_its_path_does_not_name_has_a_policy::to_is_refused_for_want_of_the_policy",
+    "static_routes::publication_specs::unix::expect_a_page_published_without_a_policy_into_the_directory_d::when_its_path_reaches_d_through_a_relative_symlink::when_the_directory_that_holds_d_and_that_its_path_does_not_name_has_a_policy::when_the_page_is_in_a_missing_directory_below_d::to_is_refused_and_makes_no_directory",
+    "static_routes::publication_specs::unix::expect_a_page_published_without_a_policy_into_the_directory_d::when_its_path_reaches_d_through_a_relative_symlink::when_the_directory_of_the_symlink_has_a_policy::to_publishes_into_d",
+    "static_routes::publication_specs::unix::expect_a_page_published_without_a_policy_into_the_directory_d::when_its_path_reaches_d_through_a_relative_symlink::when_the_directory_of_the_symlink_has_a_policy::when_the_page_is_in_a_missing_directory_below_d::to_makes_it_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_a_page_published_without_a_policy_into_the_directory_d::when_its_path_reaches_d_through_an_absolute_symlink::when_the_directory_that_holds_d_and_that_its_path_does_not_name_has_a_policy::to_is_refused_for_want_of_the_policy",
+    "static_routes::publication_specs::unix::expect_a_page_published_without_a_policy_into_the_directory_d::when_its_path_reaches_d_through_an_absolute_symlink::when_the_directory_that_holds_d_and_that_its_path_does_not_name_has_a_policy::when_the_page_is_in_a_missing_directory_below_d::to_is_refused_and_makes_no_directory",
+    "static_routes::publication_specs::unix::expect_a_page_published_without_a_policy_into_the_directory_d::when_its_path_reaches_d_through_an_absolute_symlink::when_the_directory_of_the_symlink_has_a_policy::to_publishes_into_d",
+    "static_routes::publication_specs::unix::expect_a_page_published_without_a_policy_into_the_directory_d::when_its_path_reaches_d_through_an_absolute_symlink::when_the_directory_of_the_symlink_has_a_policy::when_the_page_is_in_a_missing_directory_below_d::to_makes_it_and_publishes_into_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let canonical = self.below(&probe.path, |path| self.dir.canonicalize(path))?;\n"
+replace = "        let canonical = probe.path.clone();\n"
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "                ancestry.push(self.dir.open_dir(&path)?);\n"
+replace = "                ancestry.push(self.below(&path, |path| self.dir.open_dir(path))?);\n"

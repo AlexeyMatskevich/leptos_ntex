@@ -1,0 +1,18 @@
+about = "a publication without a policy opens the directory at the path of the site root again, and makes it when it is missing, instead of taking the site root that the process keeps, so it publishes into the directory that replaced the kept one or into a site root that it made again after its removal"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_the_publication_root::when_the_publisher_has_no_policy::when_the_directory_is_replaced::to_publishes_into_the_first_directory",
+    "static_routes::publication_specs::unix::expect_the_publication_root::when_the_publisher_has_no_policy::when_the_directory_is_removed::to_fails_without_making_a_directory_at_the_path",
+    "static_routes::publication_specs::unix::expect_the_publication_root::when_the_publisher_has_no_policy::when_the_root_symlink_is_repointed::to_publishes_into_the_first_directory",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        let kept = ROOTS.lock().or_poisoned().kept(path);\n"
+replace = "        let kept = ROOTS.lock().or_poisoned().kept(path).filter(|_| false);\n"
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        Ok(Self::resolve(path)?)\n    }\n"
+replace = "        Ok(Arc::new(Self::open(path)?))\n    }\n"

@@ -1,0 +1,16 @@
+about = "a `..` in a spelling of a path keeps the name before it when that name does not exist, so a site root spelled through a missing directory and `..` gets a key other than that of the directory it names"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_caller_joining_a_refresh_that_waits_for_a_slot::when_its_site_root_is_spelled_through_a_missing_directory::to_is_refused_for_capacity_and_the_process_survives",
+    "static_routes::work_specs::expect_a_caller_joining_a_generation_while_the_bound_policy_has_no_waiting_unit::when_the_generation_was_started_under_that_policy::when_its_site_root_is_spelled_through_a_missing_directory::to_is_refused_for_waiting_capacity",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            namespace.pop();
+"""
+replace = """
+            namespace.push(component);
+"""

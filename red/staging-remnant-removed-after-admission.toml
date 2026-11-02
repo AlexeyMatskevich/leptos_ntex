@@ -23,5 +23,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "        let reclaimed = coordination.reclaim_before_admission(\n            || scratch::ScratchLock::find_staged_files(&root, &file_path),\n            |(dir, name)| scratch::ScratchLock::acquire(dir, &name),\n        )?;\n"
+find = "        let reclaimed = coordination.reclaim_before_admission(\n            || scratch::ScratchLock::find_staged_files(root, artifact.file()),\n            |(dir, name)| scratch::ScratchLock::acquire(dir, &name),\n        )?;\n"
 replace = "        let reclaimed: Option<scratch::ScratchLock> = None;\n"

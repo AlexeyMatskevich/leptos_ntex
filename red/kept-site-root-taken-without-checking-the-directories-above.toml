@@ -1,0 +1,14 @@
+about = "the site root that the process keeps for a path is taken by an installation or a publication without a policy without looking for a policy in the directories above it, so a policy installed above the root after the process took it does not refuse them"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_a_site_root_inside_managed_storage::when_the_process_keeps_it_from_before_the_policy_above::to_refuses_installation_and_writes_nothing",
+    "static_routes::storage::specs::filesystem::expect_a_site_root_inside_managed_storage::when_the_process_keeps_it_from_before_the_policy_above::when_the_publisher_has_no_binding::to_refuses_publication_and_writes_nothing",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            precheck(&root.canonical, &[])?;
+"""
+replace = ""

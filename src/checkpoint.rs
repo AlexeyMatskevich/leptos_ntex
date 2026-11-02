@@ -122,6 +122,9 @@ pub(crate) enum Observed {
     /// A static runtime hands a report to [`crate::diag::report`] next; the
     /// line of the pass is the text of the report.
     Reported,
+    /// The control file of static storage is looked for in a directory
+    /// that is named by its path; the key is that path.
+    ControlProbedByPath,
 }
 
 /// Passes `step` for `key`: runs the first action armed there, if any.

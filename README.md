@@ -320,12 +320,16 @@ are still captured, including `Set-Cookie`. Setting `Cache-Control: private` or
 `no-store` controls downstream HTTP caches; it does not switch a static route to
 per-user rendering or prevent the origin from saving its generated artifact.
 
-`file_and_error_handler`, `file_and_error_handler_with_context` and static
-routes open the directory at `site_root` when the first of them reads a file
-or a stored page, and `site_pkg_dir_service` opens its directory
-`site_pkg_dir` under `site_root` when it first reads a file. Their later
-reads open files and stored pages through the directory opened then; while
-no directory could be opened, each read tries to open it again.
+`file_and_error_handler`, `file_and_error_handler_with_context`, static
+routes, `StaticRoutePolicy::open` and the publication of a static page use
+one directory for a `site_root`: the directory that was at that path when
+one of them opened it, as long as one of them holds it. The handlers and
+static routes hold it from their first read of a file or a stored page, and
+a policy holds it while the policy lives. `site_pkg_dir_service` opens its
+directory `site_pkg_dir` under `site_root` when it first reads a file. The
+later reads of the handlers, static routes and `site_pkg_dir_service` open
+files and stored pages through the directory taken then; while no directory
+could be opened, each read tries to open it again.
 
 Deploy each generated HTML file together with its hidden metadata, stored as
 `.leptos-static-metadata/<HTML filename>` in the same parent directory. The
@@ -393,7 +397,8 @@ adjacent sidecar in place; readers use the directory entry once it exists. The
 adapter does not delete older artifacts automatically.
 
 On-demand generation shares pending work and a regeneration subscription per
-publication directory entry, as described below, not per route listing. A
+entry that the path of the page under `site_root` names when the work starts,
+as described below, not per route listing. A
 persisted HTML hit after restart does not restore a live subscription: call
 `generator.try_generate(&options).await` on the serving process's ntex runtime
 before accepting requests, on every startup, and decide what a failed path
@@ -432,9 +437,10 @@ initial reactive scope and is not recreated for a cache miss, including when the
 initial generation creates a relative `site_root`. Static file hits do not run
 rendering callbacks.
 
-Generation work is keyed by the publication directory entry: the physical
-parent directory plus the entry's stored spelling as listed by that directory,
-without following a final symlink. A missing entry keeps its requested
+Generation work is keyed by the entry that the path of the page under
+`site_root` names when the work starts: the physical parent directory of that
+entry plus the entry's stored spelling as listed by that directory, without
+following a final symlink. A missing entry keeps its requested
 spelling. Where the directory demonstrably folds ASCII case, spellings fold so
 that aliases of one future or replaced entry share one generation and one
 regeneration subscription. Distinct symlinks to one target, including

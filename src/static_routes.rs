@@ -46,6 +46,7 @@ use std::{
 };
 
 use crate::entry::{Refusal, Reply};
+use crate::fs_boundary::RootKey;
 use crate::owner::{Life, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
@@ -205,15 +206,16 @@ struct RenderTemplate {
     >,
 }
 
-// Generation work is keyed by the replaceable publication directory entry,
-// never by a symlink target: publication replaces the final entry in its
-// physical parent. An existing entry is identified by its stored spelling as
-// listed by its parent directory, which the native lookup of the requested
-// spelling selects through the entry inode. A missing entry keeps the
-// requested spelling. Where the parent demonstrably folds ASCII case, both
-// spellings fold so that aliases of one future or replaced entry agree.
-// Key lookup is best-effort: filesystem errors here must not prevent the
-// renderer from producing an inline error response.
+// Generation work is keyed by the entry that the path of the page under
+// `site_root` names when the work starts, never by a symlink target:
+// publication replaces the final entry, not its target. An existing entry is
+// identified by its stored spelling as listed by its parent directory, which
+// the native lookup of the requested spelling selects through the entry
+// inode. A missing entry keeps the requested spelling. Where the parent
+// demonstrably folds ASCII case, both spellings fold so that aliases of one
+// future or replaced entry agree.
+// `static_work_key` is best-effort: filesystem errors in it must not prevent
+// the renderer from producing an inline error response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StaticWorkKey {
     entry: PathBuf,
@@ -253,22 +255,7 @@ fn static_work_key(path: &Path) -> StaticWorkKey {
 fn static_namespace(parent: &Path) -> PathBuf {
     // Every failure, not only NotFound, walks back: an inaccessible suffix must
     // still anchor to its existing ancestor.
-    let (mut namespace, suffix) =
-        crate::fs_boundary::canonicalize_existing_prefix(parent, |_| true)
-            .unwrap_or_else(|_| (parent.to_path_buf(), Vec::new()));
-    for component in suffix {
-        if component == ".." {
-            namespace.pop();
-        } else if component != "." {
-            namespace.push(component);
-        }
-        // ParentDir can expose an existing alias followed by more missing
-        // components. Resolve each exposed prefix before extending it.
-        if let Ok(canonical) = namespace.canonicalize() {
-            namespace = canonical;
-        }
-    }
-    namespace
+    crate::fs_boundary::anchored(parent, |_| true).unwrap_or_else(|_| parent.to_path_buf())
 }
 
 /// Whether one directory resolves ASCII letters of a name regardless of case.
@@ -405,16 +392,18 @@ impl StaticRuntime {
         regenerate: Vec<RegenerationFn>,
     ) -> StaticResult {
         let path: Arc<str> = artifact.route().as_str().into();
-        let policy = self
-            .policy
-            .lock()
-            .or_poisoned()
-            .start(Path::new(&*options.site_root));
-        let key = Path::new(&*options.site_root).join(artifact.file().as_path());
-        let key = match blocking("static work key lookup", move || static_work_key(&key)).await {
-            Ok(key) => key,
+        let site_root = PathBuf::from(&*options.site_root);
+        let key = site_root.join(artifact.file().as_path());
+        let (root, key) = match blocking("static work key lookup", move || {
+            RootKey::of(&site_root).map(|root| (root, static_work_key(&key)))
+        })
+        .await
+        .and_then(|found| found.map_err(|error| StaticStorageError::from(error).into()))
+        {
+            Ok(found) => found,
             Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into()),
         };
+        let policy = self.policy.lock().or_poisoned().start(&root);
         let route = artifact.route().clone();
         let callbacks = RenderTemplate {
             options,
@@ -641,12 +630,11 @@ impl StaticRouteGenerator {
                 let routes = routes.clone();
                 Box::new(move |options| {
                     let options = options.clone();
-                    let managed = runtime
-                        .policy
-                        .lock()
-                        .or_poisoned()
-                        .start(Path::new(&*options.site_root))
-                        .is_some();
+                    // A root that cannot be resolved fails each of its
+                    // renders, which resolve it again.
+                    let managed = RootKey::of(Path::new(&*options.site_root)).is_ok_and(|root| {
+                        runtime.policy.lock().or_poisoned().start(&root).is_some()
+                    });
                     Box::pin(async move {
                         let life = Life::over(owner, None);
                         // The life is new, so it runs the callback. When the
@@ -1209,7 +1197,7 @@ async fn write_static_route_managed(
         let _render_permit = render_permit;
         let coordination =
             storage::coordinate(&root_path, policy.as_ref().map(StaticRoutePolicy::storage))?;
-        let root = coordination.site_root()?;
+        let root = coordination.site_root();
         #[cfg(test)]
         crate::checkpoint::blocking(BlockingStep::DigestStarting, Key::path(&file_path))?;
         let digest = format!("{:x}", sha2::Sha256::digest(html.as_bytes()));
@@ -1226,15 +1214,19 @@ async fn write_static_route_managed(
         );
         let metadata_bytes = serde_json::to_vec(&metadata).map_err(io::Error::other)?;
         let reclaimed = coordination.reclaim_before_admission(
-            || scratch::ScratchLock::find_staged_files(&root, &file_path),
+            || scratch::ScratchLock::find_staged_files(root, artifact.file()),
             |(dir, name)| scratch::ScratchLock::acquire(dir, &name),
         )?;
-        coordination.admit(&file_path, html.len() as u64, metadata_bytes.len() as u64)?;
+        coordination.admit(
+            artifact.file(),
+            html.len() as u64,
+            metadata_bytes.len() as u64,
+        )?;
         let scratch = match reclaimed {
             Some(scratch) => scratch,
             None => {
-                let (dir, name) = root.parent(&file_path, true)?;
-                scratch::ScratchLock::acquire(dir, &name)?
+                let (dir, name) = root.destination(artifact.file())?;
+                scratch::ScratchLock::acquire(dir, Path::new(&name))?
             }
         };
         let dir = scratch.dir();
@@ -1251,7 +1243,7 @@ async fn write_static_route_managed(
         // The pair is published at this point. A pair that this cannot record
         // is verified by its first read instead, so a failure here does not
         // fail the publication.
-        let _ = remember_published(&root, &file_path, artifact.file(), dir, &metadata);
+        let _ = remember_published(root, &file_path, artifact.file(), dir, &metadata);
         coordination.commit();
         Ok::<_, StaticStorageError>(())
     })
@@ -1815,8 +1807,11 @@ mod tests {
                     panic!("writer ended before the publication checkpoint: {result:?}")
                 }
             };
-            let site = crate::fs_boundary::SiteRoot::resolve(&root).unwrap();
-            let (parent, _) = site.parent(&path, false).unwrap();
+            let parent = cap_std::fs::Dir::open_ambient_dir(
+                path.parent().unwrap(),
+                cap_std::ambient_authority(),
+            )
+            .unwrap();
             let lock =
                 crate::fs_boundary::open_regular(&parent, Path::new(PUBLICATION_LOCK)).unwrap();
             lock_blocked = matches!(
@@ -2017,8 +2012,11 @@ mod lockless_read_tests {
                 });
             }
         };
-        let site = crate::fs_boundary::SiteRoot::resolve(&root).unwrap();
-        let (dir, _) = site.parent(&path, false).unwrap();
+        let dir = cap_std::fs::Dir::open_ambient_dir(
+            path.parent().unwrap(),
+            cap_std::ambient_authority(),
+        )
+        .unwrap();
         let lock = crate::fs_boundary::open_regular(&dir, Path::new(PUBLICATION_LOCK)).unwrap();
         let writer_holds_exclusive_lock = matches!(
             fs4::FileExt::try_lock_shared(&lock),
@@ -2165,8 +2163,10 @@ mod digest_specs {
         digest.reached("the writer reaches the digest step").await;
         let reader_root = root.clone();
         let observed = ntex::rt::spawn_blocking(move || -> io::Result<Option<Snapshot>> {
-            let site = crate::fs_boundary::SiteRoot::resolve(&reader_root)?;
-            let (dir, _) = site.parent(&reader_path, false)?;
+            let dir = cap_std::fs::Dir::open_ambient_dir(
+                reader_path.parent().unwrap(),
+                cap_std::ambient_authority(),
+            )?;
             let shared = crate::fs_boundary::open_regular(&dir, Path::new(PUBLICATION_LOCK))?;
             match fs4::FileExt::try_lock_shared(&shared) {
                 Ok(()) => {}

@@ -15,6 +15,7 @@ use std::{
 
 /// An opened site root: the directory capability through which the files
 /// below the root are opened, and the canonical path of the root.
+#[derive(Debug)]
 pub(crate) struct SiteRoot {
     dir: Dir,
     canonical: PathBuf,
@@ -44,10 +45,6 @@ static ROOTS: LazyLock<Mutex<Roots>> = LazyLock::new(Mutex::default);
 pub(crate) type RootCell = OnceLock<Arc<SiteRoot>>;
 
 impl SiteRoot {
-    pub(crate) fn from_capability(dir: Dir, canonical: PathBuf) -> Self {
-        Self { dir, canonical }
-    }
-
     /// The site root at `path`: the root that a call returned for `path`,
     /// while an `Arc` of it lives. Otherwise it canonicalizes `path` and
     /// returns the root whose canonical path that is, while an `Arc` of one
@@ -94,6 +91,33 @@ impl SiteRoot {
         Ok(root)
     }
 
+    /// [`SiteRoot::resolve`] of `path`, where `precheck` decides first
+    /// whether the root may be used, and the directories of `path` that do
+    /// not exist are made before the root is resolved. When
+    /// [`SiteRoot::resolve`] keeps a root for `path`, `precheck` gets the
+    /// canonical path of that root and no names, and this returns that root.
+    /// Otherwise `precheck` gets the canonical path and the names after it
+    /// that [`canonicalize_existing_prefix`] gives for `path`, taking the
+    /// error kind `NotFound` for a name that does not exist. Nothing is
+    /// made when that canonicalization or `precheck` fails. Blocking I/O.
+    pub(crate) fn resolve_or_create<E: From<io::Error>>(
+        path: &Path,
+        precheck: impl FnOnce(&Path, &[OsString]) -> Result<(), E>,
+    ) -> Result<Arc<Self>, E> {
+        let kept = ROOTS.lock().or_poisoned().kept(path);
+        if let Some(root) = kept {
+            precheck(&root.canonical, &[])?;
+            return Ok(root);
+        }
+        let (existing, missing) =
+            canonicalize_existing_prefix(path, |error| error.kind() == io::ErrorKind::NotFound)?;
+        precheck(&existing, &missing)?;
+        if !missing.is_empty() {
+            fs::create_dir_all(path)?;
+        }
+        Ok(Self::resolve(path)?)
+    }
+
     /// The root in `cell`; when `cell` holds none, [`SiteRoot::resolve`] of
     /// `path`, which `cell` keeps when it succeeds. Blocking I/O.
     pub(crate) fn held(cell: &RootCell, path: &Path) -> io::Result<Arc<Self>> {
@@ -115,6 +139,105 @@ impl SiteRoot {
     #[cfg(test)]
     pub(crate) fn canonical(&self) -> &Path {
         &self.canonical
+    }
+
+    /// The directory of the root.
+    pub(crate) fn dir(&self) -> &Dir {
+        &self.dir
+    }
+
+    /// The directories of `relative` below the root, other than the last
+    /// name, each opened at its path below the root as [`SiteRoot::below`]
+    /// runs a step, in order while they exist. The first directory that
+    /// does not exist ends the walk: [`Probe::missing`] holds its name and
+    /// the names after it. A failure of an open other than `NotFound` ends
+    /// the probe with that error. Nothing is made.
+    pub(crate) fn probe(&self, relative: &crate::path::Relative) -> io::Result<Probe> {
+        let names = directories_of(relative)?;
+        let mut deepest = self.dir.try_clone()?;
+        let mut path = PathBuf::new();
+        for (index, name) in names.iter().enumerate() {
+            path.push(name);
+            match self.below(&path, |path| self.dir.open_dir(path)) {
+                Ok(dir) => deepest = dir,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Probe {
+                        deepest,
+                        path: names[..index].iter().collect(),
+                        missing: names[index..].to_vec(),
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Probe {
+            deepest,
+            path,
+            missing: Vec::new(),
+        })
+    }
+
+    /// [`Probe::deepest`] of `probe` and each directory below the root that
+    /// holds it, outermost first; none when it is the root. The path of
+    /// [`Probe::deepest`] below the root is canonicalized through the
+    /// capability as [`SiteRoot::below`] runs a step, and each directory
+    /// that a name of the canonical path ends is opened through the
+    /// capability.
+    pub(crate) fn ancestry(&self, probe: &Probe) -> io::Result<Vec<Dir>> {
+        if probe.path.as_os_str().is_empty() {
+            return Ok(Vec::new());
+        }
+        let canonical = self.below(&probe.path, |path| self.dir.canonicalize(path))?;
+        let mut path = PathBuf::new();
+        let mut ancestry = Vec::new();
+        for component in canonical.components() {
+            if let Component::Normal(name) = component {
+                path.push(name);
+                ancestry.push(self.dir.open_dir(&path)?);
+            }
+        }
+        Ok(ancestry)
+    }
+
+    /// The directory that holds the last name of `relative` and that name:
+    /// the directories of `relative` below the root are opened in order,
+    /// each at its path below the root as [`SiteRoot::below`] runs a step,
+    /// and each that does not exist is made first in the directory opened
+    /// before it.
+    pub(crate) fn destination(
+        &self,
+        relative: &crate::path::Relative,
+    ) -> io::Result<(Dir, OsString)> {
+        let names = directories_of(relative)?;
+        let mut dir = self.dir.try_clone()?;
+        let mut path = PathBuf::new();
+        for name in &names {
+            match dir.create_dir(name) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            path.push(name);
+            dir = self.below(&path, |path| self.dir.open_dir(path))?;
+        }
+        let name = relative.as_path().file_name().ok_or_else(not_regular)?;
+        Ok((dir, name.to_os_string()))
+    }
+
+    /// `step` at `path`, a path below the root. When it fails with an error
+    /// for which [`escapes`] holds, `path` under the canonical path of the
+    /// root is canonicalized with ambient authority and taken relative to
+    /// the canonical path of the root, as [`SiteRoot::relative`] takes it,
+    /// and `step` runs again at that path; the error of that resolution is
+    /// the error of this function.
+    fn below<T>(&self, path: &Path, step: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
+        match step(path) {
+            Err(error) if escapes(&error) => {
+                let resolved = self.relative(&self.canonical.join(path), false)?;
+                step(&resolved)
+            }
+            result => result,
+        }
     }
 
     // Ambient resolution preserves supported absolute symlinks inside the
@@ -145,11 +268,8 @@ impl SiteRoot {
     /// The directory of the entry is opened through the capability of the
     /// root, and the entry is looked at without being followed; an entry
     /// that is a symlink stands for its target, which the capability
-    /// resolves. When one of these steps fails with an error for which
-    /// [`escapes`] holds, the path is canonicalized with ambient authority
-    /// and taken relative to the canonical path of the root, and the steps
-    /// run again at that path. [`OpenFault::of`] classifies the error of the
-    /// step that fails.
+    /// resolves. These steps run at the path as [`SiteRoot::below`] runs a
+    /// step. [`OpenFault::of`] classifies the error of the step that fails.
     pub(crate) fn locate(&self, relative: &crate::path::Relative) -> Result<Located, OpenFault> {
         self.locate_path(relative.as_path())
     }
@@ -164,15 +284,8 @@ impl SiteRoot {
     }
 
     fn locate_path(&self, path: &Path) -> Result<Located, OpenFault> {
-        match self.located(path) {
-            Err(error) if escapes(&error) => {
-                let resolved = self
-                    .relative(&self.canonical.join(path), false)
-                    .map_err(OpenFault::of)?;
-                self.located(&resolved).map_err(OpenFault::of)
-            }
-            located => located.map_err(OpenFault::of),
-        }
+        self.below(path, |path| self.located(path))
+            .map_err(OpenFault::of)
     }
 
     fn located(&self, path: &Path) -> io::Result<Located> {
@@ -209,26 +322,71 @@ impl SiteRoot {
         };
         Ok((self.dir.open_dir(parent)?, name.to_os_string()))
     }
+}
 
-    pub(crate) fn parent(&self, path: &Path, create: bool) -> io::Result<(Dir, PathBuf)> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no parent"))?;
-        let relative = self.relative(parent, create)?;
-        let relative = if relative.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            relative.as_path()
-        };
-        if create {
-            self.dir.create_dir_all(relative)?;
+/// What [`SiteRoot::probe`] found of the directories of a path.
+pub(crate) struct Probe {
+    /// The last directory of the path that exists, or the root.
+    pub(crate) deepest: Dir,
+    /// The path of [`Probe::deepest`] below the root, as the path names it.
+    path: PathBuf,
+    /// The names of the directories of the path below
+    /// [`Probe::deepest`], in order, that do not exist.
+    pub(crate) missing: Vec<OsString>,
+}
+
+/// The names of `relative` other than the last.
+fn directories_of(relative: &crate::path::Relative) -> io::Result<Vec<OsString>> {
+    let parent = relative.as_path().parent().ok_or_else(not_regular)?;
+    Ok(parent.iter().map(std::ffi::OsStr::to_os_string).collect())
+}
+
+/// The identity of a site root by which a static runtime keeps the policy
+/// bound for it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RootKey(PathBuf);
+
+impl RootKey {
+    /// The key of the site root at `path`: the canonical path of the root
+    /// that [`SiteRoot::resolve`] keeps for `path`, while an `Arc` of it
+    /// lives; otherwise the path that [`anchored`] gives for `path`, taking
+    /// the error kind `NotFound` for a name that does not exist. Another
+    /// error of that canonicalization is the error of this function.
+    /// Blocking I/O.
+    pub(crate) fn of(path: &Path) -> io::Result<Self> {
+        if let Some(root) = ROOTS.lock().or_poisoned().kept(path) {
+            return Ok(Self::of_root(&root));
         }
-        let dir = self.dir.open_dir(relative)?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no name"))?;
-        Ok((dir, PathBuf::from(name)))
+        anchored(path, |error| error.kind() == io::ErrorKind::NotFound).map(Self)
     }
+
+    /// The key of `root`: its canonical path.
+    pub(crate) fn of_root(root: &SiteRoot) -> Self {
+        Self(root.canonical.clone())
+    }
+}
+
+/// The canonical path of the longest prefix of `path` that
+/// [`canonicalize_existing_prefix`] resolves while `retry` accepts the
+/// failure, with the names after it appended in order: a `..` removes the
+/// last name, and a `.` is skipped. After each name, the path is
+/// canonicalized again when it resolves, so a `..` that exposes an
+/// existing directory continues from its canonical path.
+pub(crate) fn anchored(path: &Path, retry: impl Fn(&io::Error) -> bool) -> io::Result<PathBuf> {
+    let (mut namespace, suffix) = canonicalize_existing_prefix(path, retry)?;
+    for component in suffix {
+        if component == ".." {
+            namespace.pop();
+        } else if component != "." {
+            namespace.push(component);
+        }
+        // ParentDir can expose an existing alias followed by more missing
+        // components. Resolve each exposed prefix before extending it.
+        if let Ok(canonical) = namespace.canonicalize() {
+            namespace = canonical;
+        }
+    }
+    Ok(namespace)
 }
 
 /// A regular file below a site root, as [`SiteRoot::locate`] found it.

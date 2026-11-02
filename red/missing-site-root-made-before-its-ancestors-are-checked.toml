@@ -1,0 +1,12 @@
+about = "the directories of a site root that are missing are made before the directories above it are checked for a policy, so an installation or a publication without a policy that a managed directory above the root refuses leaves those directories inside it"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_a_site_root_inside_managed_storage::when_it_does_not_exist::to_refuses_installation_before_creating_directories",
+    "static_routes::storage::specs::filesystem::expect_a_site_root_inside_managed_storage::when_it_does_not_exist::when_the_publisher_has_no_binding::to_refuses_publication_before_creating_directories",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        precheck(&existing, &missing)?;\n        if !missing.is_empty() {\n            fs::create_dir_all(path)?;\n        }\n"
+replace = "        if !missing.is_empty() {\n            fs::create_dir_all(path)?;\n        }\n        precheck(&existing, &missing)?;\n"

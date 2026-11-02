@@ -101,17 +101,6 @@ mod imp {
         }))
     }
 
-    /// Whether two directory capabilities name one directory: `Some` with
-    /// the comparison of their devices and inodes.
-    pub(crate) fn same_dir(first: &Dir, second: &Dir) -> io::Result<Option<bool>> {
-        use cap_std::fs::MetadataExt;
-        let first = first.dir_metadata()?;
-        let second = second.dir_metadata()?;
-        Ok(Some(
-            first.dev() == second.dev() && first.ino() == second.ino(),
-        ))
-    }
-
     /// `name` with `map` applied to each of its bytes.
     pub(crate) fn map_ascii_case(name: &OsStr, map: impl Fn(u8) -> u8) -> OsString {
         OsString::from_vec(name.as_bytes().iter().copied().map(map).collect())
@@ -218,11 +207,6 @@ mod imp {
 
     /// `Ok(None)`, without a system call.
     pub(crate) fn file_identity(_file: &fs::File) -> io::Result<Option<FileIdentity>> {
-        Ok(None)
-    }
-
-    /// `Ok(None)`, without a system call.
-    pub(crate) fn same_dir(_first: &Dir, _second: &Dir) -> io::Result<Option<bool>> {
         Ok(None)
     }
 

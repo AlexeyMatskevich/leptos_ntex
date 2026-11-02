@@ -774,8 +774,11 @@ async fn canceled_publication() -> (bool, bool) {
     let valid = ntex::rt::spawn_blocking(move || {
         // The first HTML inode does not exist at the metadata checkpoint yet. Wait
         // for that publication lock before asking the reader to canonicalize it.
-        let root = crate::fs_boundary::SiteRoot::resolve(&read_root).unwrap();
-        let (dir, _) = root.parent(&path, false).unwrap();
+        let dir = cap_std::fs::Dir::open_ambient_dir(
+            path.parent().unwrap(),
+            cap_std::ambient_authority(),
+        )
+        .unwrap();
         drop(publication_lock(&dir, false).unwrap());
         read_page(&read_root, &path).is_ok()
     })
@@ -1307,9 +1310,31 @@ const UNRESOLVED_ROOT_EVENT: &str = "UNRESOLVED_ROOT_CALLER ";
 enum RootSpelling {
     /// The spelling of the root the policy was bound to.
     Bound,
-    /// The same directory reached through a component that does not exist,
-    /// so the root cannot be canonicalized and no policy is found for it.
+    /// The directory that holds the root, to which no policy is bound, with
+    /// the page below the name of the root, so that the page is the same
+    /// file.
+    TheDirectoryAbove,
+    /// The root spelled through a directory in it that does not exist and
+    /// `..`.
     ThroughMissingDirectory,
+}
+
+/// The site root that `spelling` names for the root `root`, and the route
+/// of the page `route` of `root` under it.
+fn spelled(root: &Path, spelling: RootSpelling, route: &str) -> (PathBuf, String) {
+    match spelling {
+        RootSpelling::Bound => (root.to_path_buf(), route.to_owned()),
+        RootSpelling::ThroughMissingDirectory => {
+            (root.join("missing").join(".."), route.to_owned())
+        }
+        RootSpelling::TheDirectoryAbove => {
+            let name = root.file_name().unwrap().to_string_lossy();
+            (
+                root.parent().unwrap().to_path_buf(),
+                format!("/{name}{route}"),
+            )
+        }
+    }
 }
 
 /// Runs in a child process: a caller joins a managed work whose refresh
@@ -1330,16 +1355,13 @@ async fn unresolved_root_child(joiner: RootSpelling) {
         }
     })
     .await;
-    let root = match joiner {
-        RootSpelling::Bound => live.root.to_path_buf(),
-        RootSpelling::ThroughMissingDirectory => live.root.join("missing").join(".."),
-    };
+    let (root, route) = spelled(&live.root, joiner, "/pages/live");
     let answer = match live
         .runtime
         .render(
             Demand::Request,
             options(&root),
-            "/pages/live".into(),
+            route.as_str().into(),
             || "joiner",
             || {},
             Vec::new(),
@@ -1398,7 +1420,11 @@ lets_expect! {
     expect(unresolved_root(joiner)) as a_caller_joining_a_refresh_that_waits_for_a_slot {
         let joiner = RootSpelling::Bound;
         to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
-        when its_site_root_cannot_be_resolved {
+        when its_site_root_has_no_policy {
+            let joiner = RootSpelling::TheDirectoryAbove;
+            to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
+        }
+        when its_site_root_is_spelled_through_a_missing_directory {
             let joiner = RootSpelling::ThroughMissingDirectory;
             to is_refused_for_capacity_and_the_process_survives { equal((Some("renders capacity".to_owned()), Some(0))) }
         }
@@ -1408,7 +1434,8 @@ lets_expect! {
 /// A page whose render waits until it is released, under a policy that
 /// allows `waiters` waiting callers.
 struct GatedPage {
-    root: crate::tests::TempSiteRoot,
+    _directory: crate::tests::TempSiteRoot,
+    root: PathBuf,
     policy: StaticRoutePolicy,
     runtime: Arc<StaticRuntime>,
     started: Option<oneshot::Receiver<()>>,
@@ -1418,9 +1445,12 @@ struct GatedPage {
 
 async fn gated_page(waiters: u64) -> GatedPage {
     crate::entry::process();
-    let root = crate::tests::temp_site_root("static_policy_waiting_units");
+    // The directory above the root holds only the root, so a generation
+    // under that directory publishes inside the fixture.
+    let directory = crate::tests::temp_site_root("static_policy_waiting_units");
+    let root = directory.join("site");
     let policy = StaticRoutePolicy::open(
-        &*root,
+        &root,
         StaticStorageLimits::new(),
         StaticWorkLimits::new().with_waiters(waiters),
     )
@@ -1445,6 +1475,7 @@ async fn gated_page(waiters: u64) -> GatedPage {
         .into_any()
     });
     GatedPage {
+        _directory: directory,
         root,
         policy,
         runtime,
@@ -1457,10 +1488,7 @@ async fn gated_page(waiters: u64) -> GatedPage {
 impl GatedPage {
     /// A caller of the page whose `site_root` is spelled as `root` says.
     fn caller(&self, root: RootSpelling) -> Pin<Box<dyn Future<Output = StaticResult>>> {
-        let site_root = match root {
-            RootSpelling::Bound => self.root.to_path_buf(),
-            RootSpelling::ThroughMissingDirectory => self.root.join("missing").join(".."),
-        };
+        let (site_root, route) = spelled(&self.root, root, "/gated");
         let app_fn = self.app_fn.clone();
         let runtime = self.runtime.clone();
         Box::pin(async move {
@@ -1468,7 +1496,7 @@ impl GatedPage {
                 .render(
                     Demand::Request,
                     options(&site_root),
-                    "/gated".into(),
+                    route.as_str().into(),
                     move || app_fn(),
                     || {},
                     Vec::new(),
@@ -1615,8 +1643,8 @@ async fn second_caller(creator: RootSpelling, joiner: RootSpelling) -> String {
     .await;
     drop(taken);
     page.release();
-    // A creator outside the policy publishes under a spelling that cannot
-    // be resolved; only the answer of the second caller is observed.
+    // A creator outside the policy publishes into the directory above the
+    // root; only the answer of the second caller is observed.
     let _ = creator.await;
     drop(second);
     answer
@@ -1637,16 +1665,28 @@ lets_expect! {
             let creator = RootSpelling::Bound;
             to is_refused_for_waiting_capacity { equal("waiters capacity".to_owned()) }
             when its_site_root_resolves_to_no_policy {
-                let joiner = RootSpelling::ThroughMissingDirectory;
+                let joiner = RootSpelling::TheDirectoryAbove;
                 to is_refused_for_waiting_capacity_by_the_policy_of_the_generation { equal("waiters capacity".to_owned()) }
             }
+            when its_site_root_is_spelled_through_a_missing_directory {
+                let joiner = RootSpelling::ThroughMissingDirectory;
+                to is_refused_for_waiting_capacity { equal("waiters capacity".to_owned()) }
+            }
+        }
+        when the_generation_was_started_under_that_policy_through_a_missing_directory {
+            let creator = RootSpelling::ThroughMissingDirectory;
+            to is_refused_for_waiting_capacity { equal("waiters capacity".to_owned()) }
         }
         when the_generation_was_started_without_a_policy {
-            let creator = RootSpelling::ThroughMissingDirectory;
+            let creator = RootSpelling::TheDirectoryAbove;
             to is_admitted_without_being_counted_by_its_own_policy { equal("admitted".to_owned()) }
             when its_site_root_resolves_to_no_policy {
-                let joiner = RootSpelling::ThroughMissingDirectory;
+                let joiner = RootSpelling::TheDirectoryAbove;
                 to is_admitted { equal("admitted".to_owned()) }
+            }
+            when its_site_root_is_spelled_through_a_missing_directory {
+                let joiner = RootSpelling::ThroughMissingDirectory;
+                to is_admitted_without_being_counted_by_its_own_policy { equal("admitted".to_owned()) }
             }
         }
     }

@@ -1,0 +1,9 @@
+about = "a publication under a policy accepts a site root other than the root of its policy"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = ["static_routes::storage::specs::filesystem::expect_static_storage_scope::when_a_different_root_is_supplied::to_refuses_the_other_identity"]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        if !Arc::ptr_eq(&root, storage.root()) {\n"
+replace = "        if false && !Arc::ptr_eq(&root, storage.root()) {\n"

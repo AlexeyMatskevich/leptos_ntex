@@ -289,14 +289,24 @@ fn binding(mode: Binding) -> (bool, bool) {
             foreign
                 .configure_routes(std::slice::from_ref(&listing))
                 .unwrap();
-            listing.runtime.policy.lock().unwrap().start(&elsewhere);
+            listing
+                .runtime
+                .policy
+                .lock()
+                .unwrap()
+                .start(&RootKey::of(&elsewhere).unwrap());
         } else if !matches!(mode, Binding::Initial) {
             policy
                 .configure_routes(std::slice::from_ref(&listing))
                 .unwrap();
         }
         if matches!(mode, Binding::Started) {
-            listing.runtime.policy.lock().unwrap().start(&root);
+            listing
+                .runtime
+                .policy
+                .lock()
+                .unwrap()
+                .start(&RootKey::of(&root).unwrap());
         }
         let supplied = if matches!(mode, Binding::Conflict) {
             &other
@@ -304,7 +314,12 @@ fn binding(mode: Binding) -> (bool, bool) {
             &policy
         };
         let result = supplied.configure_routes(std::slice::from_ref(&listing));
-        let bound = listing.runtime.policy.lock().unwrap().bound(&root);
+        let bound = listing
+            .runtime
+            .policy
+            .lock()
+            .unwrap()
+            .bound(&RootKey::of(&root).unwrap());
         let preserved = bound.is_some_and(|bound| Arc::ptr_eq(&bound.0, &policy.0));
         let expected = match mode {
             Binding::Initial | Binding::Repeated | Binding::OtherRoot => result.is_ok(),
@@ -754,6 +769,330 @@ lets_expect! {
             let between = Episode::HandedToATicket;
             to open_one_episode {
                 equal(vec![("renders", true, false), ("subscriptions", true, false), ("waiters", true, false)])
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod start {
+    use super::*;
+    use crate::static_routes::work::Demand;
+    use leptos::prelude::*;
+    use leptos_router::{
+        SsrMode,
+        components::{Route, Router, Routes},
+        path,
+        static_routes::StaticRoute,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The `site_root` of the generation.
+    #[derive(Clone, Copy, Debug)]
+    enum Root {
+        /// A directory.
+        Present,
+        /// A path whose last two directories do not exist.
+        Missing,
+        /// The directory at which the policy is opened, spelled through a
+        /// directory in it that does not exist and `..`.
+        ThroughMissingDirectory,
+        /// A symlink to the directory at which the policy is opened.
+        Alias,
+        /// A symlink to a directory, which a live
+        /// [`SiteRoot`](crate::fs_boundary::SiteRoot) of the path holds, and
+        /// which is re-pointed to another directory before the start.
+        Repointed,
+        /// A path below a regular file.
+        BelowAFile,
+        /// A path below a directory that its owner cannot search.
+        BelowAnUnsearchableDirectory,
+    }
+
+    /// What starts the generation.
+    #[derive(Clone, Copy, Debug)]
+    enum Starter {
+        /// `try_generate` of a generator of the static route `/page`.
+        TryGenerate,
+        /// A cache miss of the page `/page`.
+        CacheMiss,
+    }
+
+    /// When the policy, which allows no render, is bound for the root.
+    #[derive(Clone, Copy, Debug)]
+    enum Binding {
+        BeforeTheStart,
+        AfterTheStart,
+    }
+
+    /// What the start of the generation and the binding gave.
+    #[derive(Debug, PartialEq)]
+    struct Start {
+        /// The completed renders, or the message of the error of the
+        /// generation.
+        generated: Result<usize, String>,
+        /// The outcome of the binding, by the message of its error.
+        bound: Option<Result<(), String>>,
+        /// The renders of the page.
+        renders: usize,
+    }
+
+    /// Gives the search permission back to a directory before the
+    /// temporary directory of the fixture is removed.
+    struct Searchable(std::path::PathBuf);
+    impl Drop for Searchable {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    fn options(root: &Path) -> leptos::config::LeptosOptions {
+        leptos::config::LeptosOptions::builder()
+            .output_name("static_generation_start")
+            .site_root(root.to_string_lossy().into_owned())
+            .build()
+    }
+
+    /// Opens the policy of `root`, which allows no render, and binds it for
+    /// the runtime of `routes`; the error of the open or of the binding.
+    async fn bind(root: &Path, routes: &[crate::routes::NtexRouteListing]) -> Result<(), String> {
+        StaticRoutePolicy::open(
+            root,
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new().with_renders(0),
+        )
+        .await
+        .and_then(|policy| policy.configure_routes(routes))
+        .map_err(|error| error.to_string())
+    }
+
+    async fn start(root: Root, starter: Starter, binding: Binding) -> Start {
+        let parent = crate::tests::temp_site_root("static_generation_start");
+        let mut _searchable = None;
+        let mut held = None;
+        let (configured, policy_root) = match root {
+            Root::Present => {
+                let site = parent.join("site");
+                std::fs::create_dir(&site).unwrap();
+                (site.clone(), site)
+            }
+            Root::Missing => {
+                let site = parent.join("new/site");
+                (site.clone(), site)
+            }
+            Root::ThroughMissingDirectory => {
+                let site = parent.join("site");
+                std::fs::create_dir(&site).unwrap();
+                (site.join("missing").join(".."), site)
+            }
+            Root::Alias => {
+                let site = parent.join("site");
+                std::fs::create_dir(&site).unwrap();
+                std::os::unix::fs::symlink(&site, parent.join("alias")).unwrap();
+                (parent.join("alias"), site)
+            }
+            Root::Repointed => {
+                let site = parent.join("site");
+                std::fs::create_dir(parent.join("first")).unwrap();
+                std::fs::create_dir(parent.join("second")).unwrap();
+                std::os::unix::fs::symlink(parent.join("first"), &site).unwrap();
+                held = Some(crate::fs_boundary::SiteRoot::resolve(&site).unwrap());
+                (site.clone(), site)
+            }
+            Root::BelowAFile => {
+                std::fs::write(parent.join("file"), "").unwrap();
+                let site = parent.join("file/site");
+                (site.clone(), site)
+            }
+            Root::BelowAnUnsearchableDirectory => {
+                let locked = parent.join("locked");
+                std::fs::create_dir_all(locked.join("site")).unwrap();
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
+                _searchable = Some(Searchable(locked.clone()));
+                let site = locked.join("site");
+                (site.clone(), site)
+            }
+        };
+        let renders = Arc::new(AtomicUsize::new(0));
+        let app_fn = {
+            let renders = renders.clone();
+            move || {
+                let renders = renders.clone();
+                view! {
+                    <Router>
+                        <Routes fallback=|| ()>
+                            <Route
+                                path=path!("/page")
+                                ssr=SsrMode::Static(StaticRoute::new())
+                                view=move || {
+                                    renders.fetch_add(1, Ordering::SeqCst);
+                                    "page"
+                                }
+                            />
+                        </Routes>
+                    </Router>
+                }
+            }
+        };
+        let (routes, generator) = match starter {
+            Starter::TryGenerate => {
+                let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
+                (routes, Some(generator))
+            }
+            Starter::CacheMiss => (
+                vec![crate::routes::NtexRouteListing {
+                    runtime: Arc::new(StaticRuntime::default()),
+                    ..Default::default()
+                }],
+                None,
+            ),
+        };
+        let runtime = routes[0].runtime.clone();
+        let mut bound = None;
+        if let Binding::BeforeTheStart = binding {
+            bound = Some(bind(&policy_root, &routes).await);
+        }
+        if let Root::Repointed = root {
+            std::fs::remove_file(&configured).unwrap();
+            std::os::unix::fs::symlink(parent.join("second"), &configured).unwrap();
+        }
+        renders.store(0, Ordering::SeqCst);
+        let generated = match generator {
+            Some(generator) => generator
+                .try_generate(&options(&configured))
+                .await
+                .map(|report| report.completed)
+                .map_err(|error| error.failures()[0].1.to_string()),
+            None => runtime
+                .render(
+                    Demand::Request,
+                    options(&configured),
+                    "/page".into(),
+                    app_fn,
+                    || {},
+                    Vec::new(),
+                )
+                .await
+                .map(|_| 1)
+                .map_err(|failure| failure.error.to_string()),
+        };
+        let renders = renders.load(Ordering::SeqCst);
+        if let Binding::AfterTheStart = binding {
+            bound = Some(bind(&policy_root, &routes).await);
+        }
+        drop(held);
+        Start {
+            generated,
+            bound,
+            renders,
+        }
+    }
+
+    const NO_RENDER: &str = "static renders capacity exhausted (limit 0)";
+    const STARTED: &str = "static runtime has already started";
+
+    fn governed() -> Start {
+        Start {
+            generated: Err(NO_RENDER.to_owned()),
+            bound: Some(Ok(())),
+            renders: 0,
+        }
+    }
+
+    fn refused_late() -> Start {
+        Start {
+            generated: Ok(1),
+            bound: Some(Err(STARTED.to_owned())),
+            renders: 1,
+        }
+    }
+
+    /// The generation and the open of the policy after it fail with
+    /// `message`.
+    fn unresolved(message: &str) -> Start {
+        Start {
+            generated: Err(message.to_owned()),
+            bound: Some(Err(message.to_owned())),
+            renders: 0,
+        }
+    }
+
+    // The open of the policy fails at the root of the rows `BelowAFile` and
+    // `BelowAnUnsearchableDirectory` before the start as after it, and for
+    // the row `Missing` it makes the directory before the start, which is
+    // the row `Present`; these rows bind after the start only.
+    lets_expect! {
+        expect(crate::tests::run_ntex(start(root, starter, binding))) as the_generation_start {
+            let binding = Binding::AfterTheStart;
+            when try_generate_starts_it {
+                let starter = Starter::TryGenerate;
+                when the_site_root_is_a_directory {
+                    let root = Root::Present;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                    when the_policy_is_bound_before { let binding = Binding::BeforeTheStart; to is_governed_by_it { equal(governed()) } }
+                }
+                when the_site_root_does_not_exist {
+                    let root = Root::Missing;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                }
+                when the_site_root_is_spelled_through_a_missing_directory_and_its_parent {
+                    let root = Root::ThroughMissingDirectory;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                    when the_policy_is_bound_before { let binding = Binding::BeforeTheStart; to is_governed_by_it { equal(governed()) } }
+                }
+                when the_site_root_is_an_alias_of_the_policy_root {
+                    let root = Root::Alias;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                    when the_policy_is_bound_before { let binding = Binding::BeforeTheStart; to is_governed_by_it { equal(governed()) } }
+                }
+                when the_site_root_symlink_is_repointed_while_its_root_is_held {
+                    let root = Root::Repointed;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                    when the_policy_is_bound_before { let binding = Binding::BeforeTheStart; to is_governed_by_it { equal(governed()) } }
+                }
+                when the_site_root_is_below_a_file {
+                    let root = Root::BelowAFile;
+                    to fails_before_rendering { equal(unresolved("Not a directory (os error 20)")) }
+                }
+                when the_site_root_is_below_an_unsearchable_directory {
+                    let root = Root::BelowAnUnsearchableDirectory;
+                    to fails_before_rendering { equal(unresolved("Permission denied (os error 13)")) }
+                }
+            }
+            when a_cache_miss_starts_it {
+                let starter = Starter::CacheMiss;
+                when the_site_root_is_a_directory {
+                    let root = Root::Present;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                    when the_policy_is_bound_before { let binding = Binding::BeforeTheStart; to is_governed_by_it { equal(governed()) } }
+                }
+                when the_site_root_does_not_exist {
+                    let root = Root::Missing;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                }
+                when the_site_root_is_spelled_through_a_missing_directory_and_its_parent {
+                    let root = Root::ThroughMissingDirectory;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                    when the_policy_is_bound_before { let binding = Binding::BeforeTheStart; to is_governed_by_it { equal(governed()) } }
+                }
+                when the_site_root_is_an_alias_of_the_policy_root {
+                    let root = Root::Alias;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                    when the_policy_is_bound_before { let binding = Binding::BeforeTheStart; to is_governed_by_it { equal(governed()) } }
+                }
+                when the_site_root_symlink_is_repointed_while_its_root_is_held {
+                    let root = Root::Repointed;
+                    to refuses_a_later_binding { equal(refused_late()) }
+                    when the_policy_is_bound_before { let binding = Binding::BeforeTheStart; to is_governed_by_it { equal(governed()) } }
+                }
+                when the_site_root_is_below_a_file {
+                    let root = Root::BelowAFile;
+                    to fails_before_rendering { equal(unresolved("Not a directory (os error 20)")) }
+                }
+                when the_site_root_is_below_an_unsearchable_directory {
+                    let root = Root::BelowAnUnsearchableDirectory;
+                    to fails_before_rendering { equal(unresolved("Permission denied (os error 13)")) }
+                }
             }
         }
     }

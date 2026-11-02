@@ -14,6 +14,14 @@ enum Opened {
     AsAFolderBeneathTheSiteRoot,
 }
 
+/// The path `path` below the site root.
+fn page(path: &str) -> crate::path::Relative {
+    crate::path::AssetPath::parse(path, 0)
+        .unwrap()
+        .relative()
+        .clone()
+}
+
 // A new entry precedes the sync, which `sync_dir` is there to record.
 fn synced_directory(opened: Opened) -> Result<(), String> {
     let site = temp_site_root("sync_dir");
@@ -21,11 +29,11 @@ fn synced_directory(opened: Opened) -> Result<(), String> {
         Opened::FromItsPath => Dir::open_ambient_dir(&*site, ambient_authority()).unwrap(),
         Opened::AsTheSiteRootBeneathItself => {
             let root = SiteRoot::resolve(&site).unwrap();
-            root.parent(&site.join("page.html"), true).unwrap().0
+            root.destination(&page("page.html")).unwrap().0
         }
         Opened::AsAFolderBeneathTheSiteRoot => {
             let root = SiteRoot::resolve(&site).unwrap();
-            root.parent(&site.join("folder/page.html"), true).unwrap().0
+            root.destination(&page("folder/page.html")).unwrap().0
         }
     };
     dir.write("page.html", "PAGE").unwrap();

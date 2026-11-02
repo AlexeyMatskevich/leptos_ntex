@@ -1,0 +1,41 @@
+about = "the installation of a policy opens the directory at the path of its site root, and makes it when it is missing, instead of taking the site root that the process keeps for that path, and does not keep the root it opened for the other users of that path"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_the_installation_root::when_the_directory_is_replaced::to_installs_into_the_first_directory",
+    "static_routes::publication_specs::unix::expect_the_installation_root::when_the_directory_is_removed::to_fails_and_installs_nothing_at_the_path",
+    "static_routes::publication_specs::unix::expect_the_installation_root::when_the_root_symlink_is_repointed::to_installs_into_the_first_directory",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+    /// The root in `cell`; when `cell` holds none, [`SiteRoot::resolve`] of
+"""
+replace = """
+    pub(crate) fn resolve_or_create_unkept<E: From<io::Error>>(
+        path: &Path,
+        precheck: impl FnOnce(&Path, &[OsString]) -> Result<(), E>,
+    ) -> Result<Arc<Self>, E> {
+        let (existing, missing) =
+            canonicalize_existing_prefix(path, |error| error.kind() == io::ErrorKind::NotFound)?;
+        precheck(&existing, &missing)?;
+        if !missing.is_empty() {
+            fs::create_dir_all(path)?;
+        }
+        Ok(Arc::new(Self::open(path)?))
+    }
+
+    /// The root in `cell`; when `cell` holds none, [`SiteRoot::resolve`] of
+"""
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = """
+        let root = SiteRoot::resolve_or_create(root, |existing, missing| {
+            unmanaged_above(existing, missing, StaticStorageError::UnsupportedRoot)
+"""
+replace = """
+        let root = SiteRoot::resolve_or_create_unkept(root, |existing, missing| {
+            unmanaged_above(existing, missing, StaticStorageError::UnsupportedRoot)
+"""

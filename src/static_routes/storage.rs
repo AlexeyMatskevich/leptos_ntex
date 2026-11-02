@@ -1,13 +1,15 @@
 //! Cooperating-process admission for the static publication transaction.
 
-use crate::fs_boundary::{Anchor, FileLock, LockEntryError, LockError, LockMode, open_lock_entry};
-use cap_std::{ambient_authority, fs::Dir};
+use crate::fs_boundary::{
+    Anchor, FileLock, LockEntryError, LockError, LockMode, SiteRoot, open_lock_entry,
+};
+use cap_std::fs::Dir;
 use std::{
     cell::{Cell, RefCell},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
 };
 
@@ -262,6 +264,13 @@ fn lock_control(
 /// Whether the directory at `anchor` carries an installed policy record.
 /// Only search permission on an ambient ancestor is required.
 fn active_policy(anchor: Anchor<'_>) -> Result<bool, StaticStorageError> {
+    #[cfg(test)]
+    if let Anchor::Ambient(path) = anchor {
+        crate::checkpoint::observed(
+            crate::checkpoint::Observed::ControlProbedByPath,
+            crate::checkpoint::Key::path(path),
+        );
+    }
     let file = match open_lock_entry(anchor, Path::new(CONTROL), false) {
         Err(error) if error.is_not_found() => return Ok(false),
         result => result?,
@@ -269,41 +278,34 @@ fn active_policy(anchor: Anchor<'_>) -> Result<bool, StaticStorageError> {
     let mut control = lock_control(file, LockMode::Shared, true)?;
     Ok(read_record(control.file_mut())?.is_some())
 }
-/// Whether any directory strictly between `stop` (exclusive) and `path`
-/// (exclusive) carries a policy. `None` walks to the filesystem root.
-fn ancestor_policy(path: &Path, stop: Option<&Path>) -> Result<bool, StaticStorageError> {
+/// Whether any directory above `path` carries a policy.
+fn ancestor_policy(path: &Path) -> Result<bool, StaticStorageError> {
     for ancestor in path.ancestors().skip(1) {
-        if stop == Some(ancestor) {
-            break;
-        }
         if active_policy(Anchor::Ambient(ancestor))? {
             return Ok(true);
         }
     }
     Ok(false)
 }
-fn open_root(
-    path: &Path,
+
+/// The `precheck` of [`SiteRoot::resolve_or_create`] for a site root that
+/// a policy is installed in or that a publisher without a policy writes
+/// into: `overlap` when a directory above the root carries a policy,
+/// looked for in `existing`, when `missing` names the directories of the
+/// root that do not exist, and in each directory above `existing`. It runs
+/// before a directory of the root is made, so a refused root takes no
+/// entry inside a managed directory.
+fn unmanaged_above(
+    existing: &Path,
+    missing: &[OsString],
     overlap: StaticStorageError,
-) -> Result<(Dir, PathBuf), StaticStorageError> {
-    // Refuse overlapping scopes before mkdir: otherwise even a rejected writer
-    // could consume entries inside a managed ancestor before admission.
-    let (ancestor, missing) = crate::fs_boundary::canonicalize_existing_prefix(path, |error| {
-        error.kind() == io::ErrorKind::NotFound
-    })?;
-    if (!missing.is_empty() && active_policy(Anchor::Ambient(&ancestor))?)
-        || ancestor_policy(&ancestor, None)?
+) -> Result<(), StaticStorageError> {
+    if (!missing.is_empty() && active_policy(Anchor::Ambient(existing))?)
+        || ancestor_policy(existing)?
     {
         return Err(overlap);
     }
-    fs::create_dir_all(path)?;
-    let canonical = path.canonicalize()?;
-    let dir = Dir::open_ambient_dir(&canonical, ambient_authority())?;
-    Ok((dir, canonical))
-}
-
-fn same_root(first: &Dir, second: &Dir) -> Result<bool, StaticStorageError> {
-    crate::platform::same_dir(first, second)?.ok_or(StaticStorageError::UnsupportedPlatform)
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,8 +315,7 @@ struct Cached {
 }
 #[derive(Debug)]
 struct StorageInner {
-    dir: Dir,
-    canonical: PathBuf,
+    root: Arc<SiteRoot>,
     limits: StaticStorageLimits,
     // The site inventory as of `generation`. Valid while the record still
     // carries that generation, that is while no cooperating process has begun
@@ -346,12 +347,15 @@ impl Storage {
         if !supported {
             return Err(StaticStorageError::UnsupportedPlatform);
         }
-        let (dir, canonical) = open_root(root, StaticStorageError::UnsupportedRoot)?;
+        let root = SiteRoot::resolve_or_create(root, |existing, missing| {
+            unmanaged_above(existing, missing, StaticStorageError::UnsupportedRoot)
+        })?;
+        let dir = root.dir();
         // Installation must not wait behind a publisher: a stalled lease
         // (for example a descriptor inherited by a fork) would otherwise
         // hang startup silently. Publication itself waits, see coordinate.
         let mut control = lock_control(
-            open_control(Anchor::Capability(&dir), true)?,
+            open_control(Anchor::Capability(dir), true)?,
             LockMode::Exclusive,
             false,
         )?;
@@ -359,7 +363,7 @@ impl Storage {
         if previous.is_some_and(|previous| previous.limits != limits) {
             return Err(StaticStorageError::PolicyMismatch);
         }
-        let mut usage = inventory(&dir)?;
+        let mut usage = inventory(dir)?;
         if previous.is_none() {
             usage.bytes = add(usage.bytes, RECORD_LEN as u64)?;
         }
@@ -369,21 +373,19 @@ impl Storage {
             None => {
                 control.file_mut().write_all(&encode(limits))?;
                 control.file_mut().sync_all()?;
-                crate::platform::sync_dir(&dir)?;
+                crate::platform::sync_dir(dir)?;
                 0
             }
         };
         Ok(Self(Arc::new(StorageInner {
-            dir,
-            canonical,
+            root,
             limits,
             cached: Mutex::new(Some(Cached { generation, usage })),
         })))
     }
-    /// The canonical path of the managed root, which identifies the policy's
-    /// scope inside a process.
-    pub(super) fn canonical(&self) -> &Path {
-        &self.0.canonical
+    /// The site root of the policy.
+    pub(super) fn root(&self) -> &Arc<SiteRoot> {
+        &self.0.root
     }
     fn cached(&self, generation: u64) -> Option<Usage> {
         (*self
@@ -414,40 +416,48 @@ struct Pending {
 pub(super) struct PublicationGuard {
     // Logical ownership ends explicitly, even if another process inherited an fd.
     control: RefCell<FileLock>,
-    dir: Dir,
-    canonical: PathBuf,
+    root: Arc<SiteRoot>,
     storage: Option<Storage>,
     generation: Cell<u64>,
     pending: RefCell<Option<Pending>>,
 }
-/// Takes the root publication lease: exclusive for a bound publisher, whose
-/// admission accounts the whole site, shared for an unlimited one. Publication
-/// runs on the blocking pool, so incompatible holders are awaited rather than
-/// refused; concurrent renders serialize only at their publication step.
+/// Takes the root publication lease of the site root at `root`: exclusive
+/// for a bound publisher, whose admission accounts the whole site, shared
+/// for an unlimited one. Publication runs on the blocking pool, so
+/// incompatible holders are awaited rather than refused; concurrent renders
+/// serialize only at their publication step.
+///
+/// A bound publisher takes the site root that [`SiteRoot::resolve`] gives
+/// for `root`, and is refused with [`StaticStorageError::UnsupportedRoot`]
+/// unless it is the site root of `storage`. An unlimited one takes the site
+/// root that [`SiteRoot::resolve_or_create`] gives for `root`, refused with
+/// [`StaticStorageError::BindingRequired`] when a directory above the root
+/// carries a policy.
 pub(super) fn coordinate(
     root: &Path,
     storage: Option<&Storage>,
 ) -> Result<PublicationGuard, StaticStorageError> {
-    let (dir, canonical) = if let Some(storage) = storage {
-        // A bound publisher must never create a different root while checking
-        // its identity. The pinned capability remains the publication anchor.
-        // Its ancestors were checked at installation and cannot become managed
-        // afterwards: an ancestor installation finds this root's record.
-        let canonical = root.canonicalize()?;
-        let opened = Dir::open_ambient_dir(&canonical, ambient_authority())?;
-        if !same_root(&opened, &storage.0.dir)? {
+    let root = if let Some(storage) = storage {
+        // The ancestors of a bound root were checked at installation and
+        // cannot become managed afterwards: an ancestor installation finds
+        // this root's record.
+        let root = SiteRoot::resolve(root)?;
+        if !Arc::ptr_eq(&root, storage.root()) {
             return Err(StaticStorageError::UnsupportedRoot);
         }
-        (storage.0.dir.try_clone()?, canonical)
+        root
     } else {
-        open_root(root, StaticStorageError::BindingRequired)?
+        SiteRoot::resolve_or_create(root, |existing, missing| {
+            unmanaged_above(existing, missing, StaticStorageError::BindingRequired)
+        })?
     };
+    let dir = root.dir();
     let mode = if storage.is_some() {
         LockMode::Exclusive
     } else {
         LockMode::Shared
     };
-    let mut control = lock_control(open_control(Anchor::Capability(&dir), true)?, mode, true)?;
+    let mut control = lock_control(open_control(Anchor::Capability(dir), true)?, mode, true)?;
     let record = read_record(control.file_mut())?;
     let generation = match (storage, record) {
         (Some(storage), Some(record)) if record.limits == storage.0.limits => record.generation,
@@ -457,23 +467,20 @@ pub(super) fn coordinate(
     };
     Ok(PublicationGuard {
         control: RefCell::new(control),
-        dir,
-        canonical,
+        root,
         storage: storage.cloned(),
         generation: Cell::new(generation),
         pending: RefCell::new(None),
     })
 }
 impl PublicationGuard {
-    pub(super) fn site_root(&self) -> io::Result<crate::fs_boundary::SiteRoot> {
-        Ok(crate::fs_boundary::SiteRoot::from_capability(
-            self.dir.try_clone()?,
-            self.canonical.clone(),
-        ))
+    /// The site root of the publication.
+    pub(super) fn site_root(&self) -> &Arc<SiteRoot> {
+        &self.root
     }
     #[cfg(test)]
     pub(super) fn dir(&self) -> &Dir {
-        &self.dir
+        self.root.dir()
     }
     #[cfg(test)]
     pub(super) fn control_file(&self) -> fs::File {
@@ -483,52 +490,40 @@ impl PublicationGuard {
             .try_clone()
             .expect("control descriptor clone")
     }
-    /// Accounts the complete publication peak of `file_path` against the bound
+    /// Accounts the complete publication peak of `file` against the bound
     /// limits, or checks that an unlimited destination is not managed.
     pub(super) fn admit(
         &self,
-        file_path: &Path,
+        file: &crate::path::Relative,
         html_bytes: u64,
         metadata_bytes: u64,
     ) -> Result<(), StaticStorageError> {
-        let site = self.site_root()?;
-        let mut parent = file_path
-            .parent()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no parent"))?
-            .to_path_buf();
-        let name = file_path
-            .file_name()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no name"))?;
-        let mut missing_parents = 0;
-        let mut created = None;
-        let dir = loop {
-            match site.parent(&parent.join(name), false) {
-                Ok((dir, _)) => break dir,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    missing_parents = add(missing_parents, 1)?;
-                    created = parent.file_name().map(OsStr::to_os_string);
-                    parent = parent.parent().ok_or(error)?.to_path_buf();
-                }
-                Err(error) => return Err(error.into()),
-            }
-        };
         // Unlimited publishers need only inspect their destination ancestry
         // inside this root; the root's own ancestors were checked when it was
-        // opened. Managed scans detect an installed descendant policy instead.
+        // resolved. Managed scans detect an installed descendant policy
+        // instead.
+        let probe = self.root.probe(file)?;
         let Some(storage) = &self.storage else {
-            let canonical_parent = parent.canonicalize()?;
-            if active_policy(Anchor::Ambient(&canonical_parent))?
-                || ancestor_policy(&canonical_parent, Some(&self.canonical))?
-            {
-                return Err(StaticStorageError::BindingRequired);
+            for dir in self.root.ancestry(&probe)? {
+                if active_policy(Anchor::Capability(&dir))? {
+                    return Err(StaticStorageError::BindingRequired);
+                }
             }
             return Ok(());
         };
+        let name = file
+            .as_path()
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no name"))?;
+        let missing_parents =
+            u64::try_from(probe.missing.len()).map_err(|_| StaticStorageError::Overflow)?;
+        let created = probe.missing.into_iter().next();
+        let dir = probe.deepest;
         let generation = self.generation.get();
         let total = match storage.cached(generation) {
             Some(usage) => usage,
             None => {
-                let usage = inventory(&self.dir)?;
+                let usage = inventory(self.root.dir())?;
                 storage.remember(Some(Cached { generation, usage }));
                 usage
             }

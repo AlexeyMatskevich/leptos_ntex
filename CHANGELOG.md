@@ -324,12 +324,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generation destroys a render that every caller left. 0.8.0 refused such a
   miss with `StaticPolicyError::WorkCapacity` for the render slot that the
   destroyed render still held.
-- Refuse with `StaticPolicyError::WorkCapacity`, as a cache miss with a
-  canonical `site_root` is refused, a cache miss whose `site_root` cannot be
-  canonicalized, such as one spelled through a directory that does not
-  exist, when it arrives while the regeneration of its page waits for a
-  render slot under `StaticWorkLimits::with_renders`. 0.8.0 panicked while
-  it held the lock of that generation; the next use of the lock panicked as
+- Refuse with `StaticPolicyError::WorkCapacity` a cache miss that arrives
+  while the regeneration of its page waits for a render slot under
+  `StaticWorkLimits::with_renders`, when its `site_root` resolves to the
+  root of the policy of that regeneration or to a root for which no policy
+  is bound. 0.8.0 panicked for a cache miss that arrived while that
+  regeneration waited and whose `site_root` could not be canonicalized,
+  such as one spelled through a directory that does not exist, while it
+  held the lock of that generation; the next use of the lock panicked as
   well, and the process aborted.
 - Destroy the app function and `additional_context` that a static generation
   stops using after the generation releases its lock. 0.8.0 destroyed the
@@ -346,8 +348,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exist, joined a generation under a policy without taking a waiting unit
   of that policy. The same rule changes the count in the other direction: a
   caller whose own `site_root` has a policy and that joins a generation
-  started without a policy, such as one started under a `site_root` that
-  could not be canonicalized, is no longer counted; 0.8.0 counted it against
+  started without a policy is no longer counted; 0.8.0 counted it against
   the policy of its own `site_root`.
 - End a static generation when the request scope that owns it closes: the
   outermost open `RequestScope` of the thread that started the generation,
@@ -1299,13 +1300,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the route evaluated them before it answered such a request.
 - Make `file_and_error_handler`, `file_and_error_handler_with_context`,
   static routes and `site_pkg_dir_service` read their files and stored
-  pages through the directory that they opened first, as the section
+  pages through the directory that they took at their first read, as the section
   "Static routes and deployment" of the README says. After the directory at
   `site_root` was renamed, 0.8.0 answered `404` from
   `file_and_error_handler` and `site_pkg_dir_service` for a file of that
   directory that no directory at the path held, and a static route rendered
   its page again, or, when a directory with the page was made at the path,
   read the page of that directory.
+- Publish static pages and install a `StaticRoutePolicy` into the directory
+  that the section "Static routes and deployment" of the README names for
+  `site_root`; a publication under a policy requires the directory that
+  its policy was installed in. After the directory at `site_root` was
+  renamed and another made at the path, or the root symlink was re-pointed,
+  0.8.0 published without a policy and installed a policy into the
+  directory then at the path, and refused publication under a policy with
+  `StaticStorageError::UnsupportedRoot`; after the directory was removed,
+  0.8.0 made it again and published there without a policy or installed a
+  policy there, and a publication without a policy or an installation
+  into the kept directory now fails. After the root symlink was
+  re-pointed, 0.8.0 also started generating without the policy bound for
+  the root before.
+  `StaticRoutePolicy::configure_routes` now refuses with
+  `StaticPolicyError::AlreadyStarted` a policy for a `site_root` that did
+  not exist, or that was spelled through a directory that did not exist
+  and `..`, when a cache miss or `try_generate` started generating into it;
+  0.8.0 bound it, and for such a spelling it also rendered the page without
+  the policy bound before for the directory that the spelling names. A cache
+  miss or a page of `try_generate` whose `site_root` cannot be resolved
+  because it is below a regular file or below a directory that the process
+  cannot search fails before its page renders; 0.8.0 rendered the page.
 
 ### Removed
 
