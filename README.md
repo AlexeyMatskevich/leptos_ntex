@@ -127,11 +127,10 @@ let _app = NtexApp::new()
 
 `site_pkg_dir_service` is intended for generated assets such as JS, WASM,
 CSS, and their precompressed `.br` / `.gz` siblings. `file_and_error_handler`
-is the catch-all fallback: to a `GET` or `HEAD` request it first serves a safe
-file hit from `site_root`, then renders the Leptos shell with `404 Not Found`
-when no file exists, other than to a request to which the section [Static
-routes and deployment](#static-routes-and-deployment) gives the answer
-without the shell.
+is the catch-all fallback: the documentation of
+`file_and_error_handler_with_context` gives to which request it answers with a
+safe file hit from `site_root`, to which it renders the Leptos shell with
+`404 Not Found`, and to which it answers otherwise.
 
 The documentation of `file_and_error_handler` names the methods that its
 route takes. In ntex 3.12.3, a request that no service of an `App` takes, or
@@ -186,7 +185,7 @@ carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 | `LeptosRoutes::leptos_routes` | Extension trait on `ntex::web::App` to mount routes |
 | `register_leptos_routes` | `ServiceConfig`-style alternative for composable setup |
 | `handle_server_fns` | Returns a `Route` that dispatches all registered server functions |
-| `file_and_error_handler` | Serves files from `site_root` and falls back to a shell on 404 for `GET` and `HEAD`, other than as [Static routes and deployment](#static-routes-and-deployment) gives |
+| `file_and_error_handler` | Serves files from `site_root`, falls back to a shell on 404 or answers otherwise, as its documentation gives |
 | `site_pkg_dir_service` | Serves `cargo-leptos`-produced JS/WASM/CSS bundle, including `.br`/`.gz` siblings |
 | `NtexServerFnBackend` | Use as `server = leptos_ntex_unofficial::NtexServerFnBackend` on `#[server]` |
 | `extract`, `extract_with_err` | Extract ntex extractors (e.g. `HttpRequest`) from a server function |
@@ -482,8 +481,9 @@ mode other than `SsrMode::Static`, the routes of the `render_app_*`
 functions, a route on which the application binds a handler that answers
 with the response of the future of `handle_response_inner`, and the routes
 of `file_and_error_handler`
-and `file_and_error_handler_with_context` for a `GET` or `HEAD` request to
-which no file of `site_root` answers. They render no page for a request whose
+and `file_and_error_handler_with_context` for a `GET` or `HEAD` request that
+reaches the shell in the order that the rustdoc of
+`file_and_error_handler_with_context` gives. They render no page for a request whose
 path is not in its canonical spelling or has a segment that decodes to `.` or
 `..`; when the request reaches that refusal, the answer is `404` with an
 empty body. For a route mounted at `/<prefix>/{tail}*`, requests for

@@ -214,7 +214,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `register_leptos_routes`.
 - Take a request of every method in the route of `file_and_error_handler`
   and `file_and_error_handler_with_context`, which in 0.8.0 took `GET` and
-  `HEAD` alone. The section "Methods other than `GET` and `HEAD`" of the
+  `HEAD` alone. The section "Methods" of the
   rustdoc of `file_and_error_handler_with_context` gives how the route
   answers a request of another method, and the rustdoc of
   `LeptosServerFnConfig::payload_limit` what it does with the body of an
@@ -224,11 +224,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it receives. With the route of `file_and_error_handler*` registered at
   `/{tail}*`, a route that
   the application registers with `App::route` after it receives a request
-  whose method is neither `GET` nor `HEAD` only as the section "Methods
-  other than `GET` and `HEAD`" of the rustdoc of
+  whose method is neither `GET` nor `HEAD` only as the section "Methods"
+  of the rustdoc of
   `file_and_error_handler_with_context` says. Migration: register
   the route of the application before the route of
   `file_and_error_handler*`.
+- Answer a `GET` or `HEAD` request in the route of `file_and_error_handler`
+  and `file_and_error_handler_with_context` with `405 Method Not Allowed`
+  and an `Allow` field when the route finds no file of the site at its path
+  and that field names methods. The section
+  "Methods" of the rustdoc of `file_and_error_handler_with_context` gives
+  the field and the order of the answers of the route. With a page that
+  `LeptosRoutes::leptos_routes` registered at `/user/{id}` for `POST`
+  alone, 0.8.0 answered a `GET` request for `/user/7` with the shell and
+  `404 Not Found`.
 - Take the body of the request in `handle_response_inner`, as its fourth
   argument, `payload: ntex::http::Payload`, before `stream_builder`. What
   the future that it returns does with that body, the rustdoc of

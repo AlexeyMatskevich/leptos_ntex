@@ -1,0 +1,14 @@
+about = "the route of file_and_error_handler answers a GET or HEAD request at whose path it finds a file with 405 when a page whose path pattern matches the path does not take the request"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_template_of_a_page_that_does_not_list_get::to_serves_the_file",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_template_of_a_page_that_does_not_list_get::when_the_method_is_head::to_answers_as_for_get_without_the_content",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_templates_of_two_pages_that_do_not_list_get::to_serves_the_file",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_file_is_at_the_templates_of_two_pages_that_do_not_list_get::when_the_method_is_head::to_answers_as_for_get_without_the_content",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        Some(opened) if get_or_head => return serve_found(admission, opened, additional_context),\n"
+replace = "        Some(opened) if get_or_head && crate::entry::passed(req).is_empty() => {\n            return serve_found(admission, opened, additional_context);\n        }\n"

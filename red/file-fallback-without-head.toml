@@ -5,5 +5,5 @@ fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_h
 
 [[edit]]
 file = "src/files.rs"
-find = "            if !matches!(*admission.http().method(), Method::GET | Method::HEAD) {\n"
-replace = "            if !matches!(*admission.http().method(), Method::GET) {\n"
+find = "    let get_or_head = matches!(*req.method(), Method::GET | Method::HEAD);\n"
+replace = "    let get_or_head = matches!(*req.method(), Method::GET);\n"

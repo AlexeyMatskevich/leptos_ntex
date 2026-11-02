@@ -1237,15 +1237,15 @@ lets_expect! {
     }
 }
 
-/// What the route of `file_and_error_handler` and of
-/// `file_and_error_handler_with_context`, mounted with `App::route` at
-/// `/{tail}*`, answers by the method of a request, by what lies at its path
-/// and by its body.
+/// What an application whose fallback is the route of
+/// `file_and_error_handler` or of `file_and_error_handler_with_context`,
+/// mounted with `App::route` at `/{tail}*`, answers by the method of a
+/// request, by what lies at its path and by its body.
 ///
 /// The application of `answers` registers, in this order, the
 /// pages of `pages` with `LeptosRoutes`, the route of
 /// `render_app_async` for `GET` at `/rendered`, and the fallback. Its site
-/// holds `hello.txt`, `user/card.txt` and `docs/guide.txt`, and its payload limit of server
+/// holds `hello.txt`, `user/card.txt`, `docs/guide.txt` and `shop/note.txt`, and its payload limit of server
 /// functions is `LIMIT`; its state holds its `LeptosOptions` but where a
 /// context says otherwise. Each answer is asked of the four mounts
 /// of `MOUNTS`.
@@ -1274,7 +1274,18 @@ mod methods {
     /// The text of the shell of the fallback.
     const SHELL: &str = "Not Found Shell";
 
-    /// The methods outside `GET` and `HEAD` that no page of [`pages`] lists.
+    /// The text of the pages of [`pages`].
+    const PAGE: &str = "Page Of The Application";
+
+    /// The `Content-Type` of the files of the site, whose names end in
+    /// `.txt`.
+    const TEXT_TYPE: &str = "text/plain";
+
+    /// The `Content-Type` of a page and of the shell.
+    const HTML_TYPE: &str = "text/html; charset=utf-8";
+
+    /// The methods outside `GET` and `HEAD` that no page of [`pages`] lists
+    /// but the page `/shop/{tail}*`, which lists `PUT`.
     const UNLISTED: [&str; 5] = ["PUT", "DELETE", "PATCH", "OPTIONS", "PURGE"];
 
     /// The public name of the fallback.
@@ -1319,6 +1330,8 @@ mod methods {
                 SsrMode::Async,
                 vec![Listed::Get, Listed::Post],
             ),
+            ("/shop/{id}", SsrMode::Async, vec![Listed::Post]),
+            ("/shop/{tail}*", SsrMode::Async, vec![Listed::Put]),
         ]
         .into_iter()
         .chain(
@@ -1357,7 +1370,7 @@ mod methods {
     }
 
     fn page() -> impl IntoView {
-        "page"
+        PAGE
     }
 
     /// What lies at the path of a request.
@@ -1377,12 +1390,19 @@ mod methods {
         /// `/team/lead`: the templates `/team/{name}`, of a page for `POST`,
         /// and `/team/lead`, of a page for `GET` and `POST`.
         TwoTemplates,
+        /// `/shop/cart`: the templates `/shop/{id}`, of a page for `POST`,
+        /// and `/shop/{tail}*`, of a page for `PUT`.
+        TwoTemplatesWithoutGet,
         /// `/user/card.txt`: a file of the site, at the template
         /// `/user/{id}` of a page for `POST`.
         AFileAtATemplate,
         /// `/docs/guide.txt`: a file of the site, at the template
         /// `/docs/{tail}*` of a page for `GET` and `POST`.
         AFileAtATemplateOfGet,
+        /// `/shop/note.txt`: a file of the site, at the templates
+        /// `/shop/{id}`, of a page for `POST`, and `/shop/{tail}*`, of a page
+        /// for `PUT`.
+        AFileAtTwoTemplatesWithoutGet,
         /// The template of the page for `GET` of each mode of [`modes`],
         /// each at its own path.
         APageOfEachMode,
@@ -1418,8 +1438,10 @@ mod methods {
                 Self::AParameterTemplate => "/user/7",
                 Self::ATailTemplate => "/docs/a/b",
                 Self::TwoTemplates => "/team/lead",
+                Self::TwoTemplatesWithoutGet => "/shop/cart",
                 Self::AFileAtATemplate => "/user/card.txt",
                 Self::AFileAtATemplateOfGet => "/docs/guide.txt",
+                Self::AFileAtTwoTemplatesWithoutGet => "/shop/note.txt",
                 Self::APageOfEachMode => return modes().iter().map(mode_template).collect(),
                 Self::AnApplicationRoute => "/rendered",
                 Self::AFileOfThePackageDirectory => "/pkg/app.js",
@@ -1428,9 +1450,13 @@ mod methods {
         }
 
         /// The methods outside `GET` and `HEAD` of the requests to the path:
-        /// those of [`UNLISTED`], and `POST` where no page at the path lists
-        /// it.
+        /// those of [`UNLISTED`] that no page at the path lists, and `POST`
+        /// where no page at the path lists it.
         fn methods(self) -> Vec<&'static str> {
+            let listed: &[&str] = match self {
+                Self::TwoTemplatesWithoutGet | Self::AFileAtTwoTemplatesWithoutGet => &["PUT"],
+                _ => &[],
+            };
             let post = match self {
                 Self::Nothing
                 | Self::AFile
@@ -1443,9 +1469,17 @@ mod methods {
                 | Self::ATailTemplate
                 | Self::TwoTemplates
                 | Self::AFileAtATemplate
-                | Self::AFileAtATemplateOfGet => None,
+                | Self::AFileAtATemplateOfGet
+                | Self::TwoTemplatesWithoutGet
+                | Self::AFileAtTwoTemplatesWithoutGet => None,
             };
-            post.into_iter().chain(UNLISTED).collect()
+            post.into_iter()
+                .chain(
+                    UNLISTED
+                        .into_iter()
+                        .filter(|method| !listed.contains(method)),
+                )
+                .collect()
         }
     }
 
@@ -1495,6 +1529,8 @@ mod methods {
         Empty,
         /// A body that holds [`SHELL`].
         Shell,
+        /// A body that holds [`PAGE`].
+        Page,
         Text(String),
     }
 
@@ -1505,6 +1541,7 @@ mod methods {
     struct Answer {
         status: u16,
         allow: Option<String>,
+        content_type: Option<String>,
         content: Content,
         read_to_its_end: Option<bool>,
         application_code_ran: bool,
@@ -1565,9 +1602,11 @@ mod methods {
         let parent = temp_site_root("fallback_methods");
         std::fs::create_dir_all(parent.join("user")).unwrap();
         std::fs::create_dir_all(parent.join("docs")).unwrap();
+        std::fs::create_dir_all(parent.join("shop")).unwrap();
         std::fs::write(parent.join("hello.txt"), "world!").unwrap();
         std::fs::write(parent.join("user/card.txt"), "card").unwrap();
         std::fs::write(parent.join("docs/guide.txt"), "guide").unwrap();
+        std::fs::write(parent.join("shop/note.txt"), "note").unwrap();
         let options = LeptosOptions::builder()
             .output_name("fallback_methods")
             .site_root(parent.to_string_lossy().into_owned())
@@ -1654,11 +1693,17 @@ mod methods {
                     .headers()
                     .get(header::ALLOW)
                     .map(|value| value.to_str().unwrap().to_owned());
+                let content_type = response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .map(|value| value.to_str().unwrap().to_owned());
                 let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
                 let content = if body.is_empty() {
                     Content::Empty
                 } else if body.contains(SHELL) {
                     Content::Shell
+                } else if body.contains(PAGE) {
+                    Content::Page
                 } else {
                     Content::Text(body)
                 };
@@ -1667,6 +1712,7 @@ mod methods {
                     Answer {
                         status,
                         allow,
+                        content_type,
                         content,
                         read_to_its_end: read.map(|read| read.load(Ordering::SeqCst)),
                         application_code_ran: ran.load(Ordering::SeqCst),
@@ -1732,29 +1778,59 @@ mod methods {
         .collect()
     }
 
-    /// The status, `Allow` and content of the answer to a request of
-    /// `method` with `body` to the path of `target`.
+    /// The answers to a request of `method` with `body` to the path of
+    /// `target`.
     async fn get_or_head_answers(
         target: Target,
         method: &'static str,
         body: RequestBody,
-    ) -> Vec<(String, (u16, Option<String>, Content))> {
-        on_each_mount(State::WithLeptosOptions, None, target, vec![(method, body)])
-            .await
-            .into_iter()
-            .map(|(name, answer)| (name, (answer.status, answer.allow, answer.content)))
-            .collect()
+    ) -> Vec<(String, Answer)> {
+        on_each_mount(State::WithLeptosOptions, None, target, vec![(method, body)]).await
     }
 
-    /// An answer with an empty body, after which neither the shell nor
-    /// the `additional_context` of the fallback ran.
+    /// An answer without a `Content-Type` and with an empty body, after
+    /// which neither the shell nor the `additional_context` of the fallback
+    /// ran.
     fn answer(status: u16, allow: Option<&str>, read_to_its_end: Option<bool>) -> Answer {
         Answer {
             status,
             allow: allow.map(str::to_owned),
+            content_type: None,
             content: Content::Empty,
             read_to_its_end,
             application_code_ran: false,
+        }
+    }
+
+    /// That the status, `Allow`, `Content-Type` and content of each named
+    /// answer of a subject equal `status`, `allow`, `content_type` and
+    /// `content`, naming those that differ.
+    fn each_response(
+        status: u16,
+        allow: Option<&str>,
+        content_type: &str,
+        content: Content,
+    ) -> impl Fn(&Vec<(String, Answer)>) -> lets_expect::AssertionResult {
+        let expected = (
+            status,
+            allow.map(str::to_owned),
+            Some(content_type.to_owned()),
+            content,
+        );
+        move |all| {
+            let seen = all
+                .iter()
+                .map(|(name, answer)| {
+                    let response = (
+                        answer.status,
+                        answer.allow.clone(),
+                        answer.content_type.clone(),
+                        answer.content.clone(),
+                    );
+                    (name.clone(), response)
+                })
+                .collect();
+            each_equal(expected.clone())(&seen)
         }
     }
 
@@ -1847,6 +1923,10 @@ mod methods {
                 let target = Target::TwoTemplates;
                 to is_a_405_that_allows_the_methods_of_both_each_once { each_equal(answer(405, Some("POST, GET, HEAD"), Some(true))) }
             }
+            when the_path_matches_the_templates_of_two_pages_that_do_not_list_get {
+                let target = Target::TwoTemplatesWithoutGet;
+                to is_a_405_that_allows_the_methods_of_both { each_equal(answer(405, Some("POST, PUT"), Some(true))) }
+            }
             when the_path_is_a_file_whose_codings_the_request_refuses {
                 let target = Target::AFileWhoseCodingsTheRequestRefuses;
                 to is_a_405_that_allows_get_and_head { each_equal(answer(405, Some("GET, HEAD"), Some(true))) }
@@ -1857,6 +1937,10 @@ mod methods {
                 when the_page_lists_get {
                     let target = Target::AFileAtATemplateOfGet;
                     to is_a_405_that_allows_each_method_once { each_equal(answer(405, Some("GET, HEAD, POST"), Some(true))) }
+                }
+                when the_file_is_at_the_templates_of_two_pages {
+                    let target = Target::AFileAtTwoTemplatesWithoutGet;
+                    to is_a_405_that_allows_get_and_head_and_then_the_methods_of_both { each_equal(answer(405, Some("GET, HEAD, POST, PUT"), Some(true))) }
                 }
             }
             when the_path_matches_the_template_of_a_page_of_each_mode {
@@ -1928,37 +2012,77 @@ mod methods {
     }
 
     lets_expect! {
-        expect(run_ntex(get_or_head_answers(target, method, body))) as the_answer_of_the_fallback_to_get_or_head {
+        expect(run_ntex(get_or_head_answers(target, method, body))) as the_answer_to_get_or_head {
             let target = Target::AFile;
             let method = "GET";
             let body = RequestBody::None;
-            to serves_the_file { each_equal((200, None, Content::Text("world!".to_owned()))) }
+            to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("world!".to_owned())) }
             when the_method_is_head {
                 let method = "HEAD";
-                to answers_as_for_get_without_the_content { each_equal((200, None, Content::Empty)) }
+                to answers_as_for_get_without_the_content { each_response(200, None, TEXT_TYPE, Content::Empty) }
             }
             when the_request_has_a_body {
                 let body = RequestBody::WithinTheLimit;
-                to serves_the_file { each_equal((200, None, Content::Text("world!".to_owned()))) }
+                to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("world!".to_owned())) }
+            }
+            when the_file_is_at_the_template_of_a_page_that_does_not_list_get {
+                let target = Target::AFileAtATemplate;
+                to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("card".to_owned())) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to answers_as_for_get_without_the_content { each_response(200, None, TEXT_TYPE, Content::Empty) }
+                }
+            }
+            when the_file_is_at_the_templates_of_two_pages_that_do_not_list_get {
+                let target = Target::AFileAtTwoTemplatesWithoutGet;
+                to serves_the_file { each_response(200, None, TEXT_TYPE, Content::Text("note".to_owned())) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to answers_as_for_get_without_the_content { each_response(200, None, TEXT_TYPE, Content::Empty) }
+                }
+            }
+            when the_file_is_at_the_template_of_a_page_that_lists_get {
+                let target = Target::AFileAtATemplateOfGet;
+                to comes_from_the_page { each_response(200, None, HTML_TYPE, Content::Page) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to answers_as_for_get_without_the_content { each_response(200, None, HTML_TYPE, Content::Empty) }
+                }
             }
             when the_path_has_no_file {
                 let target = Target::Nothing;
-                to renders_the_shell_with_404 { each_equal((404, None, Content::Shell)) }
+                to renders_the_shell_with_404 { each_response(404, None, HTML_TYPE, Content::Shell) }
                 when the_method_is_head {
                     let method = "HEAD";
-                    to answers_as_for_get_without_the_content { each_equal((404, None, Content::Empty)) }
+                    to answers_as_for_get_without_the_content { each_response(404, None, HTML_TYPE, Content::Empty) }
                 }
                 when the_request_has_a_body {
                     let body = RequestBody::WithinTheLimit;
-                    to renders_the_shell_with_404 { each_equal((404, None, Content::Shell)) }
+                    to renders_the_shell_with_404 { each_response(404, None, HTML_TYPE, Content::Shell) }
                 }
-            }
-            when the_path_matches_the_template_of_a_page_that_does_not_list_get {
-                let target = Target::AParameterTemplate;
-                to renders_the_shell_with_404 { each_equal((404, None, Content::Shell)) }
-                when the_method_is_head {
-                    let method = "HEAD";
-                    to answers_as_for_get_without_the_content { each_equal((404, None, Content::Empty)) }
+                when the_path_matches_the_template_of_a_page_that_does_not_list_get {
+                    let target = Target::AParameterTemplate;
+                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), None)) }
+                    when the_method_is_head {
+                        let method = "HEAD";
+                        to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), None)) }
+                    }
+                }
+                when the_path_matches_the_templates_of_two_pages_that_do_not_list_get {
+                    let target = Target::TwoTemplatesWithoutGet;
+                    to is_a_405_that_allows_the_methods_of_both { each_equal(answer(405, Some("POST, PUT"), None)) }
+                    when the_method_is_head {
+                        let method = "HEAD";
+                        to is_a_405_that_allows_the_methods_of_both { each_equal(answer(405, Some("POST, PUT"), None)) }
+                    }
+                }
+                when the_path_matches_the_template_of_a_page_that_lists_get {
+                    let target = Target::APage;
+                    to comes_from_the_page { each_response(200, None, HTML_TYPE, Content::Page) }
+                    when the_method_is_head {
+                        let method = "HEAD";
+                        to answers_as_for_get_without_the_content { each_response(200, None, HTML_TYPE, Content::Empty) }
+                    }
                 }
             }
         }

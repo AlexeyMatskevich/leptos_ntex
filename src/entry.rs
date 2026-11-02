@@ -187,7 +187,8 @@ pub(crate) enum Refusal {
     /// of a resource of [`Unlisted::MethodNotAllowed`], or those that the
     /// route of
     /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
-    /// names for a request of another method than `GET` and `HEAD`.
+    /// names in the `Allow` field of the section "Methods" of its
+    /// documentation.
     UnlistedMethod { allow: Vec<Method> },
     /// The body of the request exceeds `limit`, the payload limit of
     /// server functions.

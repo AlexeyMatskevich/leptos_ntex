@@ -151,19 +151,17 @@ fn package_tail(req: &HttpRequest) -> &str {
         .map_or("", |(_, value)| value)
 }
 
-/// A [`Route`] for requests of every method. To a `GET` or `HEAD` request it
-/// first tries to serve a file matching the request URI from the directory
-/// of `options.site_root`, which it opens as the section "Static routes and
-/// deployment" of [the crate documentation](crate) says, and falls back to
-/// rendering `shell` with a `404 Not Found` status if
-/// the file is missing, other than to a request to which the section "Static
-/// routes and deployment" of [the crate documentation](crate) gives the
-/// answer without the shell. That section also gives the path that the
-/// Leptos router of the shell reads. To a request of another method it
-/// answers as the section "Methods other than `GET` and `HEAD`" of the
-/// documentation of [`file_and_error_handler_with_context`] says. It is the route of
-/// [`file_and_error_handler_with_context`] with an `additional_context` that
-/// does nothing.
+/// A [`Route`] for requests of every method. The file that it answers for is
+/// the one matching the request URI in the directory of `options.site_root`,
+/// which it opens as the section "Static routes and deployment" of [the crate
+/// documentation](crate) says, and the shell that it renders is `shell`, with
+/// a `404 Not Found` status, other than to a request to which that section
+/// gives the answer without the shell. That section also gives the path that
+/// the Leptos router of the shell reads. The section "Methods" of the
+/// documentation of [`file_and_error_handler_with_context`] gives to which
+/// request it answers for the file, to which with the shell and to which
+/// otherwise. It is the route of [`file_and_error_handler_with_context`] with
+/// an `additional_context` that does nothing.
 ///
 /// Useful as a catch-all after route registration:
 ///
@@ -807,34 +805,43 @@ fn evaluate(
 
 /// Variant of [`file_and_error_handler`] that injects additional values
 /// into the reactive context for a file response, a negotiation refusal, or
-/// the rendered shell on a miss, to a request of `GET` or `HEAD`. The
+/// the rendered shell, to a request of `GET` or `HEAD`. The
 /// callback runs once after context setup;
 /// the sections "Status" and "Header fields" of the rustdoc of
 /// [`ResponseOptions`] give which status and which header fields set there
 /// each of these responses takes.
 ///
-/// # Methods other than `GET` and `HEAD`
+/// # Methods
 ///
 /// The route takes a request of every method. The rustdoc of
 /// [`LeptosServerFnConfig::payload_limit`](crate::LeptosServerFnConfig::payload_limit)
 /// says what the route does with the body of an HTTP/1 request that nothing
 /// reads, and what it answers when that body fails before its handler
 /// answered.
-/// To a request whose method is neither `GET` nor `HEAD`, without
-/// `LeptosOptions` in the application state, it answers as the
+/// Without `LeptosOptions` in the application state, it answers as the
 /// section "Application state" of the documentation of
 /// [`file_and_error_handler`] says. Otherwise, unless that body fails before
-/// this answer, it answers `405 Method Not Allowed` with an `Allow` field when
-/// that field names methods, and `404 Not Found` when it names none, each
-/// with an empty body.
+/// this answer, it gives the first of these answers that applies to the
+/// request:
+///
+/// 1. to a `GET` or `HEAD` request, the answer for the file of the site that
+///    it finds at the path of the request, as the documentation of
+///    [`file_and_error_handler`] says;
+/// 2. `405 Method Not Allowed` with an `Allow` field, when that field names
+///    methods;
+/// 3. to a `GET` or `HEAD` request, the shell, as the documentation of
+///    [`file_and_error_handler`] says;
+/// 4. `404 Not Found`.
+///
+/// The `405` and the `404` of this list have an empty body, and neither
+/// `shell` nor `additional_context` runs for them.
 /// The field names `GET, HEAD`, first, when a `GET` request to the path would
 /// find a file of the site, and the methods of each page registered by
 /// [`LeptosRoutes`](crate::LeptosRoutes) or
 /// [`register_leptos_routes`](crate::register_leptos_routes) that the router
 /// of the `App` tried for the request, its path pattern matching the path of
 /// the request, and that did not take the request by its method; it names
-/// each method once. Neither `shell` nor `additional_context` runs for such a
-/// request.
+/// each method once.
 ///
 /// A route that the application registers with `App::route` after this
 /// route receives a request whose method is neither `GET` nor `HEAD`, at a
@@ -860,22 +867,23 @@ where
     // requests after it.
     let canon_root: Arc<RootCell> = Arc::default();
     let handler = move |admission: Admission, ()| {
-        let shell = shell.clone();
-        let additional_context = additional_context.clone();
-        let canon_root = canon_root.clone();
-        async move {
-            if !matches!(*admission.http().method(), Method::GET | Method::HEAD) {
-                return unlisted_method(admission.http(), &canon_root).await;
-            }
-            serve_get_or_head(admission, canon_root, additional_context, shell).await
-        }
+        answer(
+            admission,
+            canon_root.clone(),
+            additional_context.clone(),
+            shell.clone(),
+        )
     };
     crate::entry::route::<Err, _, _, _>(crate::entry::Methods::Any, move || handler).into_route()
 }
 
-/// The answer of the route of [`file_and_error_handler_with_context`] to a
-/// request of `GET` or `HEAD`.
-async fn serve_get_or_head<IV>(
+/// The answer of the route of [`file_and_error_handler_with_context`] to the
+/// request of `admission`, which the section "Methods" of its documentation
+/// gives. `allow` is the `Allow` field of that section: `GET` and `HEAD`
+/// when [`site_file`] finds a file at the path of the request, then the
+/// methods of [`passed`](crate::entry::passed) for the request that it does
+/// not hold yet, in their order.
+async fn answer<IV>(
     admission: Admission,
     canon_root: Arc<RootCell>,
     additional_context: impl Fn() + 'static + Clone + Send,
@@ -884,12 +892,42 @@ async fn serve_get_or_head<IV>(
 where
     IV: IntoView + 'static,
 {
-    let options = match crate::entry::options(admission.http()) {
+    let req = admission.http();
+    let options = match crate::entry::options(req) {
         Ok(options) => options,
         Err(refusal) => return Reply::refused(refusal, None),
     };
-    let opened = site_file(admission.http(), &options, &canon_root).await;
+    let get_or_head = matches!(*req.method(), Method::GET | Method::HEAD);
+    let opened = match site_file(req, &options, &canon_root).await {
+        Some(opened) if get_or_head => return serve_found(admission, opened, additional_context),
+        opened => opened,
+    };
+    let mut allow = match opened {
+        Some(_) => vec![Method::GET, Method::HEAD],
+        None => Vec::new(),
+    };
+    for method in crate::entry::passed(req) {
+        if !allow.contains(&method) {
+            allow.push(method);
+        }
+    }
+    if !allow.is_empty() {
+        Reply::refused(Refusal::UnlistedMethod { allow }, None)
+    } else if get_or_head {
+        render_shell(admission, options, additional_context, shell).await
+    } else {
+        Reply::refused(Refusal::NotFound, None)
+    }
+}
 
+/// The answer of the route of [`file_and_error_handler_with_context`] with
+/// `opened`, the file of the site that [`site_file`] found at the path of
+/// the request of `admission`.
+fn serve_found(
+    admission: Admission,
+    opened: Result<OpenedStaticFile, ()>,
+    additional_context: impl Fn() + 'static + Clone + Send,
+) -> Reply {
     let entered = match admission.enter() {
         Ok(entered) => entered,
         Err(refusal) => return Reply::refused(refusal, None),
@@ -897,26 +935,42 @@ where
     let req = entered.http();
     let req_ctx = entered.request();
     let scope = req_ctx.scope();
-    if let Some(opened) = opened {
-        let res_options = ResponseOptions::default();
-        let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope));
-        let served = life.enter(|| {
-            provide_context(req_ctx);
-            provide_context(res_options.clone());
-            additional_context();
+    let res_options = ResponseOptions::default();
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope));
+    let served = life.enter(|| {
+        provide_context(req_ctx);
+        provide_context(res_options.clone());
+        additional_context();
 
-            let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
-            match opened {
-                Ok(opened) => serve(opened.file, opened.coding, req, Some(parts)),
-                Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
-            }
-        });
-        return match served {
-            Ok(reply) => reply,
-            Err(cause) => Reply::refused(Refusal::stopped(cause), None),
-        };
+        let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
+        match opened {
+            Ok(opened) => serve(opened.file, opened.coding, req, Some(parts)),
+            Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
+        }
+    });
+    match served {
+        Ok(reply) => reply,
+        Err(cause) => Reply::refused(Refusal::stopped(cause), None),
     }
+}
 
+/// The answer of the route of [`file_and_error_handler_with_context`] with
+/// the shell to the request of `admission`.
+async fn render_shell<IV>(
+    admission: Admission,
+    options: LeptosOptions,
+    additional_context: impl Fn() + 'static + Clone + Send,
+    shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
+) -> Reply
+where
+    IV: IntoView + 'static,
+{
+    let entered = match admission.enter() {
+        Ok(entered) => entered,
+        Err(refusal) => return Reply::refused(refusal, None),
+    };
+    let req_ctx = entered.request();
+    let scope = req_ctx.scope();
     let url = match entered.url() {
         Ok(url) => url,
         Err(refusal) => return Reply::refused(refusal, None),
@@ -952,37 +1006,6 @@ where
         scope,
     )
     .await
-}
-
-/// The answer of the route of [`file_and_error_handler_with_context`] to
-/// `req`, whose method is neither `GET` nor `HEAD`.
-///
-/// Without `LeptosOptions` in the application state, the answer is the
-/// refusal of [`options`](crate::entry::options). Otherwise it is
-/// [`Refusal::UnlistedMethod`] when its `allow` is not empty, and
-/// [`Refusal::NotFound`] when it is. `allow` holds `GET` and `HEAD` when
-/// [`site_file`] finds a file at the path of `req`, then the methods of
-/// [`passed`](crate::entry::passed) for `req` that it does not hold yet, in
-/// their order.
-async fn unlisted_method(req: &HttpRequest, canon_root: &Arc<RootCell>) -> Reply {
-    let options = match crate::entry::options(req) {
-        Ok(options) => options,
-        Err(refusal) => return Reply::refused(refusal, None),
-    };
-    let mut allow = match site_file(req, &options, canon_root).await {
-        Some(_) => vec![Method::GET, Method::HEAD],
-        None => Vec::new(),
-    };
-    for method in crate::entry::passed(req) {
-        if !allow.contains(&method) {
-            allow.push(method);
-        }
-    }
-    if allow.is_empty() {
-        Reply::refused(Refusal::NotFound, None)
-    } else {
-        Reply::refused(Refusal::UnlistedMethod { allow }, None)
-    }
 }
 
 /// The file of the site at the path of `req`, which [`open_static_file`]

@@ -1,0 +1,14 @@
+about = "the route of file_and_error_handler renders the shell for a GET or HEAD request at whose path it finds no file also when a page whose path pattern matches the path does not take the request"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_template_of_a_page_that_does_not_list_get::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_template_of_a_page_that_does_not_list_get::when_the_method_is_head::to_is_a_405_that_allows_the_methods_of_the_page",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_templates_of_two_pages_that_do_not_list_get::to_is_a_405_that_allows_the_methods_of_both",
+    "tests::file_fallback::methods::expect_the_answer_to_get_or_head::when_the_path_has_no_file::when_the_path_matches_the_templates_of_two_pages_that_do_not_list_get::when_the_method_is_head::to_is_a_405_that_allows_the_methods_of_both",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    if !allow.is_empty() {\n        Reply::refused(Refusal::UnlistedMethod { allow }, None)\n    } else if get_or_head {\n"
+replace = "    if !allow.is_empty() && !get_or_head {\n        Reply::refused(Refusal::UnlistedMethod { allow }, None)\n    } else if get_or_head {\n"

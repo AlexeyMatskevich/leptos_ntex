@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "        let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope));\n"
-replace = "        let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, None);\n"
+find = "    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope));\n"
+replace = "    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, None);\n"
