@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                    }) => {\n                        let refusal = if err.is_admission() {\n"
-replace = "                    }) => {\n                        runtime.emit(&Report::Failed {\n                            path: page.clone(),\n                            error: err.clone(),\n                        });\n                        let refusal = if err.is_admission() {\n"
+find = "                        }) => {\n                            let refusal = if err.is_admission() {\n"
+replace = "                        }) => {\n                            runtime.emit(&Report::Failed {\n                                path: page.clone(),\n                                error: err.clone(),\n                            });\n                            let refusal = if err.is_admission() {\n"

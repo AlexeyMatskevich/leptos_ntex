@@ -1,0 +1,11 @@
+about = "a read of a stored page takes a directory at the name of the HTML of the page for a failed read, so the handler of a static route answers 500 instead of rendering the page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_a_directory_is_at_the_name_of_the_html::to_renders_the_page_and_fails_its_publication",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            OpenFault::Refused(error) => Self::Damaged(error),\n"
+replace = "            OpenFault::Refused(error) => Self::Failed(error),\n"

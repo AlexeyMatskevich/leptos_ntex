@@ -911,10 +911,20 @@ fn damaged_metadata_error(error: io::Error) -> io::Error {
 }
 
 /// Opens the metadata paired with `name`. `None` means the HTML was published
-/// without metadata (an artifact of an older publisher); a metadata entry or
-/// metadata directory that exists but cannot be read is a damaged artifact,
-/// never a metadata-free one.
-fn open_static_metadata(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<Option<fs::File>> {
+/// without metadata (an artifact of an older publisher).
+///
+/// An error of the open of the record of a kind other than `NotFound` and
+/// `NotADirectory` ends the read as [`Unread::Damaged`] when
+/// [`OpenFault::of`](crate::fs_boundary::OpenFault::of) of it is not
+/// [`OpenFault::Failed`](crate::fs_boundary::OpenFault::Failed), and as
+/// [`Unread::Failed`] otherwise. After an error of the kind `NotFound` or
+/// `NotADirectory`, the read ends as [`Unread::Damaged`], never as a page
+/// without metadata, when an entry is at the name of the record, and when
+/// the name of the metadata directory holds an entry that is neither a
+/// directory nor a link that resolves to one; an error of the lookup of
+/// that name of a kind other than `NotFound` ends it as [`Unread::Failed`].
+fn open_static_metadata(dir: &cap_std::fs::Dir, name: &Path) -> Result<Option<fs::File>, Unread> {
+    use crate::fs_boundary::OpenFault;
     let entry = metadata_name(name);
     let error = match crate::fs_boundary::open_regular(dir, &entry) {
         Ok(file) => return Ok(Some(file)),
@@ -926,23 +936,28 @@ fn open_static_metadata(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<Optio
         {
             error
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            return Err(match OpenFault::of(error) {
+                OpenFault::Absent(error) | OpenFault::Refused(error) => Unread::Damaged(error),
+                OpenFault::Failed(error) => Unread::Failed(error),
+            });
+        }
     };
     // A failed lookup through a symlink does not prove that its namespace
     // entry is absent. Inspect the entries without following links.
     if dir.symlink_metadata(&entry).is_ok() {
-        return Err(damaged_metadata_error(error));
+        return Err(Unread::Damaged(damaged_metadata_error(error)));
     }
     match dir.symlink_metadata(METADATA_DIRECTORY) {
         Err(lookup) if lookup.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(lookup) => Err(lookup),
+        Err(lookup) => Err(Unread::Failed(lookup)),
         Ok(parent) if parent.is_dir() => Ok(None),
         Ok(parent) if parent.is_symlink() => match dir.metadata(METADATA_DIRECTORY) {
             Ok(resolved) if resolved.is_dir() => Ok(None),
-            Ok(_) => Err(damaged_metadata_error(error)),
-            Err(resolve) => Err(damaged_metadata_error(resolve)),
+            Ok(_) => Err(Unread::Damaged(damaged_metadata_error(error))),
+            Err(resolve) => Err(Unread::Damaged(damaged_metadata_error(resolve))),
         },
-        Ok(_) => Err(damaged_metadata_error(error)),
+        Ok(_) => Err(Unread::Damaged(damaged_metadata_error(error))),
     }
 }
 
@@ -1035,30 +1050,90 @@ mod verified {
     }
 }
 
+/// Why a read of a stored page gives no page, with the error of the step
+/// that failed.
+#[derive(Debug)]
+enum Unread {
+    /// [`Unread::of_fault`] of an
+    /// [`OpenFault::Absent`](crate::fs_boundary::OpenFault::Absent).
+    Absent(io::Error),
+    /// An entry of the page is not what the publisher of the adapter
+    /// writes there.
+    Damaged(io::Error),
+    /// Any other error.
+    Failed(io::Error),
+}
+
+impl From<io::Error> for Unread {
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl Unread {
+    /// The read that `fault` ends: [`OpenFault::Absent`] is
+    /// [`Unread::Absent`], [`OpenFault::Refused`] [`Unread::Damaged`] and
+    /// [`OpenFault::Failed`] [`Unread::Failed`].
+    ///
+    /// [`OpenFault::Absent`]: crate::fs_boundary::OpenFault::Absent
+    /// [`OpenFault::Refused`]: crate::fs_boundary::OpenFault::Refused
+    /// [`OpenFault::Failed`]: crate::fs_boundary::OpenFault::Failed
+    fn of_fault(fault: crate::fs_boundary::OpenFault) -> Self {
+        use crate::fs_boundary::OpenFault;
+        match fault {
+            OpenFault::Absent(error) => Self::Absent(error),
+            OpenFault::Refused(error) => Self::Damaged(error),
+            OpenFault::Failed(error) => Self::Failed(error),
+        }
+    }
+
+    /// The error of the step that failed.
+    fn into_error(self) -> io::Error {
+        match self {
+            Self::Absent(error) | Self::Damaged(error) | Self::Failed(error) => error,
+        }
+    }
+}
+
+/// The stored page of `file` under `root`: its HTML, and the response parts
+/// of its metadata when the page has metadata.
+///
+/// Each step of the read that fails ends it with an [`Unread`]:
+/// - [`Unread::of_fault`] of the fault of [`SiteRoot::locate`] of `file`,
+///   and of the open of the HTML;
+/// - the error of [`open_static_metadata`];
+/// - [`Unread::Damaged`] when the metadata record does not parse as JSON,
+///   when its version is not `1`, when the digest that it records is not
+///   the digest of the HTML, and when a status or a header field that it
+///   records is not valid;
+/// - [`Unread::Failed`] with the error of any other step: the lock of the
+///   directory of the page, the read of the metadata record and of the HTML,
+///   and the file status of the HTML and of the record.
+///
+/// [`SiteRoot::locate`]: crate::fs_boundary::SiteRoot::locate
 fn read_paired_static_file(
     root: &crate::fs_boundary::SiteRoot,
     file: &crate::path::Relative,
-) -> io::Result<(ntex_files::NamedFile, Option<ResponseParts>)> {
+) -> Result<(ntex_files::NamedFile, Option<ResponseParts>), Unread> {
     #[cfg(test)]
     let file_path = &root.canonical().join(file.as_path());
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::ReadStarting, Key::path(file_path))?;
-    let located = root
-        .locate(file)
-        .map_err(crate::fs_boundary::OpenFault::into_error)?;
+    let located = root.locate(file).map_err(Unread::of_fault)?;
     let (path, dir, name) = (located.path(), located.dir(), located.name());
     let lock = match publication_lock(dir, false) {
         Ok(lock) => Some(lock),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+        Err(error) => return Err(Unread::Failed(error)),
     };
     let lockless = lock.is_none();
     // The argument says whether the snapshot is pinned without the lock;
     // only the checkpoint of test builds reads it.
-    let pin_snapshot = |_lockless: bool| -> io::Result<(fs::File, Option<fs::File>)> {
+    let pin_snapshot = |_lockless: bool| -> Result<(fs::File, Option<fs::File>), Unread> {
         // Open HTML first: absence of metadata then identifies a pinned legacy
         // generation, since publishers always commit metadata before HTML.
-        let file = crate::fs_boundary::open_regular(dir, name)?;
+        let file = crate::fs_boundary::open_regular(dir, name)
+            .map_err(|error| Unread::of_fault(crate::fs_boundary::OpenFault::of(error)))?;
         #[cfg(test)]
         crate::checkpoint::blocking_when(
             _lockless,
@@ -1093,7 +1168,7 @@ fn read_paired_static_file(
                 snapshot = pinned.and_then(|pinned| parse_static_snapshot(path, pinned));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(Unread::Failed(error)),
         }
     }
     let (file, parts) = snapshot?;
@@ -1102,7 +1177,7 @@ fn read_paired_static_file(
 
 /// [`read_paired_static_file`] of the file at `file`, a path below `root`,
 /// under the site root that [`SiteRoot::resolve`](crate::fs_boundary::SiteRoot::resolve)
-/// gives for `root`.
+/// gives for `root`, with the error of an [`Unread`].
 #[cfg(test)]
 fn read_page(
     root: &Path,
@@ -1112,13 +1187,13 @@ fn read_page(
     let asset = crate::path::AssetPath::parse(&below.to_string_lossy(), 0)
         .map_err(|refusal| io::Error::other(format!("{refusal:?}")))?;
     let site = crate::fs_boundary::SiteRoot::resolve(root)?;
-    read_paired_static_file(&site, asset.relative())
+    read_paired_static_file(&site, asset.relative()).map_err(Unread::into_error)
 }
 
 fn parse_static_snapshot(
     path: &Path,
     (mut file, metadata): (fs::File, Option<fs::File>),
-) -> io::Result<(fs::File, Option<ResponseParts>)> {
+) -> Result<(fs::File, Option<ResponseParts>), Unread> {
     let Some(metadata) = metadata else {
         return Ok((file, None));
     };
@@ -1132,16 +1207,22 @@ fn parse_static_snapshot(
         return Ok((file, Some(parts)));
     }
     let (version, digest, status, headers): StoredResponse =
-        serde_json::from_reader(std::io::BufReader::new(metadata))?;
+        serde_json::from_reader(std::io::BufReader::new(metadata)).map_err(|error| {
+            if error.is_io() {
+                Unread::Failed(error.into())
+            } else {
+                Unread::Damaged(error.into())
+            }
+        })?;
     #[cfg(test)]
     crate::checkpoint::observed(Observed::DigestVerified, Key::path(path));
     if version != 1 || digest != body_digest(&mut file)? {
-        return Err(io::Error::new(
+        return Err(Unread::Damaged(io::Error::new(
             io::ErrorKind::InvalidData,
             "inconsistent static representation",
-        ));
+        )));
     }
-    let parts = stored_parts(status, &headers)?;
+    let parts = stored_parts(status, &headers).map_err(Unread::Damaged)?;
     if let Some((html, metadata)) = identities {
         verified::remember(path, html, metadata, &parts);
     }
@@ -1194,7 +1275,8 @@ fn remember_published(
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no name"))?,
     );
     let html = crate::fs_boundary::open_regular(dir, name)?;
-    let stored = open_static_metadata(dir, name)?
+    let stored = open_static_metadata(dir, name)
+        .map_err(Unread::into_error)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "published metadata is absent"))?;
     if let (Some(html), Some(stored)) = (verified::identity(&html)?, verified::identity(&stored)?) {
         let (_, _, status, headers) = metadata;
@@ -1359,60 +1441,64 @@ where
             let root = PathBuf::from(&*options.site_root);
             let file_path = artifact.file().clone();
             let page: Arc<str> = artifact.route().as_str().into();
-            let mut stored = open_static_response(
+            let first = open_static_response(
                 &runtime,
                 &page,
                 (held.clone(), root.clone()),
                 file_path.clone(),
             )
             .await;
-            if !matches!(stored, Stored::Page(..)) {
-                #[cfg(test)]
-                crate::checkpoint::suspended(AsyncStep::CacheMissed, Key::path(&root)).await;
-                let rendered = runtime
-                    .render(
-                        Demand::Request,
-                        options,
-                        artifact,
-                        app_fn,
-                        additional_context,
-                        regenerate,
-                    )
-                    .await;
-                // The generation reports its outcome; the response only
-                // carries it.
-                let outcome = match rendered {
-                    Ok(outcome) => outcome,
-                    Err(Failure {
-                        stopped: Some(cause),
-                        ..
-                    }) => return Reply::refused(Refusal::stopped(cause), None),
-                    Err(Failure {
-                        error: err,
-                        stopped: None,
-                    }) => {
-                        let refusal = if err.is_admission() {
-                            Refusal::Capacity
-                        } else {
-                            Refusal::StaticUnavailable
-                        };
-                        return Reply::refused(refusal, None);
-                    }
-                };
-                match outcome {
-                    StaticOutcome::Inline(page) => return Reply::inline(page),
-                    StaticOutcome::Published => {
-                        #[cfg(test)]
-                        crate::checkpoint::suspended(
-                            AsyncStep::ArtifactReopening,
-                            Key::path(&root),
+            let stored = match first {
+                Stored::Page(..) => first,
+                // `open_static_response` reported the read.
+                Stored::Failed(_) => return Reply::refused(Refusal::StaticUnavailable, None),
+                Stored::Absent | Stored::Damaged(_) => {
+                    #[cfg(test)]
+                    crate::checkpoint::suspended(AsyncStep::CacheMissed, Key::path(&root)).await;
+                    let rendered = runtime
+                        .render(
+                            Demand::Request,
+                            options,
+                            artifact,
+                            app_fn,
+                            additional_context,
+                            regenerate,
                         )
                         .await;
-                        stored =
-                            open_static_response(&runtime, &page, (held, root), file_path).await;
+                    // The generation reports its outcome; the response only
+                    // carries it.
+                    let outcome = match rendered {
+                        Ok(outcome) => outcome,
+                        Err(Failure {
+                            stopped: Some(cause),
+                            ..
+                        }) => return Reply::refused(Refusal::stopped(cause), None),
+                        Err(Failure {
+                            error: err,
+                            stopped: None,
+                        }) => {
+                            let refusal = if err.is_admission() {
+                                Refusal::Capacity
+                            } else {
+                                Refusal::StaticUnavailable
+                            };
+                            return Reply::refused(refusal, None);
+                        }
+                    };
+                    match outcome {
+                        StaticOutcome::Inline(page) => return Reply::inline(page),
+                        StaticOutcome::Published => {
+                            #[cfg(test)]
+                            crate::checkpoint::suspended(
+                                AsyncStep::ArtifactReopening,
+                                Key::path(&root),
+                            )
+                            .await;
+                            open_static_response(&runtime, &page, (held, root), file_path).await
+                        }
                     }
                 }
-            }
+            };
             let (file, parts) = match stored {
                 // The section "Header fields" of the rustdoc of
                 // `ResponseOptions` gives the media type of the file.
@@ -1430,7 +1516,9 @@ where
                     return Reply::refused(Refusal::StaticUnavailable, None);
                 }
                 // `open_static_response` reported the read.
-                Stored::Unreadable(_) => return Reply::refused(Refusal::StaticUnavailable, None),
+                Stored::Damaged(_) | Stored::Failed(_) => {
+                    return Reply::refused(Refusal::StaticUnavailable, None);
+                }
             };
             crate::files::serve(file, crate::files::Coding::NotNegotiated, req, parts)
         }
@@ -1439,40 +1527,63 @@ where
 }
 
 /// What a read of the stored page of a static route found.
+///
+/// When the read of its stored page that a request makes before a render is
+/// [`Stored::Absent`] or [`Stored::Damaged`], the handler of a static route
+/// asks for a render of the page; when that read is [`Stored::Failed`], it
+/// answers with [`Refusal::StaticUnavailable`] without a render.
 pub(super) enum Stored {
     /// The page, with the response parts stored with it.
     Page(Box<ntex_files::NamedFile>, Option<ResponseParts>),
-    /// No file of the page is stored.
+    /// The read ended with [`Unread::Absent`].
     Absent,
-    /// The read failed, or its blocking task did not complete; the error
-    /// says which.
-    Unreadable(String),
+    /// The read ended with [`Unread::Damaged`].
+    Damaged(io::Error),
+    /// The read ended with [`Unread::Failed`], or its blocking task did not
+    /// complete.
+    Failed(io::Error),
+}
+
+impl From<Unread> for Stored {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::Absent(_) => Self::Absent,
+            Unread::Damaged(error) => Self::Damaged(error),
+            Unread::Failed(error) => Self::Failed(error),
+        }
+    }
 }
 
 /// Reads the stored page in `file` under the site root at `site_root` in a
 /// blocking task, as a cache hit reads it, through the root that
 /// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held) gives for `held`
-/// and `site_root`.
+/// and `site_root`: [`read_paired_static_file`] in that root, and
+/// [`Unread::of_fault`] of [`OpenFault::of`] of the error of
+/// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held). When
+/// [`blocking`] gives its error, an [`Incomplete`], the read is
+/// [`Stored::Failed`] with it.
+///
+/// [`OpenFault::of`]: crate::fs_boundary::OpenFault::of
 pub(super) async fn read_stored(
     (held, site_root): (Arc<crate::fs_boundary::RootCell>, PathBuf),
     file: crate::path::Relative,
 ) -> Stored {
     match blocking("static page read", move || {
-        let root = crate::fs_boundary::SiteRoot::held(&held, &site_root)?;
+        let root = crate::fs_boundary::SiteRoot::held(&held, &site_root)
+            .map_err(|error| Unread::of_fault(crate::fs_boundary::OpenFault::of(error)))?;
         read_paired_static_file(&root, &file)
     })
     .await
     {
         Ok(Ok((file, parts))) => Stored::Page(Box::new(file), parts),
-        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => Stored::Absent,
-        Ok(Err(error)) => Stored::Unreadable(error.to_string()),
-        Err(error) => Stored::Unreadable(error.to_string()),
+        Ok(Err(unread)) => unread.into(),
+        Err(incomplete) => Stored::Failed(io::Error::other(incomplete)),
     }
 }
 
 /// The stored page of `page` in `file` under `root`, read for a request as
-/// [`read_stored`] reads it. A read that finds the page
-/// [`Stored::Unreadable`] is reported here, once for each read; an absent
+/// [`read_stored`] reads it. A read that finds the page [`Stored::Damaged`]
+/// or [`Stored::Failed`] is reported here, once for each read; an absent
 /// page is not, since the request decides what its absence means.
 async fn open_static_response(
     runtime: &StaticRuntime,
@@ -1481,10 +1592,10 @@ async fn open_static_response(
     file: crate::path::Relative,
 ) -> Stored {
     let stored = read_stored(root, file).await;
-    if let Stored::Unreadable(error) = &stored {
+    if let Stored::Damaged(error) | Stored::Failed(error) = &stored {
         runtime.emit(&Report::Unserved {
             path: page.clone(),
-            error: error.clone(),
+            error: error.to_string(),
         });
     }
     stored
@@ -1904,55 +2015,6 @@ mod tests {
                 to rejects_the_incomplete_representation { have(incomplete_rejected) be_true }
                 to recovers_with_a_complete_representation { have(body) equal("new-body".to_owned()), have(status) equal(Some(StatusCode::ACCEPTED)) }
             }
-        }
-    }
-
-    async fn legacy_transition() -> (String, Option<StatusCode>) {
-        use std::io::Read;
-        let root = temp_site_root("legacy_transition");
-        let options = LeptosOptions::builder()
-            .output_name("legacy_transition")
-            .site_root(root.to_string_lossy().into_owned())
-            .build();
-        let path = root.join("page.html");
-        fs::write(&path, "legacy-body").unwrap();
-        let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let _legacy = crate::checkpoint::arm_blocking(
-            crate::checkpoint::BlockingStep::LegacyClassified,
-            crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
-            crate::checkpoint::BlockingAction::Run(Box::new(move || {
-                let _ = entered_tx.send(());
-                release_rx.recv().map_err(io::Error::other)
-            })),
-        );
-        let reading_root = root.clone();
-        let reader = ntex::rt::spawn_blocking(move || {
-            let (mut file, parts) = read_page(&reading_root, &path).unwrap();
-            let mut body = String::new();
-            file.read_to_string(&mut body).unwrap();
-            (body, parts.and_then(|parts| parts.status))
-        });
-        let reader = match futures::future::select(Box::pin(entered_rx), Box::pin(reader)).await {
-            futures::future::Either::Left((Ok(()), reader)) => reader,
-            futures::future::Either::Left((Err(error), _)) => {
-                panic!("legacy checkpoint ended: {error}")
-            }
-            futures::future::Either::Right((result, _)) => {
-                panic!("reader ended before the legacy checkpoint: {result:?}")
-            }
-        };
-        let response = ResponseOptions::default();
-        response.set_status(StatusCode::CREATED);
-        publish(&options, Some(response), "/page", "new-body".into())
-            .await
-            .unwrap();
-        release_tx.send(()).unwrap();
-        reader.await.unwrap()
-    }
-    lets_expect! {
-        expect(run_ntex(legacy_transition())) as the_legacy_to_generated_transition {
-            to keeps_the_opened_legacy_generation { equal(("legacy-body".to_owned(), None)) }
         }
     }
 }
@@ -3525,6 +3587,8 @@ mod report_specs;
 mod case_rule_specs;
 #[cfg(all(test, unix))]
 mod entry_identity_specs;
+#[cfg(test)]
+mod stored_specs;
 #[cfg(test)]
 mod verified_snapshot_specs;
 #[cfg(all(test, unix))]

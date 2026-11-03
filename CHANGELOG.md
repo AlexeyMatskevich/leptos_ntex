@@ -1384,6 +1384,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose task did not complete, as `static asset open task: blocking task
   failed: <error>` or `file fallback open task: blocking task failed:
   <error>`.
+- Answer a `GET` or `HEAD` request for a page of a static route with `500`
+  and an empty body, without rendering the page, when, at the read of the
+  stored page that the request makes before a render, the HTML of the
+  stored page, the metadata record of that page, the
+  `.leptos-static-publish.lock` of its directory or that directory has the
+  mode `000`, and when the blocking task of that read panics. 0.8.0
+  answered each of these requests as a cache miss.
 
 ### Removed
 

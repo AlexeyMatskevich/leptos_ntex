@@ -1,0 +1,11 @@
+about = "a lockless read of a legacy file is revalidated like a generated pair"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::expect_the_legacy_to_generated_transition::to_keeps_the_opened_legacy_generation",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "    if lockless && !legacy {\n"
+replace = "    if lockless {\n"

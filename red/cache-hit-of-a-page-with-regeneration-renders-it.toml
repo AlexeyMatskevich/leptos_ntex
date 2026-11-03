@@ -32,5 +32,10 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            if !matches!(stored, Stored::Page(..)) {\n"
-replace = "            if true {\n"
+find = "                Stored::Page(..) => first,\n"
+replace = ""
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Absent | Stored::Damaged(_) => {\n"
+replace = "                Stored::Page(..) | Stored::Absent | Stored::Damaged(_) => {\n"

@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                    .render(\n                        Demand::Request,\n                        options,\n"
-replace = "                    .render(\n                        Demand::Startup,\n                        options,\n"
+find = "                        .render(\n                            Demand::Request,\n                            options,\n"
+replace = "                        .render(\n                            Demand::Startup,\n                            options,\n"

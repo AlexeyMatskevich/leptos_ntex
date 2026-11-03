@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "        Err(error) => Stored::Unreadable(error.to_string()),\n"
+find = "        Err(incomplete) => Stored::Failed(io::Error::other(incomplete)),\n"
 replace = "        Err(_) => Stored::Absent,\n"

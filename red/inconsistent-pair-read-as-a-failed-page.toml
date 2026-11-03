@@ -1,0 +1,11 @@
+about = "a read of a stored page takes HTML that does not match the digest of its metadata for a failed read, so the handler of a static route answers 500 instead of rendering the page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_html_no_longer_matches_its_metadata::to_renders_and_publishes_the_page_over_it",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        return Err(Unread::Damaged(io::Error::new(\n"
+replace = "        return Err(Unread::Failed(io::Error::new(\n"

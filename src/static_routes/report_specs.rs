@@ -40,6 +40,10 @@ const UNSERVED: &str =
 /// The line of a read of the stored page of [`PAGE`] whose blocking task
 /// panicked.
 const UNSERVED_INCOMPLETE: &str = "static page /pages/live could not be served: static page read did not complete: its blocking task panicked or its thread pool stopped";
+/// The line of a read of the stored page of [`PAGE`] whose HTML does not
+/// match the digest that its metadata records.
+const UNSERVED_INCONSISTENT: &str =
+    "static page /pages/live could not be served: inconsistent static representation";
 /// The line of a request that finds no file of [`PAGE`] after its
 /// generation published the page.
 const UNSERVED_AFTER_PUBLICATION: &str = "static page /pages/live could not be served: static representation unavailable after publication";
@@ -400,6 +404,8 @@ pub(super) enum AtRead {
     Nothing,
     /// The page file is removed.
     TheFileIsRemoved,
+    /// Text of another length is written over the page file.
+    TheFileIsOverwritten,
     /// The read fails with an error.
     ItFails,
     /// The blocking task of the read panics.
@@ -409,11 +415,18 @@ pub(super) enum AtRead {
 impl AtRead {
     /// Arms `looks` in order at the starts of the next reads of the stored
     /// page `file`, one for each read. A read names its start by the path of
-    /// the page under the canonical path of the site root.
+    /// the page under the canonical path of the site root, which a name of
+    /// `file` that is absent, below a regular file or too long for the file
+    /// system ends.
     pub(super) fn at_reads(file: &Path, looks: &[Self]) -> Vec<crate::checkpoint::Armed> {
         let (canonical, missing) =
             crate::fs_boundary::canonicalize_existing_prefix(file, |error| {
-                error.kind() == io::ErrorKind::NotFound
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::NotADirectory
+                        | io::ErrorKind::InvalidFilename
+                )
             })
             .unwrap();
         let read = missing.iter().fold(canonical, |path, name| path.join(name));
@@ -433,6 +446,7 @@ impl AtRead {
         Box::new(move || match self {
             Self::Nothing => Ok(()),
             Self::TheFileIsRemoved => fs::remove_file(&file),
+            Self::TheFileIsOverwritten => fs::write(&file, "written over the page"),
             Self::ItFails => Err(io::Error::other("the stored page cannot be read")),
             // Unwinds without the panic hook, so that the output of a run
             // shows only the panics a specification does not expect.
@@ -546,15 +560,60 @@ fn missing_page() -> impl IntoView {
     }
 }
 
-/// `try_generate` over [`missing_page`]; when `stored`, an earlier process
-/// left the page on disk. The look of the generation for the stored page
-/// meets `look`. The lines of the static runtime afterwards.
-async fn error_render_at_startup(stored: bool, look: AtRead) -> Vec<String> {
+/// A route `/pages/:slug` whose prerendered value is 251 times `a`, a name
+/// longer than the file systems of the specifications hold, and which
+/// renders with the status `404`.
+fn overlong_missing_page() -> impl IntoView {
+    let slugs = StaticRoute::new().prerender_params(|| async {
+        let mut params = StaticParamsMap::new();
+        params.insert("slug", vec!["a".repeat(251)]);
+        params
+    });
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/pages/:slug") ssr=SsrMode::Static(slugs)
+                view=|| {
+                    expect_context::<ResponseOptions>().set_status(StatusCode::NOT_FOUND);
+                    "missing"
+                }/>
+        </Routes></Router>
+    }
+}
+
+/// `try_generate` over [`overlong_missing_page`] in a site root with the
+/// directory `pages`; the lines of the static runtime afterwards.
+async fn overlong_error_render_at_startup() -> Vec<String> {
+    let root = crate::tests::temp_site_root("static_reports_overlong");
+    fs::create_dir(root.join("pages")).unwrap();
+    let (routes, generator) = crate::generate_route_list_with_ssg(overlong_missing_page);
+    let reports =
+        crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
+    let generated = generator.try_generate(&options(&root)).await;
+    assert!(generated.is_ok(), "an error render does not fail the path");
+    reports.notes()
+}
+
+/// What an earlier process left at the page of [`missing_page`].
+#[derive(Clone, Copy, Debug)]
+enum Left {
+    Nothing,
+    /// The page, which it published.
+    ThePage,
+    /// A regular file at the name of the directory of the page.
+    ARegularFileAtTheDirectory,
+}
+
+/// `try_generate` over [`missing_page`], after an earlier process left
+/// `left`. The look of the generation for the stored page meets `look`. The
+/// lines of the static runtime afterwards.
+async fn error_render_at_startup(left: Left, look: AtRead) -> Vec<String> {
     let root = crate::tests::temp_site_root("static_reports_startup_error");
-    if stored {
-        publish(&options(&root), None, PAGE, "stored".to_owned())
+    match left {
+        Left::Nothing => {}
+        Left::ThePage => publish(&options(&root), None, PAGE, "stored".to_owned())
             .await
-            .unwrap();
+            .unwrap(),
+        Left::ARegularFileAtTheDirectory => fs::write(root.join("pages"), "stored").unwrap(),
     }
     let file = root.join("pages/live.html");
     let _reads = AtRead::at_reads(&file, &[look]);
@@ -604,7 +663,7 @@ lets_expect! {
     }
 
     expect(run(unreadable_stored_page())) as a_stored_page_that_cannot_be_read {
-        to is_rendered_again { have(status) equal(StatusCode::OK) }
+        to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
         to is_reported_with_its_page { have(reports) equal(vec![UNSERVED.to_owned()]) }
     }
 
@@ -612,11 +671,11 @@ lets_expect! {
         to is_reported_with_its_path { equal(vec![NEVER_ADMITTED.to_owned()]) }
     }
 
-    expect(run(error_render_at_startup(stored, look))) as an_error_render_of_a_path_of_try_generate {
+    expect(run(error_render_at_startup(left, look))) as an_error_render_of_a_path_of_try_generate {
         let look = AtRead::Nothing;
 
         when an_earlier_process_published_the_page {
-            let stored = true;
+            let left = Left::ThePage;
             to is_reported_once { equal(vec![KEPT_PUBLISHED.to_owned()]) }
             when the_look_for_it_fails {
                 let look = AtRead::ItFails;
@@ -628,9 +687,17 @@ lets_expect! {
             }
         }
         when the_page_is_not_published {
-            let stored = false;
+            let left = Left::Nothing;
             to reports_nothing { equal(Vec::<String>::new()) }
         }
+        when a_regular_file_is_at_the_name_of_the_directory_of_the_page {
+            let left = Left::ARegularFileAtTheDirectory;
+            to reports_nothing { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(run(overlong_error_render_at_startup())) as an_error_render_of_a_path_of_try_generate_longer_than_the_file_system_holds {
+        to reports_nothing { equal(Vec::<String>::new()) }
     }
 
     expect(run(regeneration_without_route_parameters())) as a_route_that_declares_regeneration {
@@ -662,23 +729,23 @@ lets_expect! {
             to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
             to reports_the_read_once { have(reports) equal(vec![UNSERVED_INCOMPLETE.to_owned()]) }
         }
+        when the_published_page_no_longer_matches_its_metadata_when_it_is_read {
+            let reopened = AtRead::TheFileIsOverwritten;
+            to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
+            to reports_the_read_once { have(reports) equal(vec![UNSERVED_INCONSISTENT.to_owned()]) }
+        }
         when the_page_is_stored {
             let stored = true;
             to serves_the_stored_page { have(status) equal(StatusCode::OK) }
             to reports_nothing { have(reports) equal(Vec::<String>::new()) }
             when its_read_fails {
                 let first = AtRead::ItFails;
-                to serves_the_page_it_published { have(status) equal(StatusCode::OK) }
+                to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
                 to reports_the_read_once { have(reports) equal(vec![UNSERVED.to_owned()]) }
-                when the_read_of_the_published_page_fails_too {
-                    let reopened = AtRead::ItFails;
-                    to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
-                    to reports_each_read_once { have(reports) equal(vec![UNSERVED.to_owned(); 2]) }
-                }
             }
             when the_task_of_its_read_panics {
                 let first = AtRead::ItsTaskPanics;
-                to serves_the_page_it_published { have(status) equal(StatusCode::OK) }
+                to fails { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) }
                 to reports_the_read_once { have(reports) equal(vec![UNSERVED_INCOMPLETE.to_owned()]) }
             }
         }

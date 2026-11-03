@@ -1755,7 +1755,7 @@ enum Before {
     /// [`Stored::Page`]: an earlier process left the page, without metadata,
     /// and `try_generate` then rendered it with the status of the fixture.
     AnEarlierProcessLeftThePage,
-    /// [`Stored::Unreadable`]: a request published the page with the status
+    /// [`Stored::Damaged`]: a request published the page with the status
     /// `200`, and its HTML was then written over, so that it does not match
     /// the digest that its metadata records.
     TheStoredHtmlNoLongerMatchesItsMetadata,

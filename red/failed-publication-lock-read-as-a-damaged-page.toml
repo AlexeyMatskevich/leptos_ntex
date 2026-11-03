@@ -1,0 +1,12 @@
+about = "a read of a stored page takes a publication lock of the directory of the page whose mode is 000 for a damaged page, so the handler of a static route renders the page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_publication_lock_has_no_permissions::to_is_a_reported_500_without_a_render",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_publication_lock_has_no_permissions::when_the_method_is_head::to_is_a_reported_500_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        Err(error) => return Err(Unread::Failed(error)),\n    };\n"
+replace = "        Err(error) => return Err(Unread::Damaged(error)),\n    };\n"

@@ -92,7 +92,7 @@ pub(crate) enum BlockingAction {
 /// An await point of the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum AsyncStep {
-    /// A request found the stored page absent or unreadable, and asks for
+    /// A request found the stored page absent or damaged, and asks for
     /// its render next.
     CacheMissed,
     /// A request is about to read the page that its render published.

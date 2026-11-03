@@ -1,0 +1,11 @@
+about = "a read of a stored page takes a metadata record that does not parse for a failed read, so the handler of a static route answers 500 instead of rendering the page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_metadata_record_does_not_parse::to_renders_and_publishes_the_page_over_it",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Unread::Damaged(error.into())\n"
+replace = "                Unread::Failed(error.into())\n"

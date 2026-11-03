@@ -1,0 +1,12 @@
+about = "a read of a stored page whose blocking task panics is taken for a damaged page, so the handler of a static route renders the page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_pair_is_stored::when_the_blocking_task_of_the_read_panics::to_is_a_reported_500_without_a_render",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_pair_is_stored::when_the_blocking_task_of_the_read_panics::when_the_method_is_head::to_is_a_reported_500_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        Err(incomplete) => Stored::Failed(io::Error::other(incomplete)),\n"
+replace = "        Err(incomplete) => Stored::Damaged(io::Error::other(incomplete)),\n"

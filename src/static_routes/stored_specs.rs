@@ -1,0 +1,564 @@
+//! The read of the stored page of a static route: what a request of the
+//! page gets for states of the files of the page that the read meets, and
+//! which generation of a legacy page a lockless read keeps when a
+//! publication overlaps it.
+
+use super::*;
+use crate::tests::{run_ntex, temp_site_root};
+use lets_expect::*;
+
+async fn legacy_transition() -> (String, Option<StatusCode>) {
+    use std::io::Read;
+    let root = temp_site_root("legacy_transition");
+    let options = LeptosOptions::builder()
+        .output_name("legacy_transition")
+        .site_root(root.to_string_lossy().into_owned())
+        .build();
+    let path = root.join("page.html");
+    fs::write(&path, "legacy-body").unwrap();
+    let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let _legacy = crate::checkpoint::arm_blocking(
+        crate::checkpoint::BlockingStep::LegacyClassified,
+        crate::checkpoint::Key::Path(path.canonicalize().unwrap()),
+        crate::checkpoint::BlockingAction::Run(Box::new(move || {
+            let _ = entered_tx.send(());
+            release_rx.recv().map_err(io::Error::other)
+        })),
+    );
+    let reading_root = root.clone();
+    let reader = ntex::rt::spawn_blocking(move || {
+        let (mut file, parts) = read_page(&reading_root, &path).unwrap();
+        let mut body = String::new();
+        file.read_to_string(&mut body).unwrap();
+        (body, parts.and_then(|parts| parts.status))
+    });
+    let reader = match futures::future::select(Box::pin(entered_rx), Box::pin(reader)).await {
+        futures::future::Either::Left((Ok(()), reader)) => reader,
+        futures::future::Either::Left((Err(error), _)) => {
+            panic!("legacy checkpoint ended: {error}")
+        }
+        futures::future::Either::Right((result, _)) => {
+            panic!("reader ended before the legacy checkpoint: {result:?}")
+        }
+    };
+    let response = ResponseOptions::default();
+    response.set_status(StatusCode::CREATED);
+    publish(&options, Some(response), "/page", "new-body".into())
+        .await
+        .unwrap();
+    release_tx.send(()).unwrap();
+    reader.await.unwrap()
+}
+
+lets_expect! {
+    expect(run_ntex(legacy_transition())) as the_legacy_to_generated_transition {
+        to keeps_the_opened_legacy_generation { equal(("legacy-body".to_owned(), None)) }
+    }
+}
+
+#[cfg(unix)]
+mod outcome {
+    use super::*;
+    use crate::LeptosRoutes;
+    use leptos::prelude::*;
+    use leptos_router::{
+        SsrMode,
+        components::{Route as LeptosRoute, Router, Routes},
+        path,
+        static_routes::StaticRoute,
+    };
+    use ntex::http::Method;
+    use ntex::web::{App, test};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::AtomicUsize;
+
+    use super::super::report_specs::AtRead;
+
+    /// The text of the page that the fixture stores before the request.
+    const STORED: &str = "stored-page";
+    /// The text that a render of the page gives.
+    const RENDERED: &str = "rendered-page";
+    /// The text that the fixture writes over the HTML of a stored pair.
+    const TAMPERED: &str = "tampered-html";
+
+    /// What the fixture leaves at the files of the page before the request.
+    #[derive(Clone, Copy, Debug)]
+    enum Planted {
+        /// Nothing: the site root is empty.
+        Nothing,
+        /// A regular file at the name of the directory of the page.
+        ARegularFileAtTheDirectory,
+        /// The HTML and the metadata that the publisher wrote.
+        ThePair,
+        /// The HTML alone, as a publisher without metadata left it.
+        TheHtmlWithoutMetadata,
+        /// [`Planted::TheHtmlWithoutMetadata`], with the mode of its HTML
+        /// `000`.
+        TheHtmlWithoutMetadataWithoutPermissions,
+        /// [`Planted::ThePair`], with [`TAMPERED`] written over its HTML.
+        TheHtmlNoLongerMatchingItsMetadata,
+        /// [`Planted::ThePair`], with text that is not JSON written over its
+        /// metadata record.
+        AMetadataRecordThatDoesNotParse,
+        /// An empty directory at the name of the HTML.
+        ADirectoryAtTheHtml,
+        /// [`Planted::ThePair`], with the mode of its HTML `000`.
+        ThePairWithAnHtmlWithoutPermissions,
+        /// [`Planted::ThePair`], with the mode of its metadata record `000`.
+        ThePairWithAMetadataRecordWithoutPermissions,
+        /// [`Planted::ThePair`], with the mode of the publication lock of
+        /// its directory `000`.
+        ThePairWithAPublicationLockWithoutPermissions,
+        /// [`Planted::ThePair`], with the mode of its directory `000`.
+        ThePairInADirectoryWithoutPermissions,
+    }
+
+    /// The directory at `site_root`, a directory `site` in the temporary
+    /// directory of the fixture.
+    #[derive(Clone, Copy, Debug)]
+    enum Site {
+        /// The directory exists.
+        Existing,
+        /// Nothing is at its path yet.
+        NotYetMade,
+        /// It exists in a directory whose mode is `000`.
+        InADirectoryWithoutPermissions,
+        /// Its path is below a regular file.
+        BelowARegularFile,
+    }
+
+    /// The path of the page that the request names.
+    #[derive(Clone, Copy, Debug)]
+    enum Name {
+        /// `/pages/live`.
+        Live,
+        /// `/pages/` and 251 times `a`: the name of its HTML is longer than
+        /// the file systems of the fixture hold.
+        LongerThanTheFileSystemHolds,
+        /// `/pages/%6Cive`, which `RoutePath::canonical` spells `/pages/live`.
+        LiveNotInItsCanonicalSpelling,
+    }
+
+    impl Name {
+        fn path(self) -> String {
+            match self {
+                Self::Live => "/pages/live".to_owned(),
+                Self::LongerThanTheFileSystemHolds => format!("/pages/{}", "a".repeat(251)),
+                Self::LiveNotInItsCanonicalSpelling => "/pages/%6Cive".to_owned(),
+            }
+        }
+
+        /// The file of the page below the site root.
+        fn file(self) -> String {
+            match self {
+                Self::Live | Self::LiveNotInItsCanonicalSpelling => "pages/live.html".to_owned(),
+                Self::LongerThanTheFileSystemHolds => format!("pages/{}.html", "a".repeat(251)),
+            }
+        }
+    }
+
+    /// Which of the texts of the fixture a body or a file holds.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Text {
+        /// No body, or no regular file.
+        None,
+        Stored,
+        Rendered,
+        Tampered,
+        Other(String),
+    }
+
+    impl Text {
+        fn of(bytes: Option<&[u8]>) -> Self {
+            let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
+                return Self::None;
+            };
+            let text = String::from_utf8_lossy(bytes);
+            if text.contains(RENDERED) {
+                Self::Rendered
+            } else if text.contains(STORED) {
+                Self::Stored
+            } else if text.contains(TAMPERED) {
+                Self::Tampered
+            } else {
+                Self::Other(text.into_owned())
+            }
+        }
+    }
+
+    /// What the request gets, and what it leaves.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Answer {
+        status: StatusCode,
+        body: Text,
+        /// The renders of the page that the request started.
+        renders: usize,
+        /// The regeneration streams of the page that its renders installed.
+        streams: usize,
+        /// What the file of the page holds once the request is answered.
+        file: Text,
+        /// The lines of the static runtime of the route.
+        reports: Vec<String>,
+    }
+
+    /// Gives the mode `0o755` back to each path when it drops, so that the
+    /// site root of the fixture can be removed.
+    struct Permitted(Vec<PathBuf>);
+
+    impl Drop for Permitted {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
+    /// Takes every permission from `path`, and fails the specification when
+    /// the process can still open it.
+    fn deny(path: &Path, permitted: &mut Permitted) {
+        permitted.0.push(path.to_path_buf());
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            fs::File::open(path)
+                .map(|_| ())
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::PermissionDenied),
+            "the fixture must deny {} to the process",
+            path.display()
+        );
+    }
+
+    /// The route `/pages/*tail` with one regeneration stream, counting its
+    /// renders and the streams that they install.
+    fn view(renders: Arc<AtomicUsize>, streams: Arc<AtomicUsize>) -> impl IntoView + use<> {
+        let route = StaticRoute::new().regenerate(move |_| {
+            streams.fetch_add(1, Ordering::SeqCst);
+            futures::stream::pending::<()>()
+        });
+        view! {
+            <Router><Routes fallback=|| "missing">
+                <LeptosRoute path=path!("/pages/*tail") ssr=SsrMode::Static(route)
+                    view=move || {
+                        renders.fetch_add(1, Ordering::SeqCst);
+                        RENDERED
+                    }/>
+            </Routes></Router>
+        }
+    }
+
+    /// Publishes [`STORED`] as the page `/pages/live` in the directory
+    /// `pages`, whose metadata record is `metadata`.
+    async fn store_pair(options: &LeptosOptions, pages: &Path, metadata: &Path) {
+        publish(options, None, &Name::Live.path(), STORED.to_owned())
+            .await
+            .unwrap();
+        assert!(metadata.is_file() && pages.join(PUBLICATION_LOCK).is_file());
+    }
+
+    async fn answer(
+        site: Site,
+        planted: Planted,
+        name: Name,
+        method: Method,
+        at_read: AtRead,
+    ) -> Answer {
+        let temp = temp_site_root("stored_page_outcome");
+        let mut permitted = Permitted(Vec::new());
+        let root = match site {
+            Site::Existing => {
+                fs::create_dir(temp.join("site")).unwrap();
+                temp.join("site")
+            }
+            Site::NotYetMade => temp.join("site"),
+            Site::InADirectoryWithoutPermissions => {
+                fs::create_dir_all(temp.join("locked/site")).unwrap();
+                temp.join("locked/site")
+            }
+            Site::BelowARegularFile => {
+                fs::write(temp.join("file"), STORED).unwrap();
+                temp.join("file/site")
+            }
+        };
+        let options = LeptosOptions::builder()
+            .output_name("stored_page_outcome")
+            .site_root(root.to_string_lossy().into_owned())
+            .build();
+        let pages = root.join("pages");
+        // The files of the page `/pages/live`, which the fixture plants, and
+        // the file of the page that the request names.
+        let live = root.join(Name::Live.file());
+        let metadata = pages.join(METADATA_DIRECTORY).join("live.html");
+        let file = root.join(name.file());
+        let pair = || store_pair(&options, &pages, &metadata);
+        // Armed before the files are planted: the path that names the start
+        // of a read resolves through the directory of the page.
+        let _reads = AtRead::at_reads(&file, &[at_read]);
+        match planted {
+            Planted::Nothing => {}
+            Planted::ARegularFileAtTheDirectory => fs::write(&pages, STORED).unwrap(),
+            Planted::ThePair => pair().await,
+            Planted::TheHtmlWithoutMetadata => {
+                fs::create_dir(&pages).unwrap();
+                fs::write(&live, STORED).unwrap();
+            }
+            Planted::TheHtmlWithoutMetadataWithoutPermissions => {
+                fs::create_dir(&pages).unwrap();
+                fs::write(&live, STORED).unwrap();
+                deny(&live, &mut permitted);
+            }
+            Planted::TheHtmlNoLongerMatchingItsMetadata => {
+                pair().await;
+                fs::write(&live, TAMPERED).unwrap();
+            }
+            Planted::AMetadataRecordThatDoesNotParse => {
+                pair().await;
+                fs::write(&metadata, "not a record").unwrap();
+            }
+            Planted::ADirectoryAtTheHtml => fs::create_dir_all(&live).unwrap(),
+            Planted::ThePairWithAnHtmlWithoutPermissions => {
+                pair().await;
+                deny(&live, &mut permitted);
+            }
+            Planted::ThePairWithAMetadataRecordWithoutPermissions => {
+                pair().await;
+                deny(&metadata, &mut permitted);
+            }
+            Planted::ThePairWithAPublicationLockWithoutPermissions => {
+                pair().await;
+                deny(&pages.join(PUBLICATION_LOCK), &mut permitted);
+            }
+            Planted::ThePairInADirectoryWithoutPermissions => {
+                pair().await;
+                deny(&pages, &mut permitted);
+            }
+        }
+        if let Site::InADirectoryWithoutPermissions = site {
+            deny(&temp.join("locked"), &mut permitted);
+        }
+        let renders = Arc::new(AtomicUsize::new(0));
+        let streams = Arc::new(AtomicUsize::new(0));
+        let app_fn = {
+            let (renders, streams) = (renders.clone(), streams.clone());
+            move || view(renders.clone(), streams.clone())
+        };
+        let routes = crate::generate_route_list(app_fn.clone());
+        let reports =
+            crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
+        let app = test::init_service(
+            App::new()
+                .state(options.clone())
+                .leptos_routes(routes, app_fn),
+        )
+        .await;
+        let before = renders.load(Ordering::SeqCst);
+        let response = test::call_service(
+            &app,
+            test::TestRequest::with_uri(&name.path())
+                .method(method)
+                .to_request(),
+        )
+        .await;
+        let status = response.status();
+        let body = test::read_body(response).await;
+        drop(permitted);
+        Answer {
+            status,
+            body: Text::of(Some(&body)),
+            renders: renders.load(Ordering::SeqCst) - before,
+            streams: streams.load(Ordering::SeqCst),
+            file: Text::of(fs::read(&file).ok().as_deref()),
+            reports: reports.notes(),
+        }
+    }
+
+    /// The answer of a read that failed: an empty `500` without a render,
+    /// the files as the fixture left them, and the line `reported`.
+    fn a_500_without_a_render(file: Text, reported: &str) -> Answer {
+        Answer {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            body: Text::None,
+            renders: 0,
+            streams: 0,
+            file,
+            reports: vec![format!(
+                "static page /pages/live could not be served: {reported}"
+            )],
+        }
+    }
+
+    /// The answer of one render of the page whose publication fails: an
+    /// empty `500`, and the lines `reported`.
+    fn a_500_after_a_render(reported: &[&str]) -> Answer {
+        Answer {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            body: Text::None,
+            renders: 1,
+            streams: 1,
+            file: Text::None,
+            reports: reported.iter().map(|line| (*line).to_owned()).collect(),
+        }
+    }
+
+    /// The answer of one render of the page that its publication stores,
+    /// after the lines `reported`.
+    fn a_published_render(reported: &[&str]) -> Answer {
+        Answer {
+            status: StatusCode::OK,
+            body: Text::Rendered,
+            renders: 1,
+            streams: 1,
+            file: Text::Rendered,
+            reports: reported.iter().map(|line| (*line).to_owned()).collect(),
+        }
+    }
+
+    /// The answer of the stored page, without a render.
+    fn the_stored_page() -> Answer {
+        Answer {
+            status: StatusCode::OK,
+            body: Text::Stored,
+            renders: 0,
+            streams: 0,
+            file: Text::Stored,
+            reports: Vec::new(),
+        }
+    }
+
+    const DENIED: &str = "Permission denied (os error 13)";
+    const INCOMPLETE: &str =
+        "static page read did not complete: its blocking task panicked or its thread pool stopped";
+
+    lets_expect! {
+        expect(run_ntex(answer(site, planted, name, method, at_read))) as the_stored_page_outcome {
+            let site = Site::Existing;
+            let planted = Planted::Nothing;
+            let name = Name::Live;
+            let method = Method::GET;
+            let at_read = AtRead::Nothing;
+
+            to renders_and_publishes_the_page { equal(a_published_render(&[])) }
+            when the_site_root_is_not_made_yet {
+                let site = Site::NotYetMade;
+                to renders_and_publishes_the_page { equal(a_published_render(&[])) }
+            }
+            when the_site_root_is_in_a_directory_without_permissions {
+                let site = Site::InADirectoryWithoutPermissions;
+                to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::None, DENIED)) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::None, DENIED)) }
+                }
+            }
+            when the_site_root_is_below_a_regular_file {
+                let site = Site::BelowARegularFile;
+                to fails_before_the_page_renders {
+                    equal(Answer {
+                        status: StatusCode::INTERNAL_SERVER_ERROR,
+                        body: Text::None,
+                        renders: 0,
+                        streams: 0,
+                        file: Text::None,
+                        reports: vec!["static generation of /pages/live failed: Not a directory (os error 20)".to_owned()],
+                    })
+                }
+            }
+            when a_regular_file_is_at_the_name_of_the_directory_of_the_page {
+                let planted = Planted::ARegularFileAtTheDirectory;
+                to renders_the_page_and_fails_its_publication {
+                    equal(a_500_after_a_render(&["static generation of /pages/live failed: Not a directory (os error 20)"]))
+                }
+            }
+            when the_pair_is_stored {
+                let planted = Planted::ThePair;
+                to serves_it_without_a_render { equal(the_stored_page()) }
+                when another_page_is_named_longer_than_the_file_system_holds {
+                    let name = Name::LongerThanTheFileSystemHolds;
+                    to renders_the_page_and_fails_its_publication {
+                        equal(a_500_after_a_render(&[&format!(
+                            "static generation of /pages/{} failed: {}",
+                            "a".repeat(251),
+                            io::Error::from_raw_os_error(rustix::io::Errno::NAMETOOLONG.raw_os_error()),
+                        )]))
+                    }
+                }
+                when the_blocking_task_of_the_read_panics {
+                    let at_read = AtRead::ItsTaskPanics;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, INCOMPLETE)) }
+                    when the_method_is_head {
+                        let method = Method::HEAD;
+                        to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, INCOMPLETE)) }
+                    }
+                }
+            }
+            when the_html_is_stored_without_metadata {
+                let planted = Planted::TheHtmlWithoutMetadata;
+                to serves_it_without_a_render { equal(the_stored_page()) }
+                when it_has_no_permissions {
+                    let planted = Planted::TheHtmlWithoutMetadataWithoutPermissions;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                    when the_method_is_head {
+                        let method = Method::HEAD;
+                        to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                    }
+                }
+            }
+            when the_html_no_longer_matches_its_metadata {
+                let planted = Planted::TheHtmlNoLongerMatchingItsMetadata;
+                to renders_and_publishes_the_page_over_it {
+                    equal(a_published_render(&["static page /pages/live could not be served: inconsistent static representation"]))
+                }
+            }
+            when the_metadata_record_does_not_parse {
+                let planted = Planted::AMetadataRecordThatDoesNotParse;
+                to renders_and_publishes_the_page_over_it {
+                    equal(a_published_render(&["static page /pages/live could not be served: expected ident at line 1 column 2"]))
+                }
+            }
+            when a_directory_is_at_the_name_of_the_html {
+                let planted = Planted::ADirectoryAtTheHtml;
+                to renders_the_page_and_fails_its_publication {
+                    equal(a_500_after_a_render(&["static page /pages/live could not be served: not a regular file", "static generation of /pages/live failed: Is a directory (os error 21)"]))
+                }
+            }
+            when the_html_has_no_permissions {
+                let planted = Planted::ThePairWithAnHtmlWithoutPermissions;
+                to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                }
+                when the_path_is_not_in_its_canonical_spelling {
+                    let name = Name::LiveNotInItsCanonicalSpelling;
+                    to is_a_404_without_a_read {
+                        equal(Answer { status: StatusCode::NOT_FOUND, body: Text::None, renders: 0, streams: 0, file: Text::Stored, reports: Vec::new() })
+                    }
+                }
+            }
+            when the_metadata_record_has_no_permissions {
+                let planted = Planted::ThePairWithAMetadataRecordWithoutPermissions;
+                to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                }
+            }
+            when the_publication_lock_has_no_permissions {
+                let planted = Planted::ThePairWithAPublicationLockWithoutPermissions;
+                to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                }
+            }
+            when the_directory_of_the_page_has_no_permissions {
+                let planted = Planted::ThePairInADirectoryWithoutPermissions;
+                to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to is_a_reported_500_without_a_render { equal(a_500_without_a_render(Text::Stored, DENIED)) }
+                }
+            }
+        }
+    }
+}

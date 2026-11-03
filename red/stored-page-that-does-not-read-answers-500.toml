@@ -1,4 +1,4 @@
-about = "a request for a static page whose stored file does not read is answered with 500 instead of a render of the page"
+about = "a request for a static page whose stored HTML no longer matches its metadata is answered with 500 instead of a render of the page"
 spec = "src/static_routes/work_specs.rs"
 target = "lib"
 fails = [
@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            if !matches!(stored, Stored::Page(..)) {\n"
-replace = "            if matches!(stored, Stored::Absent) {\n"
+find = "                Stored::Failed(_) => return Reply::refused(Refusal::StaticUnavailable, None),\n                Stored::Absent | Stored::Damaged(_) => {\n"
+replace = "                Stored::Failed(_) | Stored::Damaged(_) => {\n                    return Reply::refused(Refusal::StaticUnavailable, None);\n                }\n                Stored::Absent => {\n"

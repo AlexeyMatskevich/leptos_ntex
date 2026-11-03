@@ -1,0 +1,13 @@
+about = "the handler of a static route renders the page when the read of its stored page fails or its blocking task panics"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_stored_page_that_cannot_be_read::to_fails",
+    "static_routes::report_specs::expect_a_request_for_a_static_page::when_the_page_is_stored::when_its_read_fails::to_fails",
+    "static_routes::report_specs::expect_a_request_for_a_static_page::when_the_page_is_stored::when_the_task_of_its_read_panics::to_fails",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                Stored::Failed(_) => return Reply::refused(Refusal::StaticUnavailable, None),\n                Stored::Absent | Stored::Damaged(_) => {\n"
+replace = "                Stored::Absent | Stored::Damaged(_) | Stored::Failed(_) => {\n"

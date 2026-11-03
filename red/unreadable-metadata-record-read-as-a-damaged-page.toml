@@ -1,0 +1,12 @@
+about = "a read of a stored page takes a metadata record whose mode is 000 for a damaged page, so the handler of a static route renders the page"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_metadata_record_has_no_permissions::to_is_a_reported_500_without_a_render",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_metadata_record_has_no_permissions::when_the_method_is_head::to_is_a_reported_500_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                OpenFault::Failed(error) => Unread::Failed(error),\n"
+replace = "                OpenFault::Failed(error) => Unread::Damaged(error),\n"

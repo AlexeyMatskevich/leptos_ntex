@@ -1,9 +1,11 @@
-about = "a stored static page that cannot be read is rendered again without a report"
+about = "a stored static page that cannot be read is not reported"
 spec = "src/static_routes/report_specs.rs"
 target = "lib"
-fails = ["static_routes::report_specs::expect_a_stored_page_that_cannot_be_read::to_is_reported_with_its_page"]
+fails = [
+    "static_routes::report_specs::expect_a_stored_page_that_cannot_be_read::to_is_reported_with_its_page",
+]
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "    if let Stored::Unreadable(error) = &stored {\n        runtime.emit(&Report::Unserved {\n            path: page.clone(),\n            error: error.clone(),\n        });\n    }\n"
+find = "    if let Stored::Damaged(error) | Stored::Failed(error) = &stored {\n        runtime.emit(&Report::Unserved {\n            path: page.clone(),\n            error: error.to_string(),\n        });\n    }\n"
 replace = "    let _ = (runtime, page);\n"

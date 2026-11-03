@@ -1,0 +1,12 @@
+about = "a read of a stored page takes only the error kind NotFound for an absent page, and the errors of a name below a regular file or longer than the file system holds for a damaged page, so a request reports the read"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_a_regular_file_is_at_the_name_of_the_directory_of_the_page::to_renders_the_page_and_fails_its_publication",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_pair_is_stored::when_another_page_is_named_longer_than_the_file_system_holds::to_renders_the_page_and_fails_its_publication",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            OpenFault::Absent(error) => Self::Absent(error),\n"
+replace = "            OpenFault::Absent(error) if error.kind() == io::ErrorKind::NotFound => Self::Absent(error),\n            OpenFault::Absent(error) => Self::Damaged(error),\n"

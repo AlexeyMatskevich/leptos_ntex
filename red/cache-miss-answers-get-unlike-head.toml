@@ -1,17 +1,19 @@
 about = "a cache miss of a static page that GET requested adds a vary line to the response that it reads from the published page, so the response to GET of a cache miss differs from the response to HEAD of a cache miss in a header field that HEAD repeats"
 spec = "src/tests/reply_contract.rs"
 target = "lib"
-fails = ["tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get"]
+fails = [
+    "tests::reply_contract::expect_the_entries_answering_get_and_head::to_head_repeats_get",
+]
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            if !matches!(stored, Stored::Page(..)) {\n"
-replace = "            let mut missed_get = false;\n            if !matches!(stored, Stored::Page(..)) {\n"
+find = "            let stored = match first {\n"
+replace = "            let mut missed_get = false;\n            let stored = match first {\n"
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                            open_static_response(&runtime, &page, (held, root), file_path).await;\n"
-replace = "                            open_static_response(&runtime, &page, (held, root), file_path).await;\n                        missed_get = req.method() == ntex::http::Method::GET;\n"
+find = "                            open_static_response(&runtime, &page, (held, root), file_path).await\n"
+replace = "                            missed_get = req.method() == ntex::http::Method::GET;\n                            open_static_response(&runtime, &page, (held, root), file_path).await\n"
 
 [[edit]]
 file = "src/static_routes.rs"

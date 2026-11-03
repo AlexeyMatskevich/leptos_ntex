@@ -1,0 +1,11 @@
+about = "a read of a stored page takes a metadata entry that is a link whose target is longer than the file system holds for a failed read, so the handler of a static route answers 500 instead of rendering the page"
+spec = "tests/static_namespace.rs"
+target = "static_namespace"
+fails = [
+    "metadata_namespace::expect_metadata_namespace_representation::when_the_entry_has_an_invalid_target::to_regenerates_the_representation",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                OpenFault::Absent(error) | OpenFault::Refused(error) => Unread::Damaged(error),\n"
+replace = "                OpenFault::Absent(error) | OpenFault::Refused(error) => Unread::Failed(error),\n"
