@@ -573,7 +573,8 @@ fn scope_report(end: ScopeEnd, ended: Unreported) -> Option<Report> {
 pub(super) enum NotAdmitted {
     /// The resolved path cannot name the file of a static page.
     InvalidPath,
-    /// Blocking work needed before admission did not complete.
+    /// Blocking work needed before admission did not complete, or the start
+    /// of generation into the site root was refused.
     Fault(StaticPolicyError),
     /// No request scope is open on this thread to own a new work.
     NoScope(RequestAccessError),

@@ -1,0 +1,12 @@
+about = "The lease of generation without a policy is not returned when the runtime that holds it is dropped, so the site root refuses the installation of a policy for the rest of the process"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_a_cache_miss_starts_the_generation::when_the_generation_starts_before_the_open::when_it_has_ended_and_its_routes_were_dropped::to_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_try_generate_starts_the_generation::when_the_generation_starts_before_the_open::when_it_has_ended_and_its_routes_were_dropped::to_installs_the_policy",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "impl Drop for UnmanagedLease {\n    fn drop(&mut self) {\n        end_use(&self.0, |entry| &mut entry.unmanaged);\n    }\n}\n"
+replace = "impl Drop for UnmanagedLease {\n    fn drop(&mut self) {}\n}\n"

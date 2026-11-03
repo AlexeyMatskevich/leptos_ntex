@@ -869,6 +869,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `site_pkg_dir` `pkg`, 0.8.0 answered `GET /app/pkg/app.js` with 404 inside
   `scope("/app")`, and looked for the file `pkg/pkg/app.js` of the site root
   for `GET /pkg/pkg/app.js` inside `scope("/pkg")`.
+- Keep the installation of a policy and generation without a policy in one
+  site root apart within a process. `StaticRoutePolicy::open` returns
+  `StaticPolicyError::AlreadyStarted`, without writing the policy, when a
+  runtime of this process has started generating into that site root without
+  a policy (the rustdoc of `StaticRoutePolicy::open` says for how long), and
+  generation that a cache miss or `StaticRouteGenerator::try_generate` starts
+  without a policy into a site root that an installation by
+  `StaticRoutePolicy::open` of this process took first fails with
+  `StaticStorageError::BindingRequired` before the page renders (the rustdoc
+  of `BindingRequired` says until when). In 0.8.0
+  `StaticRoutePolicy::open` did not check whether a runtime of the process
+  had started generating into its site root without a policy, and the start
+  of generation without a policy did not check for a running installation;
+  a runtime that had started generating without a policy into a site root
+  whose path resolved then could not bind a policy installed there
+  afterwards, and its later publications into that site root failed with
+  `StaticStorageError::BindingRequired`.
 
 ### Changed
 
@@ -1341,15 +1358,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into the kept directory now fails. After the root symlink was
   re-pointed, 0.8.0 also started generating without the policy bound for
   the root before.
-  `StaticRoutePolicy::configure_routes` now refuses with
+  `StaticRoutePolicy::open` now refuses with
   `StaticPolicyError::AlreadyStarted` a policy for a `site_root` that did
   not exist, or that was spelled through a directory that did not exist
-  and `..`, when a cache miss or `try_generate` started generating into it;
-  0.8.0 bound it, and for such a spelling it also rendered the page without
-  the policy bound before for the directory that the spelling names. A cache
-  miss or a page of `try_generate` whose `site_root` cannot be resolved
-  because it is below a regular file or below a directory that the process
-  cannot search fails before its page renders; 0.8.0 rendered the page.
+  and `..`, when a cache miss or `try_generate` of the same process started
+  generating into it (the rustdoc of `StaticRoutePolicy::open` says for how
+  long); 0.8.0 bound it, and for such a spelling it also rendered the page
+  without the policy bound before for the directory that the spelling names.
+  A cache miss or a page of `try_generate` whose `site_root` cannot be
+  resolved because it is below a regular file or below a directory that the
+  process cannot search fails before its page renders; 0.8.0 rendered the
+  page.
 
 ### Removed
 

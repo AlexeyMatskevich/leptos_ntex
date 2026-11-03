@@ -403,7 +403,11 @@ impl StaticRuntime {
             Ok(found) => found,
             Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into()),
         };
-        let policy = self.policy.lock().or_poisoned().start(&root);
+        let started = self.policy.lock().or_poisoned().start(&root);
+        let policy = match started {
+            Ok(policy) => policy,
+            Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into()),
+        };
         let route = artifact.route().clone();
         let callbacks = RenderTemplate {
             options,
@@ -468,6 +472,19 @@ impl StaticRuntime {
             }
         }
     }
+}
+
+/// The outcome of the start of generation into its site root for one call
+/// of [`StaticRouteGenerator::try_generate`].
+enum GenerationStart {
+    /// The site root does not resolve; each render of a page resolves it
+    /// again.
+    Unresolved,
+    /// The runtime refused the start; each page whose path can name the file
+    /// of a static page fails with the refusal without its render.
+    Refused(StaticPolicyError),
+    /// The runtime started, with the policy bound for the root.
+    Started(Option<StaticRoutePolicy>),
 }
 
 /// Allows generating prerendered static HTML for every [`SsrMode::Static`](leptos_router::SsrMode)
@@ -630,11 +647,14 @@ impl StaticRouteGenerator {
                 let routes = routes.clone();
                 Box::new(move |options| {
                     let options = options.clone();
-                    // A root that cannot be resolved fails each of its
-                    // renders, which resolve it again.
-                    let managed = RootKey::of(Path::new(&*options.site_root)).is_ok_and(|root| {
-                        runtime.policy.lock().or_poisoned().start(&root).is_some()
-                    });
+                    let start = match RootKey::of(Path::new(&*options.site_root)) {
+                        Err(_) => GenerationStart::Unresolved,
+                        Ok(root) => match runtime.policy.lock().or_poisoned().start(&root) {
+                            Ok(policy) => GenerationStart::Started(policy),
+                            Err(refusal) => GenerationStart::Refused(refusal),
+                        },
+                    };
+                    let managed = matches!(start, GenerationStart::Started(Some(_)));
                     Box::pin(async move {
                         let life = Life::over(owner, None);
                         // The life is new, so it runs the callback. When the
@@ -672,8 +692,21 @@ impl StaticRouteGenerator {
                             };
                             for path in paths {
                                 let path = path.to_string();
-                                let render = match ArtifactPath::parse(&path) {
-                                    Ok(artifact) => {
+                                let render = match (ArtifactPath::parse(&path), &start) {
+                                    (Ok(_), GenerationStart::Refused(refusal)) => {
+                                        futures::future::Either::Right(futures::future::ready(Err(
+                                            runtime
+                                                .not_admitted(
+                                                    &path.as_str().into(),
+                                                    NotAdmitted::Fault(refusal.clone()),
+                                                )
+                                                .into(),
+                                        )))
+                                    }
+                                    (
+                                        Ok(artifact),
+                                        GenerationStart::Unresolved | GenerationStart::Started(_),
+                                    ) => {
                                         // Its generation starts in the branch.
                                         let render = route_life.work(runtime.render(
                                             Demand::Startup,
@@ -690,7 +723,7 @@ impl StaticRouteGenerator {
                                             })
                                         })
                                     }
-                                    Err(_) => futures::future::Either::Right(
+                                    (Err(_), _) => futures::future::Either::Right(
                                         futures::future::ready(Err(runtime
                                             .not_admitted(
                                                 &path.as_str().into(),

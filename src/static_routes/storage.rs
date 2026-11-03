@@ -1,5 +1,6 @@
 //! Cooperating-process admission for the static publication transaction.
 
+use super::policy::InstallLease;
 use crate::fs_boundary::{
     Anchor, FileLock, LockEntryError, LockError, LockMode, SiteRoot, open_lock_entry,
 };
@@ -75,7 +76,12 @@ pub enum StaticStorageError {
     },
     /// This root already has a different immutable policy.
     PolicyMismatch,
-    /// A publisher must bind the policy already installed for its destination.
+    /// A publisher must bind the policy that is installed for its
+    /// destination; a runtime that starts generating into a site root
+    /// without a policy after an installation by
+    /// [`StaticRoutePolicy::open`](crate::StaticRoutePolicy::open) of this
+    /// process took that root, and before the installation ends, gets this
+    /// error at that start.
     BindingRequired,
     /// The persistent control record is malformed or has an unknown version.
     InvalidPolicy,
@@ -325,17 +331,21 @@ struct StorageInner {
 #[derive(Clone, Debug)]
 pub(super) struct Storage(Arc<StorageInner>);
 impl Storage {
+    /// Installs the policy `limits` into the site root at `root` under
+    /// `lease`, the installation lease of that root.
     pub(super) fn open(
+        lease: &InstallLease,
         root: &Path,
         limits: StaticStorageLimits,
     ) -> Result<Self, StaticStorageError> {
-        Self::open_on(crate::platform::MANAGED_STORAGE, root, limits)
+        Self::open_on(crate::platform::MANAGED_STORAGE, lease, root, limits)
     }
     /// [`Storage::open`] when `supported` is set; otherwise
     /// [`StaticStorageError::UnsupportedPlatform`], returned before an entry is
     /// created. [`Storage::open`] passes [`crate::platform::MANAGED_STORAGE`].
     fn open_on(
         supported: bool,
+        _lease: &InstallLease,
         root: &Path,
         limits: StaticStorageLimits,
     ) -> Result<Self, StaticStorageError> {

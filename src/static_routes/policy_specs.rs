@@ -294,7 +294,8 @@ fn binding(mode: Binding) -> (bool, bool) {
                 .policy
                 .lock()
                 .unwrap()
-                .start(&RootKey::of(&elsewhere).unwrap());
+                .start(&RootKey::of(&elsewhere).unwrap())
+                .unwrap();
         } else if !matches!(mode, Binding::Initial) {
             policy
                 .configure_routes(std::slice::from_ref(&listing))
@@ -306,7 +307,8 @@ fn binding(mode: Binding) -> (bool, bool) {
                 .policy
                 .lock()
                 .unwrap()
-                .start(&RootKey::of(&root).unwrap());
+                .start(&RootKey::of(&root).unwrap())
+                .unwrap();
         }
         let supplied = if matches!(mode, Binding::Conflict) {
             &other
@@ -384,7 +386,9 @@ fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
     let root = crate::tests::temp_site_root("static_policy_opening");
     let path = root.to_path_buf();
     if let Installation::FindsAnotherPolicy = installation {
+        let lease = InstallLease::take(&path).expect("the first policy takes its lease");
         storage::Storage::open(
+            &lease,
             &path,
             StaticStorageLimits::new().with_namespace_entries(1000),
         )
@@ -774,22 +778,17 @@ lets_expect! {
     }
 }
 
+/// The site roots of the specifications of a generation and of the policy
+/// opened for its root.
 #[cfg(all(test, unix))]
-mod start {
-    use super::*;
-    use crate::static_routes::work::Demand;
-    use leptos::prelude::*;
-    use leptos_router::{
-        SsrMode,
-        components::{Route, Router, Routes},
-        path,
-        static_routes::StaticRoute,
-    };
+mod site_root {
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::Arc;
 
     /// The `site_root` of the generation.
     #[derive(Clone, Copy, Debug)]
-    enum Root {
+    pub(super) enum Root {
         /// A directory.
         Present,
         /// A path whose last two directories do not exist.
@@ -808,6 +807,116 @@ mod start {
         /// A path below a directory that its owner cannot search.
         BelowAnUnsearchableDirectory,
     }
+
+    /// Gives the search permission back to a directory before the
+    /// temporary directory of the fixture is removed.
+    struct Searchable(PathBuf);
+    impl Drop for Searchable {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// The paths of a [`Root`] in a temporary directory.
+    pub(super) struct Layout {
+        /// The `site_root` of the generation.
+        pub(super) configured: PathBuf,
+        /// The path at which the policy is opened.
+        pub(super) policy_root: PathBuf,
+        /// For [`Root::Repointed`], the directory that the held root keeps.
+        pub(super) kept: Option<PathBuf>,
+        /// For [`Root::Repointed`], the directory that [`Layout::repoint`]
+        /// points the symlink to.
+        repointed_to: Option<PathBuf>,
+        _held: Option<Arc<crate::fs_boundary::SiteRoot>>,
+        _searchable: Option<Searchable>,
+        _parent: crate::tests::TempSiteRoot,
+    }
+
+    impl Layout {
+        pub(super) fn new(root: Root, name: &str) -> Self {
+            let parent = crate::tests::temp_site_root(name);
+            let (mut kept, mut repointed_to, mut held, mut searchable) = (None, None, None, None);
+            let (configured, policy_root) = match root {
+                Root::Present => {
+                    let site = parent.join("site");
+                    std::fs::create_dir(&site).unwrap();
+                    (site.clone(), site)
+                }
+                Root::Missing => {
+                    let site = parent.join("new/site");
+                    (site.clone(), site)
+                }
+                Root::ThroughMissingDirectory => {
+                    let site = parent.join("site");
+                    std::fs::create_dir(&site).unwrap();
+                    (site.join("missing").join(".."), site)
+                }
+                Root::Alias => {
+                    let site = parent.join("site");
+                    std::fs::create_dir(&site).unwrap();
+                    std::os::unix::fs::symlink(&site, parent.join("alias")).unwrap();
+                    (parent.join("alias"), site)
+                }
+                Root::Repointed => {
+                    let site = parent.join("site");
+                    std::fs::create_dir(parent.join("first")).unwrap();
+                    std::fs::create_dir(parent.join("second")).unwrap();
+                    std::os::unix::fs::symlink(parent.join("first"), &site).unwrap();
+                    held = Some(crate::fs_boundary::SiteRoot::resolve(&site).unwrap());
+                    kept = Some(parent.join("first"));
+                    repointed_to = Some(parent.join("second"));
+                    (site.clone(), site)
+                }
+                Root::BelowAFile => {
+                    std::fs::write(parent.join("file"), "").unwrap();
+                    let site = parent.join("file/site");
+                    (site.clone(), site)
+                }
+                Root::BelowAnUnsearchableDirectory => {
+                    let locked = parent.join("locked");
+                    std::fs::create_dir_all(locked.join("site")).unwrap();
+                    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0))
+                        .unwrap();
+                    searchable = Some(Searchable(locked.clone()));
+                    let site = locked.join("site");
+                    (site.clone(), site)
+                }
+            };
+            Self {
+                configured,
+                policy_root,
+                kept,
+                repointed_to,
+                _held: held,
+                _searchable: searchable,
+                _parent: parent,
+            }
+        }
+
+        /// For [`Root::Repointed`], points the symlink of the site root to
+        /// another directory.
+        pub(super) fn repoint(&self) {
+            if let Some(target) = &self.repointed_to {
+                std::fs::remove_file(&self.configured).unwrap();
+                std::os::unix::fs::symlink(target, &self.configured).unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod start {
+    use super::site_root::{Layout, Root};
+    use super::*;
+    use crate::static_routes::work::Demand;
+    use leptos::prelude::*;
+    use leptos_router::{
+        SsrMode,
+        components::{Route, Router, Routes},
+        path,
+        static_routes::StaticRoute,
+    };
 
     /// What starts the generation.
     #[derive(Clone, Copy, Debug)]
@@ -837,15 +946,6 @@ mod start {
         renders: usize,
     }
 
-    /// Gives the search permission back to a directory before the
-    /// temporary directory of the fixture is removed.
-    struct Searchable(std::path::PathBuf);
-    impl Drop for Searchable {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-
     fn options(root: &Path) -> leptos::config::LeptosOptions {
         leptos::config::LeptosOptions::builder()
             .output_name("static_generation_start")
@@ -867,52 +967,8 @@ mod start {
     }
 
     async fn start(root: Root, starter: Starter, binding: Binding) -> Start {
-        let parent = crate::tests::temp_site_root("static_generation_start");
-        let mut _searchable = None;
-        let mut held = None;
-        let (configured, policy_root) = match root {
-            Root::Present => {
-                let site = parent.join("site");
-                std::fs::create_dir(&site).unwrap();
-                (site.clone(), site)
-            }
-            Root::Missing => {
-                let site = parent.join("new/site");
-                (site.clone(), site)
-            }
-            Root::ThroughMissingDirectory => {
-                let site = parent.join("site");
-                std::fs::create_dir(&site).unwrap();
-                (site.join("missing").join(".."), site)
-            }
-            Root::Alias => {
-                let site = parent.join("site");
-                std::fs::create_dir(&site).unwrap();
-                std::os::unix::fs::symlink(&site, parent.join("alias")).unwrap();
-                (parent.join("alias"), site)
-            }
-            Root::Repointed => {
-                let site = parent.join("site");
-                std::fs::create_dir(parent.join("first")).unwrap();
-                std::fs::create_dir(parent.join("second")).unwrap();
-                std::os::unix::fs::symlink(parent.join("first"), &site).unwrap();
-                held = Some(crate::fs_boundary::SiteRoot::resolve(&site).unwrap());
-                (site.clone(), site)
-            }
-            Root::BelowAFile => {
-                std::fs::write(parent.join("file"), "").unwrap();
-                let site = parent.join("file/site");
-                (site.clone(), site)
-            }
-            Root::BelowAnUnsearchableDirectory => {
-                let locked = parent.join("locked");
-                std::fs::create_dir_all(locked.join("site")).unwrap();
-                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o0)).unwrap();
-                _searchable = Some(Searchable(locked.clone()));
-                let site = locked.join("site");
-                (site.clone(), site)
-            }
-        };
+        let layout = Layout::new(root, "static_generation_start");
+        let (configured, policy_root) = (&layout.configured, &layout.policy_root);
         let renders = Arc::new(AtomicUsize::new(0));
         let app_fn = {
             let renders = renders.clone();
@@ -950,23 +1006,20 @@ mod start {
         let runtime = routes[0].runtime.clone();
         let mut bound = None;
         if let Binding::BeforeTheStart = binding {
-            bound = Some(bind(&policy_root, &routes).await);
+            bound = Some(bind(policy_root, &routes).await);
         }
-        if let Root::Repointed = root {
-            std::fs::remove_file(&configured).unwrap();
-            std::os::unix::fs::symlink(parent.join("second"), &configured).unwrap();
-        }
+        layout.repoint();
         renders.store(0, Ordering::SeqCst);
         let generated = match generator {
             Some(generator) => generator
-                .try_generate(&options(&configured))
+                .try_generate(&options(configured))
                 .await
                 .map(|report| report.completed)
                 .map_err(|error| error.failures()[0].1.to_string()),
             None => runtime
                 .render(
                     Demand::Request,
-                    options(&configured),
+                    options(configured),
                     "/page".into(),
                     app_fn,
                     || {},
@@ -978,9 +1031,8 @@ mod start {
         };
         let renders = renders.load(Ordering::SeqCst);
         if let Binding::AfterTheStart = binding {
-            bound = Some(bind(&policy_root, &routes).await);
+            bound = Some(bind(policy_root, &routes).await);
         }
-        drop(held);
         Start {
             generated,
             bound,
@@ -1093,6 +1145,541 @@ mod start {
                     let root = Root::BelowAnUnsearchableDirectory;
                     to fails_before_rendering { equal(unresolved("Permission denied (os error 13)")) }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod installation {
+    use super::site_root::{Layout, Root};
+    use super::*;
+    use crate::checkpoint::{
+        AsyncAction, AsyncStep, BlockingAction, BlockingStep, Key, arm_async, arm_blocking,
+    };
+    use crate::static_routes::work::Demand;
+    use crate::tests::support::gate::gate;
+    use futures::future::BoxFuture;
+    use leptos::prelude::*;
+    use leptos_router::{
+        SsrMode,
+        components::{Route, Router, Routes},
+        path,
+        static_routes::StaticRoute,
+    };
+
+    /// What starts a generation into the site root without a policy.
+    #[derive(Clone, Copy, Debug)]
+    enum Starter {
+        /// `try_generate` of a generator of the static route `/page`.
+        TryGenerate,
+        /// A cache miss of the page `/page`.
+        CacheMiss,
+        /// A cache miss of the page `/page` on the runtime that listings
+        /// composed by hand share, which lives as long as the process.
+        SharedCacheMiss,
+    }
+
+    /// When the generation without a policy starts, as seen from
+    /// `StaticRoutePolicy::open` of its site root, and what is left of it
+    /// when the open runs.
+    #[derive(Clone, Copy, Debug)]
+    enum Moment {
+        /// Before the open, which runs while the render of the generation
+        /// has returned and its page is not published.
+        BeforeWhileItRuns,
+        /// Before the open, which runs after the generation ended, while
+        /// the routes of its runtime live.
+        BeforeAfterItEnded,
+        /// Before the open, which runs after the generation ended and the
+        /// routes of its runtime were dropped.
+        BeforeItsRuntimeWasDropped,
+        /// While the open has taken its site root and has not written the
+        /// policy.
+        DuringTheOpen,
+        /// While the open has taken its site root and has not written the
+        /// policy, with the page of the generation starting after the open
+        /// returned.
+        DuringTheOpenWithItsPageAfter,
+        /// After the open returned.
+        AfterTheOpen,
+    }
+
+    /// What the open, the generation and what follows them gave.
+    #[derive(Debug, PartialEq)]
+    struct Outcome {
+        /// The outcome of the open, by the message of its error.
+        opened: Result<(), String>,
+        /// Whether the control file of the directory into which the open
+        /// installs the policy holds a policy record after the open and the
+        /// generation.
+        installed: bool,
+        /// The completed pages of the generation, or the message of its
+        /// error.
+        generated: Result<usize, String>,
+        /// The renders of the page in the generation.
+        renders: usize,
+        /// The binding of the opened policy, which allows no render, for the
+        /// runtime of the generation; `None` when the open failed or the
+        /// routes of the runtime were dropped.
+        bound: Option<Result<(), String>>,
+        /// A cache miss of the page on the runtime of the generation after
+        /// the binding; `None` when its routes were dropped.
+        again: Option<Result<usize, String>>,
+    }
+
+    fn options(root: &Path) -> leptos::config::LeptosOptions {
+        leptos::config::LeptosOptions::builder()
+            .output_name("static_policy_installation")
+            .site_root(root.to_string_lossy().into_owned())
+            .build()
+    }
+
+    /// What the static parameters of `/page` await once, before they
+    /// resolve to none.
+    type Params = Arc<std::sync::Mutex<Option<BoxFuture<'static, ()>>>>;
+
+    fn app(
+        renders: Arc<AtomicUsize>,
+        params: Params,
+    ) -> impl Fn() -> AnyView + Clone + Send + 'static {
+        move || {
+            let renders = renders.clone();
+            let params = params.clone();
+            let route = StaticRoute::new().prerender_params(move || {
+                let first = params.lock().unwrap().take();
+                async move {
+                    if let Some(first) = first {
+                        first.await;
+                    }
+                    leptos_router::static_routes::StaticParamsMap::new()
+                }
+            });
+            view! {
+                <Router>
+                    <Routes fallback=|| ()>
+                        <Route
+                            path=path!("/page")
+                            ssr=SsrMode::Static(route)
+                            view=move || {
+                                renders.fetch_add(1, Ordering::SeqCst);
+                                "page"
+                            }
+                        />
+                    </Routes>
+                </Router>
+            }
+            .into_any()
+        }
+    }
+
+    /// The routes of a runtime that no policy is bound for, and the
+    /// generator of `try_generate` until its call.
+    struct Unbound {
+        routes: Vec<crate::routes::NtexRouteListing>,
+        generator: Option<crate::StaticRouteGenerator>,
+        renders: Arc<AtomicUsize>,
+        params: Params,
+    }
+
+    impl Unbound {
+        fn new(starter: Starter, renders: Arc<AtomicUsize>) -> Self {
+            // A route of the adapter runs `process` when it is registered,
+            // before a cache miss reaches its runtime.
+            crate::entry::process();
+            let params = Params::default();
+            match starter {
+                Starter::TryGenerate => {
+                    let (routes, generator) =
+                        crate::generate_route_list_with_ssg(app(renders.clone(), params.clone()));
+                    Self {
+                        routes,
+                        generator: Some(generator),
+                        renders,
+                        params,
+                    }
+                }
+                Starter::CacheMiss => Self {
+                    routes: vec![crate::routes::NtexRouteListing {
+                        runtime: Arc::new(StaticRuntime::default()),
+                        ..Default::default()
+                    }],
+                    generator: None,
+                    renders,
+                    params,
+                },
+                Starter::SharedCacheMiss => Self {
+                    routes: vec![crate::routes::NtexRouteListing {
+                        runtime: StaticRuntime::shared(),
+                        ..Default::default()
+                    }],
+                    generator: None,
+                    renders,
+                    params,
+                },
+            }
+        }
+
+        /// The generation that `Starter` names.
+        async fn generate(
+            &mut self,
+            options: &leptos::config::LeptosOptions,
+        ) -> Result<usize, String> {
+            match self.generator.take() {
+                Some(generator) => generator
+                    .try_generate(options)
+                    .await
+                    .map(|report| report.completed)
+                    .map_err(|error| error.failures()[0].1.to_string()),
+                None => self.miss(options).await,
+            }
+        }
+
+        /// A cache miss of `/page` on the runtime of the routes.
+        async fn miss(&self, options: &leptos::config::LeptosOptions) -> Result<usize, String> {
+            self.routes[0]
+                .runtime
+                .render(
+                    Demand::Request,
+                    options.clone(),
+                    "/page".into(),
+                    app(self.renders.clone(), self.params.clone()),
+                    || {},
+                    Vec::new(),
+                )
+                .await
+                .map(|_| 1)
+                .map_err(|failure| failure.error.to_string())
+        }
+    }
+
+    async fn open(root: &Path) -> Result<StaticRoutePolicy, String> {
+        StaticRoutePolicy::open(
+            root,
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new().with_renders(0),
+        )
+        .await
+        .map_err(|error| error.to_string())
+    }
+
+    /// The directory into which the open at the path of the policy of
+    /// `layout` installs the policy.
+    fn installs_into(root: Root, layout: &Layout) -> &Path {
+        match root {
+            Root::Present | Root::Missing | Root::ThroughMissingDirectory | Root::Alias => {
+                &layout.policy_root
+            }
+            Root::Repointed => layout.kept.as_deref().unwrap(),
+            // `RootKey::of` fails for these roots, so neither side takes a
+            // lease: `InstallLease::take` returns its error before it takes
+            // one, and `StaticRuntime::render` and the generation of
+            // `StaticRouteGenerator::with_runtime` do not start a root
+            // without its key. The table of `start` holds their outcomes.
+            Root::BelowAFile | Root::BelowAnUnsearchableDirectory => {
+                panic!("the table of the installation has no row for {root:?}: no lease is taken")
+            }
+        }
+    }
+
+    async fn installation(starter: Starter, moment: Moment, root: Root) -> Outcome {
+        let layout = Layout::new(root, "static_policy_installation");
+        let installs_into = installs_into(root, &layout);
+        layout.repoint();
+        let (configured, named) = (&layout.configured, &layout.policy_root);
+        let options = options(configured);
+        let renders = Arc::new(AtomicUsize::new(0));
+        let mut unbound = Some(Unbound::new(starter, renders.clone()));
+        let generation = unbound.as_mut().unwrap();
+        let (opened, generated) = match moment {
+            Moment::BeforeWhileItRuns => {
+                let (mut held, pass) = gate();
+                let _armed = arm_async(
+                    AsyncStep::RenderReturned,
+                    Key::path(configured),
+                    AsyncAction::Hold(pass),
+                );
+                let opening = async {
+                    held.reached("the render of the generation returns").await;
+                    let opened = open(named).await;
+                    held.open();
+                    opened
+                };
+                let (generated, opened) = futures::join!(generation.generate(&options), opening);
+                (opened, generated)
+            }
+            Moment::BeforeAfterItEnded => {
+                let generated = generation.generate(&options).await;
+                (open(named).await, generated)
+            }
+            Moment::BeforeItsRuntimeWasDropped => {
+                let generated = generation.generate(&options).await;
+                unbound = None;
+                (open(named).await, generated)
+            }
+            Moment::DuringTheOpen => {
+                let (mut held, pass) = gate();
+                let _armed = arm_blocking(
+                    BlockingStep::PolicyStorageOpening,
+                    Key::path(named),
+                    BlockingAction::Hold(pass),
+                );
+                let generating = async {
+                    held.reached("the open of the storage starts").await;
+                    let generated = generation.generate(&options).await;
+                    held.open();
+                    generated
+                };
+                futures::join!(open(named), generating)
+            }
+            Moment::DuringTheOpenWithItsPageAfter => {
+                match starter {
+                    Starter::TryGenerate => {}
+                    // A cache miss starts generating in the render of its
+                    // page (`StaticRuntime::render`), so its page cannot
+                    // start after its start.
+                    Starter::CacheMiss | Starter::SharedCacheMiss => {
+                        panic!("{starter:?} has no page that starts after its start")
+                    }
+                }
+                let (mut held, pass) = gate();
+                let _armed = arm_blocking(
+                    BlockingStep::PolicyStorageOpening,
+                    Key::path(named),
+                    BlockingAction::Hold(pass),
+                );
+                let (returned, open_returned) = futures::channel::oneshot::channel();
+                let opening = async {
+                    let opened = open(named).await;
+                    let _ = returned.send(());
+                    opened
+                };
+                let generating = async {
+                    held.reached("the open of the storage starts").await;
+                    // `try_generate` starts generating when it is first
+                    // polled, and then resolves the static parameters of
+                    // `/page`, which let the open write the policy and await
+                    // its return before the page starts.
+                    *generation.params.lock().unwrap() = Some(Box::pin(async move {
+                        held.open();
+                        let _ = open_returned.await;
+                    }));
+                    generation.generate(&options).await
+                };
+                futures::join!(opening, generating)
+            }
+            Moment::AfterTheOpen => {
+                let opened = open(named).await;
+                (opened, generation.generate(&options).await)
+            }
+        };
+        let renders = renders.swap(0, Ordering::SeqCst);
+        let installed = std::fs::read(installs_into.join(".leptos-static-policy.lock"))
+            .is_ok_and(|record| !record.is_empty());
+        let bound = match (&opened, &unbound) {
+            (Ok(policy), Some(unbound)) => Some(
+                policy
+                    .configure_routes(&unbound.routes)
+                    .map_err(|error| error.to_string()),
+            ),
+            _ => None,
+        };
+        let again = match &unbound {
+            Some(unbound) => Some(unbound.miss(&options).await),
+            None => None,
+        };
+        Outcome {
+            opened: opened.map(drop),
+            installed,
+            generated,
+            renders,
+            bound,
+            again,
+        }
+    }
+
+    /// An open whose installation panics as it starts, then a generation
+    /// without a policy into the same site root: the outcome of each.
+    async fn after_a_panicking_installation(
+        starter: Starter,
+    ) -> (Result<(), String>, Result<usize, String>) {
+        let parent = crate::tests::temp_site_root("static_policy_installation_panic");
+        let site = parent.join("site");
+        std::fs::create_dir(&site).unwrap();
+        let _armed = arm_blocking(
+            BlockingStep::PolicyStorageOpening,
+            Key::path(&site),
+            BlockingAction::Run(Box::new(|| {
+                // `resume_unwind` skips the panic hook, so the panic prints
+                // nothing.
+                std::panic::resume_unwind(Box::new("the installation panics"))
+            })),
+        );
+        let opened = open(&site).await.map(drop);
+        let mut unbound = Unbound::new(starter, Arc::default());
+        (opened, unbound.generate(&options(&site)).await)
+    }
+
+    const STARTED: &str = "static runtime has already started";
+    const UNBOUND: &str = "static publication requires the installed storage policy";
+    const NO_RENDER: &str = "static renders capacity exhausted (limit 0)";
+
+    /// The open fails and the generation publishes without a policy, then
+    /// and on the next cache miss.
+    fn open_refused() -> Outcome {
+        Outcome {
+            opened: Err(STARTED.to_owned()),
+            installed: false,
+            generated: Ok(1),
+            renders: 1,
+            bound: None,
+            again: Some(Ok(1)),
+        }
+    }
+
+    /// The open installs the policy after the generation, whose runtime is
+    /// gone.
+    fn installed_after_it() -> Outcome {
+        Outcome {
+            opened: Ok(()),
+            installed: true,
+            generated: Ok(1),
+            renders: 1,
+            bound: None,
+            again: None,
+        }
+    }
+
+    /// The generation fails before its render; the runtime binds the policy
+    /// afterwards and is governed by it.
+    fn generation_refused() -> Outcome {
+        Outcome {
+            opened: Ok(()),
+            installed: true,
+            generated: Err(UNBOUND.to_owned()),
+            renders: 0,
+            bound: Some(Ok(())),
+            again: Some(Err(NO_RENDER.to_owned())),
+        }
+    }
+
+    /// The generation renders and fails to publish without the installed
+    /// policy, which its runtime can no longer bind.
+    fn publication_refused() -> Outcome {
+        Outcome {
+            opened: Ok(()),
+            installed: true,
+            generated: Err(UNBOUND.to_owned()),
+            renders: 1,
+            bound: Some(Err(STARTED.to_owned())),
+            again: Some(Err(UNBOUND.to_owned())),
+        }
+    }
+
+    lets_expect! {
+        expect(crate::tests::run_ntex(installation(starter, moment, root))) as policy_installation_and_unbound_generation {
+            let root = Root::Present;
+            when a_cache_miss_starts_the_generation {
+                let starter = Starter::CacheMiss;
+                when the_generation_starts_before_the_open {
+                    when its_render_has_returned_and_its_page_is_not_published {
+                        let moment = Moment::BeforeWhileItRuns;
+                        to refuses_the_open { equal(open_refused()) }
+                        when the_site_root_does_not_exist { let root = Root::Missing; to refuses_the_open { equal(open_refused()) } }
+                        when the_site_root_is_spelled_through_a_missing_directory_and_its_parent { let root = Root::ThroughMissingDirectory; to refuses_the_open { equal(open_refused()) } }
+                        when the_generation_names_the_site_root_through_a_symlink { let root = Root::Alias; to refuses_the_open { equal(open_refused()) } }
+                        when the_site_root_symlink_is_repointed_while_its_root_is_held { let root = Root::Repointed; to refuses_the_open { equal(open_refused()) } }
+                    }
+                    when it_has_ended_and_its_routes_live {
+                        let moment = Moment::BeforeAfterItEnded;
+                        to refuses_the_open { equal(open_refused()) }
+                    }
+                    when it_has_ended_and_its_routes_were_dropped {
+                        let moment = Moment::BeforeItsRuntimeWasDropped;
+                        to installs_the_policy { equal(installed_after_it()) }
+                    }
+                }
+                when the_generation_starts_while_the_open_has_not_written_the_policy {
+                    let moment = Moment::DuringTheOpen;
+                    to refuses_the_generation { equal(generation_refused()) }
+                    when the_site_root_does_not_exist { let root = Root::Missing; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_site_root_is_spelled_through_a_missing_directory_and_its_parent { let root = Root::ThroughMissingDirectory; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_generation_names_the_site_root_through_a_symlink { let root = Root::Alias; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_site_root_symlink_is_repointed_while_its_root_is_held { let root = Root::Repointed; to refuses_the_generation { equal(generation_refused()) } }
+                }
+                when the_generation_starts_after_the_open {
+                    let moment = Moment::AfterTheOpen;
+                    to refuses_the_publication { equal(publication_refused()) }
+                }
+            }
+            when a_cache_miss_on_the_shared_runtime_starts_the_generation {
+                // The shared runtime is never dropped (`StaticRuntime::shared`
+                // in src/static_routes.rs), so it has no row after its drop.
+                let starter = Starter::SharedCacheMiss;
+                when the_generation_starts_before_the_open {
+                    when it_has_ended_and_its_routes_live {
+                        let moment = Moment::BeforeAfterItEnded;
+                        to refuses_the_open { equal(open_refused()) }
+                    }
+                }
+                when the_generation_starts_while_the_open_has_not_written_the_policy {
+                    let moment = Moment::DuringTheOpen;
+                    to refuses_the_generation { equal(generation_refused()) }
+                }
+            }
+            when try_generate_starts_the_generation {
+                let starter = Starter::TryGenerate;
+                when the_generation_starts_before_the_open {
+                    when its_render_has_returned_and_its_page_is_not_published {
+                        let moment = Moment::BeforeWhileItRuns;
+                        to refuses_the_open { equal(open_refused()) }
+                        when the_site_root_does_not_exist { let root = Root::Missing; to refuses_the_open { equal(open_refused()) } }
+                        when the_site_root_is_spelled_through_a_missing_directory_and_its_parent { let root = Root::ThroughMissingDirectory; to refuses_the_open { equal(open_refused()) } }
+                        when the_generation_names_the_site_root_through_a_symlink { let root = Root::Alias; to refuses_the_open { equal(open_refused()) } }
+                        when the_site_root_symlink_is_repointed_while_its_root_is_held { let root = Root::Repointed; to refuses_the_open { equal(open_refused()) } }
+                    }
+                    when it_has_ended_and_its_routes_live {
+                        let moment = Moment::BeforeAfterItEnded;
+                        to refuses_the_open { equal(open_refused()) }
+                    }
+                    when it_has_ended_and_its_routes_were_dropped {
+                        let moment = Moment::BeforeItsRuntimeWasDropped;
+                        to installs_the_policy { equal(installed_after_it()) }
+                    }
+                }
+                when the_generation_starts_while_the_open_has_not_written_the_policy {
+                    let moment = Moment::DuringTheOpen;
+                    to refuses_the_generation { equal(generation_refused()) }
+                    when the_site_root_does_not_exist { let root = Root::Missing; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_site_root_is_spelled_through_a_missing_directory_and_its_parent { let root = Root::ThroughMissingDirectory; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_generation_names_the_site_root_through_a_symlink { let root = Root::Alias; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_site_root_symlink_is_repointed_while_its_root_is_held { let root = Root::Repointed; to refuses_the_generation { equal(generation_refused()) } }
+                }
+                when the_generation_starts_while_the_open_has_not_written_the_policy_and_its_page_starts_after_the_open {
+                    let moment = Moment::DuringTheOpenWithItsPageAfter;
+                    to refuses_the_generation { equal(generation_refused()) }
+                    when the_site_root_does_not_exist { let root = Root::Missing; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_site_root_is_spelled_through_a_missing_directory_and_its_parent { let root = Root::ThroughMissingDirectory; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_generation_names_the_site_root_through_a_symlink { let root = Root::Alias; to refuses_the_generation { equal(generation_refused()) } }
+                    when the_site_root_symlink_is_repointed_while_its_root_is_held { let root = Root::Repointed; to refuses_the_generation { equal(generation_refused()) } }
+                }
+                when the_generation_starts_after_the_open {
+                    let moment = Moment::AfterTheOpen;
+                    to refuses_the_publication { equal(publication_refused()) }
+                }
+            }
+        }
+    }
+
+    lets_expect! {
+        expect(crate::tests::run_ntex(after_a_panicking_installation(starter))) as an_unbound_generation_after_a_panicking_installation {
+            when a_cache_miss_starts_it {
+                let starter = Starter::CacheMiss;
+                to publishes_its_page { equal((Err(PANICKED.to_owned()), Ok(1))) }
+            }
+            when try_generate_starts_it {
+                let starter = Starter::TryGenerate;
+                to publishes_its_page { equal((Err(PANICKED.to_owned()), Ok(1))) }
             }
         }
     }

@@ -1,0 +1,16 @@
+about = "The render of a static page takes a refused start of generation for a start without a policy, so it renders and publishes while an installation of a policy into its site root runs"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_a_cache_miss_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_a_cache_miss_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy::when_the_generation_names_the_site_root_through_a_symlink::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_a_cache_miss_on_the_shared_runtime_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_a_cache_miss_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy::when_the_site_root_does_not_exist::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_a_cache_miss_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy::when_the_site_root_is_spelled_through_a_missing_directory_and_its_parent::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_a_cache_miss_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy::when_the_site_root_symlink_is_repointed_while_its_root_is_held::to_refuses_the_generation",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let policy = match started {\n            Ok(policy) => policy,\n            Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into()),\n        };\n"
+replace = "        let policy = started.unwrap_or(None);\n"

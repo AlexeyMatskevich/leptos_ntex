@@ -2,6 +2,27 @@ use super::*;
 use crate::tests::temp_site_root;
 use lets_expect::*;
 
+/// The installation lease of the site root at `root`, which
+/// `StaticRoutePolicy::open` takes before it opens the storage; no runtime
+/// of these specifications starts generating, so the error is the error of
+/// the key of the root.
+fn lease(root: &Path) -> Result<InstallLease, StaticStorageError> {
+    InstallLease::take(root).map_err(|error| match error {
+        crate::StaticPolicyError::Storage(error) => error,
+        error => panic!(
+            "the installation lease of {} is refused: {error}",
+            root.display()
+        ),
+    })
+}
+
+/// Installs the policy `limits` into the site root at `root` under its
+/// installation lease, as `StaticRoutePolicy::open` does.
+#[cfg(all(test, unix))]
+fn install(root: &Path, limits: StaticStorageLimits) -> Result<Storage, StaticStorageError> {
+    Storage::open(&lease(root)?, root, limits)
+}
+
 #[cfg(all(test, unix))]
 fn have_io_kind<T: fmt::Debug>(
     kind: io::ErrorKind,
@@ -74,7 +95,7 @@ mod filesystem {
         let limits = StaticStorageLimits::new()
             .with_logical_file_bytes(RECORD_LEN as u64)
             .with_namespace_entries(1);
-        Storage::open(&root, limits).unwrap();
+        install(&root, limits).unwrap();
         (
             decode(&fs::read(root.join(CONTROL)).unwrap())
                 .unwrap()
@@ -86,14 +107,14 @@ mod filesystem {
     fn reopen(changed: bool) -> (Result<(), StaticStorageError>, bool, Vec<u8>) {
         let root = temp_site_root("static_storage_reopen");
         let limits = StaticStorageLimits::new().with_logical_file_bytes(100);
-        Storage::open(&root, limits).unwrap();
+        install(&root, limits).unwrap();
         let before = fs::metadata(root.join(CONTROL)).unwrap();
         let next = if changed {
             limits.with_logical_file_bytes(101)
         } else {
             limits
         };
-        let result = Storage::open(&root, next).map(|_| ());
+        let result = install(&root, next).map(|_| ());
         let after = fs::metadata(root.join(CONTROL)).unwrap();
         (
             result,
@@ -104,7 +125,7 @@ mod filesystem {
     fn invalid_existing() -> (Result<(), StaticStorageError>, Vec<u8>) {
         let root = temp_site_root("static_storage_partial");
         fs::write(root.join(CONTROL), b"LNTX").unwrap();
-        let result = Storage::open(&root, StaticStorageLimits::new()).map(|_| ());
+        let result = install(&root, StaticStorageLimits::new()).map(|_| ());
         (result, fs::read(root.join(CONTROL)).unwrap())
     }
     fn bootstrap(
@@ -115,7 +136,7 @@ mod filesystem {
         if asset {
             fs::write(root.join("asset"), b"ASSET").unwrap();
         }
-        let result = Storage::open(&root, limits).map(|_| ());
+        let result = install(&root, limits).map(|_| ());
         (
             result,
             fs::metadata(root.join(CONTROL)).unwrap().len(),
@@ -154,7 +175,7 @@ mod filesystem {
             logical_file_bytes: limit,
             namespace_entries: None,
         };
-        let storage = Storage::open(&root, limits).unwrap();
+        let storage = install(&root, limits).unwrap();
         let guard = coordinate(&root, Some(&storage)).unwrap();
         let before = inventory(guard.dir()).unwrap();
         let result = guard.admit(&below("page.html"), html, 16);
@@ -195,7 +216,7 @@ mod filesystem {
             )
             .unwrap();
         }
-        let storage = Storage::open(
+        let storage = install(
             &root,
             StaticStorageLimits::new().with_namespace_entries(limit),
         )
@@ -279,32 +300,32 @@ mod filesystem {
         let limits = StaticStorageLimits::new();
         match which {
             Scope::Same => {
-                let storage = Storage::open(&root, limits)?;
+                let storage = install(&root, limits)?;
                 coordinate(&root, Some(&storage))?.admit(&below("page.html"), 1, 1)
             }
             Scope::Alias => {
-                let storage = Storage::open(&child, limits)?;
+                let storage = install(&child, limits)?;
                 symlink(&child, root.join("alias")).unwrap();
                 coordinate(&root.join("alias"), Some(&storage))?.admit(&below("page.html"), 1, 1)
             }
             Scope::Other => {
-                let storage = Storage::open(&child, limits)?;
+                let storage = install(&child, limits)?;
                 coordinate(&root, Some(&storage)).map(|_| ())
             }
             Scope::ParentManaged => {
-                Storage::open(&root, limits)?;
-                Storage::open(&child, limits).map(|_| ())
+                install(&root, limits)?;
+                install(&child, limits).map(|_| ())
             }
             Scope::ChildManaged => {
-                Storage::open(&child, limits)?;
-                Storage::open(&root, limits).map(|_| ())
+                install(&child, limits)?;
+                install(&root, limits).map(|_| ())
             }
             Scope::ChildDestination => {
-                Storage::open(&child, limits)?;
+                install(&child, limits)?;
                 coordinate(&root, None)?.admit(&below("child/new/page.html"), 1, 1)
             }
             Scope::SiblingDestination => {
-                Storage::open(&child, limits)?;
+                install(&child, limits)?;
                 coordinate(&root, None)?.admit(&below("sibling/page.html"), 1, 1)
             }
         }
@@ -378,7 +399,7 @@ mod filesystem {
         if matches!(publication, Publication::Replacement) {
             publish_like_the_publisher(&root, relative, &[0; 64], &[0; 16]);
         }
-        let storage = Storage::open(&root, StaticStorageLimits::new()).unwrap();
+        let storage = install(&root, StaticStorageLimits::new()).unwrap();
         let guard = coordinate(&root, Some(&storage)).unwrap();
         guard.admit(&below(relative), 32, 8).unwrap();
         publish_like_the_publisher(&root, relative, &[1; 32], &[2; 8]);
@@ -403,8 +424,8 @@ mod filesystem {
     fn foreign_publication() -> Result<(), StaticStorageError> {
         let root = temp_site_root("static_storage_foreign");
         let limits = StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 + 100);
-        let ours = Storage::open(&root, limits).unwrap();
-        let theirs = Storage::open(&root, limits).unwrap();
+        let ours = install(&root, limits).unwrap();
+        let theirs = install(&root, limits).unwrap();
         {
             let guard = coordinate(&root, Some(&theirs)).unwrap();
             guard.admit(&below("page.html"), 60, 10).unwrap();
@@ -446,7 +467,7 @@ mod filesystem {
         let root = temp_site_root("static_storage_reclaim");
         fs::write(root.join("a.tmp"), [0; 17]).unwrap();
         fs::write(root.join("b.tmp"), [0; 17]).unwrap();
-        let storage = Storage::open(
+        let storage = install(
             &root,
             StaticStorageLimits::new().with_namespace_entries(limit),
         )
@@ -504,7 +525,7 @@ mod filesystem {
         fs::set_permissions(&deploy, fs::Permissions::from_mode(0o311)).unwrap();
         let limits = StaticStorageLimits::new();
         if bound {
-            let storage = Storage::open(&site, limits)?;
+            let storage = install(&site, limits)?;
             coordinate(&site, Some(&storage))?.admit(&below("page.html"), 1, 1)
         } else {
             coordinate(&site, None)?.admit(&below("page.html"), 1, 1)
@@ -522,9 +543,9 @@ mod filesystem {
         if matches!(state, LockState::DefaultHolder) {
             let held = coordinate(&root, None).unwrap();
             let owned = root.clone();
-            return attempt_while_held(held, move || Storage::open(&owned, limits).map(|_| ()));
+            return attempt_while_held(held, move || install(&owned, limits).map(|_| ()));
         }
-        let storage = Storage::open(&root, limits).unwrap();
+        let storage = install(&root, limits).unwrap();
         if matches!(state, LockState::DefaultAfterPolicy) {
             return (Attempt::Completed, coordinate(&root, None).map(|_| ()));
         }
@@ -570,11 +591,11 @@ mod filesystem {
         };
         let held = matches!(site_root, ManagedAbove::Kept)
             .then(|| crate::fs_boundary::SiteRoot::resolve(&child).unwrap());
-        Storage::open(&root, StaticStorageLimits::new()).unwrap();
+        install(&root, StaticStorageLimits::new()).unwrap();
         let result = if default {
             coordinate(&child, None).map(|_| ())
         } else {
-            Storage::open(&child, StaticStorageLimits::new()).map(|_| ())
+            install(&child, StaticStorageLimits::new()).map(|_| ())
         };
         drop(held);
         let untouched = match site_root {
@@ -589,7 +610,7 @@ mod filesystem {
     fn duplicated_control(managed: bool) -> (Attempt, Result<(), StaticStorageError>) {
         let root = temp_site_root("static_storage_control_duplicate");
         let limits = StaticStorageLimits::new();
-        let storage = managed.then(|| Storage::open(&root, limits).unwrap());
+        let storage = managed.then(|| install(&root, limits).unwrap());
         let guard = coordinate(&root, storage.as_ref()).unwrap();
         // A dup and an inherited descriptor refer to the same open file
         // description. Keep that extra reference beyond the logical lease.
@@ -597,7 +618,7 @@ mod filesystem {
         let owned = root.clone();
         let (attempt, result) = attempt_while_held(guard, move || match &storage {
             Some(storage) => coordinate(&owned, Some(storage)).map(|_| ()),
-            None => Storage::open(&owned, limits).map(|_| ()),
+            None => install(&owned, limits).map(|_| ()),
         });
         drop(duplicate);
         (attempt, result)
@@ -607,7 +628,7 @@ mod filesystem {
         let root = temp_site_root("static_storage_control_hardlink");
         fs::write(root.join(CONTROL), "").unwrap();
         fs::hard_link(root.join(CONTROL), root.join("alias")).unwrap();
-        let result = Storage::open(
+        let result = install(
             &root,
             StaticStorageLimits::new().with_logical_file_bytes(32),
         )
@@ -641,7 +662,7 @@ mod filesystem {
             ),
         }
         (
-            Storage::open(&root, StaticStorageLimits::new()).map(|_| ()),
+            install(&root, StaticStorageLimits::new()).map(|_| ()),
             fs::read(outside.join("marker")).unwrap(),
         )
     }
@@ -661,7 +682,7 @@ mod filesystem {
             StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 + 64 + 16);
         if let Some(root) = std::env::var_os(ROOT_ENV) {
             let root = PathBuf::from(root);
-            let storage = Storage::open(&root, limits).unwrap();
+            let storage = install(&root, limits).unwrap();
             let guard = coordinate(&root, Some(&storage)).unwrap();
             if std::env::var_os(CRASH_ENV).is_some() {
                 // A cooperating publisher stages only after admission; the
@@ -677,7 +698,7 @@ mod filesystem {
             std::process::exit(0);
         }
         let root = temp_site_root("static_storage_process");
-        let storage = Storage::open(&root, limits).unwrap();
+        let storage = install(&root, limits).unwrap();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
             .arg(std::thread::current().name().unwrap())
@@ -1057,8 +1078,10 @@ fn entries_below(dir: &Path) -> Vec<String> {
 /// outcome and [`entries_below`] the temporary directory.
 fn opened_on(supported: bool) -> (Result<(), StaticStorageError>, Vec<String>) {
     let parent = temp_site_root("static_policy_platform");
-    let outcome =
-        Storage::open_on(supported, &parent.join("site"), StaticStorageLimits::new()).map(drop);
+    let site = parent.join("site");
+    let outcome = lease(&site)
+        .and_then(|lease| Storage::open_on(supported, &lease, &site, StaticStorageLimits::new()))
+        .map(drop);
     (outcome, entries_below(&parent))
 }
 

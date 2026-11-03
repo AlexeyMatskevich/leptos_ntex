@@ -1,0 +1,15 @@
+about = "StaticRouteGenerator::try_generate takes a refused start of generation into its site root for a start without a policy and leaves the decision to the start in each render of a page, so a page that starts after the installation of a policy into that root returned renders, fails to publish without the policy, and leaves its runtime unable to bind it"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_try_generate_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy_and_its_page_starts_after_the_open::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_try_generate_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy_and_its_page_starts_after_the_open::when_the_site_root_does_not_exist::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_try_generate_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy_and_its_page_starts_after_the_open::when_the_site_root_is_spelled_through_a_missing_directory_and_its_parent::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_try_generate_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy_and_its_page_starts_after_the_open::when_the_generation_names_the_site_root_through_a_symlink::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_and_unbound_generation::when_try_generate_starts_the_generation::when_the_generation_starts_while_the_open_has_not_written_the_policy_and_its_page_starts_after_the_open::when_the_site_root_symlink_is_repointed_while_its_root_is_held::to_refuses_the_generation",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                            Err(refusal) => GenerationStart::Refused(refusal),\n"
+replace = "                            Err(_) => GenerationStart::Started(None),\n"

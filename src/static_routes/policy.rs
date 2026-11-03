@@ -5,10 +5,10 @@ use crate::fs_boundary::RootKey;
 use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fmt,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
 
 pub use storage::{StaticStorageError, StaticStorageLimits};
@@ -206,8 +206,10 @@ impl StaticRoutePolicy {
     ///
     /// # Errors
     ///
-    /// [`StaticPolicyError::Storage`] with the error of the storage, and
-    /// [`StaticPolicyError::Render`] with the message `static policy
+    /// [`StaticPolicyError::AlreadyStarted`] while a runtime of this process
+    /// that started generating into the site root of `root` without a policy
+    /// lives; [`StaticPolicyError::Storage`] with the error of the storage;
+    /// and [`StaticPolicyError::Render`] with the message `static policy
     /// installation did not complete: its blocking task panicked or its thread
     /// pool stopped` when a panic unwinds out of the installation, inside a
     /// running ntex System and where no ntex System runs.
@@ -218,7 +220,8 @@ impl StaticRoutePolicy {
     ) -> Result<Self, StaticPolicyError> {
         let root = root.as_ref().to_path_buf();
         let storage = blocking("static policy installation", move || {
-            storage::Storage::open(&root, storage)
+            let lease = InstallLease::take(&root)?;
+            Ok::<_, StaticPolicyError>(storage::Storage::open(&lease, &root, storage)?)
         })
         .await??;
         Ok(Self(Arc::new(PolicyInner {
@@ -336,6 +339,88 @@ impl StaticRoutePolicy {
     }
 }
 
+/// The uses of site roots by this process, by the [`RootKey`] of the root:
+/// generation that runtimes started into the root without a policy, each
+/// counted by an [`UnmanagedLease`], and installations of a policy into it,
+/// each counted by an [`InstallLease`]. A root without either use has no
+/// entry.
+static ROOT_USES: LazyLock<Mutex<HashMap<RootKey, RootUse>>> = LazyLock::new(Mutex::default);
+
+#[derive(Debug, Default)]
+struct RootUse {
+    unmanaged: usize,
+    installing: usize,
+}
+
+fn root_uses() -> MutexGuard<'static, HashMap<RootKey, RootUse>> {
+    ROOT_USES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends one use of `root` that `count` selects, and the entry of the root
+/// with its last use.
+fn end_use(root: &RootKey, count: fn(&mut RootUse) -> &mut usize) {
+    let mut uses = root_uses();
+    if let Some(entry) = uses.get_mut(root) {
+        *count(entry) -= 1;
+        if entry.unmanaged == 0 && entry.installing == 0 {
+            uses.remove(root);
+        }
+    }
+}
+
+/// A runtime started generating into the site root of its key without a
+/// policy. The binding of that runtime for the root holds it, so it ends
+/// when the runtime is dropped.
+#[derive(Debug)]
+struct UnmanagedLease(RootKey);
+
+impl UnmanagedLease {
+    /// The lease of `root`, or [`StaticStorageError::BindingRequired`] while
+    /// an [`InstallLease`] of `root` lives.
+    fn take(root: &RootKey) -> Result<Self, StaticPolicyError> {
+        let mut uses = root_uses();
+        let entry = uses.entry(root.clone()).or_default();
+        if entry.installing != 0 {
+            return Err(StaticStorageError::BindingRequired.into());
+        }
+        entry.unmanaged += 1;
+        Ok(Self(root.clone()))
+    }
+}
+
+impl Drop for UnmanagedLease {
+    fn drop(&mut self) {
+        end_use(&self.0, |entry| &mut entry.unmanaged);
+    }
+}
+
+/// An installation of a policy into the site root of its key runs;
+/// [`storage::Storage::open`] takes it. It ends when it is dropped.
+#[derive(Debug)]
+pub(super) struct InstallLease(RootKey);
+
+impl InstallLease {
+    /// The lease of the site root at `root`, keyed by [`RootKey::of`], or
+    /// [`StaticPolicyError::AlreadyStarted`] while an [`UnmanagedLease`] of
+    /// that key lives. Blocking I/O.
+    pub(super) fn take(root: &Path) -> Result<Self, StaticPolicyError> {
+        let root = RootKey::of(root).map_err(StaticStorageError::from)?;
+        let mut uses = root_uses();
+        let entry = uses.entry(root.clone()).or_default();
+        if entry.unmanaged != 0 {
+            return Err(StaticPolicyError::AlreadyStarted);
+        }
+        entry.installing += 1;
+        Ok(Self(root))
+    }
+}
+
+impl Drop for InstallLease {
+    fn drop(&mut self) {
+        end_use(&self.0, |entry| &mut entry.installing);
+    }
+}
+
 /// Policy bindings of one runtime, keyed by the [`RootKey`] of the site root
 /// they govern. Roots are the natural identity of static work: two
 /// applications or tests that share a runtime but publish into different
@@ -347,14 +432,23 @@ pub(super) struct PolicyState {
 #[derive(Debug, Default)]
 struct Binding {
     policy: Option<StaticRoutePolicy>,
-    started: bool,
+    started: Option<Started>,
+}
+
+/// How a runtime started generating into a site root.
+#[derive(Debug)]
+enum Started {
+    /// With the policy bound for the root.
+    Bound,
+    /// Without a policy.
+    Unmanaged(#[allow(dead_code, reason = "held for its drop")] UnmanagedLease),
 }
 impl PolicyState {
     fn check(&self, policy: &StaticRoutePolicy) -> Result<(), StaticPolicyError> {
         let Some(binding) = self.bindings.get(&policy.key()) else {
             return Ok(());
         };
-        if binding.started {
+        if binding.started.is_some() {
             return Err(StaticPolicyError::AlreadyStarted);
         }
         if binding
@@ -370,11 +464,21 @@ impl PolicyState {
         self.bindings.entry(policy.key()).or_default().policy = Some(policy.clone());
     }
     /// Marks generation into the site root of `root` as started and returns
-    /// the policy bound for it.
-    pub(super) fn start(&mut self, root: &RootKey) -> Option<StaticRoutePolicy> {
+    /// the policy bound for it. The first start without a policy takes the
+    /// [`UnmanagedLease`] of `root`; when that is refused, generation is not
+    /// marked as started and the error is the refusal.
+    pub(super) fn start(
+        &mut self,
+        root: &RootKey,
+    ) -> Result<Option<StaticRoutePolicy>, StaticPolicyError> {
         let binding = self.bindings.entry(root.clone()).or_default();
-        binding.started = true;
-        binding.policy.clone()
+        if binding.started.is_none() {
+            binding.started = Some(match binding.policy {
+                Some(_) => Started::Bound,
+                None => Started::Unmanaged(UnmanagedLease::take(root)?),
+            });
+        }
+        Ok(binding.policy.clone())
     }
     #[cfg(test)]
     pub(super) fn bound(&self, root: &RootKey) -> Option<StaticRoutePolicy> {
