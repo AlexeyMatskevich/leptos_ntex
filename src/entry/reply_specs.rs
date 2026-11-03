@@ -814,6 +814,10 @@ lets_expect! {
             let kind = RefusalKind::NotAcceptable;
             to is_an_empty_406 { equal(bare(406)) }
         }
+        when the_lookup_of_a_file_failed {
+            let kind = RefusalKind::LookupFailed;
+            to is_an_empty_500 { equal(bare(500)) }
+        }
         when a_precondition_of_the_request_fails_for_a_file {
             let kind = RefusalKind::PreconditionFailed;
             to is_an_empty_412 { equal(bare(412)) }

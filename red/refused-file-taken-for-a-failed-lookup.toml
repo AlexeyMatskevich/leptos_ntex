@@ -1,0 +1,12 @@
+about = "the lookup of a file takes an entry that OpenFault::of refuses for a failed lookup, so a directory at the name of the file is answered with 500 and a report"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_a_directory::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_a_directory::to_is_a_404",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            OpenFault::Absent(_) | OpenFault::Refused(_) => Self::Missing,\n"
+replace = "            OpenFault::Absent(_) => Self::Missing,\n            OpenFault::Refused(error) => Self::Failed(error),\n"

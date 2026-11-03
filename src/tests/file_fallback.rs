@@ -2438,3 +2438,529 @@ lets_expect! {
         }
     }
 }
+
+/// What the routes of `file_and_error_handler_with_context` and
+/// `site_pkg_dir_service` answer for what the lookup of the file at the path of a request meets.
+#[cfg(unix)]
+mod lookup {
+    use super::*;
+    use crate::checkpoint::{BlockingAction, BlockingStep, Key, Observed, arm_blocking, watch};
+    use crate::{LeptosRoutes, NtexRouteListing};
+    use leptos_router::{Method as Listed, SsrMode};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The route whose lookup a row drives.
+    #[derive(Clone, Copy, Debug)]
+    enum Route {
+        /// `file_and_error_handler_with_context` at `/{tail}*`, which serves
+        /// the directory `site`.
+        Fallback,
+        /// `site_pkg_dir_service`, which serves the directory `site/pkg` at
+        /// `/pkg`.
+        Package,
+    }
+
+    /// What `app.js.br` is next to `app.js` and `app.js.gz`.
+    #[derive(Clone, Copy, Debug)]
+    enum Sibling {
+        /// Nothing.
+        Absent,
+        /// A directory.
+        Directory,
+        /// A regular file without read permission.
+        WithoutReadPermission,
+    }
+
+    /// The pages that the application of [`Route::Fallback`] registers with
+    /// `leptos_routes` before the fallback.
+    #[derive(Clone, Copy, Debug)]
+    enum Page {
+        /// None.
+        None,
+        /// A page for `POST` at the template `/{name}`, which matches each
+        /// path of one segment.
+        ForPostAtEachName,
+    }
+
+    /// The text of the page of [`Page::ForPostAtEachName`].
+    fn page_view() -> impl IntoView {
+        "Page Of The Application"
+    }
+
+    /// What the lookup meets in the served directory, which holds the
+    /// regular files `hello.txt`, `app.js` and `app.js.gz` and the directory
+    /// `folder` unless a value says otherwise.
+    #[derive(Clone, Copy, Debug)]
+    enum Storage {
+        /// The request names `hello.txt`.
+        ReadableFile,
+        /// The request names `missing.txt`.
+        NoEntry,
+        /// The request names `hello.txt/below`.
+        BelowARegularFile,
+        /// The request names a name of 256 bytes.
+        OverlongName,
+        /// The request names `folder`.
+        Directory,
+        /// The request names `hello.txt`, and the served directory does not
+        /// exist.
+        NoServedDirectory,
+        /// The request names `locked/hello.txt`, where `locked` is a
+        /// directory without permissions.
+        InADirectoryWithoutPermissions,
+        /// The request names `hello.txt`, which has no permissions.
+        FileWithoutPermissions,
+        /// The request names `hello.txt`, and the parent of the served
+        /// directory has no permissions.
+        ServedDirectoryInADirectoryWithoutPermissions,
+        /// The request names `hello.txt`, and the blocking task of its
+        /// lookup panics at `BlockingStep::AssetOpening`.
+        BlockingTaskPanics,
+        /// The request names `hello.txt` with `Accept-Encoding:
+        /// identity;q=0`.
+        RefusedCoding,
+        /// The request names `app.js` with `Accept-Encoding: br, gzip`, and
+        /// `app.js.br` is as the value says.
+        Br(Sibling),
+    }
+
+    /// What the answer of a route shows of its lookup: its status and
+    /// `Content-Encoding`, the runs of the context and the renders of the
+    /// shell of the route, and the reports of the route with the path of the
+    /// served directory written `<dir>`.
+    #[derive(Debug, PartialEq)]
+    struct Answer {
+        status: u16,
+        content_encoding: Option<String>,
+        context_runs: usize,
+        shell_renders: usize,
+        reports: Vec<String>,
+    }
+
+    /// Gives the mode `0o700` back to its directory or file when dropped.
+    struct RestoreMode(PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// Takes every permission from `path`; the guard gives them back.
+    fn without_permissions(path: &Path) -> RestoreMode {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o0)).unwrap();
+        RestoreMode(path.to_path_buf())
+    }
+
+    /// The answer of `route`, whose application registers `page`, to a
+    /// request of `method` for what `storage` says.
+    async fn answer(route: Route, page: Page, storage: Storage, method: &'static str) -> Answer {
+        let parent = temp_site_root("asset_lookup");
+        let site = parent.join("site");
+        let served = match route {
+            Route::Fallback => site.clone(),
+            Route::Package => site.join("pkg"),
+        };
+        std::fs::create_dir_all(served.parent().unwrap()).unwrap();
+        if !matches!(storage, Storage::NoServedDirectory) {
+            std::fs::create_dir_all(served.join("folder")).unwrap();
+            std::fs::write(served.join("hello.txt"), "world!").unwrap();
+            std::fs::write(served.join("app.js"), "plain").unwrap();
+            std::fs::write(served.join("app.js.gz"), "gzip-bytes").unwrap();
+        }
+        let overlong = "n".repeat(256);
+        let mut restore = Vec::new();
+        let mut _panics = None;
+        let mut accept_encoding = None;
+        let below = match storage {
+            Storage::ReadableFile | Storage::NoServedDirectory => "hello.txt",
+            Storage::NoEntry => "missing.txt",
+            Storage::BelowARegularFile => "hello.txt/below",
+            Storage::OverlongName => &overlong,
+            Storage::Directory => "folder",
+            Storage::InADirectoryWithoutPermissions => {
+                std::fs::create_dir(served.join("locked")).unwrap();
+                std::fs::write(served.join("locked/hello.txt"), "world!").unwrap();
+                restore.push(without_permissions(&served.join("locked")));
+                "locked/hello.txt"
+            }
+            Storage::FileWithoutPermissions => {
+                restore.push(without_permissions(&served.join("hello.txt")));
+                "hello.txt"
+            }
+            Storage::ServedDirectoryInADirectoryWithoutPermissions => {
+                restore.push(without_permissions(served.parent().unwrap()));
+                "hello.txt"
+            }
+            Storage::BlockingTaskPanics => {
+                _panics = Some(arm_blocking(
+                    BlockingStep::AssetOpening,
+                    Key::path(&served.canonicalize().unwrap()),
+                    // `resume_unwind` does not invoke the panic hook.
+                    BlockingAction::Run(Box::new(|| {
+                        std::panic::resume_unwind(Box::new("the lookup panics"))
+                    })),
+                ));
+                "hello.txt"
+            }
+            Storage::RefusedCoding => {
+                accept_encoding = Some("identity;q=0");
+                "hello.txt"
+            }
+            Storage::Br(sibling) => {
+                accept_encoding = Some("br, gzip");
+                match sibling {
+                    Sibling::Absent => {}
+                    Sibling::Directory => std::fs::create_dir(served.join("app.js.br")).unwrap(),
+                    Sibling::WithoutReadPermission => {
+                        std::fs::write(served.join("app.js.br"), "br-bytes").unwrap();
+                        restore.push(without_permissions(&served.join("app.js.br")));
+                    }
+                }
+                "app.js"
+            }
+        };
+        let options = LeptosOptions::builder()
+            .output_name("asset_lookup")
+            .site_root(site.to_string_lossy().into_owned())
+            .site_pkg_dir("pkg")
+            .build();
+        let renders = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let context = {
+            let runs = runs.clone();
+            move || {
+                runs.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let shell = {
+            let renders = renders.clone();
+            move |_: LeptosOptions| {
+                renders.fetch_add(1, Ordering::SeqCst);
+                view! { <h1>"Not Found Shell"</h1> }
+            }
+        };
+        let mut app = NtexApp::new().state(options.clone());
+        if let Page::ForPostAtEachName = page {
+            assert!(
+                matches!(route, Route::Fallback),
+                "the rows register a page only with the fallback, whose answer reads the pages that passed the request"
+            );
+            let listing = NtexRouteListing::new(
+                "/{name}".to_owned(),
+                SsrMode::Async,
+                vec![Listed::Post],
+                Vec::new(),
+            );
+            app = app.leptos_routes(vec![listing], page_view);
+        }
+        let (app, uri) = match route {
+            Route::Fallback => (
+                app.route(
+                    "/{tail}*",
+                    crate::file_and_error_handler_with_context::<_, ntex::web::DefaultError>(
+                        context, shell,
+                    ),
+                ),
+                format!("/{below}"),
+            ),
+            Route::Package => (
+                app.service(crate::site_pkg_dir_service::<ntex::web::DefaultError>(
+                    &options,
+                )),
+                format!("/pkg/{below}"),
+            ),
+        };
+        let app = test::init_service(app).await;
+        let reports = watch(Observed::FileUnserved, Key::path(&served));
+        let mut request = test::TestRequest::with_uri(&uri)
+            .method(HttpMethod::from_bytes(method.as_bytes()).unwrap());
+        if let Some(value) = accept_encoding {
+            request = request.header(header::ACCEPT_ENCODING, value);
+        }
+        let response = test::call_service(&app, request.to_request()).await;
+        let status = response.status().as_u16();
+        let content_encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .map(|value| value.to_str().unwrap().to_owned());
+        drop(test::read_body(response).await);
+        let dir = served.display().to_string();
+        let reports = reports
+            .notes()
+            .iter()
+            .map(|line| line.replace(&dir, "<dir>"))
+            .collect();
+        drop(restore);
+        Answer {
+            status,
+            content_encoding,
+            context_runs: runs.load(Ordering::SeqCst),
+            shell_renders: renders.load(Ordering::SeqCst),
+            reports,
+        }
+    }
+
+    /// An answer of `status` without `Content-Encoding`, without a run of
+    /// the context, without the shell and without a report.
+    fn bare(status: u16) -> Answer {
+        Answer {
+            status,
+            content_encoding: None,
+            context_runs: 0,
+            shell_renders: 0,
+            reports: Vec::new(),
+        }
+    }
+
+    /// `answer`, after one run of the context.
+    fn in_context(answer: Answer) -> Answer {
+        Answer {
+            context_runs: 1,
+            ..answer
+        }
+    }
+
+    /// The answer with the file stored in `gzip`.
+    fn gzip() -> Answer {
+        Answer {
+            content_encoding: Some("gzip".to_owned()),
+            ..bare(200)
+        }
+    }
+
+    /// The `404` of the shell, rendered once, after one run of the context.
+    fn shell() -> Answer {
+        Answer {
+            shell_renders: 1,
+            ..in_context(bare(404))
+        }
+    }
+
+    /// A `500` with one report that the request for `path` could not be
+    /// served from the served directory because of `error`.
+    fn unserved(path: &str, error: &str) -> Answer {
+        Answer {
+            reports: vec![format!(
+                "file {path} could not be served from <dir>: {error}"
+            )],
+            ..bare(500)
+        }
+    }
+
+    const DENIED: &str = "Permission denied (os error 13)";
+    const INCOMPLETE: &str =
+        "file lookup did not complete: its blocking task panicked or its thread pool stopped";
+
+    lets_expect! {
+        expect(run_ntex(answer(route, page, storage, method))) as the_asset_lookup_outcome {
+            let route = Route::Fallback;
+            let page = Page::None;
+            let storage = Storage::ReadableFile;
+            let method = "GET";
+            to serves_the_file { equal(in_context(bare(200))) }
+            when the_method_is_head {
+                let method = "HEAD";
+                to serves_the_file { equal(in_context(bare(200))) }
+            }
+            when the_method_is_post {
+                let method = "POST";
+                to is_a_405 { equal(bare(405)) }
+            }
+            when nothing_is_at_the_name {
+                let storage = Storage::NoEntry;
+                to renders_the_shell { equal(shell()) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to renders_the_shell { equal(shell()) }
+                }
+                when the_method_is_post {
+                    let method = "POST";
+                    to is_a_404_without_the_shell { equal(bare(404)) }
+                }
+            }
+            when the_name_is_below_a_regular_file {
+                let storage = Storage::BelowARegularFile;
+                to renders_the_shell { equal(shell()) }
+            }
+            when the_name_is_longer_than_the_file_system_holds {
+                let storage = Storage::OverlongName;
+                to renders_the_shell_without_a_report { equal(shell()) }
+            }
+            when the_name_is_a_directory {
+                let storage = Storage::Directory;
+                to renders_the_shell { equal(shell()) }
+            }
+            when the_served_directory_does_not_exist {
+                let storage = Storage::NoServedDirectory;
+                to renders_the_shell { equal(shell()) }
+            }
+            when the_name_is_in_a_directory_without_permissions {
+                let storage = Storage::InADirectoryWithoutPermissions;
+                to is_a_reported_500 { equal(unserved("/locked/hello.txt", DENIED)) }
+            }
+            when the_file_has_no_permissions {
+                let storage = Storage::FileWithoutPermissions;
+                to is_a_reported_500 { equal(unserved("/hello.txt", DENIED)) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to is_a_reported_500 { equal(unserved("/hello.txt", DENIED)) }
+                }
+                when the_method_is_post {
+                    let method = "POST";
+                    to is_a_reported_500 { equal(unserved("/hello.txt", DENIED)) }
+                }
+            }
+            when the_served_directory_is_in_a_directory_without_permissions {
+                let storage = Storage::ServedDirectoryInADirectoryWithoutPermissions;
+                to is_a_reported_500 { equal(unserved("/hello.txt", DENIED)) }
+            }
+            when the_blocking_task_of_the_lookup_panics {
+                let storage = Storage::BlockingTaskPanics;
+                to is_a_reported_500 { equal(unserved("/hello.txt", INCOMPLETE)) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to is_a_reported_500 { equal(unserved("/hello.txt", INCOMPLETE)) }
+                }
+                when the_method_is_post {
+                    let method = "POST";
+                    to is_a_reported_500 { equal(unserved("/hello.txt", INCOMPLETE)) }
+                }
+            }
+            when the_request_refuses_each_stored_coding {
+                let storage = Storage::RefusedCoding;
+                to is_a_406 { equal(in_context(bare(406))) }
+            }
+            when the_request_accepts_br_and_gzip {
+                let storage = Storage::Br(Sibling::Absent);
+                to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                when the_br_sibling_is_a_directory {
+                    let storage = Storage::Br(Sibling::Directory);
+                    to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                }
+                when the_br_sibling_has_no_permissions {
+                    let storage = Storage::Br(Sibling::WithoutReadPermission);
+                    to is_a_reported_500 { equal(unserved("/app.js", DENIED)) }
+                }
+            }
+            when the_path_matches_the_template_of_a_page_that_does_not_list_the_method {
+                let page = Page::ForPostAtEachName;
+                to serves_the_file { equal(in_context(bare(200))) }
+                when the_method_is_delete {
+                    let method = "DELETE";
+                    to is_a_405 { equal(bare(405)) }
+                }
+                when nothing_is_at_the_name {
+                    let storage = Storage::NoEntry;
+                    to is_a_405_without_the_shell { equal(bare(405)) }
+                }
+                when the_file_has_no_permissions {
+                    let storage = Storage::FileWithoutPermissions;
+                    to is_a_reported_500 { equal(unserved("/hello.txt", DENIED)) }
+                    when the_method_is_head {
+                        let method = "HEAD";
+                        to is_a_reported_500 { equal(unserved("/hello.txt", DENIED)) }
+                    }
+                    when the_method_is_delete {
+                        let method = "DELETE";
+                        to is_a_reported_500 { equal(unserved("/hello.txt", DENIED)) }
+                    }
+                }
+                when the_blocking_task_of_the_lookup_panics {
+                    let storage = Storage::BlockingTaskPanics;
+                    to is_a_reported_500 { equal(unserved("/hello.txt", INCOMPLETE)) }
+                    when the_method_is_delete {
+                        let method = "DELETE";
+                        to is_a_reported_500 { equal(unserved("/hello.txt", INCOMPLETE)) }
+                    }
+                }
+                when the_br_sibling_has_no_permissions {
+                    let storage = Storage::Br(Sibling::WithoutReadPermission);
+                    to is_a_reported_500 { equal(unserved("/app.js", DENIED)) }
+                }
+                when the_request_refuses_each_stored_coding {
+                    let storage = Storage::RefusedCoding;
+                    to is_a_406 { equal(in_context(bare(406))) }
+                    when the_method_is_head {
+                        let method = "HEAD";
+                        to is_a_406 { equal(in_context(bare(406))) }
+                    }
+                    when the_method_is_delete {
+                        let method = "DELETE";
+                        to is_a_405 { equal(bare(405)) }
+                    }
+                }
+            }
+            when the_route_is_the_package_service {
+                let route = Route::Package;
+                to serves_the_file { equal(bare(200)) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to serves_the_file { equal(bare(200)) }
+                }
+                when nothing_is_at_the_name {
+                    let storage = Storage::NoEntry;
+                    to is_a_404 { equal(bare(404)) }
+                    when the_method_is_head {
+                        let method = "HEAD";
+                        to is_a_404 { equal(bare(404)) }
+                    }
+                }
+                when the_name_is_below_a_regular_file {
+                    let storage = Storage::BelowARegularFile;
+                    to is_a_404 { equal(bare(404)) }
+                }
+                when the_name_is_longer_than_the_file_system_holds {
+                    let storage = Storage::OverlongName;
+                    to is_a_404_without_a_report { equal(bare(404)) }
+                }
+                when the_name_is_a_directory {
+                    let storage = Storage::Directory;
+                    to is_a_404 { equal(bare(404)) }
+                }
+                when the_served_directory_does_not_exist {
+                    let storage = Storage::NoServedDirectory;
+                    to is_a_404 { equal(bare(404)) }
+                }
+                when the_name_is_in_a_directory_without_permissions {
+                    let storage = Storage::InADirectoryWithoutPermissions;
+                    to is_a_reported_500 { equal(unserved("/pkg/locked/hello.txt", DENIED)) }
+                }
+                when the_file_has_no_permissions {
+                    let storage = Storage::FileWithoutPermissions;
+                    to is_a_reported_500 { equal(unserved("/pkg/hello.txt", DENIED)) }
+                    when the_method_is_head {
+                        let method = "HEAD";
+                        to is_a_reported_500 { equal(unserved("/pkg/hello.txt", DENIED)) }
+                    }
+                }
+                when the_served_directory_is_in_a_directory_without_permissions {
+                    let storage = Storage::ServedDirectoryInADirectoryWithoutPermissions;
+                    to is_a_reported_500 { equal(unserved("/pkg/hello.txt", DENIED)) }
+                }
+                when the_blocking_task_of_the_lookup_panics {
+                    let storage = Storage::BlockingTaskPanics;
+                    to is_a_reported_500 { equal(unserved("/pkg/hello.txt", INCOMPLETE)) }
+                }
+                when the_request_refuses_each_stored_coding {
+                    let storage = Storage::RefusedCoding;
+                    to is_a_406 { equal(bare(406)) }
+                }
+                when the_request_accepts_br_and_gzip {
+                    let storage = Storage::Br(Sibling::Absent);
+                    to serves_the_gzip_sibling { equal(gzip()) }
+                    when the_br_sibling_is_a_directory {
+                        let storage = Storage::Br(Sibling::Directory);
+                        to serves_the_gzip_sibling { equal(gzip()) }
+                    }
+                    when the_br_sibling_has_no_permissions {
+                        let storage = Storage::Br(Sibling::WithoutReadPermission);
+                        to is_a_reported_500 { equal(unserved("/pkg/app.js", DENIED)) }
+                    }
+                }
+            }
+        }
+    }
+}

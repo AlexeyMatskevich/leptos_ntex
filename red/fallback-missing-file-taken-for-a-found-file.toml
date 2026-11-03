@@ -1,0 +1,17 @@
+about = "the route of file_and_error_handler takes a lookup that finds no file to serve for a found file, so it answers 405 in place of the shell and of 404"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_nothing_is_at_the_name::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_nothing_is_at_the_name::when_the_method_is_head::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_nothing_is_at_the_name::when_the_method_is_post::to_is_a_404_without_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_below_a_regular_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_longer_than_the_file_system_holds::to_renders_the_shell_without_a_report",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_a_directory::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_served_directory_does_not_exist::to_renders_the_shell",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        Asset::Missing => false,\n"
+replace = "        Asset::Missing => true,\n"

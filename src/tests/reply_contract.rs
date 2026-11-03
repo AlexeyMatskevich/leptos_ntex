@@ -2810,6 +2810,9 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
         ),
         RefusalKind::NotFound => Provocation::Wire(Entry::PackageMiss),
         RefusalKind::NotAcceptable => Provocation::Wire(Entry::FallbackRefusedCoding),
+        RefusalKind::LookupFailed => {
+            Provocation::UnitOnly("the lookups of the files of the entries do not fail")
+        }
         RefusalKind::PreconditionFailed => Provocation::Wire(Entry::FallbackFailedPrecondition),
         RefusalKind::RangeNotSatisfiable => Provocation::Wire(Entry::FallbackUnsatisfiableRange),
         RefusalKind::MalformedRequest => Provocation::Wire(Entry::FallbackMalformedRange),

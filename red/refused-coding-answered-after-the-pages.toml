@@ -1,0 +1,12 @@
+about = "file_and_error_handler_with_context answers a GET or HEAD request that refuses each stored coding of a file with 406 only when no page passed the request, so a page whose template matches the path and that does not list the method turns the 406 into a 405"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_request_refuses_each_stored_coding::to_is_a_406",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_request_refuses_each_stored_coding::when_the_method_is_head::to_is_a_406",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        Asset::NotAcceptable if get_or_head => {\n"
+replace = "        Asset::NotAcceptable if get_or_head && crate::entry::passed(req).is_empty() => {\n"

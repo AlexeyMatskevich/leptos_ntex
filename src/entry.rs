@@ -166,6 +166,9 @@ pub(crate) enum Refusal {
     /// The request refuses each coding in which the file at its path is
     /// stored.
     NotAcceptable,
+    /// The lookup of the file at the path of the request failed, as
+    /// [`Asset::Failed`](crate::files::Asset::Failed) says.
+    LookupFailed,
     /// The evaluation of the file at the path of the request, chosen as
     /// `coding` says, against the conditions and the range of the request
     /// ended in `refusal`.
@@ -247,6 +250,7 @@ impl Refusal {
             Self::MissingOptions
             | Self::MissingScope
             | Self::InformationalStatus
+            | Self::LookupFailed
             | Self::StaticUnavailable => HttpResponse::InternalServerError().finish(),
             Self::UnsupportedSsrMode => HttpResponse::InternalServerError()
                 .body("This rendering mode is not supported."),
@@ -297,6 +301,7 @@ enumerated! {
         InformationalStatus,
         NotFound,
         NotAcceptable,
+        LookupFailed,
         PreconditionFailed,
         RangeNotSatisfiable,
         MalformedRequest,
@@ -324,6 +329,7 @@ impl Refusal {
             Self::InformationalStatus => RefusalKind::InformationalStatus,
             Self::NotFound => RefusalKind::NotFound,
             Self::NotAcceptable => RefusalKind::NotAcceptable,
+            Self::LookupFailed => RefusalKind::LookupFailed,
             Self::File { refusal, .. } => match refusal {
                 FileRefusal::PreconditionFailed => RefusalKind::PreconditionFailed,
                 FileRefusal::RangeNotSatisfiable { .. } => RefusalKind::RangeNotSatisfiable,
@@ -362,6 +368,7 @@ impl RefusalKind {
             Self::InformationalStatus => Refusal::InformationalStatus,
             Self::NotFound => Refusal::NotFound,
             Self::NotAcceptable => Refusal::NotAcceptable,
+            Self::LookupFailed => Refusal::LookupFailed,
             Self::PreconditionFailed => file(FileRefusal::PreconditionFailed),
             Self::RangeNotSatisfiable => file(FileRefusal::RangeNotSatisfiable { size: 6 }),
             Self::MalformedRequest => file(FileRefusal::MalformedRequest),

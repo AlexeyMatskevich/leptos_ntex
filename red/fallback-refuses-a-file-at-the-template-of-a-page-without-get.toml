@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "        Some(opened) if get_or_head => return serve_found(admission, opened, additional_context),\n"
-replace = "        Some(opened) if get_or_head && crate::entry::passed(req).is_empty() => {\n            return serve_found(admission, opened, additional_context);\n        }\n"
+find = "        Asset::Found(opened) if get_or_head => {\n"
+replace = "        Asset::Found(opened) if get_or_head && crate::entry::passed(req).is_empty() => {\n"

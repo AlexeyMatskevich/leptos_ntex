@@ -1,0 +1,12 @@
+about = "OpenFault::of takes an error of the kind InvalidFilename, which a name longer than the file system holds gives, for Failed, so the lookup of a file at such a name answers 500 with a report"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_longer_than_the_file_system_holds::to_renders_the_shell_without_a_report",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_longer_than_the_file_system_holds::to_is_a_404_without_a_report",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            | io::ErrorKind::NotADirectory\n            | io::ErrorKind::InvalidFilename => Self::Absent(error),\n"
+replace = "            | io::ErrorKind::NotADirectory => Self::Absent(error),\n"

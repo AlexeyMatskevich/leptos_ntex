@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "        Some(_) => vec![Method::GET, Method::HEAD],\n"
-replace = "        Some(_) => Vec::new(),\n"
+find = "    let mut allow = if found {\n        vec![Method::GET, Method::HEAD]\n"
+replace = "    let mut allow = if found {\n        Vec::new()\n"

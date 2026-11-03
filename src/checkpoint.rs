@@ -125,6 +125,12 @@ pub(crate) enum Observed {
     /// The control file of static storage is looked for in a directory
     /// that is named by its path; the key is that path.
     ControlProbedByPath,
+    /// A route of `file_and_error_handler*` or `site_pkg_dir_service` hands
+    /// the report of a lookup of a file that failed to
+    /// [`crate::diag::report`] next; the key is the directory that the route
+    /// serves, as its options spell it, and the line of the pass is the text
+    /// of the report.
+    FileUnserved,
 }
 
 /// Passes `step` for `key`: runs the first action armed there, if any.

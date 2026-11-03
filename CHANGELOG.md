@@ -231,10 +231,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `file_and_error_handler*`.
 - Answer a `GET` or `HEAD` request in the route of `file_and_error_handler`
   and `file_and_error_handler_with_context` with `405 Method Not Allowed`
-  and an `Allow` field when the route finds no file of the site at its path
-  and that field names methods. The section
-  "Methods" of the rustdoc of `file_and_error_handler_with_context` gives
-  the field and the order of the answers of the route. With a page that
+  and an `Allow` field as the section "Methods" of the rustdoc of
+  `file_and_error_handler_with_context` gives. With a page that
   `LeptosRoutes::leptos_routes` registered at `/user/{id}` for `POST`
   alone, 0.8.0 answered a `GET` request for `/user/7` with the shell and
   `404 Not Found`.
@@ -1369,6 +1367,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolved because it is below a regular file or below a directory that the
   process cannot search fails before its page renders; 0.8.0 rendered the
   page.
+- Answer a request in `file_and_error_handler`,
+  `file_and_error_handler_with_context` and `site_pkg_dir_service` with `500`
+  and an empty body when the section "Static routes and deployment" of the
+  README gives it for a failed read of a file, and report the failure as
+  `file <path> could not be served from <directory>: <error>`; a read whose
+  blocking task panicked gives the error `file lookup did not complete: its
+  blocking task panicked or its thread pool stopped`. 0.8.0 answered a `GET`
+  or `HEAD` request for a file whose mode is `000`, for a file in a directory
+  whose mode is `000`, for a file of a served directory in a directory whose
+  mode is `000`, and a request whose lookup task panicked, as a request for a
+  path without a file: `file_and_error_handler*` rendered the shell and
+  `site_pkg_dir_service` answered `404`. For a request with
+  `Accept-Encoding: br, gzip`, 0.8.0 served the `gzip` file in place of a
+  `br` file whose mode is `000`. Of these lookups, 0.8.0 reported only one
+  whose task did not complete, as `static asset open task: blocking task
+  failed: <error>` or `file fallback open task: blocking task failed:
+  <error>`.
 
 ### Removed
 

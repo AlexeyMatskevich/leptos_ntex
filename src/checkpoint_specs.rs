@@ -338,7 +338,10 @@ const _: fn(AsyncStep) = listed_async_step;
 /// As [`listed_blocking_step`], for the observed places.
 const fn listed_observed(point: Observed) {
     match point {
-        Observed::DigestVerified | Observed::Reported | Observed::ControlProbedByPath => (),
+        Observed::DigestVerified
+        | Observed::Reported
+        | Observed::ControlProbedByPath
+        | Observed::FileUnserved => (),
     }
 }
 const _: fn(Observed) = listed_observed;

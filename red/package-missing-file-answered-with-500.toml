@@ -1,0 +1,16 @@
+about = "site_pkg_dir_service answers a lookup that finds no file to serve with 500 in place of 404"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_nothing_is_at_the_name::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_nothing_is_at_the_name::when_the_method_is_head::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_below_a_regular_file::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_longer_than_the_file_system_holds::to_is_a_404_without_a_report",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_a_directory::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_served_directory_does_not_exist::to_is_a_404",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                    Asset::Missing => Reply::refused(Refusal::NotFound, None),\n"
+replace = "                    Asset::Missing => Reply::refused(Refusal::LookupFailed, None),\n"

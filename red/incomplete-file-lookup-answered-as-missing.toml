@@ -1,0 +1,16 @@
+about = "a lookup of a file whose blocking task panics is taken for a missing file, so file_and_error_handler renders the shell or answers 404 or 405 and site_pkg_dir_service answers 404, without a report"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_blocking_task_of_the_lookup_panics::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_blocking_task_of_the_lookup_panics::when_the_method_is_head::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_blocking_task_of_the_lookup_panics::when_the_method_is_post::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_blocking_task_of_the_lookup_panics::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_blocking_task_of_the_lookup_panics::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_blocking_task_of_the_lookup_panics::when_the_method_is_delete::to_is_a_reported_500",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    .unwrap_or_else(|incomplete| Asset::Failed(io::Error::other(incomplete)))\n"
+replace = "    .unwrap_or(Asset::Missing)\n"

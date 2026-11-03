@@ -1,0 +1,11 @@
+about = "site_pkg_dir_service answers a file whose only coding the request refuses with 404 instead of 406"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_refuses_each_stored_coding::to_is_a_406",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                    Asset::NotAcceptable => Reply::refused(Refusal::NotAcceptable, None),\n"
+replace = "                    Asset::NotAcceptable => Reply::refused(Refusal::NotFound, None),\n"

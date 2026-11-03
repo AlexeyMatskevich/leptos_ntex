@@ -1,0 +1,14 @@
+about = "the lookup of a file ends in a failed lookup at a precompressed sibling that is absent or that OpenFault::of refuses, in place of passing it over"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_directory::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_directory::to_serves_the_gzip_sibling",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            Err(OpenFault::Absent(_) | OpenFault::Refused(_)) => continue,\n"
+replace = "            Err(OpenFault::Absent(error) | OpenFault::Refused(error)) => return Asset::Failed(error),\n"

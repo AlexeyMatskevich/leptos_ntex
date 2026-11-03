@@ -1,0 +1,13 @@
+about = "the lookup of a file passes over a precompressed sibling whose open fails with an error that OpenFault::of takes for Failed"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::when_the_br_sibling_has_no_permissions::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::when_the_br_sibling_has_no_permissions::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_br_sibling_has_no_permissions::to_is_a_reported_500",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            Err(OpenFault::Failed(error)) => return Asset::Failed(error),\n"
+replace = "            Err(OpenFault::Failed(_)) => continue,\n"

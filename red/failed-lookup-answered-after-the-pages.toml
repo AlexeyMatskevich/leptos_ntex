@@ -1,0 +1,16 @@
+about = "file_and_error_handler_with_context answers a failed lookup with 500 only when no page passed the request, and otherwise as a lookup that finds no file to serve, so a page whose template matches the path and that does not list the method turns the 500 into a 405"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_file_has_no_permissions::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_file_has_no_permissions::when_the_method_is_head::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_file_has_no_permissions::when_the_method_is_delete::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_blocking_task_of_the_lookup_panics::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_blocking_task_of_the_lookup_panics::when_the_method_is_delete::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_br_sibling_has_no_permissions::to_is_a_reported_500",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        Asset::Failed(error) => {\n            return unserved(req, Path::new(&*options.site_root), &error);\n        }\n"
+replace = "        Asset::Failed(error) if crate::entry::passed(req).is_empty() => {\n            return unserved(req, Path::new(&*options.site_root), &error);\n        }\n        Asset::Failed(_) => false,\n"

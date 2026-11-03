@@ -1,0 +1,12 @@
+about = "file_and_error_handler answers a request whose method is neither GET nor HEAD, and whose lookup of a file failed, as a request whose lookup finds no file to serve"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_file_has_no_permissions::when_the_method_is_post::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_blocking_task_of_the_lookup_panics::when_the_method_is_post::to_is_a_reported_500",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        Asset::Missing => false,\n        Asset::Failed(error) => {\n"
+replace = "        Asset::Missing => false,\n        Asset::Failed(_) if !get_or_head => false,\n        Asset::Failed(error) => {\n"

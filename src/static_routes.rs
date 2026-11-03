@@ -398,6 +398,7 @@ impl StaticRuntime {
             RootKey::of(&site_root).map(|root| (root, static_work_key(&key)))
         })
         .await
+        .map_err(StaticPolicyError::from)
         .and_then(|found| found.map_err(|error| StaticStorageError::from(error).into()))
         {
             Ok(found) => found,
@@ -1284,17 +1285,39 @@ async fn write_static_route_managed(
     Ok(())
 }
 
-/// Runs `work` through [`ntex::rt::spawn_blocking`]; when that reports that
-/// `work` did not complete, the error names `step`.
+/// Runs `work` through [`ntex::rt::spawn_blocking`]; when that gives an
+/// error, the error is [`Incomplete`] of `step`.
 pub(crate) async fn blocking<T: Send + 'static>(
     step: &'static str,
     work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, StaticPolicyError> {
-    ntex::rt::spawn_blocking(work).await.map_err(|_| {
-        StaticPolicyError::Render(format!(
-            "{step} did not complete: its blocking task panicked or its thread pool stopped"
-        ))
-    })
+) -> Result<T, Incomplete> {
+    ntex::rt::spawn_blocking(work)
+        .await
+        .map_err(|_| Incomplete { step })
+}
+
+/// The error of [`blocking`] for a `step`.
+#[derive(Debug)]
+pub(crate) struct Incomplete {
+    step: &'static str,
+}
+
+impl std::fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} did not complete: its blocking task panicked or its thread pool stopped",
+            self.step
+        )
+    }
+}
+
+impl std::error::Error for Incomplete {}
+
+impl From<Incomplete> for StaticPolicyError {
+    fn from(incomplete: Incomplete) -> Self {
+        Self::Render(incomplete.to_string())
+    }
 }
 
 pub(crate) fn handle_static_route<IV, Err>(

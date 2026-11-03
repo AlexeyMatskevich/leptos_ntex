@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    let opened = match site_file(req, &options, &canon_root).await {\n"
-replace = "    if crate::render::PageUrl::of(req).is_err() {\n        return Reply::refused(Refusal::NotFound, None);\n    }\n    let opened = match site_file(req, &options, &canon_root).await {\n"
+find = "    let found = match site_file(req, &options, &canon_root).await {\n"
+replace = "    if crate::render::PageUrl::of(req).is_err() {\n        return Reply::refused(Refusal::NotFound, None);\n    }\n    let found = match site_file(req, &options, &canon_root).await {\n"

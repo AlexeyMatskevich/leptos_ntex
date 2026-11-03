@@ -48,8 +48,8 @@ does; all of them adapted to ntex types:
 - **`site_pkg_dir_service(options)`.** Ready-to-use ntex scope for
   `options.site_pkg_dir` under `options.site_root`, analogous to
   axum's `ServeDir` wrapper. Both this helper and the catch-all
-  `file_and_error_handler` serve adjacent `.br` / `.gz` variants when
-  the request advertises support, while delegating MIME, ETag,
+  `file_and_error_handler` look for adjacent `.br` / `.gz` variants as the
+  rustdoc of `site_pkg_dir_service` gives, while delegating MIME, ETag,
   and Last-Modified to `ntex_files::NamedFile`. The adapter applies
   conditional-request precedence and range corrections at this boundary.
 - **`PinnedHtmlStream`.** Public type alias

@@ -9,7 +9,8 @@ use ntex::http::{
     header::{self, ContentEncoding, HeaderValue},
 };
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::entry::{Admission, Refusal, Reply};
@@ -37,8 +38,9 @@ use or_poisoned::OrPoisoned;
 /// # }
 /// ```
 ///
-/// If `.br` / `.gz` siblings exist, they are served for a `GET` or `HEAD`
-/// request whose `Accept-Encoding` allows them. File responses are still
+/// For a `GET` or `HEAD` request whose `Accept-Encoding` gives `identity` no
+/// explicit weight, the `.br` / `.gz` siblings of a file that it allows are
+/// looked for. File responses are still
 /// built with [`ntex_files::NamedFile`], so MIME, ETag, Last-Modified,
 /// ranges, and streaming remain provided by `ntex-files`. For a `GET` or
 /// `HEAD` request, the adapter evaluates request preconditions before
@@ -49,10 +51,11 @@ use or_poisoned::OrPoisoned;
 /// response to HEAD that stands for such a response. The other responses
 /// for the file do not carry it: a response whose status is `204`, `205` or
 /// `304`, a redirection without content, and the `400`, `412`, `416` and
-/// `500` that the adapter answers in place of the file. The section
-/// "Status" of the rustdoc of [`ResponseOptions`] gives the statuses of the
-/// responses for a file that [`file_and_error_handler_with_context`] finds
-/// for a `GET` or `HEAD` request. [`file_and_error_handler`] and
+/// `500` that the adapter answers when the evaluation of a stored file
+/// refuses the request. The section "Status" of the rustdoc of
+/// [`ResponseOptions`] gives the statuses of the responses for a file that
+/// [`file_and_error_handler_with_context`] finds for a `GET` or `HEAD`
+/// request. [`file_and_error_handler`] and
 /// [`file_and_error_handler_with_context`] serve the files that they find
 /// for such a request by the same rules.
 ///
@@ -103,25 +106,11 @@ where
             async move {
                 let raw_path = package_tail(&req).to_owned();
                 let encodings = accepted_encodings(&req);
-                let opened = ntex::rt::spawn_blocking(move || {
-                    let asset = crate::path::AssetPath::parse(&raw_path, depth).ok()?;
-                    let root = SiteRoot::held(&canon_root, &dir).ok()?;
-                    open_static_file(&root, &asset, encodings)
-                })
-                .await
-                .unwrap_or_else(|join_err| {
-                    warn_blocking_join_failed("static asset open task", &join_err);
-                    None
-                });
-
-                if let Some(opened) = opened {
-                    let opened = match opened {
-                        Ok(opened) => opened,
-                        Err(()) => return Reply::refused(Refusal::NotAcceptable, None),
-                    };
-                    serve(opened.file, opened.coding, &req, None)
-                } else {
-                    Reply::refused(Refusal::NotFound, None)
+                match look_up(canon_root, &dir, raw_path, depth, encodings).await {
+                    Asset::Found(opened) => serve(opened.file, opened.coding, &req, None),
+                    Asset::Missing => Reply::refused(Refusal::NotFound, None),
+                    Asset::NotAcceptable => Reply::refused(Refusal::NotAcceptable, None),
+                    Asset::Failed(error) => unserved(&req, &dir, &error),
                 }
             }
         },
@@ -219,7 +208,7 @@ where
     file_and_error_handler_with_context(|| {}, shell)
 }
 
-struct OpenedStaticFile {
+pub(crate) struct OpenedStaticFile {
     file: ntex_files::NamedFile,
     coding: Coding,
 }
@@ -365,29 +354,118 @@ fn accepted_encodings(req: &HttpRequest) -> AcceptedEncodings {
     }
 }
 
-/// Logs a `spawn_blocking` join failure (a panic in the blocking task, or the
-/// blocking pool shutting down) consistently with the rest of the crate — via
-/// `tracing` when the feature is on, else stderr — so a serve-path degradation
-/// (404 / regeneration / 500) is never completely silent.
-pub(crate) fn warn_blocking_join_failed(context: &str, err: &impl std::fmt::Display) {
-    #[cfg(feature = "tracing")]
-    tracing::error!("{context}: blocking task failed: {err}");
-    #[cfg(not(feature = "tracing"))]
-    eprintln!("{context}: blocking task failed: {err}");
+/// What the lookup of the file at the path of a request found.
+pub(crate) enum Asset {
+    /// The file, opened in a coding that the request accepts.
+    Found(Box<OpenedStaticFile>),
+    /// The lookup finds no file to serve at the path: [`look_up`] and
+    /// [`open_asset`] say when.
+    Missing,
+    /// A file is at the path, and the request refuses each coding in which
+    /// it is stored.
+    NotAcceptable,
+    /// The lookup failed with this error.
+    Failed(io::Error),
 }
 
-fn open_static_file(
+impl Asset {
+    /// [`Asset::Failed`] with the error of `fault` when it is
+    /// [`OpenFault::Failed`]; otherwise [`Asset::Missing`].
+    fn of_fault(fault: OpenFault) -> Self {
+        match fault {
+            OpenFault::Absent(_) | OpenFault::Refused(_) => Self::Missing,
+            OpenFault::Failed(error) => Self::Failed(error),
+        }
+    }
+}
+
+/// The lookup of `raw_path`, the percent-encoded part of the path of a
+/// request below `dir`, a directory `depth` components below the site root,
+/// for `encodings`, in a blocking task that [`blocking`] runs:
+/// [`Asset::Missing`] when [`AssetPath::parse`] refuses `raw_path`;
+/// [`Asset::of_fault`] of the error of [`SiteRoot::held`] for `cell` and
+/// `dir`, which [`OpenFault::of`] classifies; otherwise [`open_asset`] in
+/// the root that it gives. When [`blocking`] gives its error, an
+/// [`Incomplete`], the lookup is [`Asset::Failed`] with it.
+///
+/// [`AssetPath::parse`]: crate::path::AssetPath::parse
+/// [`blocking`]: crate::static_routes::blocking
+/// [`Incomplete`]: crate::static_routes::Incomplete
+async fn look_up(
+    cell: Arc<RootCell>,
+    dir: &Path,
+    raw_path: String,
+    depth: usize,
+    encodings: AcceptedEncodings,
+) -> Asset {
+    let dir = dir.to_path_buf();
+    crate::static_routes::blocking("file lookup", move || {
+        let Ok(asset) = crate::path::AssetPath::parse(&raw_path, depth) else {
+            return Asset::Missing;
+        };
+        match SiteRoot::held(&cell, &dir) {
+            Ok(root) => open_asset(&root, &asset, encodings),
+            Err(error) => Asset::of_fault(OpenFault::of(error)),
+        }
+    })
+    .await
+    .unwrap_or_else(|incomplete| Asset::Failed(io::Error::other(incomplete)))
+}
+
+/// The answer of a route of [`site_pkg_dir_service`] or
+/// [`file_and_error_handler_with_context`] to `req`, whose lookup in `dir`,
+/// the directory that the route serves, failed with `error`:
+/// [`Refusal::LookupFailed`], after a report of the path of `req`, `dir` and
+/// `error` through [`crate::diag::report`].
+fn unserved(req: &HttpRequest, dir: &Path, error: &io::Error) -> Reply {
+    let report = || {
+        format!(
+            "file {} could not be served from {}: {error}",
+            req.uri().path(),
+            dir.display()
+        )
+    };
+    #[cfg(test)]
+    crate::checkpoint::noted(
+        crate::checkpoint::Observed::FileUnserved,
+        crate::checkpoint::Key::path(dir),
+        report,
+    );
+    crate::diag::report(crate::diag::Level::Error, report);
+    Reply::refused(Refusal::LookupFailed, None)
+}
+
+/// The file of `asset` under `root` for `accepted_encodings`.
+///
+/// The precompressed siblings of the file come first, in the order of
+/// [`precompressed_preference`], other than a sibling whose weight is below
+/// an explicit weight of `identity`: the first sibling that opens ends the
+/// search. A sibling for which [`SiteRoot::sibling`] or
+/// [`Located::open`](crate::fs_boundary::Located::open) gives
+/// [`OpenFault::Absent`] or [`OpenFault::Refused`] is passed over. When each
+/// of these siblings is passed over, the lookup is [`Asset::NotAcceptable`]
+/// if the request refuses `identity`, and otherwise the file itself.
+///
+/// [`Asset::of_fault`] gives the lookup for an [`OpenFault`] of
+/// [`SiteRoot::locate`] of the file and of the open of the file, and for an
+/// [`OpenFault::Failed`] of a sibling. An error of
+/// [`ntex_files::NamedFile::from_file`] is [`Asset::Failed`].
+fn open_asset(
     root: &SiteRoot,
     asset: &crate::path::AssetPath,
     accepted_encodings: AcceptedEncodings,
-) -> Option<Result<OpenedStaticFile, ()>> {
+) -> Asset {
     #[cfg(test)]
-    crate::checkpoint::blocking(
+    if let Err(error) = crate::checkpoint::blocking(
         crate::checkpoint::BlockingStep::AssetOpening,
         crate::checkpoint::Key::path(root.canonical()),
-    )
-    .ok()?;
-    let located = root.locate(asset.relative()).ok()?;
+    ) {
+        return Asset::Failed(error);
+    }
+    let located = match root.locate(asset.relative()) {
+        Ok(located) => located,
+        Err(fault) => return Asset::of_fault(fault),
+    };
     let safe = located.path();
     let mime = safe
         .extension()
@@ -406,30 +484,42 @@ fn open_static_file(
         {
             continue;
         }
-        if let Ok(mut file) = root
+        let file = match root
             .sibling(&located, variant.extension())
             .and_then(|sibling| sibling.open())
-            .map_err(OpenFault::into_error)
-            .and_then(|file| ntex_files::NamedFile::from_file(file, safe))
         {
-            file = file.set_content_encoding(variant.content_encoding());
-            if let Some(mime) = mime.clone() {
-                file = file.set_content_type(mime);
-            }
-            return Some(Ok(OpenedStaticFile {
-                file,
-                coding: Coding::Precompressed(variant),
-            }));
+            Ok(file) => file,
+            Err(OpenFault::Absent(_) | OpenFault::Refused(_)) => continue,
+            Err(OpenFault::Failed(error)) => return Asset::Failed(error),
+        };
+        let mut file = match ntex_files::NamedFile::from_file(file, safe) {
+            Ok(file) => file,
+            Err(error) => return Asset::Failed(error),
+        };
+        file = file.set_content_encoding(variant.content_encoding());
+        if let Some(mime) = mime.clone() {
+            file = file.set_content_type(mime);
         }
+        return Asset::Found(Box::new(OpenedStaticFile {
+            file,
+            coding: Coding::Precompressed(variant),
+        }));
     }
 
     if !accepted_encodings.identity {
-        return Some(Err(()));
+        return Asset::NotAcceptable;
     }
-    Some(Ok(OpenedStaticFile {
-        file: ntex_files::NamedFile::from_file(located.open().ok()?, safe).ok()?,
-        coding: Coding::Identity,
-    }))
+    let file = match located.open() {
+        Ok(file) => file,
+        Err(fault) => return Asset::of_fault(fault),
+    };
+    match ntex_files::NamedFile::from_file(file, safe) {
+        Ok(file) => Asset::Found(Box::new(OpenedStaticFile {
+            file,
+            coding: Coding::Identity,
+        })),
+        Err(error) => Asset::Failed(error),
+    }
 }
 
 /// Why a stored file is not served to a request: what [`file_response`]
@@ -834,17 +924,19 @@ fn evaluate(
 /// this answer, it gives the first of these answers that applies to the
 /// request:
 ///
-/// 1. to a `GET` or `HEAD` request, the answer for the file of the site that
+/// 1. `500 Internal Server Error`, to a request for which the section "Static
+///    routes and deployment" of [the crate documentation](crate) gives it;
+/// 2. to a `GET` or `HEAD` request, the answer for the file of the site that
 ///    it finds at the path of the request, as the documentation of
 ///    [`file_and_error_handler`] says;
-/// 2. `405 Method Not Allowed` with an `Allow` field, when that field names
+/// 3. `405 Method Not Allowed` with an `Allow` field, when that field names
 ///    methods;
-/// 3. to a `GET` or `HEAD` request, the shell, as the documentation of
+/// 4. to a `GET` or `HEAD` request, the shell, as the documentation of
 ///    [`file_and_error_handler`] says;
-/// 4. `404 Not Found`.
+/// 5. `404 Not Found`.
 ///
-/// The `405` and the `404` of this list have an empty body, and neither
-/// `shell` nor `additional_context` runs for them.
+/// The `500`, the `405` and the `404` of this list have an empty body, and
+/// neither `shell` nor `additional_context` runs for them.
 /// The field names `GET, HEAD`, first, when a `GET` request to the path would
 /// find a file of the site, and the methods of each page registered by
 /// [`LeptosRoutes`](crate::LeptosRoutes) or
@@ -908,13 +1000,23 @@ where
         Err(refusal) => return Reply::refused(refusal, None),
     };
     let get_or_head = matches!(*req.method(), Method::GET | Method::HEAD);
-    let opened = match site_file(req, &options, &canon_root).await {
-        Some(opened) if get_or_head => return serve_found(admission, opened, additional_context),
-        opened => opened,
+    let found = match site_file(req, &options, &canon_root).await {
+        Asset::Found(opened) if get_or_head => {
+            return serve_found(admission, Ok(*opened), additional_context);
+        }
+        Asset::NotAcceptable if get_or_head => {
+            return serve_found(admission, Err(()), additional_context);
+        }
+        Asset::Found(_) | Asset::NotAcceptable => true,
+        Asset::Missing => false,
+        Asset::Failed(error) => {
+            return unserved(req, Path::new(&*options.site_root), &error);
+        }
     };
-    let mut allow = match opened {
-        Some(_) => vec![Method::GET, Method::HEAD],
-        None => Vec::new(),
+    let mut allow = if found {
+        vec![Method::GET, Method::HEAD]
+    } else {
+        Vec::new()
     };
     for method in crate::entry::passed(req) {
         if !allow.contains(&method) {
@@ -1018,29 +1120,22 @@ where
     .await
 }
 
-/// The file of the site at the path of `req`, which [`open_static_file`]
-/// opens for the `Accept-Encoding` of `req` under the site root of
-/// `options`, which `canon_root` keeps as [`SiteRoot::held`] says; `None`
-/// when it finds none.
+/// The lookup of the file of the site at the path of `req`, which
+/// [`look_up`] makes for the `Accept-Encoding` of `req` under the site root
+/// of `options`, which `canon_root` keeps as [`SiteRoot::held`] says.
 async fn site_file(
     req: &HttpRequest,
     options: &LeptosOptions,
     canon_root: &Arc<RootCell>,
-) -> Option<Result<OpenedStaticFile, ()>> {
-    let site_root = PathBuf::from(&*options.site_root);
-    let uri_path = req.uri().path().to_owned();
-    let encodings = accepted_encodings(req);
-    let canon_root = canon_root.clone();
-    ntex::rt::spawn_blocking(move || {
-        let asset = crate::path::AssetPath::parse(&uri_path, 0).ok()?;
-        let root = SiteRoot::held(&canon_root, &site_root).ok()?;
-        open_static_file(&root, &asset, encodings)
-    })
+) -> Asset {
+    look_up(
+        canon_root.clone(),
+        Path::new(&*options.site_root),
+        req.uri().path().to_owned(),
+        0,
+        accepted_encodings(req),
+    )
     .await
-    .unwrap_or_else(|join_err| {
-        warn_blocking_join_failed("file fallback open task", &join_err);
-        None
-    })
 }
 
 #[cfg(test)]

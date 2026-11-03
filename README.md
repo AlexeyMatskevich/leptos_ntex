@@ -309,7 +309,12 @@ a policy holds it while the policy lives. `site_pkg_dir_service` opens its
 directory `site_pkg_dir` under `site_root` when it first reads a file. The
 later reads of the handlers, static routes and `site_pkg_dir_service` open
 files and stored pages through the directory taken then; while no directory
-could be opened, each read tries to open it again.
+could be opened, each read tries to open it again. A read of a file by
+`file_and_error_handler`, `file_and_error_handler_with_context` or
+`site_pkg_dir_service` that fails with an error other than one that says that
+no regular file is at the path that it reads in the served directory, or
+whose blocking task panics, is answered with `500` and an empty body, and the
+error is reported.
 
 Deploy each generated HTML file together with its hidden metadata, stored as
 `.leptos-static-metadata/<HTML filename>` in the same parent directory. The

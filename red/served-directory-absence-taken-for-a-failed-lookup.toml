@@ -1,0 +1,12 @@
+about = "the lookup of a file takes every error of the resolution of the served directory for a failed lookup, so a served directory that does not exist is answered with 500 and a report"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_served_directory_does_not_exist::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_served_directory_does_not_exist::to_is_a_404",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            Err(error) => Asset::of_fault(OpenFault::of(error)),\n"
+replace = "            Err(error) => Asset::Failed(error),\n"

@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "            Self::MissingOptions\n            | Self::MissingScope\n            | Self::InformationalStatus\n            | Self::StaticUnavailable => HttpResponse::InternalServerError().finish(),\n"
-replace = "            Self::MissingOptions => HttpResponse::InternalServerError()\n                .body(\"App state is not configured, to configure use App::state()\"),\n            Self::MissingScope | Self::InformationalStatus | Self::StaticUnavailable => {\n                HttpResponse::InternalServerError().finish()\n            }\n"
+find = "            Self::MissingOptions\n            | Self::MissingScope\n            | Self::InformationalStatus\n            | Self::LookupFailed\n            | Self::StaticUnavailable => HttpResponse::InternalServerError().finish(),\n"
+replace = "            Self::MissingOptions => HttpResponse::InternalServerError()\n                .body(\"App state is not configured, to configure use App::state()\"),\n            Self::MissingScope\n            | Self::InformationalStatus\n            | Self::LookupFailed\n            | Self::StaticUnavailable => HttpResponse::InternalServerError().finish(),\n"
