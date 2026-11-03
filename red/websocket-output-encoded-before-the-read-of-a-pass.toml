@@ -41,10 +41,9 @@ find = """
                         progress = true;
                     }
                     Poll::Ready(None) => {
-                        return Poll::Ready(if stop.is_marked() {
-                            End::Failed
-                        } else {
-                            End::OutputFinished
+                        return Poll::Ready(match stop.cause() {
+                            Some(cause) => End::Stopped(cause),
+                            None => End::OutputFinished,
                         });
                     }
                     Poll::Pending => {}
@@ -76,10 +75,9 @@ replace = """
                         progress = true;
                     }
                     Poll::Ready(None) => {
-                        return Poll::Ready(if stop.is_marked() {
-                            End::Failed
-                        } else {
-                            End::OutputFinished
+                        return Poll::Ready(match stop.cause() {
+                            Some(cause) => End::Stopped(cause),
+                            None => End::OutputFinished,
                         });
                     }
                     Poll::Pending => {}

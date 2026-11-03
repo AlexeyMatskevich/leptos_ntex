@@ -8,14 +8,9 @@ fails = [
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-            Self::Failed => (
-                Goodbye::Close(Some(CloseReason {
-                    code: CloseCode::Error,
-                    description: None,
-                })),
-                Wait::PeerClose,
-            ),
+            Self::Stopped(cause) => {
 """
 replace = """
-            Self::Failed => (Goodbye::Close(None), Wait::PeerClose),
+            Self::Stopped(Stopped::Panicked) => (Goodbye::Close(None), Wait::PeerClose),
+            Self::Stopped(cause) => {
 """

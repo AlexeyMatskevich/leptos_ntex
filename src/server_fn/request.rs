@@ -241,7 +241,10 @@ where
     /// reactive scope of the dispatch of the handlers of this crate that
     /// prepared the connection has panicked or has been cancelled because a
     /// panic stopped that scope, as the rustdoc of `NtexServerFnBackend`
-    /// states, and at the end of the outgoing stream otherwise. The
+    /// states, at the close of the request scope when, before that step,
+    /// such a task has been cancelled because the close of a
+    /// [`RequestScope`](crate::RequestScope) ended that scope, and at the end
+    /// of the outgoing stream otherwise. The
     /// transport stops when the stream of the client ends, or when reading
     /// or writing the transport fails.
     ///
@@ -291,10 +294,12 @@ where
     /// After an exchange that ends at a Close frame of the client, the task
     /// sends a Close frame with the code and the reason of that frame and
     /// closes the transport. After one that ends at the end of the outgoing
-    /// stream or at a failure of the function, it sends a Close frame and
-    /// nothing more, without a code after the end of the outgoing stream and
-    /// with the code 1011 and no reason after a failure of the function, and
-    /// closes the transport once it decodes a Close frame of the client,
+    /// stream, at a failure of the function or at the close of the request
+    /// scope, it sends a Close frame and nothing more, without a code after
+    /// the end of the outgoing stream, with the code 1011 and no reason after
+    /// a failure of the function and with the code 1001 and no reason after
+    /// the close of the request scope, and closes the transport once it
+    /// decodes a Close frame of the client,
     /// the transport stops or one second passes. Until then it decodes the
     /// frames of the client and discards them. It checks them as the
     /// reading step does, except for the checks of size of a data frame and

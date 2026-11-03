@@ -25,10 +25,7 @@ use std::{
     collections::HashSet,
     future::Future,
     pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
@@ -37,6 +34,7 @@ use crate::{
     config::{server_fn_config, ws_channel_capacity},
     diag::{self, Level},
     entry::switching_fields,
+    owner::Stopped,
     response::ResponseOptions,
     server_fn::{NtexRequest, NtexServerResponse, request::carries_connection},
 };
@@ -80,24 +78,25 @@ impl ConnectionScope {
     }
 }
 
-/// Whether a task of the `Server::spawn` of
+/// Why a task of the `Server::spawn` of
 /// [`NtexServerFnBackend`](crate::NtexServerFnBackend) that keeps the
-/// reactive scope of a dispatch has panicked or has been cancelled because a
-/// panic stopped that scope: the task marks it when the
-/// [`InLife`](crate::owner::InLife) that holds its future returns the cause
-/// of the stop. The [`ConnectionScope`] of the dispatch
+/// reactive scope of a dispatch stopped with that scope: the task marks it
+/// with the cause of the stop that the [`InLife`](crate::owner::InLife)
+/// that holds its future returns. The [`ConnectionScope`] of the dispatch
 /// and the [`Connection`] that the dispatch prepared share it, and [`pump`]
 /// reads it when it finds the output of the function ended.
 #[derive(Clone, Default)]
-pub(crate) struct ScopeStop(Arc<AtomicBool>);
+pub(crate) struct ScopeStop(Arc<Mutex<Option<Stopped>>>);
 
 impl ScopeStop {
-    pub(crate) fn mark(&self) {
-        self.0.store(true, Ordering::Release);
+    /// Marks the stop with `cause`, unless it is marked already.
+    pub(crate) fn mark(&self, cause: Stopped) {
+        self.0.lock().or_poisoned().get_or_insert(cause);
     }
 
-    fn is_marked(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+    /// The cause of the first mark, `None` while the stop is not marked.
+    fn cause(&self) -> Option<Stopped> {
+        *self.0.lock().or_poisoned()
     }
 }
 
@@ -1027,8 +1026,8 @@ enum End {
     /// At the end of the output of the function.
     OutputFinished,
     /// At the end of the output of the function after the [`ScopeStop`] of
-    /// the connection was marked.
-    Failed,
+    /// the connection was marked with this cause.
+    Stopped(Stopped),
 }
 
 /// What a connection says to the peer once its exchange ended.
@@ -1073,13 +1072,19 @@ impl End {
             // The bytes of the peer are no longer aligned on frames.
             Self::Violation(error) => (Goodbye::Close(Some(error.reason(limit))), Wait::PeerEnd),
             Self::OutputFinished => (Goodbye::Close(None), Wait::PeerClose),
-            Self::Failed => (
-                Goodbye::Close(Some(CloseReason {
-                    code: CloseCode::Error,
-                    description: None,
-                })),
-                Wait::PeerClose,
-            ),
+            Self::Stopped(cause) => {
+                let code = match cause {
+                    Stopped::Panicked => CloseCode::Error,
+                    Stopped::ScopeClosed => CloseCode::Away,
+                };
+                (
+                    Goodbye::Close(Some(CloseReason {
+                        code,
+                        description: None,
+                    })),
+                    Wait::PeerClose,
+                )
+            }
         }
     }
 }
@@ -1123,8 +1128,9 @@ struct Remainder {
 /// ends the exchange, and returns why it ended and what it leaves of the
 /// channels of the function. The steps of a pass and their order are the
 /// rule that the rustdoc of `NtexRequest::try_into_websocket` states; a
-/// pass that finds `output` ended ends the exchange at [`End::Failed`] when
-/// `stop` is marked then, and at [`End::OutputFinished`] otherwise.
+/// pass that finds `output` ended ends the exchange at [`End::Stopped`] of
+/// the cause of `stop` when `stop` is marked then, and at
+/// [`End::OutputFinished`] otherwise.
 async fn pump(
     io: &IoBoxed,
     codec: &CheckedCodec,
@@ -1208,10 +1214,9 @@ async fn pump(
                         progress = true;
                     }
                     Poll::Ready(None) => {
-                        return Poll::Ready(if stop.is_marked() {
-                            End::Failed
-                        } else {
-                            End::OutputFinished
+                        return Poll::Ready(match stop.cause() {
+                            Some(cause) => End::Stopped(cause),
+                            None => End::OutputFinished,
                         });
                     }
                     Poll::Pending => {}
@@ -1261,7 +1266,7 @@ async fn hand_over(
         End::Violation(error) => Some(Err(terminal_error(
             error.reason(limit).description.unwrap_or_default(),
         ))),
-        End::Gone | End::PeerClosed(_) | End::OutputFinished | End::Failed => None,
+        End::Gone | End::PeerClosed(_) | End::OutputFinished | End::Stopped(_) => None,
     };
     let handing = async move {
         if let Some(mut input) = input {

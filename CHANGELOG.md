@@ -887,6 +887,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   type of the name for the file of its page that has no metadata. The
   section "Header fields" of the rustdoc of `ResponseOptions` gives the
   rule.
+- Close a server-function WebSocket connection whose exchange ends at the
+  close of the request scope with close code `1001` (Going Away) and no
+  reason. The rustdoc of `NtexRequest::try_into_websocket` defines that end
+  and gives the rule.
 - Read `ws_channel_buffer` + 2 messages of a client of a
   server-function WebSocket whose first frames on the connection are more
   messages than that, while the server function retains its receiver

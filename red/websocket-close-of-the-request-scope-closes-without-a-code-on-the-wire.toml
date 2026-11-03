@@ -1,0 +1,19 @@
+about = "an exchange that ends at the close of the request scope of the function is answered with a Close frame without a code, as one that ends at the end of the output"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_the_close_of_a_connection_at_the_end_of_its_output::when_the_request_scope_of_the_dispatch_closes::when_in_the_root_future_of_the_system::to_closes_with_1001",
+    "tests::websocket::expect_the_close_of_a_connection_at_the_end_of_its_output::when_the_request_scope_of_the_dispatch_closes::when_in_the_root_future_of_the_system::when_after_a_message::to_sends_the_message_then_closes_with_1001",
+    "tests::websocket::expect_the_close_of_a_connection_at_the_end_of_its_output::when_the_request_scope_of_the_dispatch_closes::when_in_a_task_spawned_on_the_thread_of_the_system::to_closes_with_1001",
+    "tests::websocket::expect_the_close_of_a_connection_at_the_end_of_its_output::when_the_request_scope_of_the_dispatch_closes::when_in_a_task_spawned_on_the_thread_of_the_system::when_after_a_message::to_sends_the_message_then_closes_with_1001",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Self::Stopped(cause) => {
+"""
+replace = """
+            Self::Stopped(Stopped::ScopeClosed) => (Goodbye::Close(None), Wait::PeerClose),
+            Self::Stopped(cause) => {
+"""

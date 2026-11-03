@@ -1,0 +1,23 @@
+about = "after the Close frame of an exchange that ends at the close of the request scope of the function, the connection closes the transport without waiting for the Close frame of the client"
+spec = "src/server_fn/websocket_flow_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_ended_after_the_close_of_its_request_scope::to_keeps_the_transport_open_while_the_client_is_silent",
+    "server_fn::websocket::flow_specs::expect_connection_closing::when_the_output_of_the_function_ended_after_the_close_of_its_request_scope::when_the_client_sends_a_ping::to_keeps_the_transport_open",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Self::Stopped(cause) => {
+"""
+replace = """
+            Self::Stopped(Stopped::ScopeClosed) => (
+                Goodbye::Close(Some(CloseReason {
+                    code: CloseCode::Away,
+                    description: None,
+                })),
+                Wait::Nothing,
+            ),
+            Self::Stopped(cause) => {
+"""

@@ -1,4 +1,4 @@
-about = "a pass ends the exchange at a failure of the function as soon as the stop of the scope of the function is marked, before it reads a Close frame or a refused frame of the client that the connection has taken, and while the output of the function is still open"
+about = "a pass ends the exchange at the stop of the scope of the function, with the cause of its mark, as soon as that stop is marked, before it reads a Close frame or a refused frame of the client that the connection has taken, and while the output of the function is still open"
 spec = "src/server_fn/websocket_flow_specs.rs"
 target = "lib"
 fails = [
@@ -6,6 +6,10 @@ fails = [
     "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_scope_of_the_function_stopped_before_the_output_ended::when_the_client_sent_a_close::to_ends_with_the_close_of_the_client",
     "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_scope_of_the_function_stopped_before_the_output_ended::when_the_client_sent_a_frame_that_the_codec_refuses::to_ends_with_the_refusal",
     "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_scope_of_the_function_stopped_before_the_output_ended::when_the_client_sent_a_message_over_the_limit::to_ends_with_the_refusal",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange::when_the_peer_closes_after_the_close_of_the_request_scope_while_the_output_is_open::to_ends_with_the_close_of_the_peer",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_request_scope_of_the_function_closed_before_the_output_ended::when_the_client_sent_a_close::to_ends_with_the_close_of_the_client",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_request_scope_of_the_function_closed_before_the_output_ended::when_the_client_sent_a_frame_that_the_codec_refuses::to_ends_with_the_refusal",
+    "server_fn::websocket::flow_specs::expect_the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back::when_the_request_scope_of_the_function_closed_before_the_output_ended::when_the_client_sent_a_message_over_the_limit::to_ends_with_the_refusal",
 ]
 
 [[edit]]
@@ -15,8 +19,8 @@ find = """
             if let Some(message) = held.take() {
 """
 replace = """
-            if stop.is_marked() {
-                return Poll::Ready(End::Failed);
+            if let Some(cause) = stop.cause() {
+                return Poll::Ready(End::Stopped(cause));
             }
             let mut progress = false;
             if let Some(message) = held.take() {

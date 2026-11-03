@@ -1,4 +1,4 @@
-about = "a pass that finds the output of the function ended ends the exchange at the end of the output also when the stop of the scope of the function is marked, so the connection closes without a code after a panic stopped that scope"
+about = "a pass that finds the output of the function ended ends the exchange at the end of the output also when the stop of the scope of the function is marked for a panic, so the connection closes without a code after a panic stopped that scope"
 spec = "src/server_fn/websocket_flow_specs.rs"
 target = "lib"
 fails = [
@@ -11,8 +11,9 @@ fails = [
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-                        return Poll::Ready(if stop.is_marked() {
+                            Some(cause) => End::Stopped(cause),
 """
 replace = """
-                        return Poll::Ready(if false && stop.is_marked() {
+                            Some(Stopped::Panicked) => End::OutputFinished,
+                            Some(cause) => End::Stopped(cause),
 """

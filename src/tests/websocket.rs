@@ -2271,25 +2271,49 @@ lets_expect! {
 // of the function ends, by what ends it.
 // ---------------------------------------------------------------------------
 
-/// The message after which the output of `ending_websocket` ends.
+/// The message at which `ending_websocket` acts on each [`OutputEnd`]
+/// whose documentation names it.
 const LAST: &str = "last";
 
-/// What ends the output of `ending_websocket` once its output stream reads
-/// [`LAST`] from its input; the route provides it through its context.
+/// What ends the output of `ending_websocket`; the route provides it
+/// through its context.
 #[derive(Clone, Copy, Debug)]
 enum OutputEnd {
-    /// The output stream ends.
+    /// The output stream ends once it reads [`LAST`] from its input.
     TheStreamEnds,
-    /// The output stream panics.
+    /// The output stream panics once it reads [`LAST`] from its input.
     TheStreamPanics,
     /// A task that the function started through the `Server::spawn` of
-    /// `NtexServerFnBackend` before it returned panics; the output stream
-    /// stays open.
+    /// `NtexServerFnBackend` before it returned panics once the output
+    /// stream reads [`LAST`] from its input; the output stream stays open.
     AServerSpawnTaskPanics,
     /// A task that the function started through
-    /// `leptos::task::spawn_local` before it returned panics; the output
-    /// stream stays open.
+    /// `leptos::task::spawn_local` before it returned panics once the
+    /// output stream reads [`LAST`] from its input; the output stream stays
+    /// open.
     AnExecutorTaskPanics,
+    /// The `RequestScope` in which the request of the dispatch is registered,
+    /// opened by hand in the root future of the System, closes in that
+    /// future; the client writes nothing after what [`Earlier`] names.
+    TheRequestScopeClosesInTheRootFuture,
+    /// The `RequestScope` in which the request of the dispatch is registered,
+    /// opened by hand in the root future of the System, closes in a task
+    /// that the root future spawns on the thread of the System through
+    /// `ntex::rt::spawn`; the client writes nothing after what [`Earlier`]
+    /// names.
+    TheRequestScopeClosesInATaskOfTheThread,
+}
+
+impl OutputEnd {
+    /// Whether the fixture opens a `RequestScope` for the dispatch and
+    /// closes it, rather than writing [`LAST`].
+    fn closes_the_request_scope(self) -> bool {
+        matches!(
+            self,
+            Self::TheRequestScopeClosesInTheRootFuture
+                | Self::TheRequestScopeClosesInATaskOfTheThread
+        )
+    }
 }
 
 /// Whether `item` is [`LAST`].
@@ -2323,7 +2347,10 @@ async fn ending_websocket(
             <crate::NtexServerFnBackend as server_fn::server::Server<ServerFnError>>::spawn(task)?;
         }
         OutputEnd::AnExecutorTaskPanics => leptos::task::spawn_local(task),
-        OutputEnd::TheStreamEnds | OutputEnd::TheStreamPanics => drop(task),
+        OutputEnd::TheStreamEnds
+        | OutputEnd::TheStreamPanics
+        | OutputEnd::TheRequestScopeClosesInTheRootFuture
+        | OutputEnd::TheRequestScopeClosesInATaskOfTheThread => drop(task),
     }
     let mut fail = Some(fail);
     let input: std::pin::Pin<
@@ -2346,22 +2373,27 @@ async fn ending_websocket(
         .into())
 }
 
-/// What the client writes before [`LAST`].
+/// What the client writes first after the handshake.
 #[derive(Clone, Copy, Debug)]
 enum Earlier {
     /// Nothing.
     Nothing,
-    /// The message `one`, whose echo it reads before it writes [`LAST`].
+    /// The message `one`, whose echo it reads before the output ends.
     AMessage,
 }
 
 /// Serves `ending_websocket` through `handle_server_fns_with_context` with
 /// `end` in its context, answers its handshake, writes what `earlier` names
-/// and then [`LAST`], and returns the frames that the server writes up to
-/// and with its Close frame.
+/// and then, for the ends that close the request scope, closes the
+/// `RequestScope` that it opened before it served the route where `end`
+/// names and, for the other ends, writes [`LAST`]; returns the frames that
+/// the server writes up to and with its Close frame.
 fn the_end_of_the_output(end: OutputEnd, earlier: Earlier) -> Vec<support::ws::Frame> {
     support::runtime::run(move || async move {
         use support::wire::{self, Framing, MemoryPeer, Version};
+        let scope = end
+            .closes_the_request_scope()
+            .then(crate::RequestScope::new);
         register_explicit::<EndingWebsocket>();
         let mut peer = MemoryPeer::serve(NtexApp::new().route(
             "/api/{tail}*",
@@ -2381,7 +2413,19 @@ fn the_end_of_the_output(end: OutputEnd, earlier: Earlier) -> Vec<support::ws::F
             peer.send(&a_message("one"));
             frames.extend(peer.frames(1).await);
         }
-        peer.send(&a_message(LAST));
+        match (end, scope) {
+            (OutputEnd::TheRequestScopeClosesInATaskOfTheThread, Some(scope)) => {
+                let (dropped, done) = futures::channel::oneshot::channel::<()>();
+                drop(ntex::rt::spawn(async move {
+                    drop(scope);
+                    let _ = dropped.send(());
+                }));
+                done.await
+                    .expect("the spawned task drops the request scope");
+            }
+            (_, Some(scope)) => drop(scope),
+            (_, None) => peer.send(&a_message(LAST)),
+        }
         loop {
             let frame = peer.frames(1).await.remove(0);
             let closing = frame.opcode == ntex::ws::OpCode::Close;
@@ -2451,6 +2495,28 @@ lets_expect! {
                 let earlier = Earlier::AMessage;
                 to sends_the_message_then_closes_with_1011 {
                     equal(vec![echo_frame("one"), close_frame(&1011_u16.to_be_bytes())])
+                }
+            }
+        }
+        when the_request_scope_of_the_dispatch_closes {
+            when in_the_root_future_of_the_system {
+                let end = OutputEnd::TheRequestScopeClosesInTheRootFuture;
+                to closes_with_1001 { equal(vec![close_frame(&1001_u16.to_be_bytes())]) }
+                when after_a_message {
+                    let earlier = Earlier::AMessage;
+                    to sends_the_message_then_closes_with_1001 {
+                        equal(vec![echo_frame("one"), close_frame(&1001_u16.to_be_bytes())])
+                    }
+                }
+            }
+            when in_a_task_spawned_on_the_thread_of_the_system {
+                let end = OutputEnd::TheRequestScopeClosesInATaskOfTheThread;
+                to closes_with_1001 { equal(vec![close_frame(&1001_u16.to_be_bytes())]) }
+                when after_a_message {
+                    let earlier = Earlier::AMessage;
+                    to sends_the_message_then_closes_with_1001 {
+                        equal(vec![echo_frame("one"), close_frame(&1001_u16.to_be_bytes())])
+                    }
                 }
             }
         }

@@ -13,10 +13,10 @@ fails = [
 [[edit]]
 file = "src/server_fn/mod.rs"
 find = """
-                        if let Err(crate::owner::Stopped::Panicked) = held.await
+                        if let Err(cause) = held.await
                             && let Some(stop) = stop
                         {
-                            stop.mark();
+                            stop.mark(cause);
                         }
 """
 replace = """

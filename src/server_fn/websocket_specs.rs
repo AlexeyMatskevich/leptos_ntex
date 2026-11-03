@@ -1284,9 +1284,15 @@ lets_expect! {
             }
         }
         when the_output_of_the_function_ended_after_a_stop_of_its_scope {
-            let end = End::Failed;
+            let end = End::Stopped(Stopped::Panicked);
             to closes_with_1011_without_a_reason_and_waits_for_the_close_of_the_client {
                 equal((Goodbye::Close(Some(CloseReason { code: CloseCode::Error, description: None })), Wait::PeerClose))
+            }
+        }
+        when the_output_of_the_function_ended_after_the_close_of_its_request_scope {
+            let end = End::Stopped(Stopped::ScopeClosed);
+            to closes_with_1001_without_a_reason_and_waits_for_the_close_of_the_client {
+                equal((Goodbye::Close(Some(CloseReason { code: CloseCode::Away, description: None })), Wait::PeerClose))
             }
         }
         when the_client_broke_the_protocol {
@@ -1319,6 +1325,39 @@ lets_expect! {
                 to closes_with_1009_and_waits_for_the_end_of_the_client {
                     equal((closing_with(CloseCode::Size, "message exceeds limit of 64 bytes"), Wait::PeerEnd))
                 }
+            }
+        }
+    }
+}
+
+/// The cause of a [`ScopeStop`] that is marked with each cause of `marks`
+/// in turn.
+fn the_cause_after(marks: &[Stopped]) -> Option<Stopped> {
+    let stop = ScopeStop::default();
+    for cause in marks {
+        stop.clone().mark(*cause);
+    }
+    stop.cause()
+}
+
+lets_expect! {
+    expect(the_cause_after(marks)) as the_cause_of_a_scope_stop {
+        let marks: &[Stopped] = &[];
+        to is_none_while_it_is_not_marked { equal(None) }
+        when it_is_marked_for_a_panic {
+            let marks: &[Stopped] = &[Stopped::Panicked];
+            to is_the_panic { equal(Some(Stopped::Panicked)) }
+            when and_then_for_the_close_of_the_request_scope {
+                let marks: &[Stopped] = &[Stopped::Panicked, Stopped::ScopeClosed];
+                to stays_the_panic { equal(Some(Stopped::Panicked)) }
+            }
+        }
+        when it_is_marked_for_the_close_of_the_request_scope {
+            let marks: &[Stopped] = &[Stopped::ScopeClosed];
+            to is_the_close { equal(Some(Stopped::ScopeClosed)) }
+            when and_then_for_a_panic {
+                let marks: &[Stopped] = &[Stopped::ScopeClosed, Stopped::Panicked];
+                to stays_the_close { equal(Some(Stopped::ScopeClosed)) }
             }
         }
     }

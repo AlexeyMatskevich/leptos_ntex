@@ -1,0 +1,16 @@
+about = "an exchange that ends at the close of the request scope of the function is answered with a Close frame without a code, as one that ends at the end of the output"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_connection_farewell::when_the_output_of_the_function_ended_after_the_close_of_its_request_scope::to_closes_with_1001_without_a_reason_and_waits_for_the_close_of_the_client",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+            Self::Stopped(cause) => {
+"""
+replace = """
+            Self::Stopped(Stopped::ScopeClosed) => (Goodbye::Close(None), Wait::PeerClose),
+            Self::Stopped(cause) => {
+"""

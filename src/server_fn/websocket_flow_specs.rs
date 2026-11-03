@@ -847,12 +847,20 @@ enum Departure {
     AnInvalidFrame,
     /// The function drops its output.
     TheOutputEnds,
-    /// The [`ScopeStop`] of the connection is marked, and then the function
-    /// drops its output.
+    /// The [`ScopeStop`] of the connection is marked with
+    /// [`Stopped::Panicked`], and then the function drops its output.
     TheScopeStopsThenTheOutputEnds,
-    /// The [`ScopeStop`] of the connection is marked while the output stays
-    /// open, and then the client writes a Close frame with code 1000.
+    /// The [`ScopeStop`] of the connection is marked with
+    /// [`Stopped::Panicked`] while the output stays open, and then the
+    /// client writes a Close frame with code 1000.
     TheScopeStopsThenTheClientCloses,
+    /// The [`ScopeStop`] of the connection is marked with
+    /// [`Stopped::ScopeClosed`], and then the function drops its output.
+    TheRequestScopeClosesThenTheOutputEnds,
+    /// The [`ScopeStop`] of the connection is marked with
+    /// [`Stopped::ScopeClosed`] while the output stays open, and then the
+    /// client writes a Close frame with code 1000.
+    TheRequestScopeClosesThenTheClientCloses,
 }
 
 /// The [`End`] that [`pump`] returns, awaited as a named step, over the
@@ -889,11 +897,21 @@ fn the_end_of_an_exchange(departure: Departure) -> End {
             }
             Departure::TheOutputEnds => drop(output.take()),
             Departure::TheScopeStopsThenTheOutputEnds => {
-                stop.mark();
+                stop.mark(Stopped::Panicked);
                 drop(output.take());
             }
             Departure::TheScopeStopsThenTheClientCloses => {
-                stop.mark();
+                stop.mark(Stopped::Panicked);
+                if let Some(client) = &client {
+                    client.write(client::client_frame(0x88, &1000_u16.to_be_bytes()));
+                }
+            }
+            Departure::TheRequestScopeClosesThenTheOutputEnds => {
+                stop.mark(Stopped::ScopeClosed);
+                drop(output.take());
+            }
+            Departure::TheRequestScopeClosesThenTheClientCloses => {
+                stop.mark(Stopped::ScopeClosed);
                 if let Some(client) = &client {
                     client.write(client::client_frame(0x88, &1000_u16.to_be_bytes()));
                 }
@@ -941,10 +959,20 @@ lets_expect! {
         }
         when the_output_of_the_function_ends_after_a_stop_of_its_scope {
             let departure = Departure::TheScopeStopsThenTheOutputEnds;
-            to ends_with_the_failure { match_pattern!(End::Failed) }
+            to ends_with_the_failure { match_pattern!(End::Stopped(Stopped::Panicked)) }
         }
         when the_peer_closes_after_a_stop_of_the_scope_while_the_output_is_open {
             let departure = Departure::TheScopeStopsThenTheClientCloses;
+            to ends_with_the_close_of_the_peer {
+                match_pattern!(End::PeerClosed(Some(CloseReason { code: CloseCode::Normal, description: None })))
+            }
+        }
+        when the_output_of_the_function_ends_after_the_close_of_its_request_scope {
+            let departure = Departure::TheRequestScopeClosesThenTheOutputEnds;
+            to ends_with_the_close_of_the_request_scope { match_pattern!(End::Stopped(Stopped::ScopeClosed)) }
+        }
+        when the_peer_closes_after_the_close_of_the_request_scope_while_the_output_is_open {
+            let departure = Departure::TheRequestScopeClosesThenTheClientCloses;
             to ends_with_the_close_of_the_peer {
                 match_pattern!(End::PeerClosed(Some(CloseReason { code: CloseCode::Normal, description: None })))
             }
@@ -971,9 +999,12 @@ enum Ending {
     TheClientCloses,
     /// The function drops its output.
     TheOutputEnds,
-    /// The [`ScopeStop`] of the connection is marked, and then the function
-    /// drops its output.
+    /// The [`ScopeStop`] of the connection is marked with
+    /// [`Stopped::Panicked`], and then the function drops its output.
     TheScopeStopsThenTheOutputEnds,
+    /// The [`ScopeStop`] of the connection is marked with
+    /// [`Stopped::ScopeClosed`], and then the function drops its output.
+    TheRequestScopeClosesThenTheOutputEnds,
     /// The client writes the first fragment of a binary message, and the
     /// function drops its output once the server half has taken the bytes
     /// of that fragment from the transport.
@@ -992,7 +1023,9 @@ impl Ending {
             Self::TheClientCloses => {
                 client::client_frame(0x88, &[&1000_u16.to_be_bytes()[..], b"bye"].concat())
             }
-            Self::TheOutputEnds | Self::TheScopeStopsThenTheOutputEnds => Vec::new(),
+            Self::TheOutputEnds
+            | Self::TheScopeStopsThenTheOutputEnds
+            | Self::TheRequestScopeClosesThenTheOutputEnds => Vec::new(),
             Self::AFragmentThenTheOutputEnds => client::client_frame(0x02, b"a"),
             Self::AFrameWithReservedBits => client::client_frame(0xc2, b"x"),
             Self::InvalidText => client::client_frame(0x81, &[0xff]),
@@ -1116,7 +1149,11 @@ fn a_closing(ending: Ending, then: Then) -> Closing {
         match ending {
             Ending::TheOutputEnds => drop(output.take()),
             Ending::TheScopeStopsThenTheOutputEnds => {
-                stop.mark();
+                stop.mark(Stopped::Panicked);
+                drop(output.take());
+            }
+            Ending::TheRequestScopeClosesThenTheOutputEnds => {
+                stop.mark(Stopped::ScopeClosed);
                 drop(output.take());
             }
             _ => {}
@@ -1195,6 +1232,25 @@ lets_expect! {
         when the_output_of_the_function_ended_after_a_stop_of_its_scope {
             let ending = Ending::TheScopeStopsThenTheOutputEnds;
             to sends_a_close_with_1011_and_no_reason { have(goodbye) equal(close_frame(1011, "")) }
+            to keeps_the_transport_open_while_the_client_is_silent { have(closing) be_false }
+            when the_client_answers_with_a_close {
+                let then = Then::TheClientAnswersWithAClose;
+                to closes_the_transport { have(closing) be_true }
+                to releases_the_transport { have(released) be_true }
+            }
+            when the_client_sends_a_ping {
+                let then = Then::TheClientSendsAPing;
+                to keeps_the_transport_open { have(closing) be_false }
+                to does_not_answer_it { have(written_after) equal(Vec::<u8>::new()) }
+            }
+            when the_stream_of_the_client_ends {
+                let then = Then::TheStreamOfTheClientEnds;
+                to releases_the_transport { have(released) be_true }
+            }
+        }
+        when the_output_of_the_function_ended_after_the_close_of_its_request_scope {
+            let ending = Ending::TheRequestScopeClosesThenTheOutputEnds;
+            to sends_a_close_with_1001_and_no_reason { have(goodbye) equal(close_frame(1001, "")) }
             to keeps_the_transport_open_while_the_client_is_silent { have(closing) be_false }
             when the_client_answers_with_a_close {
                 let then = Then::TheClientAnswersWithAClose;
@@ -2129,8 +2185,10 @@ enum Released {
 enum Scope {
     /// Nothing.
     Runs,
-    /// It is marked.
+    /// It is marked with [`Stopped::Panicked`].
     Stops,
+    /// It is marked with [`Stopped::ScopeClosed`].
+    Closes,
 }
 
 /// What [`pump`] returned in [`an_output_ended_while_writes_are_pressed_back`].
@@ -2150,8 +2208,8 @@ struct Found {
 /// input nobody reads. Gives the output a message of 16 KiB, which the
 /// transport cannot write; once the transport presses back on writes, has
 /// the client send what `pressed` names and waits until the server half
-/// took its bytes; marks the [`ScopeStop`] of the connection when `scope`
-/// is [`Scope::Stops`]; drops the output; lets the client do what
+/// took its bytes; marks the [`ScopeStop`] of the connection as `scope`
+/// names; drops the output; lets the client do what
 /// `released` names; and returns what [`pump`] returned. While the transport presses
 /// back on writes, no pass reads a frame, so the output ended before the
 /// first pass that reads the bytes of the client.
@@ -2199,8 +2257,10 @@ fn an_output_ended_while_writes_are_pressed_back(
             client.remote_buffer(|bytes| bytes.len()) == 0
         })
         .await;
-        if let Scope::Stops = scope {
-            stop.mark();
+        match scope {
+            Scope::Runs => {}
+            Scope::Stops => stop.mark(Stopped::Panicked),
+            Scope::Closes => stop.mark(Stopped::ScopeClosed),
         }
         drop(output);
         match released {
@@ -2224,10 +2284,11 @@ fn an_output_ended_while_writes_are_pressed_back(
 }
 
 // The rows are what the client sent and did once the output ended before
-// the first pass that reads its bytes, and whether the scope of the
-// function stopped before the output ended. Apart from them, `pump` returns
-// only at a failed encoding of an output message, and it encodes binary
-// messages, for which the encoder of ntex 3.12.3 returns no error.
+// the first pass that reads its bytes, and with which cause, if any, the
+// `ScopeStop` of the connection was marked before the output ended. Apart
+// from them, `pump` returns only at a failed encoding of an output message,
+// and it encodes binary messages, for which the encoder of ntex 3.12.3
+// returns no error.
 lets_expect! {
     expect(an_output_ended_while_writes_are_pressed_back(pressed, scope, released)) as the_end_of_an_exchange_whose_output_ended_while_writes_were_pressed_back {
         let scope = Scope::Runs;
@@ -2315,11 +2376,93 @@ lets_expect! {
             let scope = Scope::Stops;
             when the_client_sent_nothing {
                 let pressed = Pressed::Nothing;
-                to ends_with_the_failure { have(end) match_pattern!(Some(End::Failed)) }
+                to ends_with_the_failure { have(end) match_pattern!(Some(End::Stopped(Stopped::Panicked))) }
             }
             when the_client_sent_a_message {
                 let pressed = Pressed::AMessage;
-                to ends_with_the_failure { have(end) match_pattern!(Some(End::Failed)) }
+                to ends_with_the_failure { have(end) match_pattern!(Some(End::Stopped(Stopped::Panicked))) }
+            }
+            when the_client_sent_a_close {
+                let pressed = Pressed::AClose;
+                to ends_with_the_close_of_the_client {
+                    have(end) match_pattern!(Some(End::PeerClosed(Some(CloseReason { code: CloseCode::Normal, description: None }))))
+                }
+            }
+            when the_client_sent_a_frame_that_the_codec_refuses {
+                let pressed = Pressed::AFrameThatTheCodecRefuses;
+                to ends_with_the_refusal {
+                    have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                }
+            }
+            when the_client_sent_a_message_over_the_limit {
+                let pressed = Pressed::AMessageOverTheLimit;
+                to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+            }
+            when the_stream_of_the_client_ends {
+                let released = Released::EndsItsStream;
+                when the_client_sent_nothing {
+                    let pressed = Pressed::Nothing;
+                    to ends_without_a_close_frame { have(end) match_pattern!(Some(End::Gone)) }
+                    to finds_the_transport_stopped { have(stopped) be_true }
+                }
+                when the_client_sent_a_message {
+                    let pressed = Pressed::AMessage;
+                    to ends_without_a_close_frame { have(end) match_pattern!(Some(End::Gone)) }
+                    to finds_the_transport_stopped { have(stopped) be_true }
+                }
+                when the_client_sent_a_close {
+                    let pressed = Pressed::AClose;
+                    to ends_with_the_close_of_the_client {
+                        have(end) match_pattern!(Some(End::PeerClosed(Some(CloseReason { code: CloseCode::Normal, description: None }))))
+                    }
+                    to finds_the_transport_stopped { have(stopped) be_true }
+                }
+                when the_client_sent_a_frame_that_the_codec_refuses {
+                    let pressed = Pressed::AFrameThatTheCodecRefuses;
+                    to ends_with_the_refusal {
+                        have(end) match_pattern!(Some(End::Violation(FrameError::Protocol("reserved frame bits without an extension"))))
+                    }
+                    to finds_the_transport_stopped { have(stopped) be_true }
+                }
+                when the_client_sent_a_message_over_the_limit {
+                    let pressed = Pressed::AMessageOverTheLimit;
+                    to ends_with_the_refusal { have(end) match_pattern!(Some(End::Violation(FrameError::TooBig))) }
+                    to finds_the_transport_stopped { have(stopped) be_true }
+                }
+            }
+            when the_client_takes_no_writes {
+                let released = Released::TakesNoWrites;
+                when the_client_sent_nothing {
+                    let pressed = Pressed::Nothing;
+                    to does_not_end { have(end) match_pattern!(None) }
+                }
+                when the_client_sent_a_message {
+                    let pressed = Pressed::AMessage;
+                    to does_not_end { have(end) match_pattern!(None) }
+                }
+                when the_client_sent_a_close {
+                    let pressed = Pressed::AClose;
+                    to does_not_end { have(end) match_pattern!(None) }
+                }
+                when the_client_sent_a_frame_that_the_codec_refuses {
+                    let pressed = Pressed::AFrameThatTheCodecRefuses;
+                    to does_not_end { have(end) match_pattern!(None) }
+                }
+                when the_client_sent_a_message_over_the_limit {
+                    let pressed = Pressed::AMessageOverTheLimit;
+                    to does_not_end { have(end) match_pattern!(None) }
+                }
+            }
+        }
+        when the_request_scope_of_the_function_closed_before_the_output_ended {
+            let scope = Scope::Closes;
+            when the_client_sent_nothing {
+                let pressed = Pressed::Nothing;
+                to ends_with_the_close_of_the_request_scope { have(end) match_pattern!(Some(End::Stopped(Stopped::ScopeClosed))) }
+            }
+            when the_client_sent_a_message {
+                let pressed = Pressed::AMessage;
+                to ends_with_the_close_of_the_request_scope { have(end) match_pattern!(Some(End::Stopped(Stopped::ScopeClosed))) }
             }
             when the_client_sent_a_close {
                 let pressed = Pressed::AClose;
@@ -2447,7 +2590,7 @@ fn owned(end: &End) -> End {
         End::PeerClosed(reason) => End::PeerClosed(reason.clone()),
         End::Violation(error) => End::Violation(*error),
         End::OutputFinished => End::OutputFinished,
-        End::Failed => End::Failed,
+        End::Stopped(cause) => End::Stopped(*cause),
     }
 }
 
@@ -2645,7 +2788,47 @@ lets_expect! {
             }
         }
         when the_output_ended_after_a_stop_of_the_scope_of_the_function {
-            let end = End::Failed;
+            let end = End::Stopped(Stopped::Panicked);
+            to ends_without_a_message { equal(ended_after(vec![])) }
+            when the_input_has_room_for_one_message {
+                let left = Left::WithRoomForOne;
+                to ends_without_a_message { equal(ended_after(vec![])) }
+            }
+            when the_input_is_full {
+                let left = Left::Full;
+                to ends_after_what_it_held { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED))])) }
+            }
+            when the_function_dropped_the_receiver {
+                let left = Left::WithoutItsReceiver;
+                to not_panic
+            }
+            when the_exchange_found_the_receiver_dropped {
+                let left = Left::Gone;
+                to not_panic
+            }
+            when a_message_is_held {
+                let held = Some(HELD);
+                to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                when the_input_has_room_for_one_message {
+                    let left = Left::WithRoomForOne;
+                    to ends_after_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(HELD))])) }
+                }
+                when the_input_is_full {
+                    let left = Left::Full;
+                    to ends_after_what_it_held_and_the_held_message { equal(ended_after(vec![Ok(Bytes::from_static(QUEUED)), Ok(Bytes::from_static(HELD))])) }
+                }
+                when the_function_dropped_the_receiver {
+                    let left = Left::WithoutItsReceiver;
+                    to not_panic
+                }
+                when the_exchange_found_the_receiver_dropped {
+                    let left = Left::Gone;
+                    to not_panic
+                }
+            }
+        }
+        when the_output_ended_after_the_close_of_the_request_scope_of_the_function {
+            let end = End::Stopped(Stopped::ScopeClosed);
             to ends_without_a_message { equal(ended_after(vec![])) }
             when the_input_has_room_for_one_message {
                 let left = Left::WithRoomForOne;

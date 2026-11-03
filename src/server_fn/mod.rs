@@ -228,7 +228,8 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// the rustdoc of `try_into_websocket` states. Detecting a transport disconnect
 /// can be delayed while the input of the function stays full. The rustdoc of
 /// `try_into_websocket` also states how a panic that stops the reactive scope
-/// of such a dispatch changes the Close frame of its upgraded connection.
+/// of such a dispatch, and the close of a `RequestScope` that ends that
+/// reactive scope, change the Close frame of its upgraded connection.
 pub struct NtexServerFnBackend;
 
 impl<Error, InputStreamError, OutputStreamError> Server<Error, InputStreamError, OutputStreamError>
@@ -263,14 +264,14 @@ where
                     Box::pin(async move {
                         // `held` destroys the future, with the output of a
                         // connection that the future may hold, in the poll in
-                        // which it returns the cause of the stop. When that
-                        // cause is `Stopped::Panicked`, the mark is set in
-                        // that poll, so before the task of that connection,
-                        // which runs on this thread, sees the output ended.
-                        if let Err(crate::owner::Stopped::Panicked) = held.await
+                        // which it returns the cause of the stop. The cause is
+                        // marked in that poll, so before the task of that
+                        // connection, which runs on this thread, sees the
+                        // output ended.
+                        if let Err(cause) = held.await
                             && let Some(stop) = stop
                         {
-                            stop.mark();
+                            stop.mark(cause);
                         }
                     }),
                     Some(life.place()),
