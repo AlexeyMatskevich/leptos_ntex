@@ -249,6 +249,14 @@ fn read_record(file: &mut fs::File) -> Result<Option<Record>, StaticStorageError
         _ => Err(StaticStorageError::InvalidPolicy),
     }
 }
+/// The publication generation in the control record of the site root at
+/// `root`.
+#[cfg(test)]
+pub(super) fn generation(root: &Path) -> Result<u64, StaticStorageError> {
+    let mut file = fs::File::open(root.join(CONTROL))?;
+    let record = read_record(&mut file)?.ok_or(StaticStorageError::InvalidPolicy)?;
+    Ok(record.generation)
+}
 fn write_generation(file: &mut fs::File, generation: u64) -> io::Result<()> {
     // Visibility to cooperating processes goes through the shared page cache;
     // durability is irrelevant, since every process restarts with an empty cache.

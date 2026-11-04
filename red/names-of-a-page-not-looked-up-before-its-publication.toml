@@ -1,0 +1,17 @@
+about = "the probe of the path of a page looks up no name that it does not open"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_a_publication_of_a_name_that_the_file_system_refuses::when_it_is_the_name_of_a_missing_directory_in_a_missing_directory::to_is_refused_before_it_changes_the_site_root",
+    "static_routes::publication_specs::steps::expect_a_publication_of_a_name_that_the_file_system_refuses::when_it_is_the_name_of_a_missing_directory_in_a_missing_directory::when_the_publisher_is_under_the_policy::to_is_refused_before_it_is_announced",
+    "static_routes::publication_specs::steps::expect_a_publication_of_a_name_that_the_file_system_refuses::when_it_is_the_name_of_the_page_file::to_is_refused_before_it_changes_the_site_root",
+    "static_routes::publication_specs::steps::expect_a_publication_of_a_name_that_the_file_system_refuses::when_it_is_the_name_of_the_page_file::when_the_publisher_is_under_the_policy::to_is_refused_before_it_is_announced",
+    "static_routes::publication_specs::steps::expect_a_publication_of_a_name_that_the_file_system_refuses::when_it_is_the_name_of_the_page_file::when_the_publisher_is_under_the_policy::when_a_publisher_that_ended_left_a_staged_file_of_the_page::to_is_refused_before_it_removes_the_file",
+    "static_routes::publication_specs::steps::expect_a_publication_of_a_name_that_the_file_system_refuses::when_it_is_the_name_of_the_page_file_in_a_missing_directory::to_is_refused_before_it_changes_the_site_root",
+    "static_routes::publication_specs::steps::expect_a_publication_of_a_name_that_the_file_system_refuses::when_it_is_the_name_of_the_page_file_in_a_missing_directory::when_the_publisher_is_under_the_policy::to_is_refused_before_it_is_announced",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        for name in missing.iter().map(OsString::as_os_str).chain([last]) {\n            match deepest.symlink_metadata(name) {\n                Ok(_) => {}\n                Err(error) if error.kind() == io::ErrorKind::NotFound => {}\n                Err(error) => return Err(error),\n            }\n        }\n"
+replace = "        let _ = last;\n"

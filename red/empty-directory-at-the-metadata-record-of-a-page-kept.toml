@@ -1,0 +1,11 @@
+about = "a publication leaves a directory at the name of the metadata record of its page in place"
+spec = "tests/static_namespace.rs"
+target = "static_namespace"
+fails = [
+    "metadata_namespace::expect_metadata_namespace_representation::when_the_entry_is_an_empty_directory::to_regenerates_the_representation",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    if is_directory(&record)? {\n        dir.remove_dir(&record)?;\n    }\n"
+replace = "    let _ = (record, is_directory);\n"

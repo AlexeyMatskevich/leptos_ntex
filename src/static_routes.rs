@@ -8,6 +8,7 @@
 
 mod generation;
 mod policy;
+mod publication;
 mod scratch;
 mod storage;
 mod work;
@@ -18,6 +19,8 @@ mod publication_fixture;
 mod publication_specs;
 
 use generation::Generation;
+#[cfg(test)]
+pub(crate) use publication::Step as PublicationStep;
 use work::{Admission, Demand, Entry, NotAdmitted, Report, WhileOpen};
 
 use policy::{Permit, PolicyState};
@@ -1390,7 +1393,7 @@ fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Resul
 /// by the [`Located::path`](crate::fs_boundary::Located::path) of `file` as
 /// [`read_paired_static_file`] keys it. The adapter renames files into `dir`
 /// only through [`scratch::Staged::publish`], which
-/// [`write_static_route_managed`] calls under the publication lock of `dir`,
+/// [`publication::publish`] calls under the publication lock of `dir`,
 /// taken exclusively, and the caller holds that lock from before both of its
 /// renames until this returns, so the entries that this opens are the ones
 /// that the caller renamed. `metadata` holds the digest of the HTML bytes
@@ -1441,7 +1444,6 @@ async fn write_static_route_managed(
     policy: Option<StaticRoutePolicy>,
     render_permit: Option<Permit>,
 ) -> Result<(), StaticPolicyError> {
-    use sha2::Digest;
     let snapshot = response_options
         .map(|options| options.0.read().or_poisoned().clone())
         .unwrap_or_default();
@@ -1451,66 +1453,14 @@ async fn write_static_route_managed(
         // The blocking operation owns its render permit even if its async
         // caller is canceled. Root coordination covers all staging and cleanup.
         let _render_permit = render_permit;
-        let coordination =
-            storage::coordinate(&root_path, policy.as_ref().map(StaticRoutePolicy::storage))?;
-        let root = coordination.site_root();
-        #[cfg(test)]
-        crate::checkpoint::blocking(BlockingStep::DigestStarting, Key::path(&file_path))?;
-        let digest = format!("{:x}", sha2::Sha256::digest(html.as_bytes()));
-        let headers = snapshot
-            .headers
-            .iter()
-            .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
-            .collect::<Vec<_>>();
-        let metadata: StoredResponse = (
-            1,
-            digest,
-            snapshot.status.map(|status| status.as_u16()),
-            headers,
-        );
-        let metadata_bytes = serde_json::to_vec(&metadata).map_err(io::Error::other)?;
-        let tag = RecordTag::of(&metadata_bytes);
-        let reclaimed = coordination.reclaim_before_admission(
-            || scratch::ScratchLock::find_staged_files(root, artifact.file()),
-            |(dir, name)| scratch::ScratchLock::acquire(dir, &name),
-        )?;
-        coordination.admit(
-            artifact.file(),
-            html.len() as u64,
-            metadata_bytes.len() as u64,
-        )?;
-        let scratch = match reclaimed {
-            Some(scratch) => scratch,
-            None => {
-                let (dir, name) = root.destination(artifact.file())?;
-                scratch::ScratchLock::acquire(dir, Path::new(&name))?
-            }
-        };
-        let dir = scratch.dir();
-        let staged_html = scratch.stage(scratch::Part::Html, html.as_bytes())?;
-        let staged_metadata = scratch.stage(scratch::Part::Metadata, &metadata_bytes)?;
-        let _publication = publication_lock(dir, true)?;
-        dir.create_dir_all(METADATA_DIRECTORY)?;
-        staged_metadata.publish()?;
-        crate::platform::sync_dir(&dir.open_dir(METADATA_DIRECTORY)?)?;
-        #[cfg(test)]
-        crate::checkpoint::blocking(BlockingStep::MetadataCommitted, Key::path(&file_path))?;
-        staged_html.publish()?;
-        crate::platform::sync_dir(dir)?;
-        // The pair is published at this point. A pair that this cannot record
-        // is verified by its first read instead, so a failure here does not
-        // fail the publication.
-        let _ = remember_published(
-            root,
+        publication::publish(
+            &root_path,
+            policy.as_ref().map(StaticRoutePolicy::storage),
+            &artifact,
             &file_path,
-            artifact.file(),
-            dir,
-            &metadata,
-            &tag,
-            std::time::SystemTime::now(),
-        );
-        coordination.commit();
-        Ok::<_, StaticStorageError>(())
+            &html,
+            &snapshot,
+        )
     })
     .await??;
     Ok(())

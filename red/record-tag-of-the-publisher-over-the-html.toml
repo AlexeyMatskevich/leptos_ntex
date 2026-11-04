@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "        let tag = RecordTag::of(&metadata_bytes);\n"
-replace = "        let tag = RecordTag::of(html.as_bytes());\n"
+file = "src/static_routes/publication.rs"
+find = "    let tag = RecordTag::of(&metadata_bytes);\n"
+replace = "    let tag = RecordTag::of(html.as_bytes());\n"

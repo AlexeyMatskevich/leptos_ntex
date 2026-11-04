@@ -1,0 +1,20 @@
+about = "a publication that makes the metadata directory of its page does not sync the directory of the page before it renames the metadata record into it"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::to_fails_before_renaming_a_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_it_panics::to_stops_before_renaming_a_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_fails_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_stops_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_a_directory_has_the_name_of_the_page::to_fails_with_the_error_of_the_step",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_the_publisher_has_no_policy::to_fails_before_renaming_a_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_a_publisher_that_ended_left_a_staged_file::to_fails_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_a_directory_has_the_name_of_the_page::to_fails_with_the_error_of_the_step",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_it_panics::to_stops_before_renaming_a_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_after_making_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_stops_after_removing_the_file",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    if made {\n        step(Step::MetadataDirectoryMade, file_path, || {\n            crate::platform::sync_dir(dir)\n        })?;\n    }\n"
+replace = "    let _ = made;\n"

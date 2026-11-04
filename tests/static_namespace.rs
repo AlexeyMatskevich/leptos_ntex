@@ -241,6 +241,8 @@ mod metadata_namespace {
         DanglingDirectory,
         InvalidEntryTarget,
         InvalidDirectoryTarget,
+        EmptyDirectoryEntry,
+        DirectoryEntryWithAnEntry,
     }
 
     #[derive(Clone, Copy)]
@@ -405,6 +407,15 @@ mod metadata_namespace {
                     fs::remove_dir_all(&directory).unwrap();
                     invalid_target_link(&directory);
                 }
+                Namespace::EmptyDirectoryEntry => {
+                    fs::remove_file(&entry).unwrap();
+                    fs::create_dir(&entry).unwrap();
+                }
+                Namespace::DirectoryEntryWithAnEntry => {
+                    fs::remove_file(&entry).unwrap();
+                    fs::create_dir(&entry).unwrap();
+                    fs::write(entry.join("kept"), b"kept").unwrap();
+                }
             }
             let write_denied = if read_only {
                 if directory.is_dir() {
@@ -542,6 +553,14 @@ mod metadata_namespace {
             }
             when the_directory_has_an_invalid_target {
                 let namespace = Namespace::InvalidDirectoryTarget;
+                to rejects_without_serving_saved_html { refuses_saved }
+            }
+            when the_entry_is_an_empty_directory {
+                let namespace = Namespace::EmptyDirectoryEntry;
+                to regenerates_the_representation { regenerates }
+            }
+            when the_entry_is_a_directory_that_holds_an_entry {
+                let namespace = Namespace::DirectoryEntryWithAnEntry;
                 to rejects_without_serving_saved_html { refuses_saved }
             }
         }

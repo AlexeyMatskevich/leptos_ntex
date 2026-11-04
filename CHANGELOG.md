@@ -901,6 +901,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   times, after a read had recorded the pair one second after the latest time
   of its files, and a memory that held 4096 pairs held only the pair that it
   recorded next at another path.
+- Take the steps of a static publication in the order that the rustdoc of
+  `publication::Step` in `src/static_routes/publication.rs` gives, and look
+  up the names of the path of the page as the rustdoc of `SiteRoot::probe`
+  in `src/fs_boundary.rs` gives it. For example, 0.8.0 failed a publication
+  whose HTML and metadata record it had both renamed into place when the
+  sync of the directory of the page then failed; created entries below the
+  site root for a page `/folder/` followed by a name of 251 bytes, and under
+  a `StaticRoutePolicy` announced the publication, before it failed on the
+  name of the file of that page; renamed the metadata record of a page into
+  place before it failed on a directory at the name of the page; and failed
+  the publication of a page whose metadata record was an empty directory.
 
 ### Changed
 

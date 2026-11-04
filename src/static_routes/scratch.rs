@@ -3,7 +3,8 @@
 use super::*;
 
 /// The scratch lock of a page file in its directory, held exclusively
-/// from [`ScratchLock::acquire`] until it is dropped.
+/// from [`ScratchLock::acquire`] or [`ScratchLock::awaiting`] until it is
+/// dropped.
 pub(super) struct ScratchLock {
     dir: cap_std::fs::Dir,
     name: PathBuf,
@@ -71,7 +72,23 @@ impl ScratchLock {
     /// be staged while the file stays. An entry of another type is not a staged
     /// file; it is left in place, and [`ScratchLock::stage`] refuses it.
     pub(super) fn acquire(dir: cap_std::fs::Dir, name: &Path) -> io::Result<Self> {
-        let lock = crate::fs_boundary::lock_entry(&dir, &lock_name(name), true)?;
+        Self::awaiting(dir, name, || Ok(()))
+    }
+
+    /// [`ScratchLock::acquire`] that runs `waiting` when another holder
+    /// holds the lock, before it waits for that holder.
+    pub(super) fn awaiting(
+        dir: cap_std::fs::Dir,
+        name: &Path,
+        waiting: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Self> {
+        let lock = match crate::fs_boundary::try_lock_entry(&dir, &lock_name(name))? {
+            Some(lock) => lock,
+            None => {
+                waiting()?;
+                crate::fs_boundary::lock_entry(&dir, &lock_name(name), true)?
+            }
+        };
         for staging in staged_files(&dir, name)? {
             dir.remove_file(&staging).map_err(|error| {
                 io::Error::new(
@@ -91,17 +108,16 @@ impl ScratchLock {
         })
     }
 
-    /// The directory of the page `file` below `root` and the name of the
-    /// page in it, when a regular file is under one of the staging names of
-    /// the page; `None` when there is none or the directory does not exist.
-    /// It creates and removes nothing, so it can run before the publication
-    /// is announced, and [`ScratchLock::acquire`] over what it returns
-    /// removes those files.
+    /// The directory of the page `file`, which `probe` of `file` found, and
+    /// the name of the page in it, when a regular file is under one of the
+    /// staging names of the page; `None` when there is none or the directory
+    /// does not exist. It creates and removes nothing, so it can run before
+    /// the publication is announced, and [`ScratchLock::acquire`] over what
+    /// it returns removes those files.
     pub(super) fn find_staged_files(
-        root: &crate::fs_boundary::SiteRoot,
+        probe: &crate::fs_boundary::Probe,
         file: &crate::path::Relative,
     ) -> io::Result<Option<(cap_std::fs::Dir, PathBuf)>> {
-        let probe = root.probe(file)?;
         let Some(name) = file.as_path().file_name() else {
             return Ok(None);
         };
@@ -109,7 +125,7 @@ impl ScratchLock {
         if !probe.missing.is_empty() || staged_files(&probe.deepest, &name)?.is_empty() {
             return Ok(None);
         }
-        Ok(Some((probe.deepest, name)))
+        Ok(Some((probe.deepest.try_clone()?, name)))
     }
 
     /// The directory of the page file.
@@ -117,12 +133,18 @@ impl ScratchLock {
         &self.dir
     }
 
+    /// The name of the page file in [`ScratchLock::dir`].
+    pub(super) fn name(&self) -> &Path {
+        &self.name
+    }
+
     /// Writes and syncs `contents` under the [`staging_name`] of `part`.
     ///
-    /// [`ScratchLock::acquire`] removed the regular files under the staging
-    /// names of the page, and only a holder of the lock creates them, so an
-    /// entry already under the name is of another type: staging fails with
-    /// [`io::ErrorKind::AlreadyExists`] and an error that names the entry.
+    /// [`ScratchLock::acquire`] or [`ScratchLock::awaiting`] removed the
+    /// regular files under the staging names of the page, and only a holder
+    /// of the lock creates them, so an entry already under the name is of
+    /// another type: staging fails with [`io::ErrorKind::AlreadyExists`] and
+    /// an error that names the entry.
     pub(super) fn stage(&self, part: Part, contents: &[u8]) -> io::Result<Staged<'_>> {
         use std::io::Write;
         let destination = part.destination(&self.name);

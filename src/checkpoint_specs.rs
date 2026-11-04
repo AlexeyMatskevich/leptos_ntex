@@ -319,6 +319,8 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::LocklessSnapshotValidated
         | BlockingStep::DigestStarting
         | BlockingStep::MetadataCommitted
+        | BlockingStep::Publication(_)
+        | BlockingStep::ScratchLockContended
         | BlockingStep::PairRecording
         | BlockingStep::AssetOpening
         | BlockingStep::PolicyStorageOpening
@@ -341,7 +343,8 @@ const fn listed_observed(point: Observed) {
         Observed::DigestVerified
         | Observed::Reported
         | Observed::ControlProbedByPath
-        | Observed::FileUnserved => (),
+        | Observed::FileUnserved
+        | Observed::DirectoryUnsynced => (),
     }
 }
 const _: fn(Observed) = listed_observed;

@@ -1,0 +1,27 @@
+about = "a publication syncs the metadata directory of its page after it renamed the HTML into place, so a failure of that sync leaves the new pair in place"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::to_fails_with_the_new_record_and_no_html",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_an_earlier_pair_is_stored::to_fails_and_leaves_the_earlier_html_unreplaced_beside_the_new_record",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_it_panics::to_stops_with_the_new_record_and_no_html",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_it_panics::when_an_earlier_pair_is_stored::to_stops_and_leaves_the_earlier_html_unreplaced_beside_the_new_record",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_fails_with_the_new_record_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_stops_with_the_new_record_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_the_publisher_has_no_policy::to_fails_with_the_new_record_and_no_html",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_an_earlier_pair_is_stored::to_fails_and_leaves_the_earlier_html_unreplaced_beside_the_new_record",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_a_publisher_that_ended_left_a_staged_file::to_fails_with_the_new_record_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_it_panics::to_stops_with_the_new_record_and_no_html",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_it_panics::when_an_earlier_pair_is_stored::to_stops_and_leaves_the_earlier_html_unreplaced_beside_the_new_record",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_metadata_directory_fails::when_the_publisher_has_no_policy::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_stops_with_the_new_record_after_removing_the_file",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    step(Step::MetadataSync, file_path, || {\n        crate::platform::sync_dir(&dir.open_dir(METADATA_DIRECTORY)?)\n    })?;\n"
+replace = ""
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    step(Step::HtmlRename, file_path, || staged_html.publish())?;\n"
+replace = "    step(Step::HtmlRename, file_path, || staged_html.publish())?;\n    step(Step::MetadataSync, file_path, || {\n        crate::platform::sync_dir(&dir.open_dir(METADATA_DIRECTORY)?)\n    })?;\n"

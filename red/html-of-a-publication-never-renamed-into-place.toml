@@ -5,11 +5,10 @@ fails = [
     "static_routes::publication_specs::expect_the_publication_of_a_static_page::to_stores_the_body_with_its_status",
     "static_routes::publication_specs::expect_the_publication_of_a_static_page::when_the_directories_of_the_page_are_missing::to_creates_them_inside_the_root_and_stores_the_page",
     "static_routes::publication_specs::expect_the_publication_of_a_static_page::when_an_earlier_page_is_stored::to_replaces_its_body_and_status",
-    "static_routes::publication_specs::expect_the_publication_of_a_static_page::when_a_directory_has_the_name_of_the_page::to_refuses_the_publication",
     "static_routes::publication_specs::expect_the_read_of_a_stored_page::to_returns_the_body_with_its_status",
 ]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "        staged_html.publish()?;\n"
-replace = "        drop(staged_html);\n"
+file = "src/static_routes/publication.rs"
+find = "    step(Step::HtmlRename, file_path, || staged_html.publish())?;\n"
+replace = "    step(Step::HtmlRename, file_path, || {\n        drop(staged_html);\n        Ok::<_, io::Error>(())\n    })?;\n"

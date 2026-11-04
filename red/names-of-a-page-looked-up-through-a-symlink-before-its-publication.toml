@@ -1,0 +1,22 @@
+about = "the probe of the path of a page follows a symlink at a name that it looks up without opening"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_it_is_the_name_of_a_directory_below_a_missing_one::when_it_holds_a_symlink_out_of_the_root::to_publishes_into_the_directories_it_makes_and_keeps_the_symlink",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_it_is_the_name_of_a_directory_below_a_missing_one::when_it_holds_a_symlink_to_a_name_too_long_for_the_file_system::to_publishes_into_the_directories_it_makes_and_keeps_the_symlink",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_it_is_the_name_of_the_page::when_it_holds_a_symlink_out_of_the_root::to_replaces_the_symlink_and_keeps_its_target",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_it_is_the_name_of_the_page::when_it_holds_a_symlink_to_a_name_too_long_for_the_file_system::to_replaces_the_symlink_and_keeps_its_target",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_it_is_the_name_of_the_page_beside_a_missing_directory::when_it_holds_a_symlink_out_of_the_root::to_publishes_into_the_directory_it_makes_and_keeps_the_symlink",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_it_is_the_name_of_the_page_beside_a_missing_directory::when_it_holds_a_symlink_to_a_name_too_long_for_the_file_system::to_publishes_into_the_directory_it_makes_and_keeps_the_symlink",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_the_publisher_has_no_policy::when_it_is_the_name_of_a_directory_below_a_missing_one::when_it_holds_a_symlink_out_of_the_root::to_publishes_into_the_directories_it_makes_and_keeps_the_symlink",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_the_publisher_has_no_policy::when_it_is_the_name_of_a_directory_below_a_missing_one::when_it_holds_a_symlink_to_a_name_too_long_for_the_file_system::to_publishes_into_the_directories_it_makes_and_keeps_the_symlink",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_the_publisher_has_no_policy::when_it_is_the_name_of_the_page::when_it_holds_a_symlink_out_of_the_root::to_replaces_the_symlink_and_keeps_its_target",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_the_publisher_has_no_policy::when_it_is_the_name_of_the_page::when_it_holds_a_symlink_to_a_name_too_long_for_the_file_system::to_replaces_the_symlink_and_keeps_its_target",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_the_publisher_has_no_policy::when_it_is_the_name_of_the_page_beside_a_missing_directory::when_it_holds_a_symlink_out_of_the_root::to_publishes_into_the_directory_it_makes_and_keeps_the_symlink",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_the_publisher_has_no_policy::when_it_is_the_name_of_the_page_beside_a_missing_directory::when_it_holds_a_symlink_to_a_name_too_long_for_the_file_system::to_publishes_into_the_directory_it_makes_and_keeps_the_symlink",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "            match deepest.symlink_metadata(name) {\n"
+replace = "            match deepest.metadata(name) {\n"

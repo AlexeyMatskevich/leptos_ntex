@@ -11,8 +11,8 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "                Err(error) if error.kind() == io::ErrorKind::NotFound => {\n                    return Ok(Probe {\n"
-replace = "                Err(error)\n                    if matches!(\n                        error.kind(),\n                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied\n                    ) =>\n                {\n                    return Ok(Probe {\n"
+find = "                Err(error) if error.kind() == io::ErrorKind::NotFound => {\n                    missing = names[index..].to_vec();\n"
+replace = "                Err(error)\n                    if matches!(\n                        error.kind(),\n                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied\n                    ) =>\n                {\n                    missing = names[index..].to_vec();\n"
 
 [[edit]]
 file = "src/fs_boundary.rs"

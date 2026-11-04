@@ -518,7 +518,7 @@ mod outcome {
             when a_directory_is_at_the_name_of_the_html {
                 let planted = Planted::ADirectoryAtTheHtml;
                 to renders_the_page_and_fails_its_publication {
-                    equal(a_500_after_a_render(&["static page /pages/live could not be served: not a regular file", "static generation of /pages/live failed: Is a directory (os error 21)"]))
+                    equal(a_500_after_a_render(&["static page /pages/live could not be served: not a regular file", "static generation of /pages/live failed: a directory is at the name of the static page live.html"]))
                 }
             }
             when the_html_has_no_permissions {

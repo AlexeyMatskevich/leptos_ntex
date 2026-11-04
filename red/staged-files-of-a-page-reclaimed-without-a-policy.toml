@@ -1,0 +1,12 @@
+about = "a publication removes the files that an earlier publisher staged for its page before its admission whatever its publisher, so a publisher that no policy binds takes the step that removes them, and a failure of that step ends its publication"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_removal_of_a_staged_file_fails::when_the_publisher_has_no_policy::to_takes_no_such_step_and_publishes_the_page_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_removal_of_a_staged_file_fails::when_the_publisher_has_no_policy::when_it_panics::to_takes_no_such_step_and_publishes_the_page_after_removing_the_file",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    let reclaimed = coordination.reclaim_before_admission(\n        || scratch::ScratchLock::find_staged_files(&probe, artifact.file()),\n        |(dir, name)| {\n            step(Step::Reclaim, file_path, || {\n                scratch::ScratchLock::acquire(dir, &name)\n            })\n        },\n    )?;\n"
+replace = "    let reclaimed = scratch::ScratchLock::find_staged_files(&probe, artifact.file())?\n        .map(|(dir, name)| {\n            step(Step::Reclaim, file_path, || {\n                scratch::ScratchLock::acquire(dir, &name)\n            })\n        })\n        .transpose()?;\n"

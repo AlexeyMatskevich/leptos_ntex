@@ -151,29 +151,40 @@ impl SiteRoot {
     /// runs a step, in order while they exist. The first directory that
     /// does not exist ends the walk: [`Probe::missing`] holds its name and
     /// the names after it. A failure of an open other than `NotFound` ends
-    /// the probe with that error. Nothing is made.
+    /// the probe with that error. Then each name in [`Probe::missing`] and
+    /// the last name of `relative` is looked up in [`Probe::deepest`]
+    /// without following a link, and a failure of a lookup other than
+    /// `NotFound` ends the probe with that error. Nothing is made.
     pub(crate) fn probe(&self, relative: &crate::path::Relative) -> io::Result<Probe> {
         let names = directories_of(relative)?;
+        let last = relative.as_path().file_name().ok_or_else(not_regular)?;
         let mut deepest = self.dir.try_clone()?;
         let mut path = PathBuf::new();
+        let mut missing = Vec::new();
         for (index, name) in names.iter().enumerate() {
-            path.push(name);
-            match self.below(&path, |path| self.dir.open_dir(path)) {
-                Ok(dir) => deepest = dir,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Ok(Probe {
-                        deepest,
-                        path: names[..index].iter().collect(),
-                        missing: names[index..].to_vec(),
-                    });
+            match self.below(&path.join(name), |path| self.dir.open_dir(path)) {
+                Ok(dir) => {
+                    deepest = dir;
+                    path.push(name);
                 }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    missing = names[index..].to_vec();
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        for name in missing.iter().map(OsString::as_os_str).chain([last]) {
+            match deepest.symlink_metadata(name) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(Probe {
             deepest,
             path,
-            missing: Vec::new(),
+            missing,
         })
     }
 
@@ -726,18 +737,36 @@ impl Drop for FileLock {
 }
 
 /// Opens (creating when `write` is set) and locks a lock entry, waiting for
-/// incompatible holders. Writers take the exclusive lease, readers the shared one.
-pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<FileLock> {
-    let file = open_lock_entry(Anchor::Capability(dir), name, write)?;
+/// incompatible holders when `wait` is set. Writers take the exclusive lease,
+/// readers the shared one.
+fn locked_entry(dir: &Dir, name: &Path, write: bool, wait: bool) -> Result<FileLock, LockError> {
+    let file = open_lock_entry(Anchor::Capability(dir), name, write)
+        .map_err(|error| LockError::Io(error.into()))?;
     let mode = if write {
         LockMode::Exclusive
     } else {
         LockMode::Shared
     };
-    FileLock::acquire(file, mode, true).map_err(|error| match error {
+    FileLock::acquire(file, mode, wait)
+}
+
+/// Opens (creating when `write` is set) and locks a lock entry, waiting for
+/// incompatible holders. Writers take the exclusive lease, readers the shared one.
+pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<FileLock> {
+    locked_entry(dir, name, write, true).map_err(|error| match error {
         LockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
         LockError::Io(error) => error,
     })
+}
+
+/// [`lock_entry`] of a writer without waiting: `None` where
+/// `FileLock::acquire` gives `LockError::WouldBlock`.
+pub(crate) fn try_lock_entry(dir: &Dir, name: &Path) -> io::Result<Option<FileLock>> {
+    match locked_entry(dir, name, true, false) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(LockError::WouldBlock) => Ok(None),
+        Err(LockError::Io(error)) => Err(error),
+    }
 }
 
 #[cfg(all(test, unix))]

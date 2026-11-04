@@ -1,0 +1,11 @@
+about = "a publication takes the scratch lock of its page shared"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_two_publishers_of_one_page::when_the_first_fails_after_staging_while_the_second_waits_for_the_scratch_lock::to_leave_the_pair_of_the_second_and_no_staged_file",
+]
+
+[[edit]]
+file = "src/static_routes/scratch.rs"
+find = "        let lock = match crate::fs_boundary::try_lock_entry(&dir, &lock_name(name))? {\n"
+replace = "        let lock = match crate::fs_boundary::open_lock_entry(\n            crate::fs_boundary::Anchor::Capability(&dir),\n            &lock_name(name),\n            true,\n        )\n        .map_err(io::Error::from)\n        .and_then(|file| {\n            crate::fs_boundary::FileLock::acquire(file, crate::fs_boundary::LockMode::Shared, false)\n                .map(Some)\n                .map_err(|_| io::Error::other(\"the shared scratch lock is refused\"))\n        })? {\n"

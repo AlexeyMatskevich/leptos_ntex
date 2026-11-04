@@ -66,6 +66,14 @@ pub(crate) enum BlockingStep {
     DigestStarting,
     /// A publication committed its metadata and has not renamed its HTML.
     MetadataCommitted,
+    /// A step of a publication starts; an error of the action is the error
+    /// of the step, and [`crate::static_routes::PublicationStep`] says what
+    /// the publication does with it.
+    Publication(crate::static_routes::PublicationStep),
+    /// The step `PublicationStep::Directory` of a publication found the
+    /// scratch lock of its page held by another holder, and waits for it
+    /// next.
+    ScratchLockContended,
     /// A publication renamed both files of its pair, and opens them again
     /// next, to record the pair in the memory of verified pairs.
     PairRecording,
@@ -131,6 +139,10 @@ pub(crate) enum Observed {
     /// serves, as its options spell it, and the line of the pass is the text
     /// of the report.
     FileUnserved,
+    /// A publication renamed both files of its page and hands the report
+    /// that the sync of the directory of the page failed to
+    /// [`crate::diag::report`] next; the key is the path of the page file.
+    DirectoryUnsynced,
 }
 
 /// Passes `step` for `key`: runs the first action armed there, if any.

@@ -1,0 +1,22 @@
+about = "a publication looks at what is at the names of its page before it takes the step that renames the metadata record, so an error of that step over a directory at the name of the page ends the publication with the error of the directory, and over an empty directory at the name of the record ends it after that directory is removed"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_a_directory_has_the_name_of_the_page::to_fails_with_the_error_of_the_step",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_a_directory_has_the_name_of_the_page::when_the_metadata_directory_exists::to_fails_with_the_error_of_the_step",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_an_empty_directory_has_the_name_of_the_metadata_record::to_fails_and_keeps_the_directory",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_it_panics::when_a_directory_has_the_name_of_the_page::to_stops_with_the_directory_in_place",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_it_panics::when_a_directory_has_the_name_of_the_page::when_the_metadata_directory_exists::to_stops_with_the_directory_in_place",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_it_panics::when_an_empty_directory_has_the_name_of_the_metadata_record::to_stops_and_keeps_the_directory",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_the_publisher_has_no_policy::when_a_directory_has_the_name_of_the_page::to_fails_with_the_error_of_the_step",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_the_publisher_has_no_policy::when_a_directory_has_the_name_of_the_page::when_the_metadata_directory_exists::to_fails_with_the_error_of_the_step",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_the_publisher_has_no_policy::when_an_empty_directory_has_the_name_of_the_metadata_record::to_fails_and_keeps_the_directory",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_the_publisher_has_no_policy::when_it_panics::when_a_directory_has_the_name_of_the_page::to_stops_with_the_directory_in_place",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_the_publisher_has_no_policy::when_it_panics::when_a_directory_has_the_name_of_the_page::when_the_metadata_directory_exists::to_stops_with_the_directory_in_place",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_rename_of_the_metadata_record_fails::when_the_publisher_has_no_policy::when_it_panics::when_an_empty_directory_has_the_name_of_the_metadata_record::to_stops_and_keeps_the_directory",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    step(Step::MetadataRename, file_path, || {\n        destinations(dir, scratch.name())?;\n        staged_metadata.publish()\n    })?;\n"
+replace = "    destinations(dir, scratch.name())?;\n    step(Step::MetadataRename, file_path, || staged_metadata.publish())?;\n"

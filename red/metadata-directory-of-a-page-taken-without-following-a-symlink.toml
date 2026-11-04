@@ -1,0 +1,12 @@
+about = "a publication takes a symlink to a directory at the name of the metadata directory for an entry of another type"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_it_is_the_name_of_the_metadata_directory::when_it_holds_a_symlink_to_a_directory_of_the_root::to_publishes_the_record_through_the_symlink",
+    "static_routes::publication_specs::steps::expect_a_name_that_a_publication_looks_at_before_a_rename::when_the_publisher_has_no_policy::when_it_is_the_name_of_the_metadata_directory::when_it_holds_a_symlink_to_a_directory_of_the_root::to_publishes_the_record_through_the_symlink",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "        Err(_) if dir.is_dir(METADATA_DIRECTORY) => Ok(false),\n"
+replace = "        Err(_)\n            if dir\n                .symlink_metadata(METADATA_DIRECTORY)\n                .is_ok_and(|metadata| metadata.is_dir()) =>\n        {\n            Ok(false)\n        }\n"

@@ -1,0 +1,16 @@
+about = "a failure of the sync of the directory of a page after both of its files were renamed into place fails the publication in place of being reported"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_directory_of_the_page_fails::to_reports_it_and_publishes_the_page",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_directory_of_the_page_fails::when_an_earlier_pair_is_stored::to_reports_it_and_publishes_the_page",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_directory_of_the_page_fails::when_a_publisher_that_ended_left_a_staged_file::to_reports_it_and_publishes_the_page_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_directory_of_the_page_fails::when_the_publisher_has_no_policy::to_reports_it_and_publishes_the_page",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_directory_of_the_page_fails::when_the_publisher_has_no_policy::when_an_earlier_pair_is_stored::to_reports_it_and_publishes_the_page",
+    "static_routes::publication_specs::steps::expect_the_interrupted_publication::when_the_sync_of_the_directory_of_the_page_fails::when_the_publisher_has_no_policy::when_a_publisher_that_ended_left_a_staged_file::to_reports_it_and_publishes_the_page_after_removing_the_file",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    if let Err(error) = step(Step::DirectorySync, file_path, || {\n        crate::platform::sync_dir(dir)\n    }) {\n        unsynced(file_path, &error);\n    }\n"
+replace = "    step(Step::DirectorySync, file_path, || crate::platform::sync_dir(dir))?;\n    let _ = unsynced;\n"
