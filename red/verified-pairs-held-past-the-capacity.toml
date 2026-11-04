@@ -1,0 +1,11 @@
+about = "the memory of verified pairs removes an entry before it records a pair at a new path only when it holds more than 4096 pairs, so it holds 4097"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_memory_holds_other_pairs::when_it_holds_4096_of_them::to_records_the_pair_in_place_of_one_of_them",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            if self.entries.len() >= self.capacity && !self.entries.contains_key(path) {\n"
+replace = "            if self.entries.len() > self.capacity && !self.entries.contains_key(path) {\n"

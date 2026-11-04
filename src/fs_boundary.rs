@@ -564,6 +564,7 @@ impl Opened {
 }
 
 /// The file of [`Opened::regular`].
+#[cfg(test)]
 pub(crate) fn open_regular(dir: &Dir, path: &Path) -> io::Result<fs::File> {
     Opened::regular(dir, path).map(|opened| opened.file)
 }

@@ -67,7 +67,7 @@ pub(crate) enum BlockingStep {
     /// A publication committed its metadata and has not renamed its HTML.
     MetadataCommitted,
     /// A publication renamed both files of its pair, and opens them again
-    /// next, to record the pair in the memory of verified pairs on Unix.
+    /// next, to record the pair in the memory of verified pairs.
     PairRecording,
     /// The open of a file of the site or of its package directory, for a
     /// request to the file fallback or to the package route, starts.

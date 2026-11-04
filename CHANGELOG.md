@@ -289,8 +289,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from portable code, so the crate did not compile for Windows. CI now checks
   that the library compiles for `x86_64-pc-windows-gnu` with warnings denied;
   the test suite is still not run outside Unix. There, installing a storage
-  policy remains unsupported, and the adapter keeps no memory of verified
-  HTML/metadata pairs (README, "Static routes and deployment").
+  policy remains unsupported (README, "Static routes and deployment").
 - Render the page when the registry of lazy routes to prefetch or the split
   manifest cannot be read because its lock is held by a writer or was
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which
@@ -891,6 +890,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `201` in place of `200` in its record, or with another value of that
   header field in its record, while the HTML file kept its time of
   modification.
+- Bound in time the trust that the memory of verified static pairs gives an
+  entry of a pair whose files each have a time, when it recorded the entry
+  within 2 seconds after the latest of those times, and make the memory
+  remove one entry instead of all of them when it is full and records a pair
+  at a path that it does not hold, as the rustdoc of `verified::Memo::lookup`
+  and `verified::Memo::remember` in `src/static_routes.rs` gives it. For
+  example, 0.8.0 answered from the memory, without hashing the HTML, a read
+  an hour later of a pair whose files kept their device, inode, length and
+  times, after a read had recorded the pair one second after the latest time
+  of its files, and a memory that held 4096 pairs held only the pair that it
+  recorded next at another path.
 
 ### Changed
 
@@ -904,12 +914,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `Range: bytes=-5` for an empty file, `416`; with `Range: bytes=é`,
   `400`; and the `304` for a current copy of the client carried the
   `Content-Disposition` of the file.
-- On Unix, record the pair of a static page that the adapter publishes in
-  the memory of verified pairs of the process that published it. A read of
-  the page in that process can then use the record from the first read on,
-  instead of hashing the HTML and parsing the metadata; 0.8.0 recorded a
-  pair only after a read had verified it. The section "Static routes and
-  deployment" of the README says when a read verifies the digest.
+- Record the pair of a static page that the adapter publishes in the memory
+  of verified pairs of the process that published it. A read of the page in
+  that process can then use the record instead of hashing the HTML and
+  parsing the metadata; 0.8.0 recorded a pair only after a read had verified
+  it. The section "Static routes and deployment" of the README says when a
+  read may skip the check of the digest.
 - Make a static route give the file of its page that has its metadata,
   when the application selected no media type for the page, and the
   response of a render that set an error status, `4xx` or `5xx`, when the

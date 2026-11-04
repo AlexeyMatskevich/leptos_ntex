@@ -1,0 +1,20 @@
+about = "the memory of verified pairs answers a read whose stamps equal those of an entry at any moment, also when it recorded the entry less than two seconds after the latest time of the stamps of the pair, so a read an hour after that time takes the parts of that entry without hashing the body"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_within_two_seconds_after_its_latest_time::when_the_read_comes_when_the_two_seconds_end::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_within_two_seconds_after_its_latest_time::when_the_read_comes_an_hour_later::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_within_two_seconds_after_its_latest_time::when_the_latest_time_is_the_modification_of_the_html::when_the_read_comes_an_hour_later::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_within_two_seconds_after_its_latest_time::when_the_latest_time_is_the_change_of_the_metadata_record::when_the_read_comes_an_hour_later::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_within_two_seconds_after_its_latest_time::when_the_latest_time_is_the_modification_of_the_metadata_record::when_the_read_comes_an_hour_later::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_just_before_two_seconds_after_its_latest_time::to_gives_nothing_to_a_read_an_hour_later",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_before_its_latest_time::when_the_read_comes_an_hour_later::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_a_file_of_the_pair_has_no_time::when_the_html_file_has_none::when_the_read_comes_two_seconds_after_the_record::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_a_file_of_the_pair_has_no_time::when_the_metadata_record_has_none::when_the_read_comes_two_seconds_after_the_record::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_site_root_was_renamed_after_publication::when_the_second_read_comes_an_hour_later::to_verifies_the_pair_again",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                .filter(|entry| {\n                    entry\n                        .fresh\n                        .is_none_or(|anchor| within(anchor, self.settle, now))\n                })\n"
+replace = "                .filter(|_| now >= std::time::SystemTime::UNIX_EPOCH || true)\n"

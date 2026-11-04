@@ -1,19 +1,11 @@
-about = "the memory of verified pairs keeps the tag of an empty record for each pair that it records, so a read that the memory answers gives that tag as the ETag of the page"
-spec = "tests/static_metadata.rs"
-target = "static_metadata"
+about = "the memory of verified pairs keeps the tag of an empty record for each pair that it records, so the validators of a read that the memory answers differ from those of a read that verifies the same pair"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
 fails = [
-    "revalidation::expect_the_regenerated_page_validator::to_answers_the_earlier_tag_as_current",
-    "revalidation::expect_the_regenerated_page_validator::when_a_header_field_changes::to_answers_with_another_tag",
-    "revalidation::expect_the_regenerated_page_validator::when_the_body_changes_and_the_html_file_keeps_its_identity::to_answers_with_another_tag",
-    "revalidation::expect_the_regenerated_page_validator::when_the_body_grows::to_answers_with_another_tag",
-    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::to_answers_the_earlier_tag_as_current",
-    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_a_header_field_changes::to_answers_with_another_tag",
-    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_body_changes_and_the_html_file_keeps_its_identity::to_answers_with_another_tag",
-    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_body_grows::to_answers_with_another_tag",
-    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_same_pair_is_renamed_into_place::to_answers_the_earlier_tag_as_current",
-    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_status_changes::to_answers_with_another_tag",
-    "revalidation::expect_the_regenerated_page_validator::when_the_same_pair_is_renamed_into_place::to_answers_the_earlier_tag_as_current",
-    "revalidation::expect_the_regenerated_page_validator::when_the_status_changes::to_answers_with_another_tag",
+    "static_routes::verified_snapshot_specs::expect_the_validators_of_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_at_the_read_path::when_only_the_time_of_the_metadata_record_changes::to_verifies_again_and_gives_those_that_the_memory_gave_the_first_read",
+    "static_routes::verified_snapshot_specs::expect_the_validators_of_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_under_a_policy::when_only_the_time_of_the_metadata_record_changes::to_verifies_again_and_gives_those_that_the_memory_gave_the_first_read",
+    "static_routes::verified_snapshot_specs::expect_the_validators_of_the_repeated_static_read::when_the_publisher_of_this_process_could_not_record_the_pair::to_gives_from_the_memory_those_of_the_verified_first_read",
+    "static_routes::verified_snapshot_specs::expect_the_validators_of_the_repeated_static_read::when_the_site_root_was_renamed_after_publication::to_gives_from_the_memory_those_of_the_verified_first_read",
 ]
 
 [[edit]]

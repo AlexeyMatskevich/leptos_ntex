@@ -1,0 +1,13 @@
+about = "the memory of verified pairs counts the two seconds of an entry of a pair one of whose files has no time from the Unix epoch instead of the moment of the record"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_a_file_of_the_pair_has_no_time::when_the_html_file_has_none::when_the_read_comes_two_seconds_after_the_record::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_a_file_of_the_pair_has_no_time::when_the_metadata_record_has_none::when_the_read_comes_two_seconds_after_the_record::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_a_file_of_the_pair_has_no_time::when_neither_file_has_one::when_the_read_comes_two_seconds_after_the_record::to_gives_nothing",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                .map_or(now, |(html, metadata)| html.max(metadata));\n"
+replace = "                .map_or(std::time::SystemTime::UNIX_EPOCH, |(html, metadata)| html.max(metadata));\n"

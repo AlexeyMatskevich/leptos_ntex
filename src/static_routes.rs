@@ -912,8 +912,9 @@ fn damaged_metadata_error(error: io::Error) -> io::Error {
     }
 }
 
-/// Opens the metadata paired with `name`. `None` means the HTML was published
-/// without metadata (an artifact of an older publisher).
+/// Opens the metadata record paired with `name`, as [`Opened::regular`]
+/// opens it. `None` means the HTML was published without metadata (an
+/// artifact of an older publisher).
 ///
 /// An error of the open of the record of a kind other than `NotFound` and
 /// `NotADirectory` ends the read as [`Unread::Damaged`] when
@@ -925,11 +926,11 @@ fn damaged_metadata_error(error: io::Error) -> io::Error {
 /// the name of the metadata directory holds an entry that is neither a
 /// directory nor a link that resolves to one; an error of the lookup of
 /// that name of a kind other than `NotFound` ends it as [`Unread::Failed`].
-fn open_static_metadata(dir: &cap_std::fs::Dir, name: &Path) -> Result<Option<fs::File>, Unread> {
+fn open_static_metadata(dir: &cap_std::fs::Dir, name: &Path) -> Result<Option<Opened>, Unread> {
     use crate::fs_boundary::OpenFault;
     let entry = metadata_name(name);
-    let error = match crate::fs_boundary::open_regular(dir, &entry) {
-        Ok(file) => return Ok(Some(file)),
+    let error = match Opened::regular(dir, &entry) {
+        Ok(opened) => return Ok(Some(opened)),
         Err(error)
             if matches!(
                 error.kind(),
@@ -996,71 +997,189 @@ type StoredResponse = (u8, String, Option<u16>, Vec<(String, Vec<u8>)>);
 
 /// Process-local memory of verified HTML/metadata pairs.
 ///
-/// The digest check is a pure function of the two files' bytes, and a file's
-/// identity (device, inode, length, change and modification times) pins those
-/// bytes: publication replaces inodes, and any in-place edit moves the
-/// change time. An entry holds the identities of a pair, its parts and the
-/// [`RecordTag`] of its metadata record under the
-/// [`Located::path`](crate::fs_boundary::Located::path) of the HTML file of
-/// the pair, and two places record one: [`parse_static_snapshot`] after it
+/// Two places record a pair in it: [`parse_static_snapshot`] after it
 /// verified the pair, and [`remember_published`] after the publisher of
-/// this process renamed the pair into place. A read whose two identities
-/// equal those of the entry of the `Located::path` of its HTML file
-/// therefore reuses the parts and the tag instead of hashing the body again.
+/// this process renamed the pair into place. Each keys the pair by the
+/// [`Located::path`](crate::fs_boundary::Located::path) of the HTML file of
+/// the pair, and [`parse_static_snapshot`] reuses the parts and the
+/// [`RecordTag`] of an entry instead of hashing the body when
+/// [`Memo::lookup`] gives them.
 mod verified {
     use super::*;
-    use std::collections::HashMap;
+    use std::{
+        collections::HashMap,
+        time::{Duration, SystemTime},
+    };
 
-    type Identity = crate::platform::FileIdentity;
+    /// What a read sees of one file of a pair: the device and inode of the
+    /// file where the platform has them, its length, its modification time
+    /// when [`fs::Metadata::modified`] gives it, and the time that
+    /// [`crate::platform::changed`] gives.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) struct Stamp {
+        pub(super) object: Option<(u64, u64)>,
+        pub(super) length: u64,
+        pub(super) modified: Option<SystemTime>,
+        pub(super) changed: Option<SystemTime>,
+    }
 
-    pub(super) fn identity(file: &fs::File) -> io::Result<Option<Identity>> {
-        crate::platform::file_identity(file)
+    impl Stamp {
+        /// The stamp of the file that `metadata` describes.
+        pub(super) fn of(metadata: &fs::Metadata) -> Self {
+            Self {
+                object: crate::platform::device(metadata)
+                    .map(|device| (device, crate::platform::inode(metadata))),
+                length: metadata.len(),
+                modified: metadata.modified().ok(),
+                changed: crate::platform::changed(metadata),
+            }
+        }
+
+        /// The later of the two times of the stamp that it has.
+        fn latest(&self) -> Option<SystemTime> {
+            self.modified.max(self.changed)
+        }
+    }
+
+    /// The window of the memory that [`Memo::default`] makes.
+    pub(super) const SETTLE: Duration = Duration::from_secs(2);
+    /// The capacity of the memory that [`Memo::default`] makes.
+    pub(super) const CAPACITY: usize = 4096;
+
+    /// Whether `moment` is earlier than `settle` after `anchor`.
+    fn within(anchor: SystemTime, settle: Duration, moment: SystemTime) -> bool {
+        moment
+            .duration_since(anchor)
+            .map_or(true, |elapsed| elapsed < settle)
     }
 
     struct Entry {
-        html: Identity,
-        metadata: Identity,
+        html: Stamp,
+        metadata: Stamp,
         parts: ResponseParts,
         tag: RecordTag,
+        /// `None` when the entry was recorded `settle` or more after its
+        /// anchor; otherwise the anchor.
+        fresh: Option<SystemTime>,
     }
 
-    const CAPACITY: usize = 4096;
-    static ENTRIES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Entry>>> =
-        std::sync::LazyLock::new(Mutex::default);
+    /// Verified pairs by the path of their HTML file.
+    pub(super) struct Memo {
+        entries: HashMap<PathBuf, Entry>,
+        capacity: usize,
+        settle: Duration,
+    }
 
+    impl Default for Memo {
+        /// An empty memory with the capacity [`CAPACITY`] and the window
+        /// [`SETTLE`].
+        fn default() -> Self {
+            Self::new(CAPACITY, SETTLE)
+        }
+    }
+
+    impl Memo {
+        /// An empty memory with the capacity `capacity` and the window
+        /// `settle`.
+        pub(super) fn new(capacity: usize, settle: Duration) -> Self {
+            Self {
+                entries: HashMap::new(),
+                capacity,
+                settle,
+            }
+        }
+
+        /// The parts and the tag of the entry at `path`, when its stamps
+        /// equal `html` and `metadata` and it is trusted at `now`: an entry
+        /// that [`Memo::remember`] recorded as settled always, any other
+        /// entry while `now` is earlier than `settle` after its anchor.
+        pub(super) fn lookup(
+            &self,
+            path: &Path,
+            html: &Stamp,
+            metadata: &Stamp,
+            now: SystemTime,
+        ) -> Option<(ResponseParts, RecordTag)> {
+            self.entries
+                .get(path)
+                .filter(|entry| entry.html == *html && entry.metadata == *metadata)
+                .filter(|entry| {
+                    entry
+                        .fresh
+                        .is_none_or(|anchor| within(anchor, self.settle, now))
+                })
+                .map(|entry| (entry.parts.clone(), entry.tag.clone()))
+        }
+
+        /// Records the pair of `html` and `metadata` at `path`, with `parts`
+        /// and `tag`, at `now`. The anchor of the entry is the latest time
+        /// of the two stamps when each stamp has a time, and `now`
+        /// otherwise; the entry is settled when `now` is `settle` or more
+        /// after its anchor. When the memory holds `capacity` pairs and none
+        /// at `path`, one of them is removed first.
+        pub(super) fn remember(
+            &mut self,
+            path: &Path,
+            html: Stamp,
+            metadata: Stamp,
+            parts: &ResponseParts,
+            tag: &RecordTag,
+            now: SystemTime,
+        ) {
+            let anchor = html
+                .latest()
+                .zip(metadata.latest())
+                .map_or(now, |(html, metadata)| html.max(metadata));
+            let fresh = within(anchor, self.settle, now).then_some(anchor);
+            if self.entries.len() >= self.capacity && !self.entries.contains_key(path) {
+                let evicted = self.entries.keys().next().cloned();
+                if let Some(evicted) = evicted {
+                    self.entries.remove(&evicted);
+                }
+            }
+            self.entries.insert(
+                path.to_path_buf(),
+                Entry {
+                    html,
+                    metadata,
+                    parts: parts.clone(),
+                    tag: tag.clone(),
+                    fresh,
+                },
+            );
+        }
+
+        /// The number of pairs that the memory holds.
+        #[cfg(test)]
+        pub(super) fn len(&self) -> usize {
+            self.entries.len()
+        }
+    }
+
+    static MEMO: std::sync::LazyLock<Mutex<Memo>> = std::sync::LazyLock::new(Mutex::default);
+
+    /// [`Memo::lookup`] in the memory of this process.
     pub(super) fn lookup(
         path: &Path,
-        html: Identity,
-        metadata: Identity,
+        html: &Stamp,
+        metadata: &Stamp,
+        now: SystemTime,
     ) -> Option<(ResponseParts, RecordTag)> {
-        ENTRIES
-            .lock()
-            .or_poisoned()
-            .get(path)
-            .filter(|entry| entry.html == html && entry.metadata == metadata)
-            .map(|entry| (entry.parts.clone(), entry.tag.clone()))
+        MEMO.lock().or_poisoned().lookup(path, html, metadata, now)
     }
 
+    /// [`Memo::remember`] in the memory of this process.
     pub(super) fn remember(
         path: &Path,
-        html: Identity,
-        metadata: Identity,
+        html: Stamp,
+        metadata: Stamp,
         parts: &ResponseParts,
         tag: &RecordTag,
+        now: SystemTime,
     ) {
-        let mut entries = ENTRIES.lock().or_poisoned();
-        if entries.len() >= CAPACITY && !entries.contains_key(path) {
-            entries.clear();
-        }
-        entries.insert(
-            path.to_path_buf(),
-            Entry {
-                html,
-                metadata,
-                parts: parts.clone(),
-                tag: tag.clone(),
-            },
-        );
+        MEMO.lock()
+            .or_poisoned()
+            .remember(path, html, metadata, parts, tag, now);
     }
 }
 
@@ -1112,7 +1231,8 @@ impl Unread {
 /// The stored page of `file` under `root`: its HTML, as
 /// [`Representation::of_page`] gives it with the [`RecordTag`] of the
 /// metadata record whose response parts this returns, and those parts, when
-/// the page has metadata.
+/// the page has metadata. `now` is the moment that the read passes to the
+/// memory of verified pairs.
 ///
 /// Each step of the read that fails ends it with an [`Unread`]:
 /// - [`Unread::of_fault`] of the fault of [`SiteRoot::locate`] of `file`,
@@ -1123,13 +1243,14 @@ impl Unread {
 ///   the digest of the HTML, and when a status or a header field that it
 ///   records is not valid;
 /// - [`Unread::Failed`] with the error of any other step: the lock of the
-///   directory of the page, the read of the metadata record and of the HTML,
-///   and the file status of the HTML and of the record.
+///   directory of the page and the read of the metadata record and of the
+///   HTML.
 ///
 /// [`SiteRoot::locate`]: crate::fs_boundary::SiteRoot::locate
 fn read_paired_static_file(
     root: &crate::fs_boundary::SiteRoot,
     file: &crate::path::Relative,
+    now: std::time::SystemTime,
 ) -> Result<(Representation, Option<ResponseParts>), Unread> {
     #[cfg(test)]
     let file_path = &root.canonical().join(file.as_path());
@@ -1145,7 +1266,7 @@ fn read_paired_static_file(
     let lockless = lock.is_none();
     // The argument says whether the snapshot is pinned without the lock;
     // only the checkpoint of test builds reads it.
-    let pin_snapshot = |_lockless: bool| -> Result<(Opened, Option<fs::File>), Unread> {
+    let pin_snapshot = |_lockless: bool| -> Result<(Opened, Option<Opened>), Unread> {
         // Open HTML first: absence of metadata then identifies a pinned legacy
         // generation, since publishers always commit metadata before HTML.
         let opened = Opened::regular(dir, name)
@@ -1168,7 +1289,7 @@ fn read_paired_static_file(
         .is_ok_and(|(_, metadata)| metadata.is_none());
     #[cfg(test)]
     crate::checkpoint::blocking_when(legacy, BlockingStep::LegacyClassified, Key::path(file_path))?;
-    let mut snapshot = pinned.and_then(|pinned| parse_static_snapshot(path, pinned));
+    let mut snapshot = pinned.and_then(|pinned| parse_static_snapshot(path, pinned, now));
     if lockless && !legacy {
         #[cfg(test)]
         crate::checkpoint::blocking(
@@ -1181,7 +1302,7 @@ fn read_paired_static_file(
             Ok(lock) => {
                 let pinned = pin_snapshot(false);
                 drop(lock);
-                snapshot = pinned.and_then(|pinned| parse_static_snapshot(path, pinned));
+                snapshot = pinned.and_then(|pinned| parse_static_snapshot(path, pinned, now));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(Unread::Failed(error)),
@@ -1197,34 +1318,38 @@ fn read_paired_static_file(
 /// gives for `root`, with the error of an [`Unread`].
 #[cfg(test)]
 fn read_page(root: &Path, file: &Path) -> io::Result<(Representation, Option<ResponseParts>)> {
+    read_page_at(root, file, std::time::SystemTime::now())
+}
+
+/// [`read_page`] at `now`.
+#[cfg(test)]
+fn read_page_at(
+    root: &Path,
+    file: &Path,
+    now: std::time::SystemTime,
+) -> io::Result<(Representation, Option<ResponseParts>)> {
     let below = file.strip_prefix(root).map_err(io::Error::other)?;
     let asset = crate::path::AssetPath::parse(&below.to_string_lossy(), 0)
         .map_err(|refusal| io::Error::other(format!("{refusal:?}")))?;
     let site = crate::fs_boundary::SiteRoot::resolve(root)?;
-    read_paired_static_file(&site, asset.relative()).map_err(Unread::into_error)
+    read_paired_static_file(&site, asset.relative(), now).map_err(Unread::into_error)
 }
 
 fn parse_static_snapshot(
     path: &Path,
-    (mut opened, metadata): (Opened, Option<fs::File>),
+    (mut opened, metadata): (Opened, Option<Opened>),
+    now: std::time::SystemTime,
 ) -> Result<(Opened, Option<(ResponseParts, RecordTag)>), Unread> {
     let Some(metadata) = metadata else {
         return Ok((opened, None));
     };
-    let identities = match (
-        verified::identity(&opened.file)?,
-        verified::identity(&metadata)?,
-    ) {
-        (Some(html), Some(metadata)) => Some((html, metadata)),
-        _ => None,
-    };
-    if let Some((html, metadata)) = identities
-        && let Some(page) = verified::lookup(path, html, metadata)
-    {
+    let html_stamp = verified::Stamp::of(&opened.metadata);
+    let metadata_stamp = verified::Stamp::of(&metadata.metadata);
+    if let Some(page) = verified::lookup(path, &html_stamp, &metadata_stamp, now) {
         return Ok((opened, Some(page)));
     }
     let mut record = Vec::new();
-    std::io::Read::read_to_end(&mut &metadata, &mut record)?;
+    std::io::Read::read_to_end(&mut &metadata.file, &mut record)?;
     let tag = RecordTag::of(&record);
     let (version, digest, status, headers): StoredResponse =
         serde_json::from_slice(&record).map_err(|error| Unread::Damaged(error.into()))?;
@@ -1237,9 +1362,7 @@ fn parse_static_snapshot(
         )));
     }
     let parts = stored_parts(status, &headers).map_err(Unread::Damaged)?;
-    if let Some((html, metadata)) = identities {
-        verified::remember(path, html, metadata, &parts, &tag);
-    }
+    verified::remember(path, html_stamp, metadata_stamp, &parts, &tag, now);
     Ok((opened, Some((parts, tag))))
 }
 
@@ -1262,7 +1385,7 @@ fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Resul
     Ok(parts)
 }
 
-/// Records, on Unix, the pair that the publisher of `file_path`, the file
+/// Records at `now` the pair that the publisher of `file_path`, the file
 /// `file` under the site root `root`, renamed into `dir` as verified, keyed
 /// by the [`Located::path`](crate::fs_boundary::Located::path) of `file` as
 /// [`read_paired_static_file`] keys it. The adapter renames files into `dir`
@@ -1282,6 +1405,7 @@ fn remember_published(
     dir: &cap_std::fs::Dir,
     metadata: &StoredResponse,
     tag: &RecordTag,
+    now: std::time::SystemTime,
 ) -> io::Result<()> {
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::PairRecording, Key::path(file_path))?;
@@ -1290,23 +1414,22 @@ fn remember_published(
             .file_name()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no name"))?,
     );
-    let html = crate::fs_boundary::open_regular(dir, name)?;
+    let html = Opened::regular(dir, name)?;
     let stored = open_static_metadata(dir, name)
         .map_err(Unread::into_error)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "published metadata is absent"))?;
-    if let (Some(html), Some(stored)) = (verified::identity(&html)?, verified::identity(&stored)?) {
-        let (_, _, status, headers) = metadata;
-        let located = root
-            .locate(file)
-            .map_err(crate::fs_boundary::OpenFault::into_error)?;
-        verified::remember(
-            located.path(),
-            html,
-            stored,
-            &stored_parts(*status, headers)?,
-            tag,
-        );
-    }
+    let (_, _, status, headers) = metadata;
+    let located = root
+        .locate(file)
+        .map_err(crate::fs_boundary::OpenFault::into_error)?;
+    verified::remember(
+        located.path(),
+        verified::Stamp::of(&html.metadata),
+        verified::Stamp::of(&stored.metadata),
+        &stored_parts(*status, headers)?,
+        tag,
+        now,
+    );
     Ok(())
 }
 
@@ -1377,7 +1500,15 @@ async fn write_static_route_managed(
         // The pair is published at this point. A pair that this cannot record
         // is verified by its first read instead, so a failure here does not
         // fail the publication.
-        let _ = remember_published(root, &file_path, artifact.file(), dir, &metadata, &tag);
+        let _ = remember_published(
+            root,
+            &file_path,
+            artifact.file(),
+            dir,
+            &metadata,
+            &tag,
+            std::time::SystemTime::now(),
+        );
         coordination.commit();
         Ok::<_, StaticStorageError>(())
     })
@@ -1589,7 +1720,7 @@ pub(super) async fn read_stored(
     match blocking("static page read", move || {
         let root = crate::fs_boundary::SiteRoot::held(&held, &site_root)
             .map_err(|error| Unread::of_fault(crate::fs_boundary::OpenFault::of(error)))?;
-        read_paired_static_file(&root, &file)
+        read_paired_static_file(&root, &file, std::time::SystemTime::now())
     })
     .await
     {
@@ -3605,6 +3736,8 @@ mod report_specs;
 mod case_rule_specs;
 #[cfg(all(test, unix))]
 mod entry_identity_specs;
+#[cfg(all(test, unix))]
+mod stamp_specs;
 #[cfg(test)]
 mod stored_specs;
 #[cfg(test)]

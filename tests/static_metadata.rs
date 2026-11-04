@@ -887,11 +887,9 @@ mod revalidation {
             }
         }
         // A new path keeps the pair out of what this process remembers of
-        // the pair at the old one: at the old path, a read whose two file
-        // identities equal those of that memory takes its parts and its tag
-        // without reading the record (`verified::lookup` in
-        // `src/static_routes.rs`; the section "Static routes and deployment"
-        // of the README).
+        // the pair at the old one; `verified::Memo::lookup` in
+        // `src/static_routes.rs` gives which reads take the parts and the tag
+        // that it remembers without reading the record.
         let moved = SiteRoot::new();
         std::fs::remove_dir(&moved.0).unwrap();
         std::fs::rename(&root.0, &moved.0).unwrap();

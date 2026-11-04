@@ -1,11 +1,9 @@
-about = "the publisher of a static page records in the memory of verified pairs a tag of the bytes of the HTML that it staged instead of the bytes of the metadata record, so a read that the memory answers gives another ETag than a read that hashes the record of the same pair"
-spec = "tests/static_metadata.rs"
-target = "static_metadata"
+about = "the publisher of a static page records in the memory of verified pairs a tag of the bytes of the HTML that it staged instead of the bytes of the metadata record, so the validators of a read that the memory answers from the entry of the publisher differ from those of a read that verifies the same pair"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
 fails = [
-    "revalidation::expect_the_regenerated_page_validator::to_answers_the_earlier_tag_as_current",
-    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::to_answers_the_earlier_tag_as_current",
-    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_same_pair_is_renamed_into_place::to_answers_the_earlier_tag_as_current",
-    "revalidation::expect_the_regenerated_page_validator::when_the_same_pair_is_renamed_into_place::to_answers_the_earlier_tag_as_current",
+    "static_routes::verified_snapshot_specs::expect_the_validators_of_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_at_the_read_path::when_only_the_time_of_the_metadata_record_changes::to_verifies_again_and_gives_those_that_the_memory_gave_the_first_read",
+    "static_routes::verified_snapshot_specs::expect_the_validators_of_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_under_a_policy::when_only_the_time_of_the_metadata_record_changes::to_verifies_again_and_gives_those_that_the_memory_gave_the_first_read",
 ]
 
 [[edit]]

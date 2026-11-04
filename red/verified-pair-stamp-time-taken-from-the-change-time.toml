@@ -1,0 +1,13 @@
+about = "the memory of verified pairs takes the change time of a stamp as its latest time, so it counts the two seconds of an entry from an earlier time when the latest time of the pair is a modification time, and from the moment of the record when a stamp has no change time"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_within_two_seconds_after_its_latest_time::when_the_html_file_has_only_its_modification_time::when_the_read_comes_half_a_second_after_those_two_seconds::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_within_two_seconds_after_its_latest_time::when_the_latest_time_is_the_modification_of_the_html::when_the_read_comes_an_hour_later::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_within_two_seconds_after_its_latest_time::when_the_latest_time_is_the_modification_of_the_metadata_record::when_the_read_comes_an_hour_later::to_gives_nothing",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "            self.modified.max(self.changed)\n"
+replace = "            self.changed\n"

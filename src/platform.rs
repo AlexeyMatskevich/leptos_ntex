@@ -1,4 +1,4 @@
-//! Target-dependent definitions: the `imp` module and the type it returns.
+//! Target-dependent definitions: the `imp` module.
 //!
 //! Each item that the `imp` module makes visible to the crate has one
 //! definition for Unix targets and one for the others. Which `cfg`
@@ -7,20 +7,9 @@
 //! `the_conditionals_of_the_library_sources`.
 
 use cap_std::fs::Dir;
-use std::{fs, io};
+use std::{fs, io, time::SystemTime};
 
 pub(crate) use imp::*;
-
-/// A file's identity at one moment: device, inode, length, and change and
-/// modification times, each time in seconds and nanoseconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FileIdentity {
-    pub(crate) device: u64,
-    pub(crate) inode: u64,
-    pub(crate) length: u64,
-    pub(crate) changed: (i64, i64),
-    pub(crate) modified: (i64, i64),
-}
 
 #[cfg(unix)]
 mod imp {
@@ -93,17 +82,28 @@ mod imp {
         (metadata.dev(), metadata.ino())
     }
 
-    /// The [`FileIdentity`] of `file`: `Some` with its device, inode, length,
-    /// `st_ctime` and `st_mtime`.
-    pub(crate) fn file_identity(file: &fs::File) -> io::Result<Option<FileIdentity>> {
-        let metadata = file.metadata()?;
-        Ok(Some(FileIdentity {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            length: metadata.len(),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
-        }))
+    /// The time of the last change of the status of the file that
+    /// `metadata` describes: [`since_the_epoch`] of `st_ctime` and
+    /// `st_ctime_nsec`.
+    pub(crate) fn changed(metadata: &fs::Metadata) -> Option<SystemTime> {
+        since_the_epoch(metadata.ctime(), metadata.ctime_nsec())
+    }
+
+    /// The time `seconds` and then `nanos` after the Unix epoch, where a
+    /// negative `seconds` counts before it, or `None` when `nanos` is
+    /// negative or `SystemTime` cannot represent the time.
+    pub(super) fn since_the_epoch(seconds: i64, nanos: i64) -> Option<SystemTime> {
+        let nanos = std::time::Duration::from_nanos(u64::try_from(nanos).ok()?);
+        let whole = std::time::Duration::from_secs(seconds.unsigned_abs());
+        if seconds < 0 {
+            SystemTime::UNIX_EPOCH
+                .checked_sub(whole)?
+                .checked_add(nanos)
+        } else {
+            SystemTime::UNIX_EPOCH
+                .checked_add(whole)?
+                .checked_add(nanos)
+        }
     }
 
     /// `name` with `map` applied to each of its bytes.
@@ -215,9 +215,10 @@ mod imp {
         )
     }
 
-    /// `Ok(None)`, without a system call.
-    pub(crate) fn file_identity(_file: &fs::File) -> io::Result<Option<FileIdentity>> {
-        Ok(None)
+    /// The creation time of the file that `metadata` describes, when the
+    /// platform reports it.
+    pub(crate) fn changed(metadata: &fs::Metadata) -> Option<SystemTime> {
+        metadata.created().ok()
     }
 
     /// `name` with `map` applied to each of its characters that is ASCII;
@@ -263,3 +264,6 @@ mod imp {
 #[cfg(test)]
 #[path = "platform_specs.rs"]
 mod specs;
+#[cfg(all(test, unix))]
+#[path = "platform_unix_specs.rs"]
+mod unix_specs;

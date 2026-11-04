@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            .map_err(|error| Unread::of_fault(crate::fs_boundary::OpenFault::of(error)))?;\n        read_paired_static_file(&root, &file)\n"
-replace = "            .map_err(Unread::Failed)?;\n        read_paired_static_file(&root, &file)\n"
+find = "            .map_err(|error| Unread::of_fault(crate::fs_boundary::OpenFault::of(error)))?;\n        read_paired_static_file(&root, &file, std::time::SystemTime::now())\n"
+replace = "            .map_err(Unread::Failed)?;\n        read_paired_static_file(&root, &file, std::time::SystemTime::now())\n"

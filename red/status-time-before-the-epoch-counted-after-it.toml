@@ -1,0 +1,12 @@
+about = "since_the_epoch counts negative seconds after the Unix epoch instead of before it"
+spec = "src/platform_unix_specs.rs"
+target = "lib"
+fails = [
+    "platform::unix_specs::expect_the_time_of_a_status_field::when_the_seconds_are_negative::to_is_that_long_before_the_epoch",
+    "platform::unix_specs::expect_the_time_of_a_status_field::when_the_seconds_are_negative::when_the_nanoseconds_are_positive::to_counts_them_toward_the_epoch",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = "            SystemTime::UNIX_EPOCH\n                .checked_sub(whole)?\n"
+replace = "            SystemTime::UNIX_EPOCH\n                .checked_add(whole)?\n"

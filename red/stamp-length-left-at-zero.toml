@@ -1,0 +1,13 @@
+about = "the stamp of a file gives every file the length 0"
+spec = "src/static_routes/stamp_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stamp_specs::expect_the_stamp_of_a_file::to_gives_its_length_its_modification_time_a_later_change_time_and_its_device_and_inode",
+    "static_routes::stamp_specs::expect_the_stamp_of_a_file::when_it_is_read_through_another_name_of_the_file::to_gives_the_device_and_inode_of_the_file",
+    "static_routes::stamp_specs::expect_the_stamp_of_a_file::when_it_is_read_from_another_file_with_the_same_bytes_and_modification_time::to_gives_another_device_and_inode",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                length: metadata.len(),\n"
+replace = "                length: 0,\n"

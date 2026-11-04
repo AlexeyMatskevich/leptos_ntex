@@ -1,0 +1,17 @@
+about = "the memory of verified pairs compares only the HTML stamp of a read with that of its entry, so a read at the modification time of the HTML file of a pair whose metadata record was written again in place gives the remembered parts"
+spec = "src/static_routes/verified_snapshot_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_device_and_inode_of_the_metadata_record_differ::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_length_of_the_metadata_record_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_modification_time_of_the_metadata_record_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_change_time_of_the_metadata_record_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_at_the_read_path::when_only_the_metadata_record_changes_in_place::to_verifies_again_and_gives_the_new_status",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_under_a_policy::when_only_the_metadata_record_changes_in_place::to_verifies_again_and_gives_the_new_status",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_site_root_was_renamed_after_publication::when_only_the_metadata_record_changes_in_place::to_verifies_again_and_gives_the_new_status",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                .filter(|entry| entry.html == *html && entry.metadata == *metadata)\n"
+replace = "                .filter(|entry| entry.html == *html && metadata.length == metadata.length)\n"

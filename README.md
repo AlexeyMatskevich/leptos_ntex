@@ -341,11 +341,12 @@ creating lock files; if a concurrent publisher creates a lock, they reopen the
 pair under that lock. Existing lock files must remain readable and must never
 be removed while cooperating processes are serving or publishing.
 Before applying metadata, a reader verifies the HTML digest, or may skip the
-check when its process published or verified the same pair before and the HTML
-file of the pair keeps the Unix identity it had then. Present but unreadable
-or inconsistent metadata is not replaced with a guessed status. HTML without
-metadata is treated as a legacy plain file, so omitting all hidden files loses
-the captured status and headers.
+check when its process published or verified the same pair before and each
+file of the pair keeps the stamp that the process read of it then
+(`verified::Stamp` in `src/static_routes.rs`).
+Present but unreadable or inconsistent metadata is not replaced with a guessed
+status. HTML without metadata is treated as a legacy plain file, so omitting all
+hidden files loses the captured status and headers.
 
 Generation uses capability-relative file operations, exclusive temporary-file
 creation, and advisory locks shared by cooperating adapter processes. A
@@ -661,10 +662,7 @@ The default serving path continues to support prebuilt read-only artifacts.
 The serving helpers do not expose hidden metadata files.
 
 Outside Unix, only the library for `x86_64-pc-windows-gnu` is checked to
-compile; the test suite does not run there. Outside Unix the adapter also keeps
-no memory of verified HTML/metadata pairs, because that memory relies on Unix
-file identity: every hit on a static page that has metadata reads the metadata
-and hashes the HTML again.
+compile; the test suite does not run there.
 
 ### Runtime and context
 

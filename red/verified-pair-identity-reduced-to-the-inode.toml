@@ -1,13 +1,20 @@
-about = "the memory of verified pairs answers a read whose two files have the inodes of its entry, whatever their length and times, so a read of a pair whose HTML was rewritten in place with bytes of the same length gives the remembered parts"
+about = "the memory of verified pairs compares only the device and inode of the stamps of a read with those of its entry, so a read at the modification time of the HTML file of a pair whose metadata record was written again in place with one byte more gives the remembered parts"
 spec = "src/static_routes/verified_snapshot_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_at_the_read_path::when_the_html_bytes_change_in_place::to_verifies_again_and_rejects_the_torn_pair",
-    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_under_a_policy::when_the_html_bytes_change_in_place::to_verifies_again_and_rejects_the_torn_pair",
-    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_site_root_was_renamed_after_publication::when_the_html_bytes_change_in_place::to_verifies_again_and_rejects_the_torn_pair",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_length_of_the_html_file_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_modification_time_of_the_html_file_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_change_time_of_the_html_file_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_length_of_the_metadata_record_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_modification_time_of_the_metadata_record_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_change_time_of_the_metadata_record_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_verified_pair::when_the_pair_was_recorded_two_seconds_after_its_latest_time::when_the_files_have_no_device_and_inode::when_the_length_of_the_html_file_differs::to_gives_nothing",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_at_the_read_path::when_only_the_metadata_record_changes_in_place::to_verifies_again_and_gives_the_new_status",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_publisher_of_this_process_wrote_the_pair_under_a_policy::when_only_the_metadata_record_changes_in_place::to_verifies_again_and_gives_the_new_status",
+    "static_routes::verified_snapshot_specs::expect_the_repeated_static_read::when_the_site_root_was_renamed_after_publication::when_only_the_metadata_record_changes_in_place::to_verifies_again_and_gives_the_new_status",
 ]
 
 [[edit]]
 file = "src/static_routes.rs"
-find = """            .filter(|entry| entry.html == html && entry.metadata == metadata)"""
-replace = """            .filter(|entry| entry.html.inode == html.inode && entry.metadata.inode == metadata.inode)"""
+find = "                .filter(|entry| entry.html == *html && entry.metadata == *metadata)\n"
+replace = "                .filter(|entry| entry.html.object == html.object && entry.metadata.object == metadata.object)\n"

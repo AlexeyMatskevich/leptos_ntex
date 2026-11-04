@@ -1,0 +1,12 @@
+about = "the stamp of a file has no device and inode"
+spec = "src/static_routes/stamp_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stamp_specs::expect_the_stamp_of_a_file::to_gives_its_length_its_modification_time_a_later_change_time_and_its_device_and_inode",
+    "static_routes::stamp_specs::expect_the_stamp_of_a_file::when_it_is_read_through_another_name_of_the_file::to_gives_the_device_and_inode_of_the_file",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                object: crate::platform::device(metadata)\n                    .map(|device| (device, crate::platform::inode(metadata))),\n"
+replace = "                object: None,\n"
