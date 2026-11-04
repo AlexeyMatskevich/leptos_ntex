@@ -1,0 +1,14 @@
+about = "the publisher of a static page records in the memory of verified pairs a tag of the bytes of the HTML that it staged instead of the bytes of the metadata record, so a read that the memory answers gives another ETag than a read that hashes the record of the same pair"
+spec = "tests/static_metadata.rs"
+target = "static_metadata"
+fails = [
+    "revalidation::expect_the_regenerated_page_validator::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_same_pair_is_renamed_into_place::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_same_pair_is_renamed_into_place::to_answers_the_earlier_tag_as_current",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        let tag = RecordTag::of(&metadata_bytes);\n"
+replace = "        let tag = RecordTag::of(html.as_bytes());\n"

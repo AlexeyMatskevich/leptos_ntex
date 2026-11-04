@@ -1,8 +1,8 @@
 //! The representation of a stored file and the answer to a request for it.
 //!
 //! [`decide`] evaluates the conditional and range header fields of a request
-//! against a [`Representation`], whose length and validators come from one
-//! status of its file; [`respond`] gives the answer of each [`Decision`].
+//! against the length and the [`Validators`] of a [`Representation`];
+//! [`respond`] gives the answer of each [`Decision`].
 //! `ntex_files::NamedFile` streams the bytes of a file behind [`body`].
 
 use std::fs;
@@ -46,18 +46,14 @@ impl Validators {
     }
 
     /// The validators of a file with `inode` and `len` bytes, last modified
-    /// at `modified`. When `modified` is set and falls in the years 1970 to
-    /// 9999, the strong `ETag` is
-    /// `"{inode:x}:{len:x}:{seconds:x}:{nanoseconds:x}"`, the form that
-    /// ntex-files 3.2.0 gives, with the seconds and nanoseconds of
-    /// `modified` since the Unix epoch, and `Last-Modified` is `modified`.
+    /// at `modified`. When [`dated`] gives `modified` a time, the strong
+    /// `ETag` is `"{inode:x}:{len:x}:{seconds:x}:{nanoseconds:x}"`, the form
+    /// that ntex-files 3.2.0 gives, with the seconds and nanoseconds of that
+    /// time since the Unix epoch, and `Last-Modified` is that time.
     /// Otherwise there are neither.
     fn at(inode: u64, len: u64, modified: Option<SystemTime>) -> Self {
-        let since = modified
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .filter(|since| since.as_secs() < DATES_END);
-        match (modified, since) {
-            (Some(modified), Some(since)) => Self {
+        match dated(modified) {
+            Some((modified, since)) => Self {
                 etag: Some(EntityTag::strong(format!(
                     "{inode:x}:{len:x}:{:x}:{:x}",
                     since.as_secs(),
@@ -65,16 +61,58 @@ impl Validators {
                 ))),
                 last_modified: Some(HttpDate::from(modified)),
             },
-            _ => Self {
+            None => Self {
                 etag: None,
                 last_modified: None,
             },
         }
     }
+
+    /// The validators of a stored page whose metadata record has `tag`,
+    /// with the HTML file that `metadata` describes:
+    /// [`Validators::of_record_at`] its time of modification, when that is
+    /// readable.
+    pub(crate) fn of_record(tag: &RecordTag, metadata: &fs::Metadata) -> Self {
+        Self::of_record_at(tag, metadata.modified().ok())
+    }
+
+    /// The validators of a stored page whose metadata record has `tag`, with
+    /// an HTML file last modified at `modified`: the strong `ETag` `tag`,
+    /// and, when [`dated`] gives `modified` a time, `Last-Modified` that
+    /// time.
+    fn of_record_at(tag: &RecordTag, modified: Option<SystemTime>) -> Self {
+        Self {
+            etag: Some(EntityTag::strong(tag.0.clone())),
+            last_modified: dated(modified).map(|(modified, _)| HttpDate::from(modified)),
+        }
+    }
 }
 
-/// A file opened for a response, with what one status of the file gives:
-/// its length and its [`Validators`].
+/// `modified` with its time since the Unix epoch, when `modified` is set
+/// and falls in the years 1970 to 9999.
+fn dated(modified: Option<SystemTime>) -> Option<(SystemTime, std::time::Duration)> {
+    let modified = modified?;
+    let since = modified.duration_since(UNIX_EPOCH).ok()?;
+    (since.as_secs() < DATES_END).then_some((modified, since))
+}
+
+/// The tag of the metadata record of a stored page: the first 32
+/// hexadecimal digits, in lowercase, of the SHA-256 digest of the bytes of
+/// the record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordTag(String);
+
+impl RecordTag {
+    /// The tag of the metadata record whose bytes are `record`.
+    pub(crate) fn of(record: &[u8]) -> Self {
+        use sha2::Digest;
+        let digest = format!("{:x}", sha2::Sha256::digest(record));
+        Self(digest[..32].to_owned())
+    }
+}
+
+/// A file opened for a response, with the length that one status of the
+/// file gives and the [`Validators`] of the representation.
 pub(crate) struct Representation {
     named: ntex_files::NamedFile,
     len: u64,
@@ -111,6 +149,27 @@ impl Representation {
         })
     }
 
+    /// The representation of the stored page of `opened`, opened for the
+    /// path `name`: [`Representation::of_file`] of it, not negotiated, with
+    /// the [`Validators::of_record`] `tag` and the status of `opened` when
+    /// `tag` is set, the tag of the metadata record of the page. The error
+    /// is the one of `Representation::of_file`.
+    pub(crate) fn of_page(
+        opened: Opened,
+        name: &Path,
+        tag: Option<&RecordTag>,
+    ) -> std::io::Result<Self> {
+        let validators = tag.map(|tag| Validators::of_record(tag, &opened.metadata));
+        let representation = Self::of_file(opened, name, Coding::NotNegotiated)?;
+        Ok(match validators {
+            Some(validators) => Self {
+                validators,
+                ..representation
+            },
+            None => representation,
+        })
+    }
+
     /// This representation with `media_type`.
     pub(crate) fn with_media_type(self, media_type: mime::Mime) -> Self {
         Self { media_type, ..self }
@@ -127,7 +186,7 @@ impl Representation {
         self.len
     }
 
-    /// The validators of the file.
+    /// The validators of this representation.
     pub(crate) fn validators(&self) -> &Validators {
         &self.validators
     }

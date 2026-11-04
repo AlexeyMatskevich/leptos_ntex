@@ -14,8 +14,8 @@ use ntex::web::{App as NtexApp, test};
 /// A static render with incorrect framing/validator overrides, a valid
 /// application-selected media type other than the media types of a page for
 /// which the application selects none, and an unrelated marker. The file
-/// response must derive byte framing/validators from the file while
-/// preserving the selected media type.
+/// response must not take its byte framing or its validators from those
+/// overrides, and keeps the selected media type.
 #[component]
 fn StaticFramingHeaderApp() -> impl IntoView {
     provide_meta_context();
@@ -546,7 +546,7 @@ lets_expect::lets_expect! {
         to does_not_use_a_fake_transfer_encoding { have(transfer) be_none }
         to does_not_use_a_fake_content_range { have(content_range) be_none }
         to advertises_actual_range_support { have(ranges) equal(Some("bytes".to_owned())) }
-        to uses_the_file_validator { have(etag.clone()) be_some, have(etag) not_equal(Some("\"bogus-etag\"".to_owned())) }
+        to does_not_use_a_fake_validator { have(etag.clone()) be_some, have(etag) not_equal(Some("\"bogus-etag\"".to_owned())) }
         to uses_the_file_modification_time { have(modified.clone()) be_some, have(modified) not_equal(Some("Thu, 01 Jan 1970 00:00:00 GMT".to_owned())) }
         to does_not_use_an_unknown_content_field { have(unknown_content) be_none }
     }

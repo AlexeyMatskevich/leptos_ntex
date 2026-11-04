@@ -149,11 +149,11 @@ The `Compress` middleware of ntex 3.12.3 does not encode a response that has a
 A response of this crate that serves a file and that `Compress` encodes
 therefore keeps its `ETag` while its bytes become the encoded ones. The
 `ETag` of a response of this crate that serves a file, when the response
-carries one, is the strong `ETag` that the adapter writes for the file, in
-the form that ntex-files 3.2.0 gives it; the section "Header fields" of the
-documentation of `ResponseOptions` says which fields set by the application
-join such a response. For a file whose response carries an `ETag`, the
-encoded and the identity representation therefore carry one strong `ETag`.
+carries one, is the strong `ETag` that the adapter writes for the file; the
+section "Header fields" of the documentation of `ResponseOptions` says which
+fields set by the application join such a response. For a file whose
+response carries an `ETag`, the encoded and the identity representation
+therefore carry one strong `ETag`.
 A response that sends the bytes of a precompressed `.br` or `.gz` sibling
 carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 

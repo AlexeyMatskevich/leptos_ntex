@@ -7,7 +7,7 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = """        let _ = remember_published(root, &file_path, artifact.file(), dir, &metadata);
+find = """        let _ = remember_published(root, &file_path, artifact.file(), dir, &metadata, &tag);
 """
-replace = """        remember_published(root, &file_path, artifact.file(), dir, &metadata)?;
+replace = """        remember_published(root, &file_path, artifact.file(), dir, &metadata, &tag)?;
 """

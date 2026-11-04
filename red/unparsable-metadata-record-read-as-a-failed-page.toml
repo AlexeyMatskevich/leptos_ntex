@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                Unread::Damaged(error.into())\n"
-replace = "                Unread::Failed(error.into())\n"
+find = "serde_json::from_slice(&record).map_err(|error| Unread::Damaged(error.into()))?;"
+replace = "serde_json::from_slice(&record).map_err(|error| Unread::Failed(error.into()))?;"

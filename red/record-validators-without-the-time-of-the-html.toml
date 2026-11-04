@@ -1,0 +1,14 @@
+about = "the validators of a stored page with a metadata record have no Last-Modified, whatever the time of modification of its HTML file"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::to_are_the_tag_of_its_record_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_html_was_modified_in_the_last_second_of_the_year_9999::to_are_the_tag_of_its_record_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_record_has_other_bytes::to_are_the_tag_of_those_bytes_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_record_is_empty::to_are_the_tag_of_no_bytes_and_its_time_of_modification",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "            last_modified: dated(modified).map(|(modified, _)| HttpDate::from(modified)),\n"
+replace = "            last_modified: None,\n"

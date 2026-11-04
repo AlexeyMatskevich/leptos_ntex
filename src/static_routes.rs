@@ -51,7 +51,7 @@ use crate::fs_boundary::RootKey;
 use crate::owner::{Life, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
-use crate::representation::Representation;
+use crate::representation::{RecordTag, Representation};
 use crate::response::{ResponseOptions, ResponseParts};
 
 /// Coordination belongs to one generated application route list. It stores
@@ -999,14 +999,14 @@ type StoredResponse = (u8, String, Option<u16>, Vec<(String, Vec<u8>)>);
 /// The digest check is a pure function of the two files' bytes, and a file's
 /// identity (device, inode, length, change and modification times) pins those
 /// bytes: publication replaces inodes, and any in-place edit moves the
-/// change time. An entry holds the identities of a pair and its parts under
-/// the [`Located::path`](crate::fs_boundary::Located::path) of the HTML file
-/// of the pair, and two places record one: [`parse_static_snapshot`] after
-/// it verified the pair, and [`remember_published`] after the publisher of
+/// change time. An entry holds the identities of a pair, its parts and the
+/// [`RecordTag`] of its metadata record under the
+/// [`Located::path`](crate::fs_boundary::Located::path) of the HTML file of
+/// the pair, and two places record one: [`parse_static_snapshot`] after it
+/// verified the pair, and [`remember_published`] after the publisher of
 /// this process renamed the pair into place. A read whose two identities
 /// equal those of the entry of the `Located::path` of its HTML file
-/// therefore reuses the parts instead of hashing the body and parsing the
-/// metadata again.
+/// therefore reuses the parts and the tag instead of hashing the body again.
 mod verified {
     use super::*;
     use std::collections::HashMap;
@@ -1021,22 +1021,33 @@ mod verified {
         html: Identity,
         metadata: Identity,
         parts: ResponseParts,
+        tag: RecordTag,
     }
 
     const CAPACITY: usize = 4096;
     static ENTRIES: std::sync::LazyLock<Mutex<HashMap<PathBuf, Entry>>> =
         std::sync::LazyLock::new(Mutex::default);
 
-    pub(super) fn lookup(path: &Path, html: Identity, metadata: Identity) -> Option<ResponseParts> {
+    pub(super) fn lookup(
+        path: &Path,
+        html: Identity,
+        metadata: Identity,
+    ) -> Option<(ResponseParts, RecordTag)> {
         ENTRIES
             .lock()
             .or_poisoned()
             .get(path)
             .filter(|entry| entry.html == html && entry.metadata == metadata)
-            .map(|entry| entry.parts.clone())
+            .map(|entry| (entry.parts.clone(), entry.tag.clone()))
     }
 
-    pub(super) fn remember(path: &Path, html: Identity, metadata: Identity, parts: &ResponseParts) {
+    pub(super) fn remember(
+        path: &Path,
+        html: Identity,
+        metadata: Identity,
+        parts: &ResponseParts,
+        tag: &RecordTag,
+    ) {
         let mut entries = ENTRIES.lock().or_poisoned();
         if entries.len() >= CAPACITY && !entries.contains_key(path) {
             entries.clear();
@@ -1047,6 +1058,7 @@ mod verified {
                 html,
                 metadata,
                 parts: parts.clone(),
+                tag: tag.clone(),
             },
         );
     }
@@ -1097,8 +1109,10 @@ impl Unread {
     }
 }
 
-/// The stored page of `file` under `root`: its HTML, and the response parts
-/// of its metadata when the page has metadata.
+/// The stored page of `file` under `root`: its HTML, as
+/// [`Representation::of_page`] gives it with the [`RecordTag`] of the
+/// metadata record whose response parts this returns, and those parts, when
+/// the page has metadata.
 ///
 /// Each step of the read that fails ends it with an [`Unread`]:
 /// - [`Unread::of_fault`] of the fault of [`SiteRoot::locate`] of `file`,
@@ -1173,11 +1187,9 @@ fn read_paired_static_file(
             Err(error) => return Err(Unread::Failed(error)),
         }
     }
-    let (opened, parts) = snapshot?;
-    Ok((
-        Representation::of_file(opened, path, crate::files::Coding::NotNegotiated)?,
-        parts,
-    ))
+    let (opened, page) = snapshot?;
+    let (parts, tag) = page.unzip();
+    Ok((Representation::of_page(opened, path, tag.as_ref())?, parts))
 }
 
 /// [`read_paired_static_file`] of the file at `file`, a path below `root`,
@@ -1195,7 +1207,7 @@ fn read_page(root: &Path, file: &Path) -> io::Result<(Representation, Option<Res
 fn parse_static_snapshot(
     path: &Path,
     (mut opened, metadata): (Opened, Option<fs::File>),
-) -> Result<(Opened, Option<ResponseParts>), Unread> {
+) -> Result<(Opened, Option<(ResponseParts, RecordTag)>), Unread> {
     let Some(metadata) = metadata else {
         return Ok((opened, None));
     };
@@ -1207,18 +1219,15 @@ fn parse_static_snapshot(
         _ => None,
     };
     if let Some((html, metadata)) = identities
-        && let Some(parts) = verified::lookup(path, html, metadata)
+        && let Some(page) = verified::lookup(path, html, metadata)
     {
-        return Ok((opened, Some(parts)));
+        return Ok((opened, Some(page)));
     }
+    let mut record = Vec::new();
+    std::io::Read::read_to_end(&mut &metadata, &mut record)?;
+    let tag = RecordTag::of(&record);
     let (version, digest, status, headers): StoredResponse =
-        serde_json::from_reader(std::io::BufReader::new(metadata)).map_err(|error| {
-            if error.is_io() {
-                Unread::Failed(error.into())
-            } else {
-                Unread::Damaged(error.into())
-            }
-        })?;
+        serde_json::from_slice(&record).map_err(|error| Unread::Damaged(error.into()))?;
     #[cfg(test)]
     crate::checkpoint::observed(Observed::DigestVerified, Key::path(path));
     if version != 1 || digest != body_digest(&mut opened.file)? {
@@ -1229,9 +1238,9 @@ fn parse_static_snapshot(
     }
     let parts = stored_parts(status, &headers).map_err(Unread::Damaged)?;
     if let Some((html, metadata)) = identities {
-        verified::remember(path, html, metadata, &parts);
+        verified::remember(path, html, metadata, &parts, &tag);
     }
-    Ok((opened, Some(parts)))
+    Ok((opened, Some((parts, tag))))
 }
 
 /// The response parts that the status and header fields of a
@@ -1262,15 +1271,17 @@ fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Resul
 /// taken exclusively, and the caller holds that lock from before both of its
 /// renames until this returns, so the entries that this opens are the ones
 /// that the caller renamed. `metadata` holds the digest of the HTML bytes
-/// that the caller staged; a writer that edits the file in place without
-/// that lock is outside the guarantee that the section "Static routes and
-/// deployment" of the README gives.
+/// that the caller staged, and `tag` is the [`RecordTag`] of the bytes of
+/// the metadata record that it staged; a writer that edits the file in place
+/// without that lock is outside the guarantee that the section "Static
+/// routes and deployment" of the README gives.
 fn remember_published(
     root: &crate::fs_boundary::SiteRoot,
     file_path: &Path,
     file: &crate::path::Relative,
     dir: &cap_std::fs::Dir,
     metadata: &StoredResponse,
+    tag: &RecordTag,
 ) -> io::Result<()> {
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::PairRecording, Key::path(file_path))?;
@@ -1293,6 +1304,7 @@ fn remember_published(
             html,
             stored,
             &stored_parts(*status, headers)?,
+            tag,
         );
     }
     Ok(())
@@ -1334,6 +1346,7 @@ async fn write_static_route_managed(
             headers,
         );
         let metadata_bytes = serde_json::to_vec(&metadata).map_err(io::Error::other)?;
+        let tag = RecordTag::of(&metadata_bytes);
         let reclaimed = coordination.reclaim_before_admission(
             || scratch::ScratchLock::find_staged_files(root, artifact.file()),
             |(dir, name)| scratch::ScratchLock::acquire(dir, &name),
@@ -1364,7 +1377,7 @@ async fn write_static_route_managed(
         // The pair is published at this point. A pair that this cannot record
         // is verified by its first read instead, so a failure here does not
         // fail the publication.
-        let _ = remember_published(root, &file_path, artifact.file(), dir, &metadata);
+        let _ = remember_published(root, &file_path, artifact.file(), dir, &metadata, &tag);
         coordination.commit();
         Ok::<_, StaticStorageError>(())
     })

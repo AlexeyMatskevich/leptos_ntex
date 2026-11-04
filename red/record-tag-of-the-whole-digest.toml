@@ -1,0 +1,17 @@
+about = "the tag of a metadata record is all 64 hexadecimal digits of the SHA-256 digest of the record instead of its first 32"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::to_are_the_tag_of_its_record_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_html_was_modified_before_the_epoch::to_are_the_tag_of_its_record_alone",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_html_was_modified_in_the_last_second_of_the_year_9999::to_are_the_tag_of_its_record_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_html_was_modified_in_the_year_10000::to_are_the_tag_of_its_record_alone",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_record_has_other_bytes::to_are_the_tag_of_those_bytes_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_record_is_empty::to_are_the_tag_of_no_bytes_and_its_time_of_modification",
+    "representation::specs::expect_the_validators_of_a_page_with_a_record::when_the_time_of_modification_of_the_html_is_unknown::to_are_the_tag_of_its_record_alone",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        Self(digest[..32].to_owned())\n"
+replace = "        Self(digest)\n"

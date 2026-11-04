@@ -1075,6 +1075,61 @@ lets_expect! {
     }
 }
 
+/// The `ETag` and the `Last-Modified` of [`Validators::of_record_at`] the
+/// [`RecordTag`] of the bytes `record` and an HTML file last modified at
+/// `modified` when it is set.
+fn validators_of_record(
+    record: &'static [u8],
+    modified: Option<SystemTime>,
+) -> (Option<String>, Option<String>) {
+    let validators = Validators::of_record_at(&RecordTag::of(record), modified);
+    (
+        validators.etag.map(|etag| etag.to_string()),
+        validators.last_modified.map(|date| date.to_string()),
+    )
+}
+
+lets_expect! {
+    expect(validators_of_record(record, modified)) as the_validators_of_a_page_with_a_record {
+        let record: &'static [u8] = b"[1,\"d\",201,[]]";
+        let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(784_111_777));
+
+        to are_the_tag_of_its_record_and_its_time_of_modification {
+            equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), Some(MODIFIED.to_owned())))
+        }
+        when the_record_has_other_bytes {
+            let record: &'static [u8] = b"abc";
+            to are_the_tag_of_those_bytes_and_its_time_of_modification {
+                equal((Some("\"ba7816bf8f01cfea414140de5dae2223\"".to_owned()), Some(MODIFIED.to_owned())))
+            }
+        }
+        when the_record_is_empty {
+            let record: &'static [u8] = b"";
+            to are_the_tag_of_no_bytes_and_its_time_of_modification {
+                equal((Some("\"e3b0c44298fc1c149afbf4c8996fb924\"".to_owned()), Some(MODIFIED.to_owned())))
+            }
+        }
+        when the_html_was_modified_in_the_last_second_of_the_year_9999 {
+            let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(253_402_300_799));
+            to are_the_tag_of_its_record_and_its_time_of_modification {
+                equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), Some("Fri, 31 Dec 9999 23:59:59 GMT".to_owned())))
+            }
+        }
+        when the_html_was_modified_in_the_year_10000 {
+            let modified = Some(UNIX_EPOCH + std::time::Duration::from_secs(253_402_300_800));
+            to are_the_tag_of_its_record_alone { equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), None)) }
+        }
+        when the_html_was_modified_before_the_epoch {
+            let modified = Some(UNIX_EPOCH - std::time::Duration::from_secs(10));
+            to are_the_tag_of_its_record_alone { equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), None)) }
+        }
+        when the_time_of_modification_of_the_html_is_unknown {
+            let modified = None;
+            to are_the_tag_of_its_record_alone { equal((Some("\"0e9e5b3f800fb7ec64fe2e5583401a82\"".to_owned()), None)) }
+        }
+    }
+}
+
 /// The `ETag` of the [`Validators::of`] the status of a file of the six
 /// bytes `abcdef`, and the `ETag` that `ntex_files::NamedFile` of ntex-files
 /// 3.2.0 writes, with its own validators, for that file to a GET without

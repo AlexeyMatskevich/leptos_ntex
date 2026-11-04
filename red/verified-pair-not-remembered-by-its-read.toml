@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "    let parts = stored_parts(status, &headers).map_err(Unread::Damaged)?;\n    if let Some((html, metadata)) = identities {\n        verified::remember(path, html, metadata, &parts);\n    }\n"
+find = "    let parts = stored_parts(status, &headers).map_err(Unread::Damaged)?;\n    if let Some((html, metadata)) = identities {\n        verified::remember(path, html, metadata, &parts, &tag);\n    }\n"
 replace = "    let parts = stored_parts(status, &headers).map_err(Unread::Damaged)?;\n    let _ = identities;\n"

@@ -1,0 +1,14 @@
+about = "the stored page of a static route, when the page has no metadata record, is answered without an ETag"
+spec = "tests/static_metadata.rs"
+target = "static_metadata"
+fails = [
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_metadata_record_is_removed::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_metadata_record_is_removed::when_the_body_changes_and_the_html_file_keeps_its_identity::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_metadata_record_is_removed::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_metadata_record_is_removed::when_the_body_changes_and_the_html_file_keeps_its_identity::to_answers_the_earlier_tag_as_current",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "            None => representation,\n"
+replace = "            None => Self {\n                validators: Validators::at(0, 0, None),\n                ..representation\n            },\n"

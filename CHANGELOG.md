@@ -880,19 +880,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose path resolved then could not bind a policy installed there
   afterwards, and its later publications into that site root failed with
   `StaticStorageError::BindingRequired`.
+- Derive the `ETag` of the stored page of a static route, when the page has
+  a metadata record, from the bytes of the record whose status and header
+  fields the page is sent with, as the rustdoc of `RecordTag` in
+  `src/representation.rs` gives it.
+  For example, for a page whose application set the status `200` and a
+  header field, 0.8.0 answered `304` to a `GET` or `HEAD` that carried only
+  the `If-None-Match` of the `ETag` of an earlier answer for the page, after
+  the pair was rewritten in place with an HTML body of the same length, with
+  `201` in place of `200` in its record, or with another value of that
+  header field in its record, while the HTML file kept its time of
+  modification.
 
 ### Changed
 
 - Evaluate the conditional and range header fields of a request for a
-  stored file in the adapter, against the `ETag`, the `Last-Modified` and
-  the length that one read of the status of the file gives when the file is
-  opened; `ntex-files` still streams the bytes. The `ETag` keeps the form
-  that `ntex-files` 3.2.0 gives it. For example, to a `GET` of a file with
-  two `If-Modified-Since` lines, the first after the last modification of
-  the file, 0.8.0 answered `304`; with two `If-Unmodified-Since` lines, the
-  first before it, `412`; with `Range: bytes=-5` for an empty file, `416`;
-  with `Range: bytes=é`, `400`; and the `304` for a current copy of the
-  client carried the `Content-Disposition` of the file.
+  stored file in the adapter, against the `ETag` that the adapter gives the
+  file and the `Last-Modified` and the length that one read of the status
+  of the file gives when the file is opened; `ntex-files` still streams the
+  bytes. For example, to a `GET` of a file with two `If-Modified-Since`
+  lines, the first after the last modification of the file, 0.8.0 answered
+  `304`; with two `If-Unmodified-Since` lines, the first before it, `412`;
+  with `Range: bytes=-5` for an empty file, `416`; with `Range: bytes=é`,
+  `400`; and the `304` for a current copy of the client carried the
+  `Content-Disposition` of the file.
 - On Unix, record the pair of a static page that the adapter publishes in
   the memory of verified pairs of the process that published it. A read of
   the page in that process can then use the record from the first read on,

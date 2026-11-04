@@ -605,3 +605,438 @@ mod read_only {
         }
     }
 }
+
+/// The `ETag` that the answers for `/page` give to a pair of the page that
+/// was written over the pair that gave an earlier `ETag`.
+mod revalidation {
+    use super::*;
+    use std::path::Path;
+
+    /// The body that the application renders for `/page` first, as
+    /// `<main>{body}</main>`, with the status `200` and `x-generation: one`.
+    const FIRST: &str = "first-generation";
+
+    /// Whether the pair of `/page` keeps its metadata record from before the
+    /// request that gives the earlier `ETag` on.
+    #[derive(Clone, Copy)]
+    enum Record {
+        Kept,
+        Removed,
+    }
+
+    /// The pair that is written over the pair of the earlier `ETag`, and
+    /// how.
+    #[derive(Clone, Copy)]
+    enum Second {
+        /// The bytes of the pair, written into its files.
+        SameWrittenInPlace,
+        /// The bytes of the pair, in new files renamed onto its files.
+        SameRenamedIntoPlace,
+        /// The pair of another render of the page, whose body has the same
+        /// length, written into its files; the HTML file keeps its time of
+        /// modification.
+        BodyOfTheSameLength,
+        /// The pair of another render of the page, whose body is longer,
+        /// written into its files.
+        LongerBody,
+        /// The HTML of the pair and its record with the status `201`,
+        /// written into its files.
+        OtherStatus,
+        /// The HTML of the pair and its record with `x-generation: two`,
+        /// written into its files.
+        OtherField,
+    }
+
+    /// The answers for `/page` under the site root to which the site root of
+    /// the pair was renamed, in their order: to a request of the method of
+    /// the cell with `If-None-Match` and the earlier `ETag`, to a `GET` with
+    /// `Range: bytes=0-3` and `If-Range` with that `ETag`, and to a `GET`
+    /// with `If-None-Match` and the `ETag` of the first of these answers,
+    /// each field sent when the answer that gives its `ETag` has one; and
+    /// the renders of the page for them.
+    #[derive(Debug, PartialEq)]
+    struct Revalidation {
+        conditional: StatusCode,
+        same_tag: bool,
+        ranged: StatusCode,
+        repeated: StatusCode,
+        renders: usize,
+    }
+
+    fn options(root: &Path) -> LeptosOptions {
+        LeptosOptions::builder()
+            .output_name("static_revalidation")
+            .site_root(root.to_string_lossy().into_owned())
+            .build()
+    }
+
+    async fn site(
+        root: &Path,
+        body: &'static str,
+        renders: Arc<AtomicUsize>,
+    ) -> ntex::Pipeline<
+        impl ntex::Service<
+            ntex::http::Request,
+            Response = ntex::web::WebResponse,
+            Error = ntex::web::Error,
+        >,
+    > {
+        let app_fn = move || {
+            renders.fetch_add(1, Ordering::Relaxed);
+            let response = expect_context::<ResponseOptions>();
+            response.set_status(StatusCode::OK);
+            response.insert_header(
+                header::HeaderName::from_static("x-generation"),
+                header::HeaderValue::from_static("one"),
+            );
+            view! { <main>{body}</main> }
+        };
+        let routes = vec![NtexRouteListing::new(
+            "/page".to_owned(),
+            SsrMode::Static(StaticRoute::new()),
+            [Method::Get],
+            vec![],
+        )];
+        test::init_service(
+            App::new()
+                .state(options(root))
+                .configure(|cfg| register_leptos_routes(cfg, routes, app_fn)),
+        )
+        .await
+    }
+
+    /// The status and the `ETag` of the answer of `app` to `request` for
+    /// `/page`.
+    async fn answer<S>(
+        app: &ntex::Pipeline<S>,
+        request: test::TestRequest,
+    ) -> (StatusCode, Option<header::HeaderValue>)
+    where
+        S: ntex::Service<
+                ntex::http::Request,
+                Response = ntex::web::WebResponse,
+                Error = ntex::web::Error,
+            >,
+    {
+        let response = test::call_service(app, request.uri("/page").to_request()).await;
+        let status = response.status();
+        let tag = response.headers().get(header::ETAG).cloned();
+        let _ = test::read_body(response).await;
+        (status, tag)
+    }
+
+    /// The pair that a render of `/page` with `body` publishes, in a site
+    /// root of its own: its HTML and its metadata record.
+    async fn rendered(body: &'static str) -> (Vec<u8>, Vec<u8>) {
+        let root = SiteRoot::new();
+        let app = site(&root.0, body, Arc::default()).await;
+        answer(&app, test::TestRequest::default()).await;
+        (
+            std::fs::read(root.0.join("page.html")).unwrap(),
+            std::fs::read(root.0.join(".leptos-static-metadata").join("page.html")).unwrap(),
+        )
+    }
+
+    /// `record` with the value at `index` of its outer array replaced by
+    /// what `change` makes of it.
+    fn changed(
+        record: &[u8],
+        index: usize,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) -> Vec<u8> {
+        let mut value: serde_json::Value = serde_json::from_slice(record).unwrap();
+        change(&mut value[index]);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        assert_ne!(bytes, record, "fixture: the record changes");
+        bytes
+    }
+
+    /// The inode, the length and the time of modification of the file at
+    /// `path`.
+    fn identity(path: &Path) -> (u64, u64, std::time::SystemTime) {
+        let metadata = std::fs::metadata(path).unwrap();
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
+        #[cfg(not(unix))]
+        let inode = 0;
+        (inode, metadata.len(), metadata.modified().unwrap())
+    }
+
+    /// Writes `bytes` into the file at `path`, which keeps its inode and,
+    /// when `keep_time` holds, its time of modification.
+    fn write_in_place(path: &Path, bytes: &[u8], keep_time: bool) {
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+        file.set_len(bytes.len() as u64).unwrap();
+        if keep_time {
+            file.set_times(std::fs::FileTimes::new().set_modified(modified))
+                .unwrap();
+        }
+    }
+
+    /// `request` with the field `name` carrying `tag`, when `tag` is set.
+    fn carrying(
+        request: test::TestRequest,
+        name: header::HeaderName,
+        tag: &Option<header::HeaderValue>,
+    ) -> test::TestRequest {
+        match tag {
+            Some(tag) => request.header(name, tag.clone()),
+            None => request,
+        }
+    }
+
+    /// Puts `bytes` at `path` through a new file renamed onto it.
+    fn rename_into_place(path: &Path, bytes: &[u8]) {
+        let staged = path.with_extension("staged");
+        std::fs::write(&staged, bytes).unwrap();
+        std::fs::rename(&staged, path).unwrap();
+    }
+
+    fn run(method: HttpMethod, record: Record, second: Second) -> Revalidation {
+        ntex::rt::System::new(
+            "static-revalidation",
+            leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
+        )
+        .block_on(revalidate(method, record, second))
+    }
+
+    async fn revalidate(method: HttpMethod, record: Record, second: Second) -> Revalidation {
+        let root = SiteRoot::new();
+        let html = root.0.join("page.html");
+        let stored = root.0.join(".leptos-static-metadata").join("page.html");
+        {
+            let app = site(&root.0, FIRST, Arc::default()).await;
+            answer(&app, test::TestRequest::default()).await;
+        }
+        if matches!(record, Record::Removed) {
+            std::fs::remove_file(&stored).unwrap();
+        }
+        let earlier = {
+            let app = site(&root.0, FIRST, Arc::default()).await;
+            answer(&app, test::TestRequest::default()).await.1
+        };
+        let (old_html, old_record) = (
+            std::fs::read(&html).unwrap(),
+            std::fs::read(&stored).unwrap_or_default(),
+        );
+        let (new_html, new_record) = match second {
+            Second::SameWrittenInPlace | Second::SameRenamedIntoPlace => {
+                (old_html.clone(), old_record.clone())
+            }
+            Second::BodyOfTheSameLength => rendered("other-generation").await,
+            Second::LongerBody => rendered("a-longer-generation").await,
+            Second::OtherStatus => (
+                old_html.clone(),
+                changed(&old_record, 2, |status| *status = serde_json::json!(201)),
+            ),
+            Second::OtherField => (
+                old_html.clone(),
+                changed(&old_record, 3, |fields| {
+                    for field in fields.as_array_mut().unwrap() {
+                        if field[0] == "x-generation" {
+                            field[1] = serde_json::json!(b"two".to_vec());
+                        }
+                    }
+                }),
+            ),
+        };
+        match second {
+            Second::BodyOfTheSameLength => assert!(
+                old_html.len() == new_html.len() && old_html != new_html,
+                "fixture: the HTML has another body of the same length"
+            ),
+            Second::LongerBody => assert!(
+                old_html.len() < new_html.len(),
+                "fixture: the HTML is longer"
+            ),
+            Second::SameWrittenInPlace
+            | Second::SameRenamedIntoPlace
+            | Second::OtherStatus
+            | Second::OtherField => {}
+        }
+        let kept = matches!(record, Record::Kept);
+        let pinned = identity(&html);
+        match second {
+            Second::SameRenamedIntoPlace => {
+                if kept {
+                    rename_into_place(&stored, &new_record);
+                }
+                rename_into_place(&html, &new_html);
+            }
+            Second::LongerBody => {
+                if kept {
+                    std::fs::write(&stored, &new_record).unwrap();
+                }
+                write_in_place(&html, &new_html, false);
+            }
+            Second::SameWrittenInPlace
+            | Second::BodyOfTheSameLength
+            | Second::OtherStatus
+            | Second::OtherField => {
+                if kept {
+                    std::fs::write(&stored, &new_record).unwrap();
+                }
+                write_in_place(&html, &new_html, true);
+                assert_eq!(
+                    identity(&html),
+                    pinned,
+                    "fixture: the HTML file keeps its inode, its length and its time of modification"
+                );
+            }
+        }
+        // A new path keeps the pair out of what this process remembers of
+        // the pair at the old one: at the old path, a read whose two file
+        // identities equal those of that memory takes its parts and its tag
+        // without reading the record (`verified::lookup` in
+        // `src/static_routes.rs`; the section "Static routes and deployment"
+        // of the README).
+        let moved = SiteRoot::new();
+        std::fs::remove_dir(&moved.0).unwrap();
+        std::fs::rename(&root.0, &moved.0).unwrap();
+        let renders = Arc::new(AtomicUsize::new(0));
+        let app = site(&moved.0, FIRST, renders.clone()).await;
+        let (conditional, tag) = answer(
+            &app,
+            carrying(
+                test::TestRequest::default().method(method),
+                header::IF_NONE_MATCH,
+                &earlier,
+            ),
+        )
+        .await;
+        let (ranged, _) = answer(
+            &app,
+            carrying(
+                test::TestRequest::default().header(header::RANGE, "bytes=0-3"),
+                header::IF_RANGE,
+                &earlier,
+            ),
+        )
+        .await;
+        let (repeated, _) = answer(
+            &app,
+            carrying(test::TestRequest::default(), header::IF_NONE_MATCH, &tag),
+        )
+        .await;
+        Revalidation {
+            conditional,
+            same_tag: tag.is_some() && tag == earlier,
+            ranged,
+            repeated,
+            renders: renders.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The [`Revalidation`] of a pair whose `ETag` is the earlier one.
+    fn current() -> Revalidation {
+        Revalidation {
+            conditional: StatusCode::NOT_MODIFIED,
+            same_tag: true,
+            ranged: StatusCode::PARTIAL_CONTENT,
+            repeated: StatusCode::NOT_MODIFIED,
+            renders: 0,
+        }
+    }
+
+    /// The [`Revalidation`] of a pair whose `ETag` is not the earlier one,
+    /// with the status `status` of its record.
+    fn replaced(status: StatusCode) -> Revalidation {
+        Revalidation {
+            conditional: status,
+            same_tag: false,
+            ranged: status,
+            repeated: StatusCode::NOT_MODIFIED,
+            renders: 0,
+        }
+    }
+
+    lets_expect! {
+        expect(run(method, record, second)) as the_regenerated_page_validator {
+            let method = HttpMethod::GET;
+            let record = Record::Kept;
+            let second = Second::SameWrittenInPlace;
+            to answers_the_earlier_tag_as_current { equal(current()) }
+            when the_same_pair_is_renamed_into_place {
+                let second = Second::SameRenamedIntoPlace;
+                to answers_the_earlier_tag_as_current { equal(current()) }
+            }
+            when the_body_changes_and_the_html_file_keeps_its_identity {
+                let second = Second::BodyOfTheSameLength;
+                to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+            }
+            when the_body_grows {
+                let second = Second::LongerBody;
+                to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+            }
+            when the_status_changes {
+                let second = Second::OtherStatus;
+                to answers_with_another_tag { equal(replaced(StatusCode::CREATED)) }
+            }
+            when a_header_field_changes {
+                let second = Second::OtherField;
+                to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+            }
+            // Without a record, nothing stores a status or a header field
+            // of the page to change (`parse_static_snapshot` in
+            // `src/static_routes.rs`).
+            when the_metadata_record_is_removed {
+                let record = Record::Removed;
+                to answers_the_earlier_tag_as_current { equal(current()) }
+                when the_same_pair_is_renamed_into_place {
+                    let second = Second::SameRenamedIntoPlace;
+                    to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+                }
+                when the_body_changes_and_the_html_file_keeps_its_identity {
+                    let second = Second::BodyOfTheSameLength;
+                    to answers_the_earlier_tag_as_current { equal(current()) }
+                }
+                when the_body_grows {
+                    let second = Second::LongerBody;
+                    to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+                }
+            }
+            when the_conditional_request_is_head {
+                let method = HttpMethod::HEAD;
+                to answers_the_earlier_tag_as_current { equal(current()) }
+                when the_same_pair_is_renamed_into_place {
+                    let second = Second::SameRenamedIntoPlace;
+                    to answers_the_earlier_tag_as_current { equal(current()) }
+                }
+                when the_body_changes_and_the_html_file_keeps_its_identity {
+                    let second = Second::BodyOfTheSameLength;
+                    to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+                }
+                when the_body_grows {
+                    let second = Second::LongerBody;
+                    to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+                }
+                when the_status_changes {
+                    let second = Second::OtherStatus;
+                    to answers_with_another_tag { equal(replaced(StatusCode::CREATED)) }
+                }
+                when a_header_field_changes {
+                    let second = Second::OtherField;
+                    to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+                }
+                when the_metadata_record_is_removed {
+                    let record = Record::Removed;
+                    to answers_the_earlier_tag_as_current { equal(current()) }
+                    when the_same_pair_is_renamed_into_place {
+                        let second = Second::SameRenamedIntoPlace;
+                        to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+                    }
+                    when the_body_changes_and_the_html_file_keeps_its_identity {
+                        let second = Second::BodyOfTheSameLength;
+                        to answers_the_earlier_tag_as_current { equal(current()) }
+                    }
+                    when the_body_grows {
+                        let second = Second::LongerBody;
+                        to answers_with_another_tag { equal(replaced(StatusCode::OK)) }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,22 @@
+about = "the memory of verified pairs keeps the tag of an empty record for each pair that it records, so a read that the memory answers gives that tag as the ETag of the page"
+spec = "tests/static_metadata.rs"
+target = "static_metadata"
+fails = [
+    "revalidation::expect_the_regenerated_page_validator::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_a_header_field_changes::to_answers_with_another_tag",
+    "revalidation::expect_the_regenerated_page_validator::when_the_body_changes_and_the_html_file_keeps_its_identity::to_answers_with_another_tag",
+    "revalidation::expect_the_regenerated_page_validator::when_the_body_grows::to_answers_with_another_tag",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_a_header_field_changes::to_answers_with_another_tag",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_body_changes_and_the_html_file_keeps_its_identity::to_answers_with_another_tag",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_body_grows::to_answers_with_another_tag",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_same_pair_is_renamed_into_place::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_conditional_request_is_head::when_the_status_changes::to_answers_with_another_tag",
+    "revalidation::expect_the_regenerated_page_validator::when_the_same_pair_is_renamed_into_place::to_answers_the_earlier_tag_as_current",
+    "revalidation::expect_the_regenerated_page_validator::when_the_status_changes::to_answers_with_another_tag",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                tag: tag.clone(),\n"
+replace = "                tag: RecordTag::of(&[]),\n"

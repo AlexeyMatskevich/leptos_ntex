@@ -539,8 +539,10 @@ enum IfRange {
 }
 
 /// The status and the `Content-Language` of the response that
-/// [`Reply::finish`] gives for the file of a static page, of the six bytes
-/// `abcdef`, that [`serve`](crate::files::serve) evaluates after the page
+/// [`Reply::finish`] gives for the
+/// [`Representation::of_file`](crate::representation::Representation::of_file)
+/// of a file of the six bytes `abcdef`, that
+/// [`serve`](crate::files::serve) evaluates with the parts of a page that
 /// set the status `base` and `Content-Language: de`, for a request with
 /// `method`, `If-None-Match: if_none_match`, `Range: range` and
 /// `if_range`, each when it is set. The tag of
