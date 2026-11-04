@@ -1,0 +1,11 @@
+about = "decide takes an If-None-Match from which ntex-files reads a list without tags for a match"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_none_match::when_it_has_no_tag::to_is_the_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        Field::Read(IfNoneMatch::Items(tags)) => tags\n"
+replace = "        Field::Read(IfNoneMatch::Items(tags)) => tags.is_empty() || tags\n"

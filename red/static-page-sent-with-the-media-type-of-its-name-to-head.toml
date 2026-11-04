@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                    (*file).set_content_type(crate::response::HTML_UTF8),\n"
+find = "                    (*file).with_media_type(crate::response::HTML_UTF8),\n"
 replace = "                    *file,\n"

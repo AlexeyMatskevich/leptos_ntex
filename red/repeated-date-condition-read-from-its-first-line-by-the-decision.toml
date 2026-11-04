@@ -1,0 +1,12 @@
+about = "a repeated If-Modified-Since or If-Unmodified-Since is read from its first line only"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_modified_since::when_it_is_repeated::to_is_ignored",
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_unmodified_since::when_it_is_repeated::to_is_ignored",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "                .map(|value| value.as_bytes().to_vec())\n"
+replace = "                .take(1)\n                .map(|value| value.as_bytes().to_vec())\n"

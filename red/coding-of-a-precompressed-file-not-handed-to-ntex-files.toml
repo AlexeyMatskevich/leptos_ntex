@@ -1,0 +1,12 @@
+about = "body does not hand ntex-files the ContentEncoding of a precompressed file, so that the response of its bytes is not marked as encoded"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_encoding_that_marks_the_body::when_the_file_is_precompressed_with_brotli::to_is_its_coding",
+    "representation::specs::expect_the_encoding_that_marks_the_body::when_the_file_is_precompressed_with_gzip::to_is_its_coding",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        file = file.set_content_encoding(variant.content_encoding());\n"
+replace = "        let _ = variant;\n"

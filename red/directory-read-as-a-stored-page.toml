@@ -10,5 +10,5 @@ replace = "        } else if metadata.is_file() || metadata.is_dir() {\n"
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "    if !file.metadata()?.is_file() {\n"
-replace = "    if !file.metadata()?.is_file() && false {\n"
+find = "        if !metadata.is_file() {\n"
+replace = "        if !metadata.is_file() && false {\n"

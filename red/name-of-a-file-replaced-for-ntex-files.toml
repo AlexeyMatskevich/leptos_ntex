@@ -1,0 +1,11 @@
+about = "of_file hands ntex-files a fixed name in place of the name of the file, so a name without a last component gives a representation in place of the error of ntex-files"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_media_type_of_a_representation::when_the_name_has_no_last_component::to_is_the_error_of_ntex_files",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        let named = ntex_files::NamedFile::from_file(file, name)?;\n"
+replace = "        let named = ntex_files::NamedFile::from_file(file, Path::new(\"file\"))?;\n"

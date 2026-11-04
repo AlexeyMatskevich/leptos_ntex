@@ -261,7 +261,6 @@ impl Refusal {
                 FileRefusal::RangeNotSatisfiable { size } => HttpResponse::RangeNotSatisfiable()
                     .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                     .finish(),
-                FileRefusal::MalformedRequest => HttpResponse::BadRequest().finish(),
                 FileRefusal::Unreadable => HttpResponse::InternalServerError().finish(),
             },
             Self::UnknownServerFn { path } => HttpResponse::BadRequest().body(format!(
@@ -304,7 +303,6 @@ enumerated! {
         LookupFailed,
         PreconditionFailed,
         RangeNotSatisfiable,
-        MalformedRequest,
         Unreadable,
         UnknownServerFn,
         MethodNotAllowed,
@@ -333,7 +331,6 @@ impl Refusal {
             Self::File { refusal, .. } => match refusal {
                 FileRefusal::PreconditionFailed => RefusalKind::PreconditionFailed,
                 FileRefusal::RangeNotSatisfiable { .. } => RefusalKind::RangeNotSatisfiable,
-                FileRefusal::MalformedRequest => RefusalKind::MalformedRequest,
                 FileRefusal::Unreadable => RefusalKind::Unreadable,
             },
             Self::UnknownServerFn { .. } => RefusalKind::UnknownServerFn,
@@ -371,7 +368,6 @@ impl RefusalKind {
             Self::LookupFailed => Refusal::LookupFailed,
             Self::PreconditionFailed => file(FileRefusal::PreconditionFailed),
             Self::RangeNotSatisfiable => file(FileRefusal::RangeNotSatisfiable { size: 6 }),
-            Self::MalformedRequest => file(FileRefusal::MalformedRequest),
             Self::Unreadable => file(FileRefusal::Unreadable),
             Self::UnknownServerFn => Refusal::UnknownServerFn {
                 path: "/api/f".to_owned(),

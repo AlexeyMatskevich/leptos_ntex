@@ -9,8 +9,8 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-    if !file.metadata()?.is_file() {
+        if !metadata.is_file() {
 """
 replace = """
-    if !file.metadata()?.is_file() && false {
+        if !metadata.is_file() && false {
 """

@@ -1,4 +1,4 @@
-about = "the Content-Encoding of a precompressed sibling is sent with the 304 of the file and with the refusals of its evaluation, which carry none of its bytes"
+about = "the Content-Encoding of a precompressed sibling is sent with the 304 for a current copy of the client and with the 412 and the 416 of its evaluation, which carry none of its bytes"
 spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
@@ -9,14 +9,14 @@ fails = [
     "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::to_is_not_sent_with_a_416",
     "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::when_the_service_is_the_package_scope::to_is_not_sent_with_its_416",
     "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_unsatisfiable::when_gzip_is_selected::to_is_not_sent_with_the_416_of_gzip",
-    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::to_is_not_sent_with_a_400",
-    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::when_the_service_is_the_package_scope::to_is_not_sent_with_its_400",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::to_is_not_sent_with_a_416",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::when_the_service_is_the_package_scope::to_is_not_sent_with_its_416",
 ]
 
 [[edit]]
-file = "src/files.rs"
-find = "        Evaluation::NotModified(response) => response,\n"
-replace = "        Evaluation::NotModified(mut response) => {\n            if let Coding::Precompressed(variant) = coding {\n                response.headers_mut().insert(\n                    header::CONTENT_ENCODING,\n                    HeaderValue::from_static(variant.header_value()),\n                );\n            }\n            response\n        }\n"
+file = "src/representation.rs"
+find = "                .header(header::ACCEPT_RANGES, \"bytes\")\n                .finish();\n            (response, false)\n"
+replace = "                .header(header::ACCEPT_RANGES, \"bytes\")\n                .finish();\n            (response, true)\n"
 
 [[edit]]
 file = "src/entry/reply.rs"

@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/files.rs"
-find = "        if matches!(\n            preview.status(),\n            StatusCode::NOT_MODIFIED | StatusCode::PRECONDITION_FAILED\n        ) {\n            return evaluated(\n                file.into_response(&projected),\n                base_status,\n                head_or_get,\n                None,\n            );\n        }\n"
-replace = ""
+file = "src/representation.rs"
+find = "    let etag = validators.etag.as_ref();\n"
+replace = "    let etag = validators.etag.as_ref();\n    if conditions.method == Requested::Get\n        && base == StatusCode::OK\n        && let Ranges::Bytes(specs) = &conditions.range\n        && specs\n            .iter()\n            .all(|spec| matches!(*spec, Spec::From { first, .. } if first >= len))\n    {\n        return Decision::Unsatisfiable;\n    }\n"

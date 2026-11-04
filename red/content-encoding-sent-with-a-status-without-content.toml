@@ -8,6 +8,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/files.rs"
-find = "            if let Coding::Precompressed(variant) = coding\n                && !crate::entry::forbids_content(response.status())\n            {\n"
-replace = "            if let Coding::Precompressed(variant) = coding {\n"
+file = "src/representation.rs"
+find = "            (response, !crate::entry::forbids_content(base))\n"
+replace = "            (response, true)\n"

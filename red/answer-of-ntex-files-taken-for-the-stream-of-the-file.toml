@@ -1,0 +1,15 @@
+about = "an answer of ntex-files with 206, 304, 412 or 500 to a request that asks it for no range, or with 416 to a range, is taken for the stream of the file"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_answers_of_ntex_files_that_stream_the_file::when_the_answer_is_a_206::to_does_not_stream_it",
+    "representation::specs::expect_the_answers_of_ntex_files_that_stream_the_file::when_the_answer_is_a_416_to_a_range::to_does_not_stream_it",
+    "representation::specs::expect_the_answers_of_ntex_files_that_stream_the_file::when_the_answer_is_a_304::to_does_not_stream_it",
+    "representation::specs::expect_the_answers_of_ntex_files_that_stream_the_file::when_the_answer_is_a_412::to_does_not_stream_it",
+    "representation::specs::expect_the_answers_of_ntex_files_that_stream_the_file::when_the_answer_is_a_500::to_does_not_stream_it",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    status == StatusCode::OK || (ranged && status == StatusCode::PARTIAL_CONTENT)\n"
+replace = "    let _ = (status, ranged);\n    true\n"

@@ -556,8 +556,16 @@ fn language_of_a_page_file(
     let root = crate::tests::temp_site_root("language_of_a_page_file");
     let path = root.join("page.html");
     std::fs::write(&path, "abcdef").unwrap();
-    let open =
+    let named =
         || ntex_files::NamedFile::from_file(std::fs::File::open(&path).unwrap(), &path).unwrap();
+    let open = || {
+        crate::representation::Representation::of_file(
+            crate::fs_boundary::Opened::of(std::fs::File::open(&path).unwrap()),
+            &path,
+            Coding::NotNegotiated,
+        )
+        .unwrap()
+    };
     let mut request = ntex::web::test::TestRequest::default().method(method);
     if let Some(if_none_match) = if_none_match {
         request = request.header(header::IF_NONE_MATCH, if_none_match);
@@ -568,7 +576,7 @@ fn language_of_a_page_file(
     match if_range {
         IfRange::Absent => {}
         IfRange::TheTagOfTheFile => {
-            let tag = open()
+            let tag = named()
                 .into_response(&ntex::web::test::TestRequest::default().to_http_request())
                 .headers()
                 .get(header::ETAG)
@@ -584,8 +592,8 @@ fn language_of_a_page_file(
         ..Default::default()
     };
     parts.insert_header(header::CONTENT_LANGUAGE, HeaderValue::from_static("de"));
-    let response = crate::files::serve(open(), Coding::NotNegotiated, &request, Some(parts))
-        .finish(&request, no_body(&request));
+    let response =
+        crate::files::serve(open(), &request, Some(parts)).finish(&request, no_body(&request));
     (
         response.status().as_u16(),
         response
@@ -831,10 +839,6 @@ lets_expect! {
                 })
             }
         }
-        when a_condition_or_range_of_the_request_cannot_be_evaluated_for_a_file {
-            let kind = RefusalKind::MalformedRequest;
-            to is_an_empty_400 { equal(bare(400)) }
-        }
         when a_file_cannot_be_read {
             let kind = RefusalKind::Unreadable;
             to is_an_empty_500 { equal(bare(500)) }
@@ -977,24 +981,6 @@ lets_expect! {
                 let coding = Coding::Precompressed(Precompressed::Br);
                 to varies_by_accept_encoding_without_its_content_encoding {
                     equal((416, owned(&[("cache-control", "x-app"), ("content-range", "bytes */6"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
-                }
-            }
-        }
-        when the_request_cannot_be_evaluated {
-            let refusal = FileRefusal::MalformedRequest;
-            to is_a_400_with_the_freshness_and_application_fields {
-                equal((400, owned(&[("cache-control", "x-app"), ("x-application", "x-app")])))
-            }
-            when accept_encoding_chose_the_file {
-                let coding = Coding::Identity;
-                to also_varies_by_accept_encoding {
-                    equal((400, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
-                }
-            }
-            when accept_encoding_chose_a_precompressed_sibling {
-                let coding = Coding::Precompressed(Precompressed::Br);
-                to varies_by_accept_encoding_without_its_content_encoding {
-                    equal((400, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
                 }
             }
         }
@@ -1288,11 +1274,12 @@ fn finished_file(
     let root = crate::tests::temp_site_root("finished_file");
     let path = root.join("page.html");
     std::fs::write(&path, "abcdef").unwrap();
-    let mut file =
-        ntex_files::NamedFile::from_file(std::fs::File::open(&path).unwrap(), &path).unwrap();
-    if let Coding::Precompressed(Precompressed::Gzip) = coding {
-        file = file.set_content_encoding(header::ContentEncoding::Gzip);
-    }
+    let file = crate::representation::Representation::of_file(
+        crate::fs_boundary::Opened::of(std::fs::File::open(&path).unwrap()),
+        &path,
+        coding,
+    )
+    .unwrap();
     let mut request = ntex::web::test::TestRequest::default();
     if let Some(if_none_match) = if_none_match {
         request = request.header(header::IF_NONE_MATCH, if_none_match);
@@ -1302,8 +1289,8 @@ fn finished_file(
         status: Some(StatusCode::from_u16(status).unwrap()),
         ..Default::default()
     };
-    let response = crate::files::serve(file, coding, &request, Some(parts))
-        .finish(&request, no_body(&request));
+    let response =
+        crate::files::serve(file, &request, Some(parts)).finish(&request, no_body(&request));
     (response.status().as_u16(), handed(response.body()))
 }
 

@@ -83,7 +83,7 @@ fn StaticHeaderApp() -> impl IntoView {
 /// (status + `Location`) instead of a success status. `error_status` does
 /// not skip 3xx, so the route is written to disk and its redirect snapshot is
 /// cached — a conditional / range request to it must still redirect (`302`),
-/// not be turned into `NamedFile`'s `304` / `206`.
+/// not be turned into a `304` / `206`.
 #[component]
 fn StaticRedirectApp() -> impl IntoView {
     provide_meta_context();

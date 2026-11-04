@@ -1,0 +1,11 @@
+about = "the inode of a file is read as 0 on Unix, so that the ETag of the file is not the one that ntex-files 3.2.0 writes for it"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_tag_of_a_file::to_is_the_tag_that_ntex_files_writes",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = "    pub(crate) fn inode(metadata: &fs::Metadata) -> u64 {\n        metadata.ino()\n    }\n"
+replace = "    pub(crate) fn inode(metadata: &fs::Metadata) -> u64 {\n        let _ = metadata;\n        0\n    }\n"

@@ -19,6 +19,7 @@ struct FileObservation {
     context: Option<String>,
     cookies: Vec<String>,
     content_range: Option<String>,
+    content_disposition: Option<String>,
 }
 
 #[derive(Clone)]
@@ -65,6 +66,16 @@ async fn file_request(request: FileRequest) -> FileObservation {
             std::fs::FileTimes::new()
                 .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777)),
         )
+        .unwrap();
+    std::fs::write(root.join("empty.txt"), "").unwrap();
+    // `fraction.txt` was last modified half a second after the date of
+    // `hello.txt`, which is also the date of its `Last-Modified`.
+    std::fs::write(root.join("fraction.txt"), "world!").unwrap();
+    std::fs::File::open(root.join("fraction.txt"))
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::new(784_111_777, 500_000_000),
+        ))
         .unwrap();
     std::fs::write(root.join("assets/css/app.css"), "body{color:red}").unwrap();
     std::fs::write(root.join(".well-known/acme-challenge/token"), "acme-proof").unwrap();
@@ -169,6 +180,7 @@ async fn file_request(request: FileRequest) -> FileObservation {
     let content_type = value(header::CONTENT_TYPE);
     let encoding = value(header::CONTENT_ENCODING);
     let content_range = value(header::CONTENT_RANGE);
+    let content_disposition = value(header::CONTENT_DISPOSITION);
     let context = value(header::HeaderName::from_static("x-context"));
     let vary = response
         .headers()
@@ -187,6 +199,7 @@ async fn file_request(request: FileRequest) -> FileObservation {
         context,
         cookies,
         content_range,
+        content_disposition,
     }
 }
 
@@ -482,10 +495,10 @@ lets_expect! {
         }
         when the_range_is_not_text {
             let condition = Some(("range", "bytes=\u{e9}"));
-            to is_not_sent_with_a_400 { have(status) equal(StatusCode::BAD_REQUEST), have(encoding) be_none }
+            to is_not_sent_with_a_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
             when the_service_is_the_package_scope {
                 let package = true;
-                to is_not_sent_with_its_400 { have(status) equal(StatusCode::BAD_REQUEST), have(encoding) be_none }
+                to is_not_sent_with_its_416 { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(encoding) be_none }
             }
         }
         when the_context_of_the_fallback_sets_a_status_with_content {
@@ -627,6 +640,14 @@ lets_expect! {
             when it_is_not_a_media_type {
                 let values: &'static [&'static [u8]] = &[b"not a media type"];
                 to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::FOUND), have(content_type) equal(Some("text/plain".to_owned())) }
+            }
+        }
+        when the_context_sets_an_error_status {
+            let set_status = Some(StatusCode::IM_A_TEAPOT);
+            to is_the_media_type_of_the_file { have(status) equal(StatusCode::IM_A_TEAPOT), have(content_type) equal(Some("text/x-app".to_owned())) }
+            when it_is_not_a_media_type {
+                let values: &'static [&'static [u8]] = &[b"not a media type"];
+                to leaves_the_media_type_of_the_name_of_the_file { have(status) equal(StatusCode::IM_A_TEAPOT), have(content_type) equal(Some("text/plain".to_owned())) }
             }
         }
     }
@@ -788,10 +809,10 @@ lets_expect! {
         }
         when the_range_is_not_text {
             let condition = Some(("range", "bytes=\u{e9}"));
-            to names_accept_encoding_on_a_400 { contains_token("accept-encoding".to_owned()) }
+            to names_accept_encoding_on_a_416 { contains_token("accept-encoding".to_owned()) }
             when the_service_is_the_package_scope {
                 let package = true;
-                to names_accept_encoding_on_its_400 { contains_token("accept-encoding".to_owned()) }
+                to names_accept_encoding_on_its_416 { contains_token("accept-encoding".to_owned()) }
             }
         }
     }
@@ -826,6 +847,45 @@ lets_expect! {
         when if_none_match_matches_and_range_is_unsatisfiable {
             let headers = vec![("if-none-match", "*"), ("range", "bytes=99-100")];
             to evaluates_the_precondition_first { have(status) equal(StatusCode::NOT_MODIFIED), have(content_range) be_none }
+        }
+    }
+}
+
+lets_expect! {
+    expect(run_ntex(file_request(request))) as the_conditions_and_the_range_that_the_adapter_evaluates {
+        let uri = "/hello.txt";
+        let headers = Vec::new();
+        let request = FileRequest { uri: uri.into(), headers, ..Default::default() };
+        to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+        when a_repeated_if_modified_since {
+            let headers = vec![("if-modified-since", "Mon, 07 Nov 1994 08:49:37 GMT"), ("if-modified-since", "Sat, 05 Nov 1994 08:49:37 GMT")];
+            to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+        }
+        when a_repeated_if_unmodified_since {
+            let headers = vec![("if-unmodified-since", "Sat, 05 Nov 1994 08:49:37 GMT"), ("if-unmodified-since", "Mon, 07 Nov 1994 08:49:37 GMT")];
+            to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+        }
+        when an_empty_file_with_a_suffix_range {
+            let uri = "/empty.txt";
+            let headers = vec![("range", "bytes=-5")];
+            to serves_the_empty_representation { have(status) equal(StatusCode::OK), have(body) equal(String::new()), have(content_range) be_none }
+        }
+        when a_range_that_is_not_text {
+            let headers = vec![("range", "bytes=\u{e9}")];
+            to is_not_satisfiable { have(status) equal(StatusCode::RANGE_NOT_SATISFIABLE), have(content_range) equal(Some("bytes */6".to_owned())) }
+        }
+        when the_copy_of_the_client_is_current {
+            let headers = vec![("if-none-match", "*")];
+            to answers_304_without_a_content_disposition { have(status) equal(StatusCode::NOT_MODIFIED), have(content_disposition) be_none }
+        }
+        when a_file_modified_within_the_second_of_its_last_modified {
+            let uri = "/fraction.txt";
+            let headers = vec![("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT")];
+            to answers_304 { have(status) equal(StatusCode::NOT_MODIFIED), have(body) equal(String::new()) }
+            when the_date_is_a_second_earlier {
+                let headers = vec![("if-modified-since", "Sun, 06 Nov 1994 08:49:36 GMT")];
+                to serves_the_file { have(status) equal(StatusCode::OK), have(body) equal("world!".to_owned()) }
+            }
         }
     }
 }

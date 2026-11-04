@@ -1,0 +1,11 @@
+about = "Conditions reads the last line of a repeated If-Range in place of its first"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_the_request_has_if_range::when_it_is_another_tag_before_the_tag_on_its_next_line::to_is_the_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "            if_range: headers.get(header::IF_RANGE).map(if_range),\n"
+replace = "            if_range: headers.get_all(header::IF_RANGE).last().map(if_range),\n"

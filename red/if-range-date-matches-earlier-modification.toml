@@ -4,6 +4,6 @@ target = "lib"
 fails = ["tests::file_fallback::date_ranges::expect_the_date_conditioned_file_range::when_the_condition_date_is_later::to_serves_the_complete_representation"]
 
 [[edit]]
-file = "src/files.rs"
-find = ".is_some_and(|file_header::LastModified(modified)| modified == since),"
-replace = ".is_some_and(|file_header::LastModified(modified)| modified <= since),"
+file = "src/representation.rs"
+find = "        IfRange::Date(date) => validators.last_modified == Some(*date),\n"
+replace = "        IfRange::Date(date) => modified.is_some_and(|m| m <= SystemTime::from(*date)),\n"

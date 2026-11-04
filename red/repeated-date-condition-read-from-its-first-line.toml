@@ -1,0 +1,12 @@
+about = "a repeated If-Modified-Since or If-Unmodified-Since is read from its first line only"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_conditions_and_the_range_that_the_adapter_evaluates::when_a_repeated_if_modified_since::to_serves_the_file",
+    "tests::file_fallback::expect_the_conditions_and_the_range_that_the_adapter_evaluates::when_a_repeated_if_unmodified_since::to_serves_the_file",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "                .map(|value| value.as_bytes().to_vec())\n"
+replace = "                .take(1)\n                .map(|value| value.as_bytes().to_vec())\n"

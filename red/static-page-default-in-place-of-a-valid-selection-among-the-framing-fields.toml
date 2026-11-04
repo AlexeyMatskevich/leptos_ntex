@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "                file = file.set_content_type(media_type);\n"
+find = "                representation = representation.with_media_type(media_type);\n"
 replace = "                let _: mime::Mime = media_type;\n"

@@ -1,0 +1,13 @@
+about = "a Range whose value is not visible ASCII text is taken for no Range"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_conditions_and_the_range_that_the_adapter_evaluates::when_a_range_that_is_not_text::to_is_not_satisfiable",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::to_is_not_sent_with_a_416",
+    "tests::file_fallback::expect_the_content_encoding_of_a_precompressed_file::when_the_range_is_not_text::when_the_service_is_the_package_scope::to_is_not_sent_with_its_416",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let Some((unit, set)) = value.to_str().ok().and_then(|text| text.split_once('=')) else {\n        return Ranges::Malformed;\n    };\n"
+replace = "    let Ok(text) = value.to_str() else {\n        return Ranges::Absent;\n    };\n    let Some((unit, set)) = text.split_once('=') else {\n        return Ranges::Malformed;\n    };\n"

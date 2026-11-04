@@ -1,0 +1,11 @@
+about = "decide takes an If-Match from which Conditions reads no value for no If-Match, so it evaluates If-Unmodified-Since beside it"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_unmodified_since::when_it_is_before_the_last_modification::when_the_request_also_has_an_if_match_that_is_not_utf_8::to_is_the_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    if conditions.if_match == Field::Absent\n"
+replace = "    if !matches!(conditions.if_match, Field::Read(_))\n"

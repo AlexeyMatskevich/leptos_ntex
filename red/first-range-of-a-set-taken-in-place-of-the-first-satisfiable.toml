@@ -1,0 +1,12 @@
+about = "the first range of the set of a Range is taken in place of its first satisfiable range, so a set whose first range is not satisfiable is refused"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_an_unsatisfiable_range_comes_before_a_satisfiable_one::to_is_the_satisfiable_one",
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_an_empty_suffix_comes_before_a_satisfiable_range::to_is_the_satisfiable_one",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let satisfiable = specs.iter().find_map(|spec| match *spec {\n"
+replace = "    let satisfiable = specs.iter().take(1).find_map(|spec| match *spec {\n"

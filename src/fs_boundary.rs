@@ -402,10 +402,10 @@ pub(crate) struct Located {
 }
 
 impl Located {
-    /// Opens the file, as [`open_regular`] opens it; [`OpenFault::of`]
+    /// Opens the file, as [`Opened::regular`] opens it; [`OpenFault::of`]
     /// classifies its error.
-    pub(crate) fn open(&self) -> Result<fs::File, OpenFault> {
-        open_regular(&self.dir, Path::new(&self.name)).map_err(OpenFault::of)
+    pub(crate) fn open(&self) -> Result<Opened, OpenFault> {
+        Opened::regular(&self.dir, Path::new(&self.name)).map_err(OpenFault::of)
     }
 
     /// The directory that holds the entry.
@@ -530,15 +530,42 @@ pub(crate) fn canonicalize_existing_prefix(
     Ok((canonical, suffix))
 }
 
-pub(crate) fn open_regular(dir: &Dir, path: &Path) -> io::Result<fs::File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    crate::platform::nonblocking(&mut options);
-    let file = dir.open_with(path, &options)?.into_std();
-    if !file.metadata()?.is_file() {
-        return Err(not_regular());
+/// A regular file opened for reading, with the status of the file that
+/// [`Opened::regular`] read when it opened it.
+pub(crate) struct Opened {
+    pub(crate) file: fs::File,
+    pub(crate) metadata: fs::Metadata,
+}
+
+impl Opened {
+    /// The file at `path` in `dir`, opened for reading, and its status, read
+    /// once; the error of [`not_regular`] when that status is not the one of
+    /// a regular file.
+    pub(crate) fn regular(dir: &Dir, path: &Path) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        crate::platform::nonblocking(&mut options);
+        let file = dir.open_with(path, &options)?.into_std();
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(not_regular());
+        }
+        Ok(Self { file, metadata })
     }
-    Ok(file)
+}
+
+#[cfg(test)]
+impl Opened {
+    /// `file` with its status now.
+    pub(crate) fn of(file: fs::File) -> Self {
+        let metadata = file.metadata().unwrap();
+        Self { file, metadata }
+    }
+}
+
+/// The file of [`Opened::regular`].
+pub(crate) fn open_regular(dir: &Dir, path: &Path) -> io::Result<fs::File> {
+    Opened::regular(dir, path).map(|opened| opened.file)
 }
 
 /// Where a lock or control entry is looked up: through an opened directory

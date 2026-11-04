@@ -1,0 +1,11 @@
+about = "Conditions reads the last line of a repeated Range in place of its first"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_it_is_repeated::to_is_the_part_of_its_first_line",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "            range: headers.get(header::RANGE).map_or(Ranges::Absent, ranges),\n"
+replace = "            range: headers.get_all(header::RANGE).last().map_or(Ranges::Absent, ranges),\n"

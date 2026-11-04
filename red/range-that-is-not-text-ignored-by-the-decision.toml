@@ -1,0 +1,12 @@
+about = "a Range whose value is not visible ASCII text is taken for no Range"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_it_is_not_text::to_is_not_satisfiable",
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_the_request_has_if_range::when_it_is_the_tag::when_the_range_is_not_text::to_is_not_satisfiable",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let Some((unit, set)) = value.to_str().ok().and_then(|text| text.split_once('=')) else {\n        return Ranges::Malformed;\n    };\n"
+replace = "    let Ok(text) = value.to_str() else {\n        return Ranges::Absent;\n    };\n    let Some((unit, set)) = text.split_once('=') else {\n        return Ranges::Malformed;\n    };\n"

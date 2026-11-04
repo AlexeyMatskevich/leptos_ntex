@@ -1,4 +1,4 @@
-about = "a 304 of a static page whose status the page set to 304 keeps the Content-Language that the page set, since whether a response of a stored file revalidates is decided by the evaluation that gave it rather than by its status"
+about = "a 304 of a static page whose status the page set to 304 keeps the Content-Language that the page set, since whether a response of a stored file revalidates is decided by the decision that gave it rather than by its status"
 spec = "src/entry/reply_specs.rs"
 target = "lib"
 fails = [
@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    let response = match evaluate(file, req, base_status)? {\n        Evaluation::Representation(mut response) => {\n            if let Coding::Precompressed(variant) = coding\n                && !crate::entry::forbids_content(response.status())\n            {\n                response.headers_mut().insert(\n                    header::CONTENT_ENCODING,\n                    HeaderValue::from_static(variant.header_value()),\n                );\n            }\n            response\n        }\n        Evaluation::NotModified(response) => response,\n        Evaluation::Redirection(status) => HttpResponse::build(status).finish(),\n    };\n    let revalidates = response.status() == StatusCode::NOT_MODIFIED\n        || (response.status() == StatusCode::PARTIAL_CONTENT\n            && req.headers().contains_key(header::IF_RANGE));\n"
-replace = "    let (response, revalidates) = match evaluate(file, req, base_status)? {\n        Evaluation::Representation(mut response) => {\n            if let Coding::Precompressed(variant) = coding\n                && !crate::entry::forbids_content(response.status())\n            {\n                response.headers_mut().insert(\n                    header::CONTENT_ENCODING,\n                    HeaderValue::from_static(variant.header_value()),\n                );\n            }\n            let revalidates = response.status() == StatusCode::PARTIAL_CONTENT\n                && req.headers().contains_key(header::IF_RANGE);\n            (response, revalidates)\n        }\n        Evaluation::NotModified(response) => (response, true),\n        Evaluation::Redirection(status) => (HttpResponse::build(status).finish(), false),\n    };\n"
+find = "    let response = respond(representation, decision, base_status, req)?;\n    let revalidates = response.status() == StatusCode::NOT_MODIFIED\n"
+replace = "    let response = respond(representation, decision, base_status, req)?;\n    let revalidates = decision == crate::representation::Decision::NotModified\n"

@@ -70,7 +70,7 @@ table! {
         FallbackUnsatisfiableRange,
         /// `file_and_error_handler` for a file and a `Range` that is not
         /// text.
-        FallbackMalformedRange,
+        FallbackNonTextRange,
         /// `site_pkg_dir_service` for a file of the package directory.
         PackageAsset,
         /// `site_pkg_dir_service` for a path without a file.
@@ -88,7 +88,7 @@ table! {
         /// That route, for a range that its page cannot satisfy.
         StaticUnsatisfiableRange,
         /// That route, for a `Range` that is not text.
-        StaticMalformedRange,
+        StaticNonTextRange,
         /// A static route whose page is not published yet.
         StaticMiss,
         /// A static route whose render sets an error status.
@@ -186,9 +186,9 @@ fn method(entry: Entry) -> Methods {
         | Entry::ReadTooLarge => Methods::Only("POST"),
         Entry::RefusedHandshake
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange => Methods::Only("GET"),
+        | Entry::StaticNonTextRange => Methods::Only("GET"),
         Entry::CatchAllWithoutFunction | Entry::CatchAllWrongMethod => Methods::NotTakenByAFunction,
         Entry::PackageUnlistedMethod => Methods::NotTakenByTheResource,
     }
@@ -217,7 +217,7 @@ fn stand(entry: Entry) -> Stand {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
@@ -225,7 +225,7 @@ fn stand(entry: Entry) -> Stand {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange
+        | Entry::StaticNonTextRange
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticWithoutContent
@@ -276,7 +276,7 @@ fn request(entry: Entry) -> (Call, Framing) {
             Call::get("/hello.txt").header("range", "bytes=99-100"),
             Framing::ContentLength,
         ),
-        Entry::FallbackMalformedRange => (
+        Entry::FallbackNonTextRange => (
             Call::get("/hello.txt").header("range", NOT_TEXT_RANGE),
             Framing::ContentLength,
         ),
@@ -295,7 +295,7 @@ fn request(entry: Entry) -> (Call, Framing) {
             Call::get("/fields").header("range", "bytes=99999-"),
             Framing::ContentLength,
         ),
-        Entry::StaticMalformedRange => (
+        Entry::StaticNonTextRange => (
             Call::get("/fields").header("range", NOT_TEXT_RANGE),
             Framing::ContentLength,
         ),
@@ -357,16 +357,16 @@ fn answer(entry: Entry) -> u16 {
         | Entry::FunctionAtItsPath => 200,
         Entry::StaticWithoutContent => 204,
         Entry::FunctionMiddleware | Entry::FunctionFormRedirect => 302,
-        Entry::CatchAllWithoutFunction
-        | Entry::RefusedHandshake
-        | Entry::FallbackMalformedRange
-        | Entry::StaticMalformedRange => 400,
+        Entry::CatchAllWithoutFunction | Entry::RefusedHandshake => 400,
         Entry::FallbackShell | Entry::PackageMiss | Entry::StaticSpelling => 404,
         Entry::CatchAllWrongMethod | Entry::PackageUnlistedMethod => 405,
         Entry::FallbackRefusedCoding => 406,
         Entry::StaticError => 410,
         Entry::FallbackFailedPrecondition | Entry::StaticFailedPrecondition => 412,
-        Entry::FallbackUnsatisfiableRange | Entry::StaticUnsatisfiableRange => 416,
+        Entry::FallbackUnsatisfiableRange
+        | Entry::FallbackNonTextRange
+        | Entry::StaticUnsatisfiableRange
+        | Entry::StaticNonTextRange => 416,
         Entry::DeclaredTooLarge | Entry::ReadTooLarge => 413,
         Entry::UnsupportedMode | Entry::FunctionError => 500,
     }
@@ -659,7 +659,7 @@ async fn site(entry: Entry) -> Site {
             | Entry::StaticHitWithFields
             | Entry::StaticFailedPrecondition
             | Entry::StaticUnsatisfiableRange
-            | Entry::StaticMalformedRange
+            | Entry::StaticNonTextRange
             | Entry::StaticWithoutContent
     );
     let pages = if generated
@@ -734,7 +734,7 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange => {
+        | Entry::FallbackNonTextRange => {
             cfg.route(
                 "/{tail}*",
                 crate::file_and_error_handler_with_context(context, |_: LeptosOptions| {
@@ -749,7 +749,7 @@ fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange
+        | Entry::StaticNonTextRange
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticWithoutContent
@@ -978,7 +978,7 @@ fn context_of(entry: Entry) -> Context {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::FunctionResult
         | Entry::FunctionStream
         | Entry::FunctionError
@@ -999,7 +999,7 @@ fn context_of(entry: Entry) -> Context {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange
+        | Entry::StaticNonTextRange
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticWithoutContent
@@ -1019,7 +1019,7 @@ fn sets_the_file_fields(entry: Entry) -> bool {
         Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange => true,
+        | Entry::StaticNonTextRange => true,
         Entry::RenderedOutOfOrder
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
@@ -1030,7 +1030,7 @@ fn sets_the_file_fields(entry: Entry) -> bool {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
@@ -1091,10 +1091,10 @@ fn author(entry: Entry) -> Author {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange
+        | Entry::StaticNonTextRange
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
         | Entry::StaticSpelling
@@ -1129,9 +1129,9 @@ fn lines(head: &Head, name: &str) -> Vec<String> {
 fn refuses_a_range(entry: Entry) -> bool {
     match entry {
         Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange => true,
+        | Entry::StaticNonTextRange => true,
         Entry::RenderedOutOfOrder
         | Entry::RenderedInOrder
         | Entry::RenderedAsync
@@ -1176,7 +1176,7 @@ const NAMED_REFUSALS: [Entry; 6] = [
     Entry::FallbackRefusedCoding,
     Entry::FallbackFailedPrecondition,
     Entry::FallbackUnsatisfiableRange,
-    Entry::FallbackMalformedRange,
+    Entry::FallbackNonTextRange,
     Entry::ReadTooLarge,
     Entry::RefusedHandshake,
 ];
@@ -1360,12 +1360,12 @@ fn content_type_source(entry: Entry) -> Option<ContentTypeSource> {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange
+        | Entry::StaticNonTextRange
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticSpelling
@@ -1742,7 +1742,7 @@ fn pairing(entry: Entry) -> Pairing {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
@@ -1750,7 +1750,7 @@ fn pairing(entry: Entry) -> Pairing {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange
+        | Entry::StaticNonTextRange
         | Entry::StaticError
         | Entry::StaticWithoutContent
         | Entry::StaticSpelling
@@ -1965,7 +1965,7 @@ fn http_10(entry: Entry) -> Http10 {
         | Entry::FallbackRefusedCoding
         | Entry::FallbackFailedPrecondition
         | Entry::FallbackUnsatisfiableRange
-        | Entry::FallbackMalformedRange
+        | Entry::FallbackNonTextRange
         | Entry::PackageAsset
         | Entry::PackageMiss
         | Entry::PackageUnlistedMethod
@@ -1973,7 +1973,7 @@ fn http_10(entry: Entry) -> Http10 {
         | Entry::StaticHitWithFields
         | Entry::StaticFailedPrecondition
         | Entry::StaticUnsatisfiableRange
-        | Entry::StaticMalformedRange
+        | Entry::StaticNonTextRange
         | Entry::StaticMiss
         | Entry::StaticError
         | Entry::StaticWithoutContent
@@ -2815,10 +2815,9 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
         }
         RefusalKind::PreconditionFailed => Provocation::Wire(Entry::FallbackFailedPrecondition),
         RefusalKind::RangeNotSatisfiable => Provocation::Wire(Entry::FallbackUnsatisfiableRange),
-        RefusalKind::MalformedRequest => Provocation::Wire(Entry::FallbackMalformedRange),
-        RefusalKind::Unreadable => Provocation::UnitOnly(
-            "the metadata of the files of the entries and second handles to them read",
-        ),
+        RefusalKind::Unreadable => {
+            Provocation::UnitOnly("ntex-files streams the files of the entries")
+        }
         RefusalKind::UnknownServerFn => Provocation::Wire(Entry::CatchAllWithoutFunction),
         RefusalKind::MethodNotAllowed => Provocation::Wire(Entry::CatchAllWrongMethod),
         RefusalKind::UnlistedMethod => Provocation::Wire(Entry::PackageUnlistedMethod),
@@ -2981,7 +2980,7 @@ fn asked(body: GivenBody) -> Vec<(Entry, AskedBy)> {
                 | Entry::FallbackRefusedCoding
                 | Entry::FallbackFailedPrecondition
                 | Entry::FallbackUnsatisfiableRange
-                | Entry::FallbackMalformedRange
+                | Entry::FallbackNonTextRange
         ) {
             asked.push((entry, AskedBy::Put));
         }

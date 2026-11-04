@@ -1,0 +1,11 @@
+about = "body takes each answer of ntex-files for the stream of the file"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_response_fields::when_the_decision_is_a_part::when_the_part_is_past_the_end_of_the_file::to_is_unreadable",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    if streams(response.status(), range.is_some()) {\n"
+replace = "    if true || streams(response.status(), range.is_some()) {\n"

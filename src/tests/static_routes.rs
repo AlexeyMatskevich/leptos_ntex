@@ -13,9 +13,9 @@ use ntex::web::{App as NtexApp, test};
 
 /// A static render with incorrect framing/validator overrides, a valid
 /// application-selected media type other than the media types of a page for
-/// which the application selects none, and an unrelated marker. NamedFile
-/// must derive byte framing/validators while preserving the selected media
-/// type.
+/// which the application selects none, and an unrelated marker. The file
+/// response must derive byte framing/validators from the file while
+/// preserving the selected media type.
 #[component]
 fn StaticFramingHeaderApp() -> impl IntoView {
     provide_meta_context();

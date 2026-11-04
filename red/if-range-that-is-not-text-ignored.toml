@@ -1,0 +1,11 @@
+about = "Conditions takes an If-Range that is not visible ASCII text for no If-Range"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_the_request_has_if_range::when_it_is_not_utf_8::to_is_the_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "            if_range: headers.get(header::IF_RANGE).map(if_range),\n"
+replace = "            if_range: headers.get(header::IF_RANGE).filter(|value| value.to_str().is_ok()).map(if_range),\n"

@@ -1,0 +1,11 @@
+about = "ranges keeps the whitespace around the dash of a range, so ranges reads a range written with it as Ranges::Malformed"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_its_range_has_whitespace_around_its_dash::to_is_its_part",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        let (first, last) = (first.trim(), last.trim());\n"
+replace = "        let (first, last) = (first, last);\n"

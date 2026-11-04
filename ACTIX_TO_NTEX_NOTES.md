@@ -49,9 +49,9 @@ does; all of them adapted to ntex types:
   `options.site_pkg_dir` under `options.site_root`, analogous to
   axum's `ServeDir` wrapper. Both this helper and the catch-all
   `file_and_error_handler` look for adjacent `.br` / `.gz` variants as the
-  rustdoc of `site_pkg_dir_service` gives, while delegating MIME, ETag,
-  and Last-Modified to `ntex_files::NamedFile`. The adapter applies
-  conditional-request precedence and range corrections at this boundary.
+  rustdoc of `site_pkg_dir_service` gives, while delegating the streaming of
+  the bytes to `ntex-files`. The adapter evaluates the conditional and range
+  header fields and gives `ETag` and `Last-Modified`.
 - **`PinnedHtmlStream`.** Public type alias
   `Pin<Box<dyn Stream<Item = io::Result<NBytes>> + Send>>`.
 - **`generate_request_and_parts(req, payload) -> (NtexRequest,
@@ -63,8 +63,7 @@ does; all of them adapted to ntex types:
   route handlers.
 - **Filesystem I/O on the static path.** Lookup, digest verification and
   publication run on `ntex::rt::spawn_blocking`; ntex-files streams file contents
-  through its blocking executor. Response construction still reads file metadata
-  synchronously for the unsupported-date guard and range preview/size checks.
+  through its blocking executor.
   Open directory capabilities anchor lookup and
   publication. A temporary file is named after the file it replaces and is
   created exclusively while its publisher holds the scratch lock of the page;
@@ -328,12 +327,9 @@ replacement. Internal symlinks remain usable when their resolved target is
 inside the root. On Unix, nonblocking opens followed by regular-file checks
 prevent a FIFO from parking a blocking worker indefinitely.
 
-A shared response builder adapts `NamedFile` semantics at the ntex boundary:
-preconditions precede ranges, HEAD ignores Range, `If-Range` gates ranges, and
-empty files do not enter ntex-files' zero-length range path. Unknown range units
-are ignored. Ranges only modify an otherwise 200 GET response; a captured 201
-is a complete 201. Conditional/range requests keep a captured redirect without
-range artifacts; ordinary redirects retain the existing HTML-body behavior.
+The adapter, not `NamedFile`, evaluates the conditional and range fields of a
+request for a stored file; the rustdoc of `decide` in `src/representation.rs`
+gives the rules.
 Asset serving, the files of `file_and_error_handler` and generated static
 routes serve a stored file through one function, so repeated validators are
 handled consistently by all three; the first two also negotiate the encoding.
@@ -359,8 +355,10 @@ Legacy HTML without metadata keeps plain-file behavior.
 The section "Static routes and deployment" of [README.md](README.md) gives
 the directory through which the file routes and static routes read their
 files.
-Conditional/range request projection contains only fields consumed by
-ntex-files; requests without those controls use the original request directly.
+`NamedFile` receives the original request when it carries none of the
+conditional and range fields that `NamedFile` reads, and otherwise a request
+whose only header field is the range that the adapter selected, or a request
+without header fields when the adapter selected no range.
 
 On-demand work and regeneration are owned by the route listing's shared runtime.
 A persisted HTML hit does not recreate a regeneration callback or its reactive
@@ -388,7 +386,7 @@ request-specific private data or nonce values.
 Response-body I/O errors preserve their original error and terminate an HTTP/1
 connection before ntex's error handler can serialize a second HTTP response.
 HTTP/2 retains ntex's native stream-error handling.
-Remove this containment, the `NamedFile` request projection and extra WS checks
+Remove this containment and extra WS checks
 only after supported dependency versions satisfy the corresponding wire and
 lifecycle regressions.
 

@@ -1,0 +1,12 @@
+about = "of_file gives a name without an extension in Unicode the media type text/plain in place of application/octet-stream"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_media_type_of_a_representation::when_the_name_has_no_extension::to_is_a_stream_of_octets",
+    "representation::specs::expect_the_media_type_of_a_representation_whose_extension_is_not_unicode::to_is_a_stream_of_octets",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "                mime::APPLICATION_OCTET_STREAM,\n"
+replace = "                mime::TEXT_PLAIN,\n"

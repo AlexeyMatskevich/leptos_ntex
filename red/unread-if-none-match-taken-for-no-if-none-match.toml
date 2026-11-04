@@ -1,0 +1,11 @@
+about = "decide takes an If-None-Match from which Conditions reads no value for no If-None-Match"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_modified_since::when_it_is_after_the_last_modification::when_the_request_also_has_an_if_none_match_that_is_not_utf_8::to_is_the_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        && conditions.if_none_match == Field::Absent\n"
+replace = "        && !matches!(conditions.if_none_match, Field::Read(_))\n"

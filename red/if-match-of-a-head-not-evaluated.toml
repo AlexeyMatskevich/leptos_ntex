@@ -1,0 +1,16 @@
+about = "a failed If-Match is evaluated for a GET and not for a HEAD, whose decision then differs from the decision for the GET other than in its range"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_match::when_it_names_another_tag::to_is_a_failed_precondition",
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_match::when_it_names_the_tag_as_weak::to_is_a_failed_precondition",
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_match::when_it_names_another_tag_outside_ascii::to_is_a_failed_precondition",
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_match::when_it_has_no_tag::to_is_a_failed_precondition",
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_match::when_it_names_the_tag::when_the_representation_has_no_validators::to_is_a_failed_precondition",
+    "representation::specs::expect_the_conditional_decision::when_a_failed_if_match_meets_a_matching_if_none_match::to_is_a_failed_precondition",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    if let Field::Read(IfMatch::Items(tags)) = &conditions.if_match\n"
+replace = "    if conditions.method == Requested::Get\n        && let Field::Read(IfMatch::Items(tags)) = &conditions.if_match\n"

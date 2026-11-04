@@ -1,4 +1,4 @@
-about = "a found file of the fallback whose context set a status that is not a success is evaluated against the If-Modified-Since and the If-Unmodified-Since of the request"
+about = "a found file of the fallback whose context set the status 418 is evaluated against the If-Modified-Since and the If-Unmodified-Since of the request"
 spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/files.rs"
-find = "        if !base_status.is_success()\n            || (name != header::IF_MODIFIED_SINCE && name != header::IF_UNMODIFIED_SINCE)\n"
-replace = "        if (name != header::IF_MODIFIED_SINCE && name != header::IF_UNMODIFIED_SINCE)\n"
+file = "src/representation.rs"
+find = "    if !base.is_success() {\n"
+replace = "    if base.is_redirection() {\n"

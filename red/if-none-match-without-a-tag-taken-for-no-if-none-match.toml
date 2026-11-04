@@ -1,0 +1,11 @@
+about = "decide takes an If-None-Match from which ntex-files reads a list without tags for no If-None-Match, so it evaluates If-Modified-Since beside it"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_modified_since::when_it_is_after_the_last_modification::when_the_request_also_has_an_if_none_match_without_a_tag::to_is_the_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        && conditions.if_none_match == Field::Absent\n"
+replace = "        && (conditions.if_none_match == Field::Absent\n            || conditions.if_none_match == Field::Read(IfNoneMatch::Items(Vec::new())))\n"

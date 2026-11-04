@@ -46,10 +46,12 @@ use std::{
 };
 
 use crate::entry::{Refusal, Reply};
+use crate::fs_boundary::Opened;
 use crate::fs_boundary::RootKey;
 use crate::owner::{Life, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
 use crate::render::{async_stream_builder, provide_contexts};
+use crate::representation::Representation;
 use crate::response::{ResponseOptions, ResponseParts};
 
 /// Coordination belongs to one generated application route list. It stores
@@ -1114,7 +1116,7 @@ impl Unread {
 fn read_paired_static_file(
     root: &crate::fs_boundary::SiteRoot,
     file: &crate::path::Relative,
-) -> Result<(ntex_files::NamedFile, Option<ResponseParts>), Unread> {
+) -> Result<(Representation, Option<ResponseParts>), Unread> {
     #[cfg(test)]
     let file_path = &root.canonical().join(file.as_path());
     #[cfg(test)]
@@ -1129,10 +1131,10 @@ fn read_paired_static_file(
     let lockless = lock.is_none();
     // The argument says whether the snapshot is pinned without the lock;
     // only the checkpoint of test builds reads it.
-    let pin_snapshot = |_lockless: bool| -> Result<(fs::File, Option<fs::File>), Unread> {
+    let pin_snapshot = |_lockless: bool| -> Result<(Opened, Option<fs::File>), Unread> {
         // Open HTML first: absence of metadata then identifies a pinned legacy
         // generation, since publishers always commit metadata before HTML.
-        let file = crate::fs_boundary::open_regular(dir, name)
+        let opened = Opened::regular(dir, name)
             .map_err(|error| Unread::of_fault(crate::fs_boundary::OpenFault::of(error)))?;
         #[cfg(test)]
         crate::checkpoint::blocking_when(
@@ -1141,7 +1143,7 @@ fn read_paired_static_file(
             Key::path(file_path),
         )?;
         let metadata = open_static_metadata(dir, name)?;
-        Ok((file, metadata))
+        Ok((opened, metadata))
     };
     let pinned = pin_snapshot(lockless);
     // Publishers replace both inodes. Once their handles are pinned together,
@@ -1171,18 +1173,18 @@ fn read_paired_static_file(
             Err(error) => return Err(Unread::Failed(error)),
         }
     }
-    let (file, parts) = snapshot?;
-    Ok((ntex_files::NamedFile::from_file(file, path)?, parts))
+    let (opened, parts) = snapshot?;
+    Ok((
+        Representation::of_file(opened, path, crate::files::Coding::NotNegotiated)?,
+        parts,
+    ))
 }
 
 /// [`read_paired_static_file`] of the file at `file`, a path below `root`,
 /// under the site root that [`SiteRoot::resolve`](crate::fs_boundary::SiteRoot::resolve)
 /// gives for `root`, with the error of an [`Unread`].
 #[cfg(test)]
-fn read_page(
-    root: &Path,
-    file: &Path,
-) -> io::Result<(ntex_files::NamedFile, Option<ResponseParts>)> {
+fn read_page(root: &Path, file: &Path) -> io::Result<(Representation, Option<ResponseParts>)> {
     let below = file.strip_prefix(root).map_err(io::Error::other)?;
     let asset = crate::path::AssetPath::parse(&below.to_string_lossy(), 0)
         .map_err(|refusal| io::Error::other(format!("{refusal:?}")))?;
@@ -1192,19 +1194,22 @@ fn read_page(
 
 fn parse_static_snapshot(
     path: &Path,
-    (mut file, metadata): (fs::File, Option<fs::File>),
-) -> Result<(fs::File, Option<ResponseParts>), Unread> {
+    (mut opened, metadata): (Opened, Option<fs::File>),
+) -> Result<(Opened, Option<ResponseParts>), Unread> {
     let Some(metadata) = metadata else {
-        return Ok((file, None));
+        return Ok((opened, None));
     };
-    let identities = match (verified::identity(&file)?, verified::identity(&metadata)?) {
+    let identities = match (
+        verified::identity(&opened.file)?,
+        verified::identity(&metadata)?,
+    ) {
         (Some(html), Some(metadata)) => Some((html, metadata)),
         _ => None,
     };
     if let Some((html, metadata)) = identities
         && let Some(parts) = verified::lookup(path, html, metadata)
     {
-        return Ok((file, Some(parts)));
+        return Ok((opened, Some(parts)));
     }
     let (version, digest, status, headers): StoredResponse =
         serde_json::from_reader(std::io::BufReader::new(metadata)).map_err(|error| {
@@ -1216,7 +1221,7 @@ fn parse_static_snapshot(
         })?;
     #[cfg(test)]
     crate::checkpoint::observed(Observed::DigestVerified, Key::path(path));
-    if version != 1 || digest != body_digest(&mut file)? {
+    if version != 1 || digest != body_digest(&mut opened.file)? {
         return Err(Unread::Damaged(io::Error::new(
             io::ErrorKind::InvalidData,
             "inconsistent static representation",
@@ -1226,7 +1231,7 @@ fn parse_static_snapshot(
     if let Some((html, metadata)) = identities {
         verified::remember(path, html, metadata, &parts);
     }
-    Ok((file, Some(parts)))
+    Ok((opened, Some(parts)))
 }
 
 /// The response parts that the status and header fields of a
@@ -1503,7 +1508,7 @@ where
                 // The section "Header fields" of the rustdoc of
                 // `ResponseOptions` gives the media type of the file.
                 Stored::Page(file, Some(parts)) => (
-                    (*file).set_content_type(crate::response::HTML_UTF8),
+                    (*file).with_media_type(crate::response::HTML_UTF8),
                     Some(parts),
                 ),
                 Stored::Page(file, None) => (*file, None),
@@ -1520,7 +1525,7 @@ where
                     return Reply::refused(Refusal::StaticUnavailable, None);
                 }
             };
-            crate::files::serve(file, crate::files::Coding::NotNegotiated, req, parts)
+            crate::files::serve(file, req, parts)
         }
     };
     crate::entry::route::<Err, _, _, _>(crate::entry::Methods::of(method), move || handler)
@@ -1534,7 +1539,7 @@ where
 /// answers with [`Refusal::StaticUnavailable`] without a render.
 pub(super) enum Stored {
     /// The page, with the response parts stored with it.
-    Page(Box<ntex_files::NamedFile>, Option<ResponseParts>),
+    Page(Box<Representation>, Option<ResponseParts>),
     /// The read ended with [`Unread::Absent`].
     Absent,
     /// The read ended with [`Unread::Damaged`].

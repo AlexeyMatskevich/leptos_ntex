@@ -1,0 +1,11 @@
+about = "a date in If-Range selects the range of a representation that has no Last-Modified"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_the_request_has_if_range::when_it_is_the_date_of_the_last_modification::when_the_representation_has_no_validators::to_is_the_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        IfRange::Date(date) => validators.last_modified == Some(*date),\n"
+replace = "        IfRange::Date(date) => validators.last_modified.is_none_or(|modified| modified == *date),\n"

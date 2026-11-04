@@ -1,0 +1,11 @@
+about = "a satisfiable suffix range of an empty file is refused as not satisfiable"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::expect_the_conditions_and_the_range_that_the_adapter_evaluates::when_an_empty_file_with_a_suffix_range::to_serves_the_empty_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        Some(_) if len == 0 => Decision::Full,\n"
+replace = "        Some(_) if len == 0 => Decision::Unsatisfiable,\n"

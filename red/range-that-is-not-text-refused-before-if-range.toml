@@ -1,0 +1,16 @@
+about = "decide refuses a Range that ranges reads as Ranges::Malformed before it evaluates If-Range, so an If-Range that does not select the range gives 416 in place of the representation"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_a_range::when_the_request_has_if_range::when_it_is_another_tag::when_the_range_is_not_text::to_is_the_representation",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let Some(specs) = specs else {\n        return Decision::Unsatisfiable;\n    };\n"
+replace = ""
+
+[[edit]]
+file = "src/representation.rs"
+find = "    let selects = |condition: &IfRange| match condition {\n"
+replace = "    let Some(specs) = specs else {\n        return Decision::Unsatisfiable;\n    };\n    let selects = |condition: &IfRange| match condition {\n"

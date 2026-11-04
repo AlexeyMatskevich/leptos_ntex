@@ -80,6 +80,11 @@ mod imp {
         Some(metadata.dev())
     }
 
+    /// The inode of the file that `metadata` describes: `st_ino`.
+    pub(crate) fn inode(metadata: &fs::Metadata) -> u64 {
+        metadata.ino()
+    }
+
     /// The device and the inode of a directory entry.
     pub(crate) type EntryIdentity = (u64, u64);
 
@@ -184,6 +189,11 @@ mod imp {
     /// `None`.
     pub(crate) fn device(_metadata: &fs::Metadata) -> Option<u64> {
         None
+    }
+
+    /// `0`.
+    pub(crate) fn inode(_metadata: &fs::Metadata) -> u64 {
+        0
     }
 
     /// The file type, the length, the modification time and the creation

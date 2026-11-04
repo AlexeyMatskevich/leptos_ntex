@@ -8,4 +8,4 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = "                Stored::Page(file, None) => (*file, None),\n"
-replace = "                Stored::Page(file, None) => ((*file).set_content_type(crate::response::HTML_UTF8), None),\n"
+replace = "                Stored::Page(file, None) => ((*file).with_media_type(crate::response::HTML_UTF8), None),\n"

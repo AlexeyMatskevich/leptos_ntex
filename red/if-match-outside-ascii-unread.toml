@@ -1,0 +1,12 @@
+about = "Conditions reads If-Match only when HeaderValue::to_str accepts each of its lines, so an If-Match with a tag outside ASCII is unread"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_tags_of_an_if_match_or_if_none_match::when_its_tag_is_outside_ascii::to_are_that_tag",
+    "representation::specs::expect_the_conditional_decision::when_the_request_has_if_match::when_it_names_another_tag_outside_ascii::to_is_a_failed_precondition",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "            if_match: read::<IfMatch, _>(raw(&header::IF_MATCH), |field| field),\n"
+replace = "            if_match: if headers.get_all(header::IF_MATCH).any(|value| value.to_str().is_err()) {\n                Field::Unread\n            } else {\n                read::<IfMatch, _>(raw(&header::IF_MATCH), |field| field)\n            },\n"

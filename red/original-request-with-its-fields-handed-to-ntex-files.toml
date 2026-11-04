@@ -1,0 +1,13 @@
+about = "body hands NamedFile the original request when it carries a conditional or range field that NamedFile reads and no range is asked of it"
+spec = "src/representation_specs.rs"
+target = "lib"
+fails = [
+    "representation::specs::expect_the_response_fields::when_the_request_has_a_field_that_ntex_files_reads::when_it_is_if_match::to_are_the_fields_of_the_representation_with_its_bytes",
+    "representation::specs::expect_the_response_fields::when_the_request_has_a_field_that_ntex_files_reads::when_it_is_if_none_match::to_are_the_fields_of_the_representation_with_its_bytes",
+    "representation::specs::expect_the_response_fields::when_the_request_has_a_field_that_ntex_files_reads::when_it_is_another_range::to_are_the_fields_of_the_representation_with_its_bytes",
+]
+
+[[edit]]
+file = "src/representation.rs"
+find = "        None => file.into_response(&ntex::web::test::TestRequest::default().to_http_request()),\n"
+replace = "        None => file.into_response(request),\n"

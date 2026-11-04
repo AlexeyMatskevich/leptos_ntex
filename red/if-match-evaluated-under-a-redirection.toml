@@ -6,6 +6,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/files.rs"
-find = "            header::IF_NONE_MATCH,\n            header::IF_MATCH,\n            header::IF_MODIFIED_SINCE,\n"
-replace = "            header::IF_NONE_MATCH,\n            header::IF_MODIFIED_SINCE,\n"
+file = "src/representation.rs"
+find = "            || self.if_match != Field::Absent\n"
+replace = ""

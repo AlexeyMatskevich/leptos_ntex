@@ -32,7 +32,9 @@ separate from behavior changes when practical.
   `cargo run --example basic`.
 - Prefer `register_leptos_routes` for examples and docs. It hides the verbose
   ntex `App<..., Err>` bounds and is the path most users should copy.
-- Keep MIME detection, validators and file streaming delegated to `NamedFile`.
+- Keep MIME detection and file streaming delegated to `ntex-files`; the
+  evaluation of conditional and range requests and the validators of a file
+  belong to `src/representation.rs`.
   Integration workarounds must name the affected dependency version and carry
   a regression test for the observable HTTP contract. Remove them only when
   that test passes with the corrected dependency.
