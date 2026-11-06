@@ -915,6 +915,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Answer a request for a static page whose read before a render finds the
+  page absent with an empty 404 without rendering when the lookup of the
+  names of the path of its file that the rustdoc of `unstorable` in
+  `src/static_routes.rs` gives fails with the error kind `InvalidFilename`,
+  and list among the failures of `StaticRouteGenerator::try_generate`,
+  without rendering them, the paths that its rustdoc names for that error
+  kind. The read of a stored page that found it absent and the static
+  generation of a startup page did not make that lookup before the render.
 - Evaluate the conditional and range header fields of a request for a
   stored file in the adapter, against the `ETag` that the adapter gives the
   file and the `Last-Modified` and the length that one read of the status

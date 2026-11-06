@@ -16,7 +16,7 @@ use lets_expect::*;
 use ntex::web::{App, test};
 use std::{
     future::Future,
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, AtomicUsize},
     task::{Context, Poll},
 };
 
@@ -560,10 +560,34 @@ fn missing_page() -> impl IntoView {
     }
 }
 
-/// A route `/pages/:slug` whose prerendered value is 251 times `a`, a name
-/// longer than the file systems of the specifications hold, and which
-/// renders with the status `404`.
-fn overlong_missing_page() -> impl IntoView {
+/// The path of [`overlong_page`]: `/pages/` and 251 times `a`, whose page
+/// file is named longer than the file systems of the specifications hold.
+fn overlong_path() -> String {
+    format!("/pages/{}", "a".repeat(251))
+}
+
+/// The error of a name longer than the file system holds.
+fn name_too_long() -> io::Error {
+    io::Error::from_raw_os_error(rustix::io::Errno::NAMETOOLONG.raw_os_error())
+}
+
+/// The line of a failed generation of [`overlong_path`] with `error`.
+fn overlong_failed(error: &dyn std::fmt::Display) -> String {
+    format!("static generation of {} failed: {error}", overlong_path())
+}
+
+/// What the view of [`overlong_page`] sets in its `ResponseOptions`.
+#[derive(Clone, Copy, Debug)]
+enum View {
+    /// Nothing.
+    WithoutAStatus,
+    /// The status `404`.
+    WithTheStatus404,
+}
+
+/// A route `/pages/:slug` whose prerendered value is 251 times `a`, whose
+/// view sets what `sets` says and counts its renders in `renders`.
+fn overlong_page(renders: Arc<AtomicUsize>, sets: View) -> impl IntoView {
     let slugs = StaticRoute::new().prerender_params(|| async {
         let mut params = StaticParamsMap::new();
         params.insert("slug", vec!["a".repeat(251)]);
@@ -572,25 +596,108 @@ fn overlong_missing_page() -> impl IntoView {
     view! {
         <Router><Routes fallback=|| "missing">
             <LeptosRoute path=path!("/pages/:slug") ssr=SsrMode::Static(slugs)
-                view=|| {
-                    expect_context::<ResponseOptions>().set_status(StatusCode::NOT_FOUND);
-                    "missing"
+                view=move || {
+                    renders.fetch_add(1, Ordering::SeqCst);
+                    if let View::WithTheStatus404 = sets {
+                        expect_context::<ResponseOptions>().set_status(StatusCode::NOT_FOUND);
+                    }
+                    "page"
                 }/>
         </Routes></Router>
     }
 }
 
-/// `try_generate` over [`overlong_missing_page`] in a site root with the
-/// directory `pages`; the lines of the static runtime afterwards.
-async fn overlong_error_render_at_startup() -> Vec<String> {
-    let root = crate::tests::temp_site_root("static_reports_overlong");
-    fs::create_dir(root.join("pages")).unwrap();
-    let (routes, generator) = crate::generate_route_list_with_ssg(overlong_missing_page);
+/// What the site of [`overlong_page`] holds before `try_generate`.
+#[derive(Clone, Copy, Debug)]
+enum Site {
+    /// The site root, with the directory `pages`.
+    ThePagesDirectory,
+    /// The site root, empty.
+    AnEmptyRoot,
+    /// The site root, with a regular file at the name `pages`.
+    ARegularFileAtThePagesDirectory,
+    /// Nothing at the path of the site root.
+    NoRoot,
+}
+
+/// What `try_generate` of [`overlong_page`] returned and left.
+#[derive(Debug, PartialEq, Eq)]
+struct Generated {
+    /// Each failed path with the text of its error.
+    failures: Vec<(String, String)>,
+    renders: usize,
+    /// The lines of the static runtime of the route.
+    reports: Vec<String>,
+}
+
+/// `try_generate` over [`overlong_page`] with `view` in `site`, under a
+/// policy opened for the site root when `bounded` holds.
+async fn overlong_path_at_startup(site: Site, bounded: bool, view: View) -> Generated {
+    let temp = crate::tests::temp_site_root("static_reports_overlong");
+    let root = match site {
+        Site::NoRoot => temp.join("site"),
+        _ => temp.to_path_buf(),
+    };
+    match site {
+        Site::ThePagesDirectory => fs::create_dir(root.join("pages")).unwrap(),
+        Site::ARegularFileAtThePagesDirectory => fs::write(root.join("pages"), "file").unwrap(),
+        Site::AnEmptyRoot | Site::NoRoot => {}
+    }
+    let renders = Arc::new(AtomicUsize::new(0));
+    let app_fn = {
+        let renders = renders.clone();
+        move || overlong_page(renders.clone(), view)
+    };
+    let (routes, generator) = crate::generate_route_list_with_ssg(app_fn);
     let reports =
         crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
-    let generated = generator.try_generate(&options(&root)).await;
-    assert!(generated.is_ok(), "an error render does not fail the path");
-    reports.notes()
+    let generator = if bounded {
+        let policy = StaticRoutePolicy::open(
+            root.as_path(),
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new(),
+        )
+        .await
+        .expect("the policy opens");
+        generator
+            .with_static_policy(policy)
+            .expect("the policy binds")
+    } else {
+        generator
+    };
+    let failures = match generator.try_generate(&options(&root)).await {
+        Ok(_) => Vec::new(),
+        Err(error) => error
+            .failures()
+            .iter()
+            .map(|(path, error)| (path.clone(), error.to_string()))
+            .collect(),
+    };
+    Generated {
+        failures,
+        renders: renders.load(Ordering::SeqCst),
+        reports: reports.notes(),
+    }
+}
+
+/// What `try_generate` of [`overlong_page`] gives when the probe of the
+/// names of its page file finds a name longer than the file system holds.
+fn refused_before_its_render() -> Generated {
+    Generated {
+        failures: vec![(overlong_path(), name_too_long().to_string())],
+        renders: 0,
+        reports: vec![overlong_failed(&name_too_long())],
+    }
+}
+
+/// What `try_generate` of [`overlong_page`] gives when the publication of
+/// its one render fails with `error`.
+fn failed_after_its_render(error: &dyn std::fmt::Display) -> Generated {
+    Generated {
+        failures: vec![(overlong_path(), error.to_string())],
+        renders: 1,
+        reports: vec![overlong_failed(error)],
+    }
 }
 
 /// What an earlier process left at the page of [`missing_page`].
@@ -696,8 +803,32 @@ lets_expect! {
         }
     }
 
-    expect(run(overlong_error_render_at_startup())) as an_error_render_of_a_path_of_try_generate_longer_than_the_file_system_holds {
-        to reports_nothing { equal(Vec::<String>::new()) }
+    expect(run(overlong_path_at_startup(site, bounded, view))) as a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds {
+        let site = Site::ThePagesDirectory;
+        let bounded = false;
+        let view = View::WithoutAStatus;
+
+        to is_listed_and_reported_without_a_render { equal(refused_before_its_render()) }
+        when its_view_sets_the_status_404 {
+            let view = View::WithTheStatus404;
+            to is_listed_and_reported_without_a_render { equal(refused_before_its_render()) }
+        }
+        when a_policy_binds_the_generator {
+            let bounded = true;
+            to is_listed_and_reported_without_a_render { equal(refused_before_its_render()) }
+        }
+        when the_site_root_has_no_directory_of_the_page {
+            let site = Site::AnEmptyRoot;
+            to is_listed_and_reported_without_a_render { equal(refused_before_its_render()) }
+        }
+        when a_regular_file_is_at_the_name_of_the_directory_of_the_page {
+            let site = Site::ARegularFileAtThePagesDirectory;
+            to renders_the_page_and_lists_its_failed_publication { equal(failed_after_its_render(&"Not a directory (os error 20)")) }
+        }
+        when the_site_root_is_not_made_yet {
+            let site = Site::NoRoot;
+            to is_listed_and_reported_without_a_render { equal(refused_before_its_render()) }
+        }
     }
 
     expect(run(regeneration_without_route_parameters())) as a_route_that_declares_regeneration {

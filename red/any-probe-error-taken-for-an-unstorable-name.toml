@@ -1,0 +1,16 @@
+about = "unstorable gives the error of its lookup of the names of a page file whatever its kind, so a request for a page below a regular file is answered with 404 without a render"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_a_regular_file_is_at_the_name_of_the_directory_of_the_page::to_renders_the_page_and_fails_its_publication",
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_a_regular_file_is_at_the_name_of_the_directory_of_the_page::when_the_page_is_named_longer_than_the_file_system_holds::to_renders_the_page_and_fails_its_publication",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+        Err(error) if error.kind() == io::ErrorKind::InvalidFilename => Some(error),
+"""
+replace = """
+        Err(error) => Some(error),
+"""

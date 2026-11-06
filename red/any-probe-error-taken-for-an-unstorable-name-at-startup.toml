@@ -1,0 +1,15 @@
+about = "unstorable gives the error of its lookup of the names of a page file whatever its kind, so try_generate lists a page below a regular file without its render"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds::when_a_regular_file_is_at_the_name_of_the_directory_of_the_page::to_renders_the_page_and_lists_its_failed_publication",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+        Err(error) if error.kind() == io::ErrorKind::InvalidFilename => Some(error),
+"""
+replace = """
+        Err(error) => Some(error),
+"""

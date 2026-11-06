@@ -732,8 +732,9 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// On a thread without a running ntex System the adapter opens none. There,
 /// unless a `RequestScope` is open, registering a route of the adapter that
 /// runs the application panics, [`handle_response_inner`] answers `500`,
-/// and static generation publishes nothing; the last two report the missing
-/// scope once per process.
+/// and static generation publishes nothing; the rustdoc of
+/// [`StaticRouteGenerator::try_generate`](crate::StaticRouteGenerator::try_generate)
+/// says for which of its paths the missing scope is reported.
 ///
 /// [`handle_response_inner`]: crate::handle_response_inner
 ///

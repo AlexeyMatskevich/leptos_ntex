@@ -126,6 +126,9 @@ mod outcome {
         InADirectoryWithoutPermissions,
         /// Its path is below a regular file.
         BelowARegularFile,
+        /// Its path is below a name, 256 times `r`, longer than the file
+        /// systems of the fixture hold.
+        BelowANameLongerThanTheFileSystemHolds,
     }
 
     /// The path of the page that the request names.
@@ -136,6 +139,9 @@ mod outcome {
         /// `/pages/` and 251 times `a`: the name of its HTML is longer than
         /// the file systems of the fixture hold.
         LongerThanTheFileSystemHolds,
+        /// `/pages/`, 256 times `d` and `/live`: the name of the directory
+        /// of its HTML is longer than the file systems of the fixture hold.
+        InADirectoryLongerThanTheFileSystemHolds,
         /// `/pages/%6Cive`, which `RoutePath::canonical` spells `/pages/live`.
         LiveNotInItsCanonicalSpelling,
     }
@@ -145,6 +151,9 @@ mod outcome {
             match self {
                 Self::Live => "/pages/live".to_owned(),
                 Self::LongerThanTheFileSystemHolds => format!("/pages/{}", "a".repeat(251)),
+                Self::InADirectoryLongerThanTheFileSystemHolds => {
+                    format!("/pages/{}/live", "d".repeat(256))
+                }
                 Self::LiveNotInItsCanonicalSpelling => "/pages/%6Cive".to_owned(),
             }
         }
@@ -154,6 +163,9 @@ mod outcome {
             match self {
                 Self::Live | Self::LiveNotInItsCanonicalSpelling => "pages/live.html".to_owned(),
                 Self::LongerThanTheFileSystemHolds => format!("pages/{}.html", "a".repeat(251)),
+                Self::InADirectoryLongerThanTheFileSystemHolds => {
+                    format!("pages/{}/live.html", "d".repeat(256))
+                }
             }
         }
     }
@@ -279,6 +291,7 @@ mod outcome {
                 fs::write(temp.join("file"), STORED).unwrap();
                 temp.join("file/site")
             }
+            Site::BelowANameLongerThanTheFileSystemHolds => temp.join("r".repeat(256)).join("site"),
         };
         let options = LeptosOptions::builder()
             .output_name("stored_page_outcome")
@@ -413,6 +426,33 @@ mod outcome {
         }
     }
 
+    /// The answer of a page whose name the file system cannot hold: an empty
+    /// `404` without a render or a line, the files as the fixture left them.
+    fn a_404_without_a_render() -> Answer {
+        Answer {
+            status: StatusCode::NOT_FOUND,
+            body: Text::None,
+            renders: 0,
+            streams: 0,
+            file: Text::None,
+            reports: Vec::new(),
+        }
+    }
+
+    /// The line of the failed generation of the page [`Name::LongerThanTheFileSystemHolds`],
+    /// whose publication failed with `error`.
+    fn long_page_failed(error: &dyn std::fmt::Display) -> String {
+        format!(
+            "static generation of /pages/{} failed: {error}",
+            "a".repeat(251)
+        )
+    }
+
+    /// The error of a name longer than the file system holds.
+    fn name_too_long() -> io::Error {
+        io::Error::from_raw_os_error(rustix::io::Errno::NAMETOOLONG.raw_os_error())
+    }
+
     /// The answer of the stored page, without a render.
     fn the_stored_page() -> Answer {
         Answer {
@@ -426,6 +466,7 @@ mod outcome {
     }
 
     const DENIED: &str = "Permission denied (os error 13)";
+    const NOT_A_DIRECTORY: &str = "Not a directory (os error 20)";
     const INCOMPLETE: &str =
         "static page read did not complete: its blocking task panicked or its thread pool stopped";
 
@@ -438,9 +479,39 @@ mod outcome {
             let at_read = AtRead::Nothing;
 
             to renders_and_publishes_the_page { equal(a_published_render(&[])) }
+            when the_page_is_named_longer_than_the_file_system_holds {
+                let name = Name::LongerThanTheFileSystemHolds;
+                to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+                when the_method_is_head {
+                    let method = Method::HEAD;
+                    to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+                }
+            }
+            when a_directory_of_the_page_is_named_longer_than_the_file_system_holds {
+                let name = Name::InADirectoryLongerThanTheFileSystemHolds;
+                to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+            }
             when the_site_root_is_not_made_yet {
                 let site = Site::NotYetMade;
                 to renders_and_publishes_the_page { equal(a_published_render(&[])) }
+                when the_page_is_named_longer_than_the_file_system_holds {
+                    let name = Name::LongerThanTheFileSystemHolds;
+                    to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+                }
+            }
+            when the_site_root_is_below_a_name_longer_than_the_file_system_holds {
+                let site = Site::BelowANameLongerThanTheFileSystemHolds;
+                let name = Name::LongerThanTheFileSystemHolds;
+                to fails_before_the_page_renders {
+                    equal(Answer {
+                        status: StatusCode::INTERNAL_SERVER_ERROR,
+                        body: Text::None,
+                        renders: 0,
+                        streams: 0,
+                        file: Text::None,
+                        reports: vec![long_page_failed(&name_too_long())],
+                    })
+                }
             }
             when the_site_root_is_in_a_directory_without_permissions {
                 let site = Site::InADirectoryWithoutPermissions;
@@ -468,19 +539,23 @@ mod outcome {
                 to renders_the_page_and_fails_its_publication {
                     equal(a_500_after_a_render(&["static generation of /pages/live failed: Not a directory (os error 20)"]))
                 }
+                when the_page_is_named_longer_than_the_file_system_holds {
+                    let name = Name::LongerThanTheFileSystemHolds;
+                    to renders_the_page_and_fails_its_publication {
+                        equal(a_500_after_a_render(&[&long_page_failed(&NOT_A_DIRECTORY)]))
+                    }
+                }
             }
             when the_pair_is_stored {
                 let planted = Planted::ThePair;
                 to serves_it_without_a_render { equal(the_stored_page()) }
                 when another_page_is_named_longer_than_the_file_system_holds {
                     let name = Name::LongerThanTheFileSystemHolds;
-                    to renders_the_page_and_fails_its_publication {
-                        equal(a_500_after_a_render(&[&format!(
-                            "static generation of /pages/{} failed: {}",
-                            "a".repeat(251),
-                            io::Error::from_raw_os_error(rustix::io::Errno::NAMETOOLONG.raw_os_error()),
-                        )]))
-                    }
+                    to is_a_404_without_a_render { equal(a_404_without_a_render()) }
+                }
+                when a_directory_of_another_page_is_named_longer_than_the_file_system_holds {
+                    let name = Name::InADirectoryLongerThanTheFileSystemHolds;
+                    to is_a_404_without_a_render { equal(a_404_without_a_render()) }
                 }
                 when the_blocking_task_of_the_read_panics {
                     let at_read = AtRead::ItsTaskPanics;

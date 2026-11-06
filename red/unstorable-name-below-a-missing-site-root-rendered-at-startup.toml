@@ -1,0 +1,19 @@
+about = "unstorable gives no error when the site root does not resolve, so try_generate renders a page whose file name is longer than the file system holds on a site root that is not made yet"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_path_of_try_generate_whose_page_file_is_named_longer_than_the_file_system_holds::when_the_site_root_is_not_made_yet::to_is_listed_and_reported_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+        None => {
+            let (existing, _) =
+"""
+replace = """
+        None => return None,
+        #[allow(unreachable_patterns)]
+        None => {
+            let (existing, _) =
+"""

@@ -387,6 +387,14 @@ fn observe_case_rule(dir: &Path) -> CaseRule {
 }
 
 impl StaticRuntime {
+    /// The static generation of `artifact` for `demand`, which the caller
+    /// joins or starts. Before the caller is admitted, a blocking task looks
+    /// up the key of the work. For [`Demand::Startup`], when `RootKey::of`
+    /// of the site root succeeds, that task also takes [`unstorable`] of the
+    /// page file, with the root that
+    /// [`SiteRoot::resolve`](crate::fs_boundary::SiteRoot::resolve) of the
+    /// site root gives when it succeeds; an error that it gives ends the call
+    /// before a render as the refusal [`NotAdmitted::Fault`] with that error.
     async fn render<IV: IntoView + 'static>(
         self: &Arc<Self>,
         demand: Demand,
@@ -399,14 +407,25 @@ impl StaticRuntime {
         let path: Arc<str> = artifact.route().as_str().into();
         let site_root = PathBuf::from(&*options.site_root);
         let key = site_root.join(artifact.file().as_path());
+        let file = (demand == Demand::Startup).then(|| artifact.file().clone());
         let (root, key) = match blocking("static work key lookup", move || {
-            RootKey::of(&site_root).map(|root| (root, static_work_key(&key)))
+            RootKey::of(&site_root).map(|root| {
+                let unstored = file.and_then(|file| {
+                    let root = crate::fs_boundary::SiteRoot::resolve(&site_root).ok();
+                    unstorable(&site_root, root.as_deref(), &file)
+                });
+                (root, static_work_key(&key), unstored)
+            })
         })
         .await
         .map_err(StaticPolicyError::from)
         .and_then(|found| found.map_err(|error| StaticStorageError::from(error).into()))
         {
-            Ok(found) => found,
+            Ok((root, key, None)) => (root, key),
+            Ok((_, _, Some(error))) => {
+                let error = StaticStorageError::from(error).into();
+                return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into());
+            }
             Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into()),
         };
         let started = self.policy.lock().or_poisoned().start(&root);
@@ -823,14 +842,18 @@ impl StaticRouteGenerator {
     /// # Errors
     ///
     /// Returns [`StaticGenerationError`] when one or more paths have an error;
-    /// its [`failures`](StaticGenerationError::failures) lists them. Without a
-    /// request scope on this thread after the adapter opened none, a path whose
-    /// page has no generation open is listed and not published, and the missing
-    /// scope is also reported on stderr, at most once per process. A resolved path that cannot name
-    /// the file of a static page, such as one whose last segment is `index`, is
-    /// listed without being rendered or published; its error does not say what
-    /// makes the path invalid. When a panic stops a reactive scope in which
-    /// this method calls the application, the documentation of
+    /// its [`failures`](StaticGenerationError::failures) lists them. A
+    /// resolved path that cannot name the file of a static page, such as one
+    /// whose last segment is `index`, is listed without being rendered or
+    /// published; its error does not say what makes the path invalid. A
+    /// resolved path for which the lookup of the names of its page file below
+    /// the site root fails with [`std::io::ErrorKind::InvalidFilename`] is
+    /// listed with the error of that lookup, without being rendered or
+    /// published. Without a request scope on this thread after the adapter
+    /// opened none, a path that finds no open generation of its page is
+    /// listed and not published, and the missing scope is also reported on
+    /// stderr, at most once per process. When a panic stops a reactive scope
+    /// in which this method calls the application, the documentation of
     /// [`NtexExecutor`](crate::NtexExecutor) says which paths and routes it
     /// lists.
     pub fn try_generate(
@@ -1223,6 +1246,23 @@ impl Unread {
         }
     }
 
+    /// What a read of the page file `file` below the site root at
+    /// `site_root`, in `root` when it resolved, found when it ended with
+    /// this: [`Stored::Unstorable`] for [`Unread::Absent`] when
+    /// [`unstorable`] of `file` gives an error, and the [`Stored`] that this
+    /// converts into otherwise. Blocking I/O.
+    fn probed(
+        self,
+        site_root: &Path,
+        root: Option<&crate::fs_boundary::SiteRoot>,
+        file: &crate::path::Relative,
+    ) -> Stored {
+        match self {
+            Self::Absent(_) if unstorable(site_root, root, file).is_some() => Stored::Unstorable,
+            unread => unread.into(),
+        }
+    }
+
     /// The error of the step that failed.
     fn into_error(self) -> io::Error {
         match self {
@@ -1549,6 +1589,7 @@ where
             .await;
             let stored = match first {
                 Stored::Page(..) => first,
+                Stored::Unstorable => return Reply::refused(Refusal::NotFound, None),
                 // `open_static_response` reported the read.
                 Stored::Failed(_) => return Reply::refused(Refusal::StaticUnavailable, None),
                 Stored::Absent | Stored::Damaged(_) => {
@@ -1607,7 +1648,7 @@ where
                 ),
                 Stored::Page(file, None) => (*file, None),
                 // The page that the generation published is gone.
-                Stored::Absent => {
+                Stored::Absent | Stored::Unstorable => {
                     runtime.emit(&Report::Unserved {
                         path: page,
                         error: "static representation unavailable after publication".to_owned(),
@@ -1630,12 +1671,17 @@ where
 /// When the read of its stored page that a request makes before a render is
 /// [`Stored::Absent`] or [`Stored::Damaged`], the handler of a static route
 /// asks for a render of the page; when that read is [`Stored::Failed`], it
-/// answers with [`Refusal::StaticUnavailable`] without a render.
+/// answers with [`Refusal::StaticUnavailable`] without a render, and when it
+/// is [`Stored::Unstorable`], with [`Refusal::NotFound`] without a render.
 pub(super) enum Stored {
     /// The page, with the response parts stored with it.
     Page(Box<Representation>, Option<ResponseParts>),
-    /// The read ended with [`Unread::Absent`].
+    /// The read ended with [`Unread::Absent`], other than as
+    /// [`Stored::Unstorable`].
     Absent,
+    /// What [`Unread::probed`] gives for an [`Unread::Absent`] when
+    /// [`unstorable`] gives an error.
+    Unstorable,
     /// The read ended with [`Unread::Damaged`].
     Damaged(io::Error),
     /// The read ended with [`Unread::Failed`], or its blocking task did not
@@ -1656,9 +1702,11 @@ impl From<Unread> for Stored {
 /// Reads the stored page in `file` under the site root at `site_root` in a
 /// blocking task, as a cache hit reads it, through the root that
 /// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held) gives for `held`
-/// and `site_root`: [`read_paired_static_file`] in that root, and
+/// and `site_root`: [`read_paired_static_file`] in that root, whose error
+/// the same task takes [`Unread::probed`] with that root, and
 /// [`Unread::of_fault`] of [`OpenFault::of`] of the error of
-/// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held). When
+/// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held), which it takes
+/// [`Unread::probed`] without a root. When
 /// [`blocking`] gives its error, an [`Incomplete`], the read is
 /// [`Stored::Failed`] with it.
 ///
@@ -1668,15 +1716,60 @@ pub(super) async fn read_stored(
     file: crate::path::Relative,
 ) -> Stored {
     match blocking("static page read", move || {
-        let root = crate::fs_boundary::SiteRoot::held(&held, &site_root)
-            .map_err(|error| Unread::of_fault(crate::fs_boundary::OpenFault::of(error)))?;
+        let root = crate::fs_boundary::SiteRoot::held(&held, &site_root).map_err(|error| {
+            Unread::of_fault(crate::fs_boundary::OpenFault::of(error))
+                .probed(&site_root, None, &file)
+        })?;
         read_paired_static_file(&root, &file, std::time::SystemTime::now())
+            .map_err(|unread| unread.probed(&site_root, Some(&root), &file))
     })
     .await
     {
         Ok(Ok((file, parts))) => Stored::Page(Box::new(file), parts),
-        Ok(Err(unread)) => unread.into(),
+        Ok(Err(stored)) => stored,
         Err(incomplete) => Stored::Failed(io::Error::other(incomplete)),
+    }
+}
+
+/// The error of the lookup of the names of the page file `file` below the
+/// site root at `site_root` when its kind is `InvalidFilename`; `None` when
+/// the lookup succeeds or fails with an error of another kind. With `root`,
+/// the site root at `site_root`, the lookup is
+/// [`SiteRoot::probe`](crate::fs_boundary::SiteRoot::probe) of `file` in it.
+/// Without it, each name of `file` in order is looked up, without following
+/// a link, in the directory that
+/// [`canonicalize_existing_prefix`](crate::fs_boundary::canonicalize_existing_prefix)
+/// of `site_root` gives, taking the kind `NotFound` for a name that does not
+/// exist, opened with ambient authority; a lookup that fails with the kind
+/// `NotFound` goes on to the next name, and a lookup that fails with
+/// another kind ends the lookup with its error. Without `root`, `None` also
+/// when that directory is not found or opened. Blocking I/O.
+fn unstorable(
+    site_root: &Path,
+    root: Option<&crate::fs_boundary::SiteRoot>,
+    file: &crate::path::Relative,
+) -> Option<io::Error> {
+    let looked_up = match root {
+        Some(root) => root.probe(file).map(drop),
+        None => {
+            let (existing, _) =
+                crate::fs_boundary::canonicalize_existing_prefix(site_root, |error| {
+                    error.kind() == io::ErrorKind::NotFound
+                })
+                .ok()?;
+            let dir =
+                cap_std::fs::Dir::open_ambient_dir(existing, cap_std::ambient_authority()).ok()?;
+            file.as_path()
+                .iter()
+                .try_for_each(|name| match dir.symlink_metadata(name) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    looked_up => looked_up.map(drop),
+                })
+        }
+    };
+    match looked_up {
+        Err(error) if error.kind() == io::ErrorKind::InvalidFilename => Some(error),
+        Ok(()) | Err(_) => None,
     }
 }
 

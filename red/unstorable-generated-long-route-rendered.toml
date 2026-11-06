@@ -1,0 +1,15 @@
+about = "the static generation of a startup page does not call unstorable before its render, so try_generate renders a route whose file name is longer than the file system holds"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_generated_long_route::to_fails_without_rendering_and_publishes_the_others",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+        let file = (demand == Demand::Startup).then(|| artifact.file().clone());
+"""
+replace = """
+        let file: Option<crate::path::Relative> = None;
+"""

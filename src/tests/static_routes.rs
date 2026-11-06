@@ -2149,7 +2149,7 @@ fn long_route_request(uri: String) -> Option<String> {
 }
 
 // `http::Uri` accepts at most 65534 bytes. A name this long cannot be stored,
-// so a page that is rendered fails to be published. The route that
+// so the page is not rendered. The route that
 // `RoutePath::canonical` writes for a path that spells it in another way is
 // up to three times as long as the path. A route longer than 65534 bytes thus
 // differs from the request path it comes from, and that request is refused as
@@ -2159,10 +2159,10 @@ lets_expect::lets_expect! {
         // The route is the path: 7 + 65527 = 65534 bytes.
         let uri = format!("/files/{}", "x".repeat(65_527));
 
-        to renders_the_page_and_fails_to_store_it {
+        to is_refused_without_rendering {
             equal(outcome(LongRouteRequest {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                rendered: 1,
+                status: StatusCode::NOT_FOUND,
+                rendered: 0,
                 published: Vec::new(),
             }))
         }
@@ -2277,10 +2277,10 @@ lets_expect::lets_expect! {
         // `http::Uri` accepts.
         let slug = format!("xx{}", "%".repeat(21_842));
 
-        to renders_the_page_fails_to_store_it_and_publishes_the_others {
+        to fails_without_rendering_and_publishes_the_others {
             equal(outcome(LongRouteGeneration {
                 failed: vec![format!("/docs/xx{}", "%".repeat(21_842))],
-                rendered: 2,
+                rendered: 1,
                 published: vec!["plain.html".to_owned()],
             }))
         }

@@ -1,0 +1,13 @@
+about = "a read of a stored page that finds it absent does not call unstorable, so a request for a route whose file name is longer than the file system holds renders the page"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_static_request_for_a_long_route::to_is_refused_without_rendering",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+            Self::Absent(_) if unstorable(site_root, root, file).is_some() => Stored::Unstorable,
+"""
+replace = ""

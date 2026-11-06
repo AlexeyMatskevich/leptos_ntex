@@ -1,0 +1,13 @@
+about = "a read of a stored page that finds it absent does not call unstorable, so a request for a page whose file name is longer than the file system holds answers 500"
+spec = "tests/static_artifacts.rs"
+target = "static_artifacts"
+fails = [
+    "expect_bounded_static_filename::when_html_exceeds_name_max::to_is_not_found",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = """
+            Self::Absent(_) if unstorable(site_root, root, file).is_some() => Stored::Unstorable,
+"""
+replace = ""

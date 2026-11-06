@@ -363,7 +363,7 @@ async fn stored(template: &RenderTemplate) -> Result<bool, String> {
     // gives.
     match read_stored((Default::default(), root), file).await {
         Stored::Page(..) => Ok(true),
-        Stored::Absent => Ok(false),
+        Stored::Absent | Stored::Unstorable => Ok(false),
         Stored::Damaged(error) | Stored::Failed(error) => Err(error.to_string()),
     }
 }

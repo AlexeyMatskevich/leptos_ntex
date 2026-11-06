@@ -180,7 +180,7 @@ lets_expect! {
         when html_reaches_name_max { let segment = "a".repeat(250); to publishes_and_reads_a_complete_response { complete }
         }
         when the_long_route_segment_uses_multibyte_utf8 { let segment = format!("{}a", "界".repeat(83)); to publishes_and_reads_a_complete_response { complete } }
-        when html_exceeds_name_max { let segment = "a".repeat(251); to rejects_the_unrepresentable_filename { have(status) equal(StatusCode::INTERNAL_SERVER_ERROR) } }
+        when html_exceeds_name_max { let segment = "a".repeat(251); to is_not_found { have(status) equal(StatusCode::NOT_FOUND) } }
         when existing_html_reaches_name_max { let segment = "a".repeat(250); let legacy = true; to reads_the_existing_representation { complete } }
     }
     expect(run("page".into(), false, condition, false)) as static_representation_metadata {

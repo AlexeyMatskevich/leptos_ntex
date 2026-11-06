@@ -397,9 +397,8 @@ Static generation renders each path in the request scope of the thread that
 runs it, in a serving process and in a pre-build process alike. Inside a
 running ntex System, as in the quick start, the adapter opens that scope
 itself; on a thread without one, open a `RequestScope` before calling
-`try_generate`. Without a scope, a path whose page has no generation open is listed in the
-error of `try_generate` and not published, and the missing scope is reported on
-stderr, at most once per process.
+`try_generate`. Without a scope, the documentation of `try_generate` says which
+of its paths fail and when the missing scope is reported on stderr.
 
 A generation belongs to the outermost open request scope of the thread that
 started it: the scope that the adapter or `RequestRuntime` opens on that
