@@ -672,9 +672,7 @@ pub(crate) fn run_ntex_on<T: 'static>(
     match runner {
         SystemRuns::WithARequestRuntime => run_ntex(future),
         SystemRuns::WithoutARequestRuntime => support::panics::under(0, || {
-            ntex::rt::System::build()
-                .testing()
-                .build(ntex::rt::DefaultRuntime)
+            support::runtime::system("ntex", ntex::rt::Builder::testing, ntex::rt::DefaultRuntime)
                 .block_on(future)
         }),
     }
@@ -687,10 +685,12 @@ pub(crate) fn run_ntex_expecting_panics<T: 'static>(
     future: impl std::future::Future<Output = T> + 'static,
 ) -> T {
     support::panics::under(expected, || {
-        ntex::rt::System::build()
-            .testing()
-            .build(crate::RequestRuntime::new(ntex::rt::DefaultRuntime))
-            .block_on(future)
+        support::runtime::system(
+            "ntex",
+            ntex::rt::Builder::testing,
+            crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
+        )
+        .block_on(future)
     })
 }
 
@@ -760,6 +760,7 @@ mod response_fields;
 mod route_walks;
 mod server_fn_http;
 mod static_routes;
+mod system_lifetime;
 mod task_ownership;
 mod task_panic_scope;
 mod unit_specs;

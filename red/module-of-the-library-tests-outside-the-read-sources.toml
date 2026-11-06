@@ -1,0 +1,11 @@
+about = "a `#[path]` attribute in the sources of the library tests names a module file outside src/ and tests/support/, whose builders of a System the rule on the sources of the library tests does not read"
+spec = "src/tests/system_lifetime.rs"
+target = "lib"
+fails = [
+    "tests::system_lifetime::expect_the_token_shapes_of_the_sources_of_this_binary::to_lie_in_the_area_of_the_rule",
+]
+
+[[edit]]
+file = "src/tests.rs"
+find = "mod system_lifetime;\n"
+replace = "mod system_lifetime;\n#[cfg(any())]\n#[path = \"../examples/basic.rs\"]\nmod beside_the_sources;\n"

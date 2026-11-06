@@ -1,0 +1,11 @@
+about = "the Runner of the Systems that the library tests build keeps no System, so a System whose first poll unwinds is dropped with its blocking pool and the worker that ran work for it does not end"
+spec = "src/tests/system_lifetime.rs"
+target = "lib"
+fails = [
+    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_future_of_the_run_unwinds_in_its_first_poll::to_ends_after_the_system_returned",
+]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "        if let Some(current) = ntex::rt::System::try_current() {\n"
+replace = "        if let Some(current) = None::<ntex::rt::System> {\n"

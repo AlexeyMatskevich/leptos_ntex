@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     LeptosRoutes, RequestAccessError,
-    tests::support::runtime::{caught, run_with_deadline_ms, within},
+    tests::support::runtime::{caught, run_with_deadline_ms, system, within},
 };
 use futures::channel::oneshot;
 use leptos::prelude::*;
@@ -18,6 +18,7 @@ use leptos_router::{
 use lets_expect::*;
 use ntex::web::{App, test};
 use std::{
+    convert::identity,
     future::Future,
     rc::Rc,
     sync::{Weak, atomic::AtomicUsize},
@@ -633,10 +634,11 @@ async fn until(step: &'static str, mut ready: impl FnMut() -> bool) {
 
 fn worker_system(fate: Fate) -> ntex::rt::SystemRunner {
     if fate == Fate::ClosesItsScopeWhileRunning {
-        ntex::rt::System::new("owner", ntex::rt::DefaultRuntime)
+        system("owner", identity, ntex::rt::DefaultRuntime)
     } else {
-        ntex::rt::System::new(
+        system(
             "owner",
+            identity,
             crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
         )
     }
@@ -962,8 +964,9 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
         let (observed, observed_rx) = oneshot::channel();
         let site = site.clone();
         let thread = std::thread::spawn(move || {
-            ntex::rt::System::new(
+            system(
                 "joiner",
+                identity,
                 crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
             )
             .block_on(joiner(site, go_rx, admitted, observed_rx))
@@ -1010,8 +1013,9 @@ fn aftermath(fate: Fate, standing: Standing, holders: Holders) -> Aftermath {
     if standing != Standing::RenderingForACaller && holders == Holders::Kept {
         let visitor = site.clone();
         aftermath.next_request = joined(std::thread::spawn(move || {
-            ntex::rt::System::new(
+            system(
                 "visitor",
+                identity,
                 crate::RequestRuntime::new(ntex::rt::DefaultRuntime),
             )
             .block_on(async move {
@@ -1215,7 +1219,7 @@ fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
     let routes = site.routes();
     let runtime = routes[0].runtime.clone();
     let regenerate = routes[0].regenerate.clone();
-    ntex::rt::System::new("owner", ntex::rt::DefaultRuntime).block_on(async move {
+    system("owner", identity, ntex::rt::DefaultRuntime).block_on(async move {
         let owner = crate::RequestScope::new();
         let miss = || {
             let runtime = runtime.clone();

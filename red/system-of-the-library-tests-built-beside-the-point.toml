@@ -1,0 +1,12 @@
+about = "run_ntex_on without a RequestRuntime builds its System beside support::runtime::system, without the Runner that keeps it and without the receive timeout of that point"
+spec = "src/tests/system_lifetime.rs"
+target = "lib"
+fails = [
+    "tests::system_lifetime::expect_the_builders_of_a_system_in_the_sources_of_this_binary::to_stand_only_in_the_point_and_the_files_left_out",
+    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_system_is_built_by_run_ntex_without_a_request_runtime::to_ends_after_the_system_returned",
+]
+
+[[edit]]
+file = "src/tests.rs"
+find = "            support::runtime::system(\"ntex\", ntex::rt::Builder::testing, ntex::rt::DefaultRuntime)\n                .block_on(future)\n"
+replace = "            ntex::rt::System::build()\n                .testing()\n                .build(ntex::rt::DefaultRuntime)\n                .block_on(future)\n"

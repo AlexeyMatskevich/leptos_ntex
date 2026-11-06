@@ -28,7 +28,10 @@ use std::{
     future::{Future, poll_fn},
     panic::{self, AssertUnwindSafe},
     pin::pin,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        Mutex, PoisonError,
+        mpsc::{self, RecvTimeoutError},
+    },
     task::Poll,
     thread,
     time::Duration,
@@ -142,9 +145,8 @@ pub(super) fn fail(message: String) -> ! {
     panic::resume_unwind(Box::new(message))
 }
 
-/// Runs the future that `make` creates on a new ntex System, built for
-/// testing, whose Runner is `RequestRuntime` around ntex's default runtime,
-/// and returns its output. As [`run_with`] otherwise.
+/// [`run_with`] with `RequestRuntime` around ntex's default runtime as
+/// `runner`.
 pub fn run<T, F>(make: impl FnOnce() -> F + Send + 'static) -> T
 where
     F: Future<Output = T> + 'static,
@@ -163,8 +165,8 @@ where
     watched(bound(), expected, of_a_scenario(), make)
 }
 
-/// Runs the future that `make` creates on a new ntex System, built for
-/// testing with `runner`, and returns its output.
+/// Runs the future that `make` creates on a new ntex System of [`system`],
+/// built for testing with `runner`, and returns its output.
 ///
 /// `make` and the System run on a new thread that has the name of the
 /// calling thread; the calling thread only waits for the outcome. No timer
@@ -346,9 +348,10 @@ fn start<T>(
         .expect("cannot spawn the thread of a run");
 }
 
-/// Runs the future that `make` creates on a new ntex System built with
-/// `runner`, in which `panics` panics begin on this thread, as
-/// `super::panics::under` counts them.
+/// Runs the future that `make` creates on a new ntex System of [`system`],
+/// built with `testing` and `ping_interval(0)` and with `runner`, in which
+/// `panics` panics begin on this thread, as `super::panics::under` counts
+/// them.
 fn on_a_system<R, T, F>(panics: usize, runner: R, make: impl FnOnce() -> F) -> T
 where
     R: ntex::rt::Runner,
@@ -356,12 +359,64 @@ where
     T: 'static,
 {
     super::panics::under(panics, || {
-        ntex::rt::System::build()
-            .testing()
-            .ping_interval(0)
-            .build(runner)
-            .block_on(make())
+        system("ntex", |builder| builder.testing().ping_interval(0), runner).block_on(make())
     })
+}
+
+/// How long a worker of the blocking pool of a System of [`system`] waits
+/// for work before it ends.
+pub const POOL_WORKER_IDLE: Duration = Duration::from_millis(100);
+
+/// Builds a System named `name`, with the options that `configure` sets,
+/// whose blocking pool ends a worker that waits for work for
+/// [`POOL_WORKER_IDLE`], and whose Runner is `runner` in [`Kept`].
+///
+/// The library tests build their Systems through it, outside the files that
+/// `src/tests/system_lifetime.rs` leaves out.
+pub fn system<R: ntex::rt::Runner>(
+    name: &str,
+    configure: impl FnOnce(ntex::rt::Builder) -> ntex::rt::Builder,
+    runner: R,
+) -> ntex::rt::SystemRunner {
+    configure(ntex::rt::System::build().name(name))
+        .thread_pool_recv_timeout(POOL_WORKER_IDLE)
+        .build(Kept(runner))
+}
+
+/// A Runner that runs `R` and keeps, until the process ends, the System
+/// that is current on its thread after the first poll of what it runs,
+/// also when that poll unwinds.
+///
+/// In ntex-rt 3.17.2 a worker of the blocking pool of a System ends only
+/// when its wait for work times out, and once the System is dropped that
+/// wait returns at once, so the worker never ends. A kept System is never
+/// dropped, and its workers end after [`POOL_WORKER_IDLE`] without work.
+struct Kept<R>(R);
+
+impl<R: ntex::rt::Runner> ntex::rt::Runner for Kept<R> {
+    fn block_on(&self, future: ntex::rt::BlockFuture) -> thread::Result<()> {
+        let mut future = future;
+        let mut first = true;
+        self.0.block_on(Box::pin(poll_fn(move |cx| {
+            let _keep = std::mem::take(&mut first).then_some(KeepTheCurrentSystem);
+            future.as_mut().poll(cx)
+        })))
+    }
+}
+
+/// Keeps the System that is current on this thread when it drops.
+struct KeepTheCurrentSystem;
+
+impl Drop for KeepTheCurrentSystem {
+    fn drop(&mut self) {
+        static KEPT: Mutex<Vec<ntex::rt::System>> = Mutex::new(Vec::new());
+        if let Some(current) = ntex::rt::System::try_current() {
+            let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+            if !kept.iter().any(|system| system.id() == current.id()) {
+                kept.push(current);
+            }
+        }
+    }
 }
 
 /// Awaits `event`, one named step of a scenario, and returns its output.
