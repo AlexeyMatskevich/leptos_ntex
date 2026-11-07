@@ -9,7 +9,7 @@ use storage::Effect;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Step {
     /// Looks up the directories and the name of the page below the site
-    /// root, as [`SiteRoot::probe`](crate::fs_boundary::SiteRoot::probe)
+    /// root, as [`Directory::probe`](crate::fs_boundary::Directory::probe)
     /// looks them up.
     Names,
     /// Takes the scratch lock of the page, as
@@ -176,22 +176,21 @@ impl<'a> Tracked<'a> {
 }
 
 /// Publishes `html` with the status and the header fields of `parts` as the
-/// page `artifact` of the site root at `root`, whose file is `file_path`,
-/// under the policy whose storage is `storage`, if any.
+/// page `artifact` of the site root of `publisher`, whose file is
+/// `file_path`.
 ///
 /// The steps change the site root through [`Tracked`] directories of one
 /// ledger, which [`PublicationGuard::settle`] takes once the steps return.
 ///
 /// [`PublicationGuard::settle`]: storage::PublicationGuard::settle
 pub(super) fn publish(
-    root: &Path,
-    storage: Option<&storage::Storage>,
+    publisher: storage::Publisher<'_>,
     artifact: &ArtifactPath,
     file_path: &Path,
     html: &str,
     parts: &ResponseParts,
 ) -> Result<(), StaticStorageError> {
-    let coordination = storage::coordinate(root, storage)?;
+    let coordination = storage::coordinate(publisher)?;
     let ledger = storage::Ledger::new();
     let published = steps(&coordination, &ledger, artifact, file_path, html, parts);
     coordination.settle(&ledger);

@@ -1,0 +1,27 @@
+about = "a publication without a policy takes the site root that a new resolution of the path of the site root gives instead of the site root of its generation, so a generation whose site root symlink is re-pointed after its start publishes into the new target"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_a_generation_whose_unheld_site_root_symlink_is_repointed_before_its_publication::when_a_cache_miss_starts_it::to_publishes_into_the_directory_that_it_started_into_and_keeps_the_open_out",
+    "static_routes::policy::specs::installation::expect_a_generation_whose_unheld_site_root_symlink_is_repointed_before_its_publication::when_try_generate_starts_it::to_publishes_into_the_directory_that_it_started_into_and_keeps_the_open_out",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+    let (frame, artifact) = (destination.frame.clone(), destination.artifact.clone());
+'''
+replace = '''
+    let (frame, artifact) = (destination.frame.clone(), destination.artifact.clone());
+    let frame = match frame {
+        Frame::Unbound(_) => Frame::Unbound(
+            crate::fs_boundary::SiteRoot::made(
+                &destination.site_root.join("x/.."),
+                |_, _| Ok::<_, StaticStorageError>(()),
+                |_| Ok(()),
+            )?
+            .0,
+        ),
+        bound => bound,
+    };
+'''

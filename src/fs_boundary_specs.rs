@@ -1,8 +1,8 @@
-//! What [`SiteRoot::locate`] finds and [`Located::open`] opens, by what
+//! What [`Directory::locate`] finds and [`Located::open`] opens, by what
 //! the path names; what the operations of a site root reach through a
 //! symlink below it, by what becomes of the path of the root after it is
 //! opened and by the path of the root that an absolute target names it by;
-//! which root [`SiteRoot::resolve`] returns, by the path
+//! which root [`SiteRoot::of`] returns, by the path
 //! that it is given and by what becomes of the path while another call
 //! for it runs; and which directory the readers of the site root read:
 //! the answer of a reader after a first answer of the same or another
@@ -21,7 +21,7 @@ use leptos_router::{
 use lets_expect::lets_expect;
 use ntex::web::{App, DefaultError, test};
 
-/// What the path that [`SiteRoot::locate`] is given names, in a site
+/// What the path that [`Directory::locate`] is given names, in a site
 /// root `site` that holds the regular file `file` ("INSIDE") and the
 /// directory `folder` with the regular file `folder/file` ("INSIDE"),
 /// next to a directory `outside` with the regular file `outside/file`
@@ -122,7 +122,7 @@ fn found(content: &str) -> Result<String, Fault> {
 }
 
 /// The content of the file at the [`Located::path`] of the file that
-/// [`SiteRoot::locate`] finds for `entry`, or the kind of the error of
+/// [`Directory::locate`] finds for `entry`, or the kind of the error of
 /// its read, or the class of the fault of the locate.
 fn located(entry: Entry) -> Result<String, Fault> {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -242,14 +242,17 @@ fn located(entry: Entry) -> Result<String, Fault> {
         }
     };
     let relative = crate::path::AssetPath::parse(path, 0).expect("an accepted path");
-    let root = SiteRoot::resolve(&site).unwrap();
-    let located = root.locate(relative.relative()).map_err(class)?;
+    let root = SiteRoot::existing(&site).unwrap();
+    let located = root
+        .directory()
+        .locate(relative.relative())
+        .map_err(class)?;
     Ok(fs::read_to_string(located.path())
         .unwrap_or_else(|error| format!("unreadable: {:?}", error.kind())))
 }
 
 /// What is at the entry `file` of a site root between the moment that
-/// [`SiteRoot::locate`] finds it as a regular file and the open of the
+/// [`Directory::locate`] finds it as a regular file and the open of the
 /// [`Located`].
 #[derive(Clone, Copy)]
 enum Since {
@@ -264,14 +267,15 @@ enum Since {
 }
 
 /// What [`Located::open`] gives for the entry `file`, which `since`
-/// says what becomes of after [`SiteRoot::locate`] found it: `Ok` when
+/// says what becomes of after [`Directory::locate`] found it: `Ok` when
 /// it opens a file, or the class of its fault.
 fn opened(since: Since) -> Result<(), Fault> {
     let site = temp_site_root("opened_entry");
     fs::write(site.join("file"), "INSIDE").unwrap();
-    let root = SiteRoot::resolve(&site).unwrap();
+    let root = SiteRoot::existing(&site).unwrap();
     let file = crate::path::AssetPath::parse("file", 0).expect("an accepted path");
     let located = root
+        .directory()
         .locate(file.relative())
         .expect("the regular file is located");
     match since {
@@ -300,18 +304,18 @@ fn opened(since: Since) -> Result<(), Fault> {
 /// symlink of a row, and what is read of its result.
 #[derive(Clone, Copy, Debug)]
 enum Operation {
-    /// [`SiteRoot::locate`], and the content of the file that
+    /// [`Directory::locate`], and the content of the file that
     /// [`Located::open`] opens.
     Locate,
-    /// [`SiteRoot::sibling`] `br` of the file that [`SiteRoot::locate`]
+    /// [`Directory::sibling`] `br` of the file that [`Directory::locate`]
     /// finds, and the content of the file that [`Located::open`] opens.
     Sibling,
-    /// [`SiteRoot::probe`], and the content of `file` in [`Probe::deepest`].
+    /// [`Directory::probe`], and the content of `file` in [`Probe::deepest`].
     Probe,
-    /// [`SiteRoot::ancestry`] of the [`SiteRoot::probe`], and the content
+    /// [`Directory::ancestry`] of the [`Directory::probe`], and the content
     /// of `file` in the last directory that it gives, or in the root.
     Ancestry,
-    /// [`SiteRoot::destination`], with a `make` that makes a directory, and
+    /// [`Directory::destination`], with a `make` that makes a directory, and
     /// the content of `file` in the directory that it gives.
     Destination,
 }
@@ -467,7 +471,7 @@ fn through_a_link(operation: Operation, link: Link, change: Change) -> Result<St
         }
     };
     plant_link(&first, &site, &parent, link, Some(Names::A), "");
-    let root = SiteRoot::resolve(&site).expect("the site root resolves");
+    let root = SiteRoot::existing(&site).expect("the site root resolves");
     let names = |new: NewLink| match new {
         NewLink::TheSame => Some(Names::A),
         NewLink::AnotherDirectory => Some(Names::B),
@@ -511,19 +515,20 @@ fn through_a_link(operation: Operation, link: Link, change: Change) -> Result<St
         Ok(content)
     };
     match operation {
-        Operation::Locate => read(root.locate(relative).map_err(class)?),
+        Operation::Locate => read(root.directory().locate(relative).map_err(class)?),
         Operation::Sibling => {
-            let located = root.locate(relative).map_err(class)?;
-            read(root.sibling(&located, "br").map_err(class)?)
+            let located = root.directory().locate(relative).map_err(class)?;
+            read(root.directory().sibling(&located, "br").map_err(class)?)
         }
-        Operation::Probe => content(&root.probe(relative).map_err(fault)?.deepest),
+        Operation::Probe => content(&root.directory().probe(relative).map_err(fault)?.deepest),
         Operation::Ancestry => {
-            let probe = root.probe(relative).map_err(fault)?;
-            let ancestry = root.ancestry(&probe).map_err(fault)?;
-            content(ancestry.last().unwrap_or(root.dir()))
+            let probe = root.directory().probe(relative).map_err(fault)?;
+            let ancestry = root.directory().ancestry(&probe).map_err(fault)?;
+            content(ancestry.last().unwrap_or(root.directory().dir()))
         }
         Operation::Destination => {
             let (dir, _) = root
+                .directory()
                 .destination(relative, |dir, name| dir.create_dir(name))
                 .map_err(fault)?;
             content(&dir)
@@ -532,7 +537,7 @@ fn through_a_link(operation: Operation, link: Link, change: Change) -> Result<St
 }
 
 /// How the site root `site` is configured: the path that
-/// [`SiteRoot::resolve`] is given for it.
+/// [`SiteRoot::of`] is given for it.
 #[derive(Clone, Copy, Debug)]
 enum Configured {
     /// The path of the directory.
@@ -554,16 +559,16 @@ enum Spelled {
     /// when it is relative.
     AsConfigured,
     /// `other`, a symlink to the directory that no call of
-    /// [`SiteRoot::resolve`] is given.
+    /// [`SiteRoot::of`] is given.
     ThroughAnotherSymlink,
     /// `second`, a symlink to the directory that a second call of
-    /// [`SiteRoot::resolve`] is given, after the call for the configured
+    /// [`SiteRoot::of`] is given, after the call for the configured
     /// path.
     AsASecondConfiguredPath,
 }
 
-/// What [`SiteRoot::locate`] of `alias/file` finds in the site root that
-/// [`SiteRoot::resolve`] returns for the path that `configured` says,
+/// What [`Directory::locate`] of `alias/file` finds in the site root that
+/// [`SiteRoot::of`] returns for the path that `configured` says,
 /// where `alias` is a symlink to `a` under the path of the root that
 /// `spelled` says, and `a/file` holds "A": the content of the file that
 /// [`Located::open`] opens, or the class of the fault.
@@ -595,10 +600,10 @@ fn spelled_link(configured: Configured, spelled: Spelled) -> Result<String, Faul
         Spelled::AsASecondConfiguredPath => parent.join("second"),
     };
     symlink(spelling.join("a"), site.join("alias")).expect("the symlink of the site");
-    let root = SiteRoot::resolve(&path).expect("the site root resolves");
-    let _second = SiteRoot::resolve(&parent.join("second")).expect("the site root resolves");
+    let root = SiteRoot::existing(&path).expect("the site root resolves");
+    let _second = SiteRoot::existing(&parent.join("second")).expect("the site root resolves");
     let asset = crate::path::AssetPath::parse("alias/file", 0).expect("an accepted path");
-    let located = root.locate(asset.relative()).map_err(class)?;
+    let located = root.directory().locate(asset.relative()).map_err(class)?;
     let mut content = String::new();
     located
         .open()
@@ -609,7 +614,7 @@ fn spelled_link(configured: Configured, spelled: Spelled) -> Result<String, Faul
     Ok(content)
 }
 
-/// Which path the second call of [`SiteRoot::resolve`] is given, while the
+/// Which path the second call of [`SiteRoot::of`] is given, while the
 /// root that the first call returned for the directory `site` lives.
 #[derive(Clone, Copy)]
 enum Second {
@@ -619,9 +624,17 @@ enum Second {
     ASymlinkToTheDirectory,
     /// `other`, another directory.
     AnotherDirectory,
+    /// `moved`, the path to which `site` was renamed after the first call.
+    TheRenamedDirectory,
+    /// `alias`, after `site` was renamed and a new directory was made at
+    /// `site`.
+    ASymlinkToADirectoryMadeAtThePath,
+    /// `missing/../deep/../../site`, where `missing` does not exist and
+    /// `deep` is a symlink to the directory `nest/inner`.
+    ThroughAMissingDirectoryAndTheParentOfASymlink,
 }
 
-/// Whether the second call of [`SiteRoot::resolve`], given the path that
+/// Whether the second call of [`SiteRoot::existing`], given the path that
 /// `second` says, returns the root of the first call, which lives.
 fn resolved_again(second: Second) -> bool {
     let parent = temp_site_root("resolved_site_root");
@@ -629,17 +642,31 @@ fn resolved_again(second: Second) -> bool {
     fs::create_dir(&site).unwrap();
     fs::create_dir(parent.join("other")).unwrap();
     std::os::unix::fs::symlink(&site, parent.join("alias")).unwrap();
-    let first = SiteRoot::resolve(&site).unwrap();
+    let first = SiteRoot::existing(&site).unwrap();
     let path = match second {
         Second::TheSamePath => site.clone(),
         Second::ASymlinkToTheDirectory => parent.join("alias"),
         Second::AnotherDirectory => parent.join("other"),
+        Second::TheRenamedDirectory => {
+            fs::rename(&site, parent.join("moved")).unwrap();
+            parent.join("moved")
+        }
+        Second::ASymlinkToADirectoryMadeAtThePath => {
+            fs::rename(&site, parent.join("moved")).unwrap();
+            fs::create_dir(&site).unwrap();
+            parent.join("alias")
+        }
+        Second::ThroughAMissingDirectoryAndTheParentOfASymlink => {
+            fs::create_dir_all(parent.join("nest/inner")).unwrap();
+            std::os::unix::fs::symlink(parent.join("nest/inner"), parent.join("deep")).unwrap();
+            parent.join("missing/../deep/../../site")
+        }
     };
-    Arc::ptr_eq(&first, &SiteRoot::resolve(&path).unwrap())
+    SiteRoot::existing(&path).is_ok_and(|second| Arc::ptr_eq(&first, &second))
 }
 
 /// What becomes of the path `site`, a symlink to the directory `first`,
-/// after a call A of [`SiteRoot::resolve`] for `site` found no root for it
+/// after a call A of [`SiteRoot::of`] for `site` found no root for it
 /// and before A opens the directory.
 #[derive(Clone, Copy)]
 enum BeforeTheOpen {
@@ -650,11 +677,12 @@ enum BeforeTheOpen {
     /// A call B for `site` returns, and `site` is re-pointed to the
     /// directory `second`.
     ResolvedAndRepointed,
-    /// A call B for `site` returns, and `site` is removed.
+    /// A call B for `site` returns, and `site` and the directory `first`
+    /// are removed.
     ResolvedAndRemoved,
 }
 
-/// Whether the call A of [`SiteRoot::resolve`] for `site` returns the root
+/// Whether the call A of [`SiteRoot::of`] for `site` returns the root
 /// that the call B returned, which lives, when `site` becomes what
 /// `before_the_open` says before A opens the directory; or the kind of the
 /// error of A.
@@ -672,28 +700,32 @@ fn resolved_concurrently(before_the_open: BeforeTheOpen) -> Result<bool, io::Err
         Key::path(&site),
         BlockingAction::Run(Box::new({
             let site = site.clone();
+            let first = parent.join("first");
             let second = parent.join("second");
             move || {
                 if let BeforeTheOpen::Nothing = before_the_open {
                     return Ok(());
                 }
-                let other = SiteRoot::resolve(&site)?;
+                let other = SiteRoot::existing(&site)?;
                 match before_the_open {
                     BeforeTheOpen::ResolvedAndRepointed => {
                         fs::remove_file(&site)?;
                         symlink(&second, &site)?;
                     }
-                    BeforeTheOpen::ResolvedAndRemoved => fs::remove_file(&site)?,
+                    BeforeTheOpen::ResolvedAndRemoved => {
+                        fs::remove_file(&site)?;
+                        fs::remove_dir(&first)?;
+                    }
                     BeforeTheOpen::Nothing | BeforeTheOpen::ResolvedByAnotherCall => {}
                 }
                 sent.send(other).map_err(io::Error::other)
             }
         })),
     );
-    let first = SiteRoot::resolve(&site).map_err(|error| error.kind())?;
+    let first = SiteRoot::existing(&site).map_err(|error| error.kind())?;
     let other = match received.try_recv() {
         Ok(other) => other,
-        Err(_) => SiteRoot::resolve(&site).expect("the later call resolves the path"),
+        Err(_) => SiteRoot::existing(&site).expect("the later call resolves the path"),
     };
     Ok(Arc::ptr_eq(&first, &other))
 }
@@ -1075,6 +1107,67 @@ async fn package_through_a_link() -> (u16, Body) {
     (status, body)
 }
 
+/// The status of the answer of `file_and_error_handler` to `/hello.txt`,
+/// whose site root `locked/site` is below the directory `locked`, which
+/// its owner cannot search.
+async fn fallback_below_an_unsearchable_directory() -> u16 {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = temp_site_root("site_root_unsearchable");
+    let locked = parent.join("locked");
+    fs::create_dir_all(locked.join("site")).expect("the site root");
+    fs::write(locked.join("site/hello.txt"), "BEFORE").expect("a file of the site");
+    let _restore = RestoreMode(locked.clone());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).expect("the locked directory");
+    let options = LeptosOptions::builder()
+        .output_name("site_root_unsearchable")
+        .site_root(locked.join("site").to_string_lossy().into_owned())
+        .build();
+    let app = test::init_service(App::new().state(options).route(
+        "/{tail}*",
+        crate::file_and_error_handler::<_, DefaultError>(|_: LeptosOptions| {
+            view! { <p>"Shell"</p> }
+        }),
+    ))
+    .await;
+    let request = test::TestRequest::with_uri("/hello.txt").to_request();
+    test::call_service(&app, request).await.status().as_u16()
+}
+
+/// The status and the body of the answer of `file_and_error_handler` to
+/// `/hello.txt`, whose site root is spelled `site/missing/..`, where
+/// `site/hello.txt` holds "BEFORE" and `site/missing` does not exist; and
+/// whether `site/missing` exists after the answer.
+async fn fallback_through_a_missing_directory() -> (u16, Body, bool) {
+    let parent = temp_site_root("site_root_parent_dir");
+    let site = parent.join("site");
+    fs::create_dir_all(&site).expect("the site root");
+    fs::write(site.join("hello.txt"), "BEFORE").expect("a file of the site");
+    let options = LeptosOptions::builder()
+        .output_name("site_root_parent_dir")
+        .site_root(
+            site.join("missing")
+                .join("..")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .build();
+    let app = test::init_service(App::new().state(options).route(
+        "/{tail}*",
+        crate::file_and_error_handler::<_, DefaultError>(|_: LeptosOptions| {
+            view! { <p>"Shell"</p> }
+        }),
+    ))
+    .await;
+    let request = test::TestRequest::with_uri("/hello.txt").to_request();
+    let response = test::call_service(&app, request).await;
+    let status = response.status().as_u16();
+    let body = match &test::read_body(response).await[..] {
+        b"BEFORE" => Body::Before,
+        _ => Body::Other,
+    };
+    (status, body, site.join("missing").exists())
+}
+
 lets_expect! {
     expect(run_ntex(second_answer(first, reader, between))) as the_site_root_representative {
         let first = First::Answer(reader);
@@ -1413,6 +1506,12 @@ lets_expect! {
         }
     }
 
+    expect(run_ntex(fallback_below_an_unsearchable_directory())) as the_file_fallback_of_a_site_root_below_a_directory_that_cannot_be_searched {
+        to fails_the_lookup { equal(500) }
+    }
+    expect(run_ntex(fallback_through_a_missing_directory())) as the_file_fallback_of_a_site_root_spelled_through_a_missing_directory_and_its_parent {
+        to serves_the_file_of_the_directory_above_without_making_the_missing_one { equal((200, Body::Before, false)) }
+    }
     expect(run_ntex(package_through_a_link())) as the_package_directory_behind_a_link {
         to serves_the_file_of_the_linked_directory { equal((200, Body::Before)) }
     }
@@ -1662,6 +1761,9 @@ lets_expect! {
         to is_the_living_root { be_true }
         when a_symlink_to_the_directory_is_given { let second = Second::ASymlinkToTheDirectory; to is_the_living_root { be_true } }
         when another_directory_is_given { let second = Second::AnotherDirectory; to is_another_root { be_false } }
+        when the_path_to_which_the_directory_was_renamed_is_given { let second = Second::TheRenamedDirectory; to is_the_living_root { be_true } }
+        when a_symlink_to_a_directory_made_at_the_path_of_the_renamed_one_is_given { let second = Second::ASymlinkToADirectoryMadeAtThePath; to is_another_root { be_false } }
+        when a_spelling_through_a_missing_directory_and_the_parent_of_a_symlink_is_given { let second = Second::ThroughAMissingDirectoryAndTheParentOfASymlink; to is_the_living_root { be_true } }
     }
     expect(resolved_concurrently(before_the_open)) as the_concurrently_resolved_site_root {
         let before_the_open = BeforeTheOpen::Nothing;

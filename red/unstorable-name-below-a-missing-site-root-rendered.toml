@@ -1,4 +1,4 @@
-about = "unstorable gives no error when the site root does not resolve, so a request for a page whose file name is longer than the file system holds on a site root that is not made yet renders the page and answers 500"
+about = "a read of a stored page under a missing site root takes a page whose file name the file system cannot hold for an absent page, so a request for it renders the page and answers 500"
 spec = "src/static_routes/stored_specs.rs"
 target = "lib"
 fails = [
@@ -7,13 +7,9 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = """
-        None => {
-            let (existing, _) =
-"""
-replace = """
-        None => return None,
-        #[allow(unreachable_patterns)]
-        None => {
-            let (existing, _) =
-"""
+find = '''
+                Some(_) => Stored::Unstorable,
+'''
+replace = '''
+                Some(_) => Stored::Absent,
+'''

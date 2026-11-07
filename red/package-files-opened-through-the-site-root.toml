@@ -1,9 +1,18 @@
 about = "the package service opens its files through the site root in place of its own directory, so a package directory that is a symlink out of the site root serves nothing"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
-fails = ["fs_boundary::specs::expect_the_package_directory_behind_a_link::to_serves_the_file_of_the_linked_directory"]
+fails = [
+    "fs_boundary::specs::expect_the_package_directory_behind_a_link::to_serves_the_file_of_the_linked_directory",
+]
 
 [[edit]]
 file = "src/files.rs"
-find = "                match look_up(canon_root, &dir, raw_path, depth, encodings).await {\n"
-replace = "                let _ = depth;\n                match look_up(canon_root, dir.parent().unwrap(), format!(\"pkg/{raw_path}\"), 0, encodings).await {\n"
+find = '''
+                let served = Source::Package(canon_root, dir.clone());
+                match look_up(served, raw_path, depth, encodings).await {
+'''
+replace = '''
+                let _ = (depth, canon_root);
+                let served = Source::Site(Arc::default(), dir.parent().unwrap().to_path_buf());
+                match look_up(served, format!("pkg/{raw_path}"), 0, encodings).await {
+'''

@@ -51,7 +51,7 @@ use std::{
 
 use super::policy::{Refusal, Taken, Ticket};
 use super::{
-    Failure, Permit, RenderTemplate, StaticOutcome, StaticPolicyError, StaticResult,
+    Failure, Permit, RenderCallbacks, StaticOutcome, StaticPolicyError, StaticResult,
     StaticRoutePolicy, StaticRuntime, StaticWorkKey,
 };
 use crate::request::{RequestAccessError, ScopeBound, ScopeEnd, ScopeId, Teardown};
@@ -61,7 +61,7 @@ use ntex::http::StatusCode;
 #[derive(Debug, Default)]
 pub(super) struct Registry {
     /// Each open work under every spelling it publishes under.
-    by_key: HashMap<PathBuf, Weak<StaticWork>>,
+    by_key: HashMap<(crate::fs_boundary::RootKey, PathBuf), Weak<StaticWork>>,
     /// The open works of each request scope that owns one.
     by_owner: HashMap<ScopeId, Vec<Weak<StaticWork>>>,
     /// The works that ended with nothing reported for them, by the request
@@ -74,7 +74,7 @@ pub(super) struct Registry {
 /// through the outbox.
 mod held {
     use super::{Demand, Ended, Outbox, Streams, Turn};
-    use crate::static_routes::{Permit, RenderTemplate, StaticPolicyError, StaticResult};
+    use crate::static_routes::{Permit, RenderCallbacks, StaticPolicyError, StaticResult};
     use futures::channel::oneshot;
 
     /// A value whose destructor runs application code.
@@ -193,7 +193,7 @@ mod held {
         pub(super) callers: Callers,
         /// The callbacks of the caller that arrived while nobody waited and
         /// no render ran; the next render uses them.
-        pub(super) offered: Held<RenderTemplate>,
+        pub(super) offered: Held<RenderCallbacks>,
     }
 
     impl Open {
@@ -653,7 +653,7 @@ struct Outbox {
     unreported: Option<Unreported>,
     wake_task: bool,
     /// Application callbacks, destroyed last.
-    discarded: Vec<RenderTemplate>,
+    discarded: Vec<RenderCallbacks>,
 }
 
 /// Proof that a work has ended. Only [`StaticWork::locked`] creates it.
@@ -863,11 +863,11 @@ enum Joining {
     Joined {
         id: u64,
         result: oneshot::Receiver<StaticResult>,
-        unused: Option<RenderTemplate>,
+        unused: Option<RenderCallbacks>,
     },
     Refused {
         refusal: NotAdmitted,
-        unused: RenderTemplate,
+        unused: RenderCallbacks,
     },
 }
 
@@ -884,7 +884,7 @@ fn join(
     open: &mut held::Open,
     out: &mut Outbox,
     demand: Demand,
-    callbacks: RenderTemplate,
+    callbacks: RenderCallbacks,
     policy: Option<&StaticRoutePolicy>,
 ) -> Joining {
     if let (Turn::AwaitingSlot { ticket }, Demand::Request) = (&mut open.turn, demand) {
@@ -938,7 +938,7 @@ pub(super) struct Entry {
     /// The request scope that would own a work this caller creates, as
     /// [`crate::entry::work_scope`] finds it.
     pub(super) owner: Result<ScopeId, RequestAccessError>,
-    pub(super) callbacks: RenderTemplate,
+    pub(super) callbacks: RenderCallbacks,
 }
 
 pub(super) enum Admission {
@@ -947,25 +947,25 @@ pub(super) enum Admission {
     Started {
         caller: StaticCaller,
         seat: TaskSeat,
-        callbacks: RenderTemplate,
+        callbacks: RenderCallbacks,
     },
     /// The caller joined an open work; callbacks the work does not use come
     /// back.
     Joined {
         caller: StaticCaller,
-        unused: Option<RenderTemplate>,
+        unused: Option<RenderCallbacks>,
     },
     /// The caller was refused for capacity; [`StaticRuntime::admit`] names
     /// the refusals.
     Refused {
         refusal: NotAdmitted,
-        unused: RenderTemplate,
+        unused: RenderCallbacks,
     },
     /// No work of the key was open, and the caller's thread has no open
     /// request scope to own a new one: `error` says why.
     Unowned {
         error: RequestAccessError,
-        unused: RenderTemplate,
+        unused: RenderCallbacks,
     },
 }
 
@@ -1368,7 +1368,7 @@ pub(super) enum Begin {
     /// Render now. `callbacks` replace the ones in use when a caller offered
     /// them; `for_startup` holds when a [`Demand::Startup`] caller waits.
     Render {
-        callbacks: Option<Box<RenderTemplate>>,
+        callbacks: Option<Box<RenderCallbacks>>,
         for_startup: bool,
     },
     /// Nothing is wanted, or the policy refused a render slot; in the second
@@ -1629,7 +1629,8 @@ fn transpose<T>(step: Result<Poll<T>, Closed>) -> Poll<Result<T, Closed>> {
 #[cfg(test)]
 #[derive(Debug)]
 pub(super) struct WorkSnapshot {
-    /// The spelling the entry is registered under.
+    /// The spelling the entry is registered under, below the canonical
+    /// path of the directory of its anchor.
     pub(super) key: PathBuf,
     /// The address of the work behind the entry, equal for every entry of
     /// one work.
@@ -1714,7 +1715,7 @@ impl StaticRuntime {
                     .unwrap_or((false, 0))
                 });
                 WorkSnapshot {
-                    key,
+                    key: key.0.root().directory().canonical().join(key.1),
                     work: entry.as_ptr().addr(),
                     awaiting_slot,
                     callers,

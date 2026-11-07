@@ -1,4 +1,4 @@
-about = "the resolution of a site root ignores the roots that other routes keep, so the file fallback or a static route that reads first after the other one answered and the directory at the path was replaced reads the new directory"
+about = "SiteRoot::of_with ignores the roots that other routes keep for the path, so the file fallback or a static route that reads first after the other one answered and the directory at the path was replaced or re-pointed reads the new directory"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
@@ -10,13 +10,43 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-        if let Some(root) = ROOTS.lock().or_poisoned().kept(path) {
-            return Ok(root);
+find = '''
+            if let Some(root) = roots.kept(path) {
+                let claimed = claim(&root)?;
+                return Ok(Resolution::Open(root, claimed));
+            }
+'''
+replace = '''
+            if let Some(root) = roots.kept(path).filter(|_| false) {
+                let claimed = claim(&root)?;
+                return Ok(Resolution::Open(root, claimed));
+            }
+'''
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = '''
+    let root = match roots.kept(path) {
+'''
+replace = '''
+    let root = match None::<Arc<SiteRoot>> {
+'''
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = '''
+        if let Some(root) = self.kept(path) {
+            return root;
         }
-"""
-replace = """
-        if ROOTS.lock().or_poisoned().kept(path).is_some() || path.exists() || !path.exists() {
-            return Self::open(path).map(Arc::new);
-        }
-"""
+'''
+replace = '''
+'''
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = '''
+                match roots.kept(path) {
+'''
+replace = '''
+                match roots.kept(path).filter(|_| false) {
+'''

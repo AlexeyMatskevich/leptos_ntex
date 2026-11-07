@@ -1,4 +1,4 @@
-about = "the lookup of a file takes every error of the resolution of the served directory for a failed lookup, so a served directory that does not exist is answered with 500 and a report"
+about = "the lookup of a file takes a missing site root, and every error of the open of the package directory, for a failed lookup, so a served directory that does not exist is answered with 500 and a report"
 spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
@@ -8,5 +8,20 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "            Err(error) => Asset::of_fault(OpenFault::of(error)),\n"
-replace = "            Err(error) => Asset::Failed(error),\n"
+find = '''
+                Ok(Resolution::Missing(_)) => Asset::Missing,
+'''
+replace = '''
+                Ok(Resolution::Missing(_)) => Asset::Failed(io::ErrorKind::NotFound.into()),
+'''
+
+[[edit]]
+file = "src/files.rs"
+find = '''
+                Ok(directory) => open_asset(&directory, &asset, encodings),
+                Err(error) => Asset::of_fault(OpenFault::of(error)),
+'''
+replace = '''
+                Ok(directory) => open_asset(&directory, &asset, encodings),
+                Err(error) => Asset::Failed(error),
+'''

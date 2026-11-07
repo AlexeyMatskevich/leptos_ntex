@@ -10,9 +10,8 @@ use or_poisoned::OrPoisoned;
 
 use super::work::{Begin, Closed, Rendered, StreamEnd, TaskSeat};
 use super::{
-    Failure, Permit, RenderTemplate, RenderedError, RenderedRoute, StaticOutcome, StaticResult,
-    StaticRoutePolicy, Stored, error_status, read_stored, render_stopped,
-    write_static_route_managed,
+    Destination, Failure, Permit, RenderCallbacks, RenderedError, RenderedRoute, StaticOutcome,
+    StaticResult, Stored, error_status, read_stored_in, render_stopped, write_static_route_managed,
 };
 use crate::owner::{InLife, Life};
 use crate::response::ResponseOptions;
@@ -30,9 +29,11 @@ pub(super) struct Generation {
     // Fields drop in declaration order: the seat ends the work after
     // everything else.
     streams: Subscriptions,
-    template: RenderTemplate,
+    callbacks: RenderCallbacks,
+    /// Where the work publishes its renders, set when the work is
+    /// registered.
+    destination: Destination,
     regeneration: Regeneration,
-    policy: Option<StaticRoutePolicy>,
     /// The page is on disk, as [`page_on_disk`] learned it.
     page_published: bool,
     seat: TaskSeat,
@@ -63,9 +64,9 @@ enum OnDisk {
 impl Generation {
     pub(super) fn new(
         seat: TaskSeat,
-        policy: Option<StaticRoutePolicy>,
+        destination: Destination,
         regenerate: Vec<RegenerationFn>,
-        template: RenderTemplate,
+        callbacks: RenderCallbacks,
     ) -> Self {
         let regeneration = if regenerate.is_empty() {
             Regeneration::NotDeclared
@@ -74,9 +75,9 @@ impl Generation {
         };
         Self {
             streams: Subscriptions::new(),
-            template,
+            callbacks,
+            destination,
             regeneration,
-            policy,
             page_published: false,
             seat,
         }
@@ -101,7 +102,7 @@ impl Generation {
                 continue;
             };
             if let Some(callbacks) = callbacks {
-                self.template = *callbacks;
+                self.callbacks = *callbacks;
             }
             let Some(rendered) = self.render().await? else {
                 continue;
@@ -109,9 +110,7 @@ impl Generation {
             #[cfg(test)]
             crate::checkpoint::suspended(
                 crate::checkpoint::AsyncStep::RenderReturned,
-                crate::checkpoint::Key::path(std::path::Path::new(
-                    &*self.template.options.site_root,
-                )),
+                crate::checkpoint::Key::path(&self.destination.site_root),
             )
             .await;
             let rendered = self.publish(rendered, for_startup).await?;
@@ -136,10 +135,10 @@ impl Generation {
         }
     }
 
-    /// Renders the template; `None` when the render was given up and
+    /// Renders with the callbacks in use; `None` when the render was given up and
     /// destroyed while its slot still belonged to the work.
     async fn render(&mut self) -> Result<Option<RenderedRoute>, Closed> {
-        let render = (self.template.render)(self.seat.owner());
+        let render = (self.callbacks.render)(self.seat.owner());
         let abandoned = std::future::poll_fn(|cx| self.seat.poll_abandoned(cx));
         match select(render, std::pin::pin!(abandoned)).await {
             Either::Left((rendered, _)) => Ok(Some(rendered)),
@@ -164,25 +163,18 @@ impl Generation {
         let (life, result) = match rendered {
             Ok((life, html)) => {
                 let render_slot = self.seat.take_render_slot()?;
-                let result = Self::write(
-                    &self.template,
-                    &life,
-                    html,
-                    self.policy.clone(),
-                    render_slot,
-                )
-                .await;
+                let result = Self::write(&self.destination, &life, html, render_slot).await;
                 (Some(life), result)
             }
             Err(error) => (None, Err(error)),
         };
         let installing = life.is_some()
-            && self.policy.is_some()
+            && self.destination.frame.policy().is_some()
             && matches!(self.regeneration, Regeneration::Pending(_));
         let (page_published, page_unread) =
             match page_on_disk(self.page_published, &result, for_startup, installing) {
                 OnDisk::Known(on_disk) => (on_disk, None),
-                OnDisk::Look => match stored(&self.template).await {
+                OnDisk::Look => match stored(&self.destination).await {
                     Ok(on_disk) => (on_disk, None),
                     Err(error) => (false, Some(error)),
                 },
@@ -213,7 +205,11 @@ impl Generation {
         result: &StaticResult,
         page_published: bool,
     ) -> Result<bool, Closed> {
-        if !installs(self.policy.is_some(), result, page_published) {
+        if !installs(
+            self.destination.frame.policy().is_some(),
+            result,
+            page_published,
+        ) {
             return Ok(false);
         }
         let regenerate = match std::mem::replace(&mut self.regeneration, Regeneration::Active) {
@@ -258,32 +254,24 @@ impl Generation {
 
     /// Writes a successful render, or returns an error render inline.
     async fn write(
-        template: &RenderTemplate,
+        destination: &Destination,
         life: &Life,
         html: String,
-        policy: Option<StaticRoutePolicy>,
         render_permit: Option<Permit>,
     ) -> StaticResult {
         let parts = life
             .enter(expect_context::<ResponseOptions>)
-            .map_err(|cause| render_stopped(template.artifact.route(), cause))?;
+            .map_err(|cause| render_stopped(destination.artifact.route(), cause))?;
         if let Some(status) = error_status(&parts) {
             let captured = parts.0.read().or_poisoned().clone();
             return Ok(StaticOutcome::Inline(RenderedError::new(
                 html, status, captured,
             )));
         }
-        write_static_route_managed(
-            &template.options,
-            Some(parts),
-            template.artifact.clone(),
-            html,
-            policy,
-            render_permit,
-        )
-        .await
-        .map(|()| StaticOutcome::Published)
-        .map_err(Failure::from)
+        write_static_route_managed(destination, Some(parts), html, render_permit)
+            .await
+            .map(|()| StaticOutcome::Published)
+            .map_err(Failure::from)
     }
 
     /// Installs the regeneration streams of the render of `life`, each with
@@ -353,15 +341,12 @@ fn page_on_disk(
     }
 }
 
-/// Whether the page of `template` is on disk, read as a cache hit reads it
-/// ([`read_stored`]), or why the read could not tell: the render reports
+/// Whether the page of `destination` is on disk, read in the site root of
+/// its frame as a cache hit reads it ([`read_stored_in`]), or why the read could not tell: the render reports
 /// that as [`Rendered::page_unread`] and takes the page as not on disk.
-async fn stored(template: &RenderTemplate) -> Result<bool, String> {
-    let root = std::path::PathBuf::from(&*template.options.site_root);
-    let file = template.artifact.file().clone();
-    // An empty cell: the read takes the site root that `SiteRoot::resolve`
-    // gives.
-    match read_stored((Default::default(), root), file).await {
+async fn stored(destination: &Destination) -> Result<bool, String> {
+    let file = destination.artifact.file().clone();
+    match read_stored_in(destination.frame.root().clone(), file).await {
         Stored::Page(..) => Ok(true),
         Stored::Absent | Stored::Unstorable => Ok(false),
         Stored::Damaged(error) | Stored::Failed(error) => Err(error.to_string()),

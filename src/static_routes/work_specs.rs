@@ -754,7 +754,7 @@ async fn canceled_publication() -> (bool, bool) {
             Ok(())
         })),
     );
-    let mut pending = Box::pin(write_static_route_managed(
+    let mut pending = Box::pin(write_at_site_root(
         &options,
         None,
         "/page".into(),
@@ -2117,6 +2117,396 @@ lets_expect! {
                             live_streams: 1,
                             pages_on_disk: 1,
                         })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the site root of a caller that offers its render to a resting
+/// generation lies, relative to the site root of the generation, with the
+/// page of the caller that names the page file of the generation.
+#[derive(Clone, Copy, Debug)]
+enum OfferingRoot {
+    /// The site root of the generation, as the generation spells it.
+    TheSameRoot,
+    /// The site root of the generation, spelled through a directory in it
+    /// that does not exist and `..`.
+    ThroughMissingDirectory,
+    /// The directory that holds the site root of the generation.
+    TheDirectoryAbove,
+    /// The directory that holds the directory that holds the site root of
+    /// the generation.
+    TwoDirectoriesAbove,
+    /// A directory in the site root of the generation, which the process
+    /// holds as a site root, with the page of the generation in it.
+    TheDirectoryBelow,
+}
+
+/// Whether a policy is bound for the site root of the generation of
+/// [`offered_render`].
+#[derive(Clone, Copy, Debug)]
+enum WorkPolicy {
+    Bound,
+    Unbound,
+}
+
+/// How the caller of [`offered_render`] reaches the resting generation.
+#[derive(Clone, Copy, Debug)]
+enum Offer {
+    /// A request of its page once the page file was removed.
+    ACacheMissOfTheRemovedPage,
+    /// `try_generate` that lists only its page.
+    AStartupPage,
+}
+
+/// How the caller of [`offered_render`] was answered.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    /// The status of the response and the render that its body holds.
+    Response(StatusCode, Option<String>),
+    /// The number of pages that `try_generate` completed, and of those it
+    /// failed.
+    Report(usize, usize),
+}
+
+/// What [`offered_render`] observes.
+#[derive(Debug, PartialEq, Eq)]
+struct Offered {
+    answer: Answer,
+    /// The render in the page file of the generation once the caller is
+    /// answered.
+    entry: Option<String>,
+    /// The page files below the outermost directory of the fixture then.
+    pages: Vec<String>,
+    /// The render in the page file of the generation once the generation
+    /// handled the next event of its regeneration stream.
+    regenerated: Option<String>,
+    /// The page files below the outermost directory of the fixture then.
+    pages_after_regeneration: Vec<String>,
+}
+
+/// What [`offered_render`] observes when the generation publishes the
+/// renders of the page `page` of the caller into its own page file
+/// `up/site/x.html`, and the caller was answered with `answer`.
+fn published_into_the_page_of_the_generation(page: &str, answer: Answer) -> Offered {
+    Offered {
+        answer,
+        entry: Some(format!("[{page}#2]")),
+        pages: vec!["up/site/x.html".to_owned()],
+        regenerated: Some(format!("[{page}#3]")),
+        pages_after_regeneration: vec!["up/site/x.html".to_owned()],
+    }
+}
+
+/// The application of [`offered_render`]: the pages `/x`, `/site/x` and
+/// `/up/site/x`, each rendering `[<page>#<n>]`, where `n` counts the renders
+/// of `renders`. Each is a static route with one regeneration stream of
+/// `signals`, except that with `only` set, the pages other than `only` are
+/// not static.
+fn offering_shell(
+    renders: Arc<AtomicUsize>,
+    signals: Arc<Signals>,
+    only: Option<&'static str>,
+) -> impl IntoView {
+    let mode = move |page: &'static str| {
+        if only.is_none_or(|only| only == page) {
+            let signals = signals.clone();
+            SsrMode::Static(StaticRoute::new().regenerate(move |_| signals.subscribe()))
+        } else {
+            SsrMode::Async
+        }
+    };
+    let view = move |page: &'static str| {
+        let renders = renders.clone();
+        move || format!("[{page}#{}]", renders.fetch_add(1, Ordering::SeqCst) + 1)
+    };
+    view! {
+        <Router><Routes fallback=|| "missing">
+            <LeptosRoute path=path!("/x") ssr=mode("/x") view=view("/x")/>
+            <LeptosRoute path=path!("/site/x") ssr=mode("/site/x") view=view("/site/x")/>
+            <LeptosRoute path=path!("/up/site/x") ssr=mode("/up/site/x") view=view("/up/site/x")/>
+        </Routes></Router>
+    }
+}
+
+/// The render that `text` holds, as [`offering_shell`] writes it.
+fn render_in(text: &str) -> Option<String> {
+    let start = text.find('[')?;
+    let end = start + text[start..].find(']')?;
+    Some(text[start..=end].to_owned())
+}
+
+/// The page files below `root`, outside the metadata directories, as paths
+/// relative to `root`.
+fn page_files(root: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, pages: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().unwrap() == METADATA_DIRECTORY {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, pages);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "html")
+            {
+                let relative = path.strip_prefix(root).unwrap();
+                pages.push(relative.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut pages = Vec::new();
+    walk(root, root, &mut pages);
+    pages.sort();
+    pages
+}
+
+/// A generation of a page of [`offering_shell`] whose page file is
+/// `R/up/site/x.html`, started by a request with the site root and page
+/// that `root` names for the generation, under a policy of that site root
+/// when `policy` is bound, with the directory `R/up/site` held as a site
+/// root. Once the generation rests with its regeneration stream, a caller
+/// with the site root and page that `root` names for the caller reaches it
+/// as `offer` says, on the same runtime; then the regeneration stream
+/// yields an event.
+async fn offered_render(root: OfferingRoot, policy: WorkPolicy, offer: Offer) -> Offered {
+    let outermost = crate::tests::temp_site_root("static_offered_render");
+    let (up, site) = (outermost.join("up"), outermost.join("up").join("site"));
+    fs::create_dir_all(&site).unwrap();
+    let _held = crate::fs_boundary::SiteRoot::existing(&site).unwrap();
+    let ((generation_root, generation_page), (caller_root, caller_page)) = match root {
+        OfferingRoot::TheSameRoot => ((site.clone(), "/x"), (site.clone(), "/x")),
+        OfferingRoot::ThroughMissingDirectory => (
+            (site.clone(), "/x"),
+            (site.join("missing").join(".."), "/x"),
+        ),
+        OfferingRoot::TheDirectoryAbove => ((site.clone(), "/x"), (up.clone(), "/site/x")),
+        OfferingRoot::TwoDirectoriesAbove => (
+            (site.clone(), "/x"),
+            (outermost.to_path_buf(), "/up/site/x"),
+        ),
+        OfferingRoot::TheDirectoryBelow => ((up.clone(), "/site/x"), (site.clone(), "/x")),
+    };
+    let renders = Arc::new(AtomicUsize::new(0));
+    let signals = Arc::new(Signals::default());
+    let _close = CloseSubscriptions(signals.clone());
+    let app_fn = {
+        let (renders, signals) = (renders.clone(), signals.clone());
+        move || offering_shell(renders.clone(), signals.clone(), None)
+    };
+    let (listed, generator) = crate::generate_route_list_with_ssg({
+        let (renders, signals) = (renders.clone(), signals.clone());
+        move || offering_shell(renders.clone(), signals.clone(), Some(caller_page))
+    });
+    let runtime = listed[0].runtime.clone();
+    let mut routes = crate::generate_route_list(app_fn.clone());
+    for listing in &mut routes {
+        listing.runtime = runtime.clone();
+    }
+    let _policy = match policy {
+        WorkPolicy::Bound => {
+            let policy = StaticRoutePolicy::open(
+                &generation_root,
+                StaticStorageLimits::new(),
+                StaticWorkLimits::new(),
+            )
+            .await
+            .unwrap();
+            policy.configure_routes(&routes).unwrap();
+            Some(policy)
+        }
+        WorkPolicy::Unbound => None,
+    };
+    renders.store(0, Ordering::SeqCst);
+    let generation_app = test::init_service(
+        App::new()
+            .state(options(&generation_root))
+            .leptos_routes(routes.clone(), app_fn.clone()),
+    )
+    .await;
+    let caller_app = test::init_service(
+        App::new()
+            .state(options(&caller_root))
+            .leptos_routes(routes, app_fn),
+    )
+    .await;
+    // The generation polls its stream again once it has handled a render
+    // that its stream started, or the first render, which installs it.
+    let rests = || {
+        let (waiting, waits) = oneshot::channel();
+        *signals.waiting.lock().unwrap() = Some(waiting);
+        waits
+    };
+    let rested = rests();
+    let response = test::call_service(
+        &generation_app,
+        test::TestRequest::with_uri(generation_page).to_request(),
+    )
+    .await;
+    let _ = test::read_body(response).await;
+    rested.await.unwrap();
+    let entry = site.join("x.html");
+    // The caller is answered once the render that it offered is handled.
+    let answer = match offer {
+        Offer::ACacheMissOfTheRemovedPage => {
+            fs::remove_file(&entry).unwrap();
+            let response = test::call_service(
+                &caller_app,
+                test::TestRequest::with_uri(caller_page).to_request(),
+            )
+            .await;
+            let status = response.status();
+            let body = test::read_body(response).await;
+            Answer::Response(status, render_in(&String::from_utf8_lossy(&body)))
+        }
+        Offer::AStartupPage => match generator.try_generate(&options(&caller_root)).await {
+            Ok(report) => Answer::Report(report.completed, 0),
+            Err(error) => Answer::Report(error.completed(), error.failures().len()),
+        },
+    };
+    let read_entry = || {
+        fs::read_to_string(&entry)
+            .ok()
+            .and_then(|text| render_in(&text))
+    };
+    let (entry_render, pages) = (read_entry(), page_files(&outermost));
+    let rested = rests();
+    for sender in signals.senders.lock().unwrap().iter() {
+        sender.unbounded_send(()).unwrap();
+    }
+    rested.await.unwrap();
+    Offered {
+        answer,
+        entry: entry_render,
+        pages,
+        regenerated: read_entry(),
+        pages_after_regeneration: page_files(&outermost),
+    }
+}
+
+lets_expect! {
+    expect(run(offered_render(root, policy, offer))) as a_resting_generation_offered_the_render_of_a_caller_of_one_page_file {
+        let policy = WorkPolicy::Bound;
+        let offer = Offer::ACacheMissOfTheRemovedPage;
+        when the_caller_spells_the_site_root_of_the_generation {
+            let root = OfferingRoot::TheSameRoot;
+            to publishes_it_into_its_own_page_file_and_serves_it {
+                equal(published_into_the_page_of_the_generation("/x", Answer::Response(StatusCode::OK, Some("[/x#2]".to_owned()))))
+            }
+            when the_generation_has_no_policy {
+                let policy = WorkPolicy::Unbound;
+                to publishes_it_into_its_own_page_file_and_serves_it {
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Response(StatusCode::OK, Some("[/x#2]".to_owned()))))
+                }
+            }
+            when the_caller_is_a_startup_page {
+                let offer = Offer::AStartupPage;
+                to publishes_it_into_its_own_page_file_and_completes_the_page {
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                }
+                when the_generation_has_no_policy {
+                    let policy = WorkPolicy::Unbound;
+                    to publishes_it_into_its_own_page_file_and_completes_the_page {
+                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                    }
+                }
+            }
+        }
+        when the_caller_spells_it_through_a_missing_directory {
+            let root = OfferingRoot::ThroughMissingDirectory;
+            to publishes_it_into_its_own_page_file_and_serves_it {
+                equal(published_into_the_page_of_the_generation("/x", Answer::Response(StatusCode::OK, Some("[/x#2]".to_owned()))))
+            }
+            when the_generation_has_no_policy {
+                let policy = WorkPolicy::Unbound;
+                to publishes_it_into_its_own_page_file_and_serves_it {
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Response(StatusCode::OK, Some("[/x#2]".to_owned()))))
+                }
+            }
+            when the_caller_is_a_startup_page {
+                let offer = Offer::AStartupPage;
+                to publishes_it_into_its_own_page_file_and_completes_the_page {
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                }
+                when the_generation_has_no_policy {
+                    let policy = WorkPolicy::Unbound;
+                    to publishes_it_into_its_own_page_file_and_completes_the_page {
+                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                    }
+                }
+            }
+        }
+        when the_site_root_of_the_caller_is_the_directory_above {
+            let root = OfferingRoot::TheDirectoryAbove;
+            to publishes_it_into_its_own_page_file_and_serves_it {
+                equal(published_into_the_page_of_the_generation("/site/x", Answer::Response(StatusCode::OK, Some("[/site/x#2]".to_owned()))))
+            }
+            when the_generation_has_no_policy {
+                let policy = WorkPolicy::Unbound;
+                to publishes_it_into_its_own_page_file_and_serves_it {
+                    equal(published_into_the_page_of_the_generation("/site/x", Answer::Response(StatusCode::OK, Some("[/site/x#2]".to_owned()))))
+                }
+            }
+            when the_caller_is_a_startup_page {
+                let offer = Offer::AStartupPage;
+                to publishes_it_into_its_own_page_file_and_completes_the_page {
+                    equal(published_into_the_page_of_the_generation("/site/x", Answer::Report(1, 0)))
+                }
+                when the_generation_has_no_policy {
+                    let policy = WorkPolicy::Unbound;
+                    to publishes_it_into_its_own_page_file_and_completes_the_page {
+                        equal(published_into_the_page_of_the_generation("/site/x", Answer::Report(1, 0)))
+                    }
+                }
+            }
+        }
+        when the_site_root_of_the_caller_is_two_directories_above {
+            let root = OfferingRoot::TwoDirectoriesAbove;
+            to publishes_it_into_its_own_page_file_and_serves_it {
+                equal(published_into_the_page_of_the_generation("/up/site/x", Answer::Response(StatusCode::OK, Some("[/up/site/x#2]".to_owned()))))
+            }
+            when the_generation_has_no_policy {
+                let policy = WorkPolicy::Unbound;
+                to publishes_it_into_its_own_page_file_and_serves_it {
+                    equal(published_into_the_page_of_the_generation("/up/site/x", Answer::Response(StatusCode::OK, Some("[/up/site/x#2]".to_owned()))))
+                }
+            }
+            when the_caller_is_a_startup_page {
+                let offer = Offer::AStartupPage;
+                to publishes_it_into_its_own_page_file_and_completes_the_page {
+                    equal(published_into_the_page_of_the_generation("/up/site/x", Answer::Report(1, 0)))
+                }
+                when the_generation_has_no_policy {
+                    let policy = WorkPolicy::Unbound;
+                    to publishes_it_into_its_own_page_file_and_completes_the_page {
+                        equal(published_into_the_page_of_the_generation("/up/site/x", Answer::Report(1, 0)))
+                    }
+                }
+            }
+        }
+        when the_site_root_of_the_caller_is_a_held_directory_below {
+            let root = OfferingRoot::TheDirectoryBelow;
+            to publishes_it_into_its_own_page_file_and_serves_it {
+                equal(published_into_the_page_of_the_generation("/x", Answer::Response(StatusCode::OK, Some("[/x#2]".to_owned()))))
+            }
+            when the_generation_has_no_policy {
+                let policy = WorkPolicy::Unbound;
+                to publishes_it_into_its_own_page_file_and_serves_it {
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Response(StatusCode::OK, Some("[/x#2]".to_owned()))))
+                }
+            }
+            when the_caller_is_a_startup_page {
+                let offer = Offer::AStartupPage;
+                to publishes_it_into_its_own_page_file_and_completes_the_page {
+                    equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
+                }
+                when the_generation_has_no_policy {
+                    let policy = WorkPolicy::Unbound;
+                    to publishes_it_into_its_own_page_file_and_completes_the_page {
+                        equal(published_into_the_page_of_the_generation("/x", Answer::Report(1, 0)))
                     }
                 }
             }

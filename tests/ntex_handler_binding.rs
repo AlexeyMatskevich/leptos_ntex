@@ -755,9 +755,10 @@ enum Entry {
 /// `ntex::web::<Owner>::<name>`, `ntex::web::dev::<Owner>::<name>`,
 /// `leptos_ntex_unofficial::request::<name>` and
 /// `leptos_ntex_unofficial::request::<Type>::<name>`, which are compared,
-/// and paths whose first segment is a library of `roots` that is not a
-/// package of [`COMPARED`] and does not depend on one, which are not; each
-/// path is parsed by `syn`. It panics for any other path, so that the rule
+/// and paths whose first segment is `std`, the standard library, which is
+/// not a package of [`COMPARED`] and depends on none, or a library of
+/// `roots` that is not a package of [`COMPARED`] and does not depend on
+/// one, which are not; each path is parsed by `syn`. It panics for any other path, so that the rule
 /// is revisited.
 fn entry(path: &str, roots: &BTreeMap<String, bool>) -> Entry {
     let parsed: syn::Path =
@@ -779,6 +780,7 @@ fn entry(path: &str, roots: &BTreeMap<String, bool>) -> Entry {
         ["ntex", "web", "dev", owner, name] | ["ntex", "web", owner, name] => {
             Entry::Compared(Named::NtexWeb(format!("{owner}::{name}")))
         }
+        ["std", ..] => Entry::Unrelated,
         [root, ..] if roots.get(*root) == Some(&false) => Entry::Unrelated,
         _ => panic!(
             "the rule reads the disallowed methods that the rustdoc of `entry` in \
@@ -1340,6 +1342,10 @@ lets_expect! {
             let path = "leptos_router::location::RequestUrl::new";
             to is_not_compared { equal(Entry::Unrelated) }
         }
+        when it_names_a_function_of_the_standard_library {
+            let path = "std::fs::create_dir_all";
+            to is_not_compared { equal(Entry::Unrelated) }
+        }
         when it_names_another_module_of_ntex {
             let path = "ntex::http::Response::new";
             to panic
@@ -1353,7 +1359,7 @@ lets_expect! {
             to panic
         }
         when it_names_no_library_that_cargo_resolves {
-            let path = "std::io::stderr";
+            let path = "alloc::vec::Vec::new";
             to panic
         }
     }

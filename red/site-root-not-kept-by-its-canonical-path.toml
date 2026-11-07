@@ -1,16 +1,21 @@
-about = "the resolution of a site root does not look up the root of the canonical path of the path that it is given, so a symlink to a directory whose root lives resolves to a second root"
+about = "SiteRoot::of_with merges a newly opened directory into the living root of the same canonical path instead of the living root of the same directory, so the path to which a held site root was renamed gives a second root and a symlink to a directory made at the path of the renamed one gives the held root"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
-fails = ["fs_boundary::specs::expect_the_resolved_site_root::when_a_symlink_to_the_directory_is_given::to_is_the_living_root"]
+fails = [
+    "fs_boundary::specs::expect_the_resolved_site_root::when_a_symlink_to_a_directory_made_at_the_path_of_the_renamed_one_is_given::to_is_another_root",
+    "fs_boundary::specs::expect_the_resolved_site_root::when_the_path_to_which_the_directory_was_renamed_is_given::to_is_the_living_root",
+]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-            .get(&opened.canonical)
-            .and_then(Weak::upgrade)
-"""
-replace = """
-            .get(&opened.canonical)
-            .and_then(Weak::upgrade)
-            .filter(|_| false)
-"""
+find = '''
+        let root = match self.by_identity.get(&identity).and_then(Weak::upgrade) {
+'''
+replace = '''
+        let root = match self
+            .by_identity
+            .values()
+            .filter_map(Weak::upgrade)
+            .find(|root| root.directory.canonical == directory.canonical)
+        {
+'''

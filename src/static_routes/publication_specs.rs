@@ -322,7 +322,7 @@ mod unix {
     async fn publication_into(publisher: Publisher, since: Since) -> Landing {
         let parent = temp_site_root("static_publication_root");
         let (site, first) = site_root(&parent, since);
-        let held = crate::fs_boundary::SiteRoot::resolve(&site).expect("the site root resolves");
+        let held = crate::fs_boundary::SiteRoot::existing(&site).expect("the site root resolves");
         let policy = match publisher {
             Publisher::WithoutAPolicy => None,
             Publisher::UnderThePolicy => Some(
@@ -332,7 +332,7 @@ mod unix {
             ),
         };
         let first = change(&parent, &site, first, since);
-        let published = write_static_route_managed(
+        let published = write_at_site_root(
             &options(&site),
             None,
             "/page".into(),
@@ -356,7 +356,7 @@ mod unix {
         const CONTROL: &str = ".leptos-static-policy.lock";
         let parent = temp_site_root("static_installation_root");
         let (site, first) = site_root(&parent, since);
-        let held = crate::fs_boundary::SiteRoot::resolve(&site).expect("the site root resolves");
+        let held = crate::fs_boundary::SiteRoot::existing(&site).expect("the site root resolves");
         let first = change(&parent, &site, first, since);
         let installed =
             StaticRoutePolicy::open(&site, StaticStorageLimits::new(), StaticWorkLimits::new())
@@ -505,7 +505,7 @@ mod unix {
         };
         let (site, first) = site_root(&parent, since);
         plant_alias(&first, &site, &outside, Some(Relinked::TheSame));
-        let held = crate::fs_boundary::SiteRoot::resolve(&site).expect("the site root resolves");
+        let held = crate::fs_boundary::SiteRoot::existing(&site).expect("the site root resolves");
         let policy = match publisher {
             Publisher::WithoutAPolicy => None,
             Publisher::UnderThePolicy => Some(
@@ -541,7 +541,7 @@ mod unix {
                 after = Some(second);
             }
         }
-        let published = write_static_route_managed(
+        let published = write_at_site_root(
             &options(&site),
             None,
             "/alias/page".into(),
@@ -709,7 +709,7 @@ mod unix {
                     .expect("the policy installs"),
             ),
         };
-        let published = write_static_route_managed(
+        let published = write_at_site_root(
             &options(&site),
             None,
             route.into(),
@@ -917,7 +917,7 @@ mod unix {
                 .expect("the policy installs"),
             );
         }
-        let published = write_static_route_managed(
+        let published = write_at_site_root(
             &options(&site),
             None,
             route.as_str().into(),
@@ -1107,9 +1107,13 @@ mod steps {
     }
 
     fn read(root: &Path, page: &str) -> Read {
-        let site = crate::fs_boundary::SiteRoot::resolve(root).expect("the site root resolves");
+        let site = crate::fs_boundary::SiteRoot::existing(root).expect("the site root resolves");
         let artifact = ArtifactPath::parse(page).expect("the fixture names a page");
-        match read_paired_static_file(&site, artifact.file(), std::time::SystemTime::now()) {
+        match read_paired_static_file(
+            site.directory(),
+            artifact.file(),
+            std::time::SystemTime::now(),
+        ) {
             Ok((mut html, parts)) => {
                 let mut body = String::new();
                 html.read_to_string(&mut body).expect("the page reads");
@@ -1202,7 +1206,7 @@ mod steps {
         let file = static_path(&options, "/page").expect("the fixture names a page");
         let record = root.join(metadata_name(Path::new("page.html")));
         let publication = |page: &'static str, body: &'static str, status| {
-            write_static_route_managed(
+            write_at_site_root(
                 &options,
                 with_status(status),
                 page.into(),
@@ -1765,7 +1769,7 @@ mod steps {
                 .expect("the policy installs"),
             ),
         };
-        write_static_route_managed(
+        write_at_site_root(
             &options,
             None,
             "/other".into(),
@@ -1797,7 +1801,7 @@ mod steps {
         };
         let before = (entries(&root), generation());
         let published = outcome(
-            write_static_route_managed(
+            write_at_site_root(
                 &options,
                 None,
                 page.as_str().into(),
@@ -2055,7 +2059,7 @@ mod steps {
             ),
         };
         let published = outcome(
-            write_static_route_managed(
+            write_at_site_root(
                 &options(&root),
                 None,
                 page.into(),
@@ -2236,8 +2240,8 @@ mod steps {
     fn cache(policy: &StaticRoutePolicy, root: &Path) -> Cache {
         let storage = policy.storage();
         let generation = storage::generation(root).expect("the generation");
-        let scanned =
-            storage::inventory(storage.root().dir()).expect("the inventory of the site root");
+        let scanned = storage::inventory(storage.root().directory().dir())
+            .expect("the inventory of the site root");
         match storage.cached(generation) {
             None => Cache::Dropped,
             Some(cached) if cached == scanned => Cache::Kept,
@@ -2265,7 +2269,7 @@ mod steps {
                 .expect("the policy installs");
         let file = static_path(&options, "/page").expect("the fixture names a page");
         let publication = |body: &'static str, status| {
-            write_static_route_managed(
+            write_at_site_root(
                 &options,
                 with_status(status),
                 "/page".into(),
@@ -2519,7 +2523,7 @@ mod steps {
                 .await
                 .expect("the policy installs");
         let publication = |page: &'static str| {
-            write_static_route_managed(
+            write_at_site_root(
                 &options,
                 with_status(StatusCode::CREATED),
                 page.into(),
@@ -2590,7 +2594,7 @@ mod steps {
             .await
             .expect("the policy installs");
         let file = static_path(&options, "/page").expect("the fixture names a page");
-        let site_root = Key::address(policy.storage().root().dir());
+        let site_root = Key::address(policy.storage().root().directory().dir());
         let generation = || storage::generation(&root).expect("the generation");
         let mut observed = Vec::new();
         for event in &events {
@@ -2621,13 +2625,11 @@ mod steps {
                 _ => ("/page", "new-body".to_owned()),
             };
             if let Event::PublishedThroughAnotherStorage = event {
-                let mut lease = policy::InstallLease::take(&root).expect("the installation lease");
-                let theirs = storage::Storage::open(&mut lease, &root, limits)
-                    .expect("the second storage installs");
+                let theirs =
+                    policy::installed(&root, limits, true).expect("the second storage installs");
                 let artifact = ArtifactPath::parse(page).expect("the fixture names a page");
                 publication::publish(
-                    &root,
-                    Some(&theirs),
+                    storage::Publisher::Bound(&theirs),
                     &artifact,
                     &root.join("other.html"),
                     &body,
@@ -2635,7 +2637,7 @@ mod steps {
                 )
                 .expect("the publication through the second storage");
             } else {
-                let _ = write_static_route_managed(
+                let _ = write_at_site_root(
                     &options,
                     with_status(StatusCode::CREATED),
                     page.into(),

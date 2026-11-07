@@ -1,9 +1,0 @@
-about = "a publication under a policy resolves the site root at the target that its path names now, so after the root symlink is re-pointed it is refused instead of publishing into the root of the policy"
-spec = "src/static_routes/publication_specs.rs"
-target = "lib"
-fails = ["static_routes::publication_specs::unix::expect_the_publication_root::when_the_publisher_is_under_the_policy::when_the_root_symlink_is_repointed::to_publishes_into_the_first_directory"]
-
-[[edit]]
-file = "src/static_routes/storage.rs"
-find = "        let root = SiteRoot::resolve(root)?;\n"
-replace = "        let root = SiteRoot::resolve(&root.canonicalize()?)?;\n"

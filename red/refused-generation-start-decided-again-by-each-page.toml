@@ -11,5 +11,9 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                            Err(refusal) => GenerationStart::Refused(refusal),\n"
-replace = "                            Err(_) => GenerationStart::Started(None),\n"
+find = '''
+            Err(refusal) => GenerationStart::Refused(refusal),
+'''
+replace = '''
+            Err(_) => GenerationStart::Started(None),
+'''

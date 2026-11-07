@@ -1,0 +1,23 @@
+about = "the key of a work whose names the lookup in its site root fails to find keeps only the last name of the page file, so the key of a page below a regular file of the site root is not the requested names below the root"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_key_specs::expect_static_work_entry_key_lookup_error::to_keeps_the_requested_names_below_the_site_root",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+        let Ok((probe, lineage)) = found else {
+            return Self {
+                keys: vec![(own, requested.to_path_buf())],
+            };
+        };
+'''
+replace = '''
+        let Ok((probe, lineage)) = found else {
+            return Self {
+                keys: vec![(own, PathBuf::from(name))],
+            };
+        };
+'''

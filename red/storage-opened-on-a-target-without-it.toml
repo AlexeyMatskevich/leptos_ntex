@@ -1,4 +1,4 @@
-about = "Storage::open_on ignores `supported`, so with `supported` unset it creates the absent site root and its control record and returns the storage"
+about = "the installation of a policy ignores `supported`, so with `supported` unset it creates the absent site root and its control record and returns the storage"
 spec = "src/static_routes/storage_specs.rs"
 target = "lib"
 fails = [
@@ -6,10 +6,10 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes/storage.rs"
-find = """        if !supported {
-            return Err(StaticStorageError::UnsupportedPlatform.into());
-        }
-"""
-replace = """        let _ = supported;
-"""
+file = "src/static_routes/policy.rs"
+find = '''
+            if !supported {
+'''
+replace = '''
+            if false && !supported {
+'''

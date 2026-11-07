@@ -16,4 +16,4 @@ fails = [
 [[edit]]
 file = "src/static_routes/generation.rs"
 find = "            let captured = parts.0.read().or_poisoned().clone();\n"
-replace = "            let captured = parts.0.read().or_poisoned().clone();\n            let _ = std::fs::remove_file(std::path::Path::new(&*template.options.site_root).join(template.artifact.file().as_path()));\n"
+replace = "            let captured = parts.0.read().or_poisoned().clone();\n            let _ = std::fs::remove_file(destination.file_path());\n"

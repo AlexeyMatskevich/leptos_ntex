@@ -1,9 +1,16 @@
-about = "a static namespace keeps the prefix that a parent-directory component exposes unresolved"
-spec = "tests/static_work_identity.rs"
-target = "static_work_identity"
-fails = ["parent_alias::expect_static_work_parent_alias::to_reuses_subscription_after_missing_parent_creation"]
+about = "Place::of keeps a prefix that a `..` exposes unresolved, so a `..` after it takes back the name of the symlink instead of going up from its target"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_resolved_site_root::when_a_spelling_through_a_missing_directory_and_the_parent_of_a_symlink_is_given::to_is_the_living_root",
+]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        if let Ok(canonical) = namespace.canonicalize() {\n            namespace = canonical;\n        }\n"
-replace = ""
+find = '''
+            if let Ok(canonical) = anchored.canonicalize() {
+                anchored = canonical;
+            }
+'''
+replace = '''
+'''

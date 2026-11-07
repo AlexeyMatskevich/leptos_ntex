@@ -40,9 +40,18 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-        Ok(cell.get_or_init(|| root).clone())
-"""
-replace = """
-        Ok(root)
-"""
+find = '''
+            Resolution::Open(root, ()) => Resolution::Open(cell.get_or_init(|| root).clone(), ()),
+'''
+replace = '''
+            Resolution::Open(root, ()) => Resolution::Open(root, ()),
+'''
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = '''
+        Ok(cell.get_or_init(|| Arc::new(directory)).clone())
+'''
+replace = '''
+        Ok(Arc::new(directory))
+'''

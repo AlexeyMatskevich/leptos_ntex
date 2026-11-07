@@ -1,4 +1,4 @@
-about = "the directories of a site root that are missing are made before the directories above it are checked for a policy, so an installation or a publication without a policy that a managed directory above the root refuses leaves those directories inside it"
+about = "Place::make makes the missing directories of a site root before its precheck looks for a policy in the directories above it, so an installation or a publication without a policy that a managed directory above the root refuses leaves those directories inside it"
 spec = "src/static_routes/storage_specs.rs"
 target = "lib"
 fails = [
@@ -8,5 +8,13 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        precheck(&existing, &missing)?;\n        if !missing.is_empty() {\n            fs::create_dir_all(path)?;\n        }\n"
-replace = "        if !missing.is_empty() {\n            fs::create_dir_all(path)?;\n        }\n        precheck(&existing, &missing)?;\n"
+find = '''
+        precheck(&self.existing, &self.missing)?;
+        let path = self.path();
+        fs::create_dir_all(&path)?;
+'''
+replace = '''
+        let path = self.path();
+        fs::create_dir_all(&path)?;
+        precheck(&self.existing, &self.missing)?;
+'''

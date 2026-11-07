@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::entry::{Admission, Refusal, Reply};
-use crate::fs_boundary::{OpenFault, RootCell, SiteRoot};
+use crate::fs_boundary::{Directory, DirectoryCell, OpenFault, Resolution, RootCell, SiteRoot};
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::representation::{Conditions, Representation, decide, respond};
 use crate::response::{ResponseOptions, ResponseParts};
@@ -97,7 +97,7 @@ where
     let dir = PathBuf::from(&*options.site_root).join(pkg_segment);
     // The served directory, which the first request that resolves it keeps
     // for the requests after it.
-    let canon_root: Arc<RootCell> = Arc::default();
+    let canon_root: Arc<DirectoryCell> = Arc::default();
     let scope = ntex::web::scope(prefix);
     let route = crate::entry::plain_route::<Err, _, _, _>(
         crate::entry::Methods::GetAndHead,
@@ -107,7 +107,8 @@ where
             async move {
                 let raw_path = package_tail(&req).to_owned();
                 let encodings = accepted_encodings(&req);
-                match look_up(canon_root, &dir, raw_path, depth, encodings).await {
+                let served = Source::Package(canon_root, dir.clone());
+                match look_up(served, raw_path, depth, encodings).await {
                     Asset::Found(opened) => serve(*opened, &req, None),
                     Asset::Missing => Reply::refused(Refusal::NotFound, None),
                     Asset::NotAcceptable => Reply::refused(Refusal::NotAcceptable, None),
@@ -376,33 +377,51 @@ impl Asset {
     }
 }
 
+/// The directory that a route of this module serves files from.
+enum Source {
+    /// The site root at the path, which the cell keeps as
+    /// [`SiteRoot::held`] says.
+    Site(Arc<RootCell>, PathBuf),
+    /// The package directory at the path, which the cell keeps as
+    /// [`Directory::held`] says.
+    Package(Arc<DirectoryCell>, PathBuf),
+}
+
 /// The lookup of `raw_path`, the percent-encoded part of the path of a
-/// request below `dir`, a directory `depth` components below the site root,
-/// for `encodings`, in a blocking task that [`blocking`] runs:
-/// [`Asset::Missing`] when [`AssetPath::parse`] refuses `raw_path`;
-/// [`Asset::of_fault`] of the error of [`SiteRoot::held`] for `cell` and
-/// `dir`, which [`OpenFault::of`] classifies; otherwise [`open_asset`] in
-/// the root that it gives. When [`blocking`] gives its error, an
-/// [`Incomplete`], the lookup is [`Asset::Failed`] with it.
+/// request below the directory of `served`, a directory `depth` components
+/// below the site root, for `encodings`, in a blocking task that
+/// [`blocking`] runs: [`Asset::Missing`] when [`AssetPath::parse`] refuses
+/// `raw_path`. For [`Source::Site`], [`open_asset`] in the directory of the
+/// root that [`SiteRoot::held`] gives, [`Asset::Missing`] for
+/// [`Resolution::Missing`], and [`Asset::of_fault`] of its error, which
+/// [`OpenFault::of`] classifies. For [`Source::Package`], [`open_asset`] in
+/// the directory that [`Directory::held`] gives, and [`Asset::of_fault`] of
+/// its error, which [`OpenFault::of`] classifies. When [`blocking`] gives
+/// its error, an [`Incomplete`], the lookup is [`Asset::Failed`] with it.
 ///
 /// [`AssetPath::parse`]: crate::path::AssetPath::parse
 /// [`blocking`]: crate::static_routes::blocking
 /// [`Incomplete`]: crate::static_routes::Incomplete
 async fn look_up(
-    cell: Arc<RootCell>,
-    dir: &Path,
+    served: Source,
     raw_path: String,
     depth: usize,
     encodings: AcceptedEncodings,
 ) -> Asset {
-    let dir = dir.to_path_buf();
     crate::static_routes::blocking("file lookup", move || {
         let Ok(asset) = crate::path::AssetPath::parse(&raw_path, depth) else {
             return Asset::Missing;
         };
-        match SiteRoot::held(&cell, &dir) {
-            Ok(root) => open_asset(&root, &asset, encodings),
-            Err(error) => Asset::of_fault(OpenFault::of(error)),
+        match served {
+            Source::Site(cell, path) => match SiteRoot::held(&cell, &path) {
+                Ok(Resolution::Open(root, ())) => open_asset(root.directory(), &asset, encodings),
+                Ok(Resolution::Missing(_)) => Asset::Missing,
+                Err(error) => Asset::of_fault(OpenFault::of(error)),
+            },
+            Source::Package(cell, path) => match Directory::held(&cell, &path) {
+                Ok(directory) => open_asset(&directory, &asset, encodings),
+                Err(error) => Asset::of_fault(OpenFault::of(error)),
+            },
         }
     })
     .await
@@ -437,18 +456,18 @@ fn unserved(req: &HttpRequest, dir: &Path, error: &io::Error) -> Reply {
 /// The precompressed siblings of the file come first, in the order of
 /// [`precompressed_preference`], other than a sibling whose weight is below
 /// an explicit weight of `identity`: the first sibling that opens ends the
-/// search. A sibling for which [`SiteRoot::sibling`] or
+/// search. A sibling for which [`Directory::sibling`] or
 /// [`Located::open`](crate::fs_boundary::Located::open) gives
 /// [`OpenFault::Absent`] or [`OpenFault::Refused`] is passed over. When each
 /// of these siblings is passed over, the lookup is [`Asset::NotAcceptable`]
 /// if the request refuses `identity`, and otherwise the file itself.
 ///
 /// [`Asset::of_fault`] gives the lookup for an [`OpenFault`] of
-/// [`SiteRoot::locate`] of the file and of the open of the file, and for an
+/// [`Directory::locate`] of the file and of the open of the file, and for an
 /// [`OpenFault::Failed`] of a sibling. An error of
 /// [`Representation::of_file`] is [`Asset::Failed`].
 fn open_asset(
-    root: &SiteRoot,
+    root: &Directory,
     asset: &crate::path::AssetPath,
     accepted_encodings: AcceptedEncodings,
 ) -> Asset {
@@ -836,8 +855,7 @@ async fn site_file(
     canon_root: &Arc<RootCell>,
 ) -> Asset {
     look_up(
-        canon_root.clone(),
-        Path::new(&*options.site_root),
+        Source::Site(canon_root.clone(), PathBuf::from(&*options.site_root)),
         req.uri().path().to_owned(),
         0,
         accepted_encodings(req),

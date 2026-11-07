@@ -71,7 +71,7 @@ async fn publish_page(
         .build();
     let response = ResponseOptions::default();
     response.set_status(status);
-    write_static_route_managed(
+    write_at_site_root(
         &options,
         Some(response),
         "/page".into(),

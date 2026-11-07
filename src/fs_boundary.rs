@@ -1,4 +1,4 @@
-//! Filesystem operations anchored to an opened site directory.
+//! Filesystem operations anchored to an opened directory.
 
 use cap_std::{
     ambient_authority,
@@ -8,178 +8,438 @@ use or_poisoned::OrPoisoned;
 use std::{
     collections::HashMap,
     ffi::OsString,
-    fmt, fs, io,
+    fmt, fs,
+    hash::{Hash, Hasher},
+    io,
     path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
 };
 
-/// An opened site root: the directory capability through which the files
-/// below the root are opened, the canonical path of the root, and the
-/// paths that named the root when it was opened or returned.
+/// A directory opened through a capability: the capability through which
+/// the files below it are opened, its canonical path, and the paths that
+/// named it when it was opened. Which directory it holds is what the
+/// function that opened it says.
 #[derive(Debug)]
-pub(crate) struct SiteRoot {
+pub(crate) struct Directory {
     dir: Dir,
     canonical: PathBuf,
-    /// The spellings of the root that [`SiteRoot::resolve`] names.
+    /// The spellings of the directory that [`Directory::spelled`] reads.
     spellings: Mutex<Vec<PathBuf>>,
 }
 
-/// The number of symlinks that [`SiteRoot::resolved`] follows for one
+/// The site root that a `site_root` path names, as [`SiteRoot::of_with`]
+/// opened it: the [`Directory`] of the root.
+#[derive(Debug)]
+pub(crate) struct SiteRoot {
+    directory: Directory,
+}
+
+/// The number of symlinks that [`Directory::resolved`] follows for one
 /// path.
 const LINKS: usize = 40;
 
-/// The site roots that [`SiteRoot::resolve`] opened, by the path that it
-/// was given and by the canonical path of the root. An entry gives its root
-/// while an `Arc` of the root lives.
+/// The site roots that [`SiteRoot::of_with`] opened, by the path that
+/// named them and by the [`crate::platform::DirIdentity`] of their
+/// directory. An entry gives its root while an `Arc` of the root lives.
+///
+/// The lock of [`ROOTS`] is taken before the lock of the uses of site roots
+/// by static policies, and never while that lock is held; nothing under it
+/// reads or changes the file system.
 #[derive(Default)]
 struct Roots {
     by_configured: HashMap<PathBuf, Weak<SiteRoot>>,
-    by_canonical: HashMap<PathBuf, Weak<SiteRoot>>,
+    by_identity: HashMap<crate::platform::DirIdentity, Weak<SiteRoot>>,
 }
 
 impl Roots {
-    /// The root of the entry of `path` by the path that it was given, while
-    /// an `Arc` of the root lives.
+    /// The root of the entry of `path` by the path that named it, while an
+    /// `Arc` of the root lives.
     fn kept(&self, path: &Path) -> Option<Arc<SiteRoot>> {
         self.by_configured.get(path).and_then(Weak::upgrade)
+    }
+
+    /// The root that `path` names after `directory`, with `identity`, was
+    /// opened for it: the root of `path` while one lives; otherwise the
+    /// root of `identity` while one lives, which takes the spellings of
+    /// `directory`; otherwise a new root of `directory`. The root becomes
+    /// the root of `path`.
+    fn register(
+        &mut self,
+        path: &Path,
+        directory: Directory,
+        identity: crate::platform::DirIdentity,
+    ) -> Arc<SiteRoot> {
+        if let Some(root) = self.kept(path) {
+            return root;
+        }
+        self.by_configured.retain(|_, root| root.strong_count() > 0);
+        self.by_identity.retain(|_, root| root.strong_count() > 0);
+        let root = match self.by_identity.get(&identity).and_then(Weak::upgrade) {
+            Some(root) => {
+                root.directory.adopt(directory);
+                root
+            }
+            None => {
+                let root = Arc::new(SiteRoot { directory });
+                self.by_identity.insert(identity, Arc::downgrade(&root));
+                root
+            }
+        };
+        self.by_configured
+            .insert(path.to_path_buf(), Arc::downgrade(&root));
+        root
     }
 }
 
 static ROOTS: LazyLock<Mutex<Roots>> = LazyLock::new(Mutex::default);
 
-/// Where a handler keeps the site root that [`SiteRoot::held`] resolved for
+/// Where a handler keeps the site root that [`SiteRoot::held`] opened for
 /// it.
 pub(crate) type RootCell = OnceLock<Arc<SiteRoot>>;
 
+/// What [`SiteRoot::of_with`] found for a path: the site root that the
+/// path names, with what the claim took for it, or the [`Place`] of a root
+/// whose directory does not exist.
+pub(crate) enum Resolution<T = ()> {
+    Open(Arc<SiteRoot>, T),
+    Missing(Place),
+}
+
 impl SiteRoot {
-    /// The site root at `path`: the root that a call returned for `path`,
-    /// while an `Arc` of it lives. Otherwise it canonicalizes `path` and
-    /// returns the root whose canonical path that is, while an `Arc` of one
-    /// lives, and else opens the directory and returns it as a new root. A
-    /// failure keeps nothing. The spellings of a root are its canonical path
-    /// and, for each `path` that a call canonicalized to open or return the
-    /// root, the path that [`std::path::absolute`] gives for `path`.
-    /// Blocking I/O.
-    pub(crate) fn resolve(path: &Path) -> io::Result<Arc<Self>> {
-        if let Some(root) = ROOTS.lock().or_poisoned().kept(path) {
-            return Ok(root);
-        }
-        #[cfg(test)]
-        crate::checkpoint::blocking(
-            crate::checkpoint::BlockingStep::SiteRootOpening,
-            crate::checkpoint::Key::path(path),
-        )?;
-        // The directory is opened without the lock, so another call for
-        // `path` can return before the lock is taken again.
-        let opened = Self::open(path);
-        let mut roots = ROOTS.lock().or_poisoned();
-        if let Some(root) = roots.kept(path) {
-            return Ok(root);
-        }
-        let opened = opened?;
-        roots
-            .by_configured
-            .retain(|_, root| root.strong_count() > 0);
-        roots.by_canonical.retain(|_, root| root.strong_count() > 0);
-        let root = match roots
-            .by_canonical
-            .get(&opened.canonical)
-            .and_then(Weak::upgrade)
+    /// The site root that `path` names, and what `claim` takes for it.
+    ///
+    /// While an `Arc` of the root that a call returned for `path` lives,
+    /// that root. Otherwise [`Place::of`] of `path`: when its missing names
+    /// are not empty, [`Resolution::Missing`] with it, and nothing is kept;
+    /// otherwise the directory of the place is opened, and the root of
+    /// `path` is the root of another path whose directory has the identity
+    /// of that directory, while an `Arc` of one lives, or else a new root
+    /// of the directory. When the place or the open fails, the
+    /// root that a call returned for `path` meanwhile is the root, while an
+    /// `Arc` of it lives, and otherwise the error is the error of this
+    /// function and nothing is kept.
+    ///
+    /// `claim` runs once, for the root that this returns, under the lock
+    /// under which the root becomes the root of `path`; its error is the
+    /// error of this function. The spellings of a root are the canonical
+    /// path of its directory and, for each path that names it, the path
+    /// that [`std::path::absolute`] gives for that path. Blocking I/O.
+    pub(crate) fn of_with<T, E: From<io::Error>>(
+        path: &Path,
+        claim: impl Fn(&Arc<Self>) -> Result<T, E>,
+    ) -> Result<Resolution<T>, E> {
         {
-            Some(root) => {
-                let mut spellings = root.spellings.lock().or_poisoned();
-                for spelling in opened
-                    .spellings
-                    .into_inner()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                {
-                    if !spellings.contains(&spelling) {
-                        spellings.push(spelling);
+            let roots = ROOTS.lock().or_poisoned();
+            if let Some(root) = roots.kept(path) {
+                let claimed = claim(&root)?;
+                return Ok(Resolution::Open(root, claimed));
+            }
+        }
+        let opened = Place::of(path).and_then(|place| {
+            if !place.missing.is_empty() {
+                return Ok(Err(place));
+            }
+            #[cfg(test)]
+            crate::checkpoint::blocking(
+                crate::checkpoint::BlockingStep::SiteRootOpening,
+                crate::checkpoint::Key::path(path),
+            )?;
+            Directory::opened(&place.existing, path).map(Ok)
+        });
+        match opened {
+            Ok(Ok(opened)) => {
+                let (root, claimed) = settle(path, Ok(opened), &claim)?;
+                Ok(Resolution::Open(root, claimed))
+            }
+            Ok(Err(place)) => {
+                let roots = ROOTS.lock().or_poisoned();
+                match roots.kept(path) {
+                    Some(root) => {
+                        let claimed = claim(&root)?;
+                        Ok(Resolution::Open(root, claimed))
                     }
+                    None => Ok(Resolution::Missing(place)),
                 }
-                drop(spellings);
-                root
             }
-            None => {
-                let root = Arc::new(opened);
-                roots
-                    .by_canonical
-                    .insert(root.canonical.clone(), Arc::downgrade(&root));
-                root
+            Err(error) => {
+                let (root, claimed) = settle(path, Err(error), &claim)?;
+                Ok(Resolution::Open(root, claimed))
             }
-        };
-        roots
-            .by_configured
-            .insert(path.to_path_buf(), Arc::downgrade(&root));
-        Ok(root)
+        }
     }
 
-    /// [`SiteRoot::resolve`] of `path`, where `precheck` decides first
-    /// whether the root may be used, and the directories of `path` that do
-    /// not exist are made before the root is resolved. When
-    /// [`SiteRoot::resolve`] keeps a root for `path`, `precheck` gets the
-    /// canonical path of that root and no names, and this returns that root.
-    /// Otherwise `precheck` gets the canonical path and the names after it
-    /// that [`canonicalize_existing_prefix`] gives for `path`, taking the
-    /// error kind `NotFound` for a name that does not exist. Nothing is
-    /// made when that canonicalization or `precheck` fails. Blocking I/O.
-    pub(crate) fn resolve_or_create<E: From<io::Error>>(
+    /// [`SiteRoot::of_with`] of `path` with a claim that takes nothing.
+    /// Blocking I/O.
+    pub(crate) fn of(path: &Path) -> io::Result<Resolution> {
+        Self::of_with(path, |_| Ok::<_, io::Error>(()))
+    }
+
+    /// The site root that `path` names, made when its directory does not
+    /// exist, and what `claim` takes for it: for
+    /// [`Resolution::Open`] of [`SiteRoot::of_with`] of `path` and `claim`,
+    /// that root after `precheck` of the canonical path of its directory
+    /// and no names; for [`Resolution::Missing`], [`Place::make`] of that
+    /// place with `precheck` and `claim`. An error of `precheck` drops what
+    /// `claim` took. Blocking I/O.
+    pub(crate) fn made<T, E: From<io::Error>>(
         path: &Path,
         precheck: impl FnOnce(&Path, &[OsString]) -> Result<(), E>,
-    ) -> Result<Arc<Self>, E> {
-        let kept = ROOTS.lock().or_poisoned().kept(path);
-        if let Some(root) = kept {
-            precheck(&root.canonical, &[])?;
-            return Ok(root);
+        claim: impl Fn(&Arc<Self>) -> Result<T, E>,
+    ) -> Result<(Arc<Self>, T), E> {
+        match Self::of_with(path, &claim)? {
+            Resolution::Open(root, claimed) => {
+                precheck(&root.directory.canonical, &[])?;
+                Ok((root, claimed))
+            }
+            Resolution::Missing(place) => place.make(precheck, claim),
         }
-        let (existing, missing) =
-            canonicalize_existing_prefix(path, |error| error.kind() == io::ErrorKind::NotFound)?;
-        precheck(&existing, &missing)?;
-        if !missing.is_empty() {
-            fs::create_dir_all(path)?;
-        }
-        Ok(Self::resolve(path)?)
     }
 
-    /// The root in `cell`; when `cell` holds none, [`SiteRoot::resolve`] of
-    /// `path`, which `cell` keeps when it succeeds. Blocking I/O.
-    pub(crate) fn held(cell: &RootCell, path: &Path) -> io::Result<Arc<Self>> {
+    /// The root in `cell`; when `cell` holds none, [`SiteRoot::of`] of
+    /// `path`, whose root `cell` keeps. Blocking I/O.
+    pub(crate) fn held(cell: &RootCell, path: &Path) -> io::Result<Resolution> {
         if let Some(root) = cell.get() {
-            return Ok(root.clone());
+            return Ok(Resolution::Open(root.clone(), ()));
         }
-        let root = Self::resolve(path)?;
-        Ok(cell.get_or_init(|| root).clone())
-    }
-
-    fn open(root: &Path) -> io::Result<Self> {
-        let canonical = root.canonicalize()?;
-        let dir = Dir::open_ambient_dir(&canonical, ambient_authority())?;
-        let mut spellings = vec![canonical.clone()];
-        let configured = std::path::absolute(root)?;
-        if configured != canonical {
-            spellings.push(configured);
-        }
-        Ok(Self {
-            dir,
-            canonical,
-            spellings: Mutex::new(spellings),
+        Ok(match Self::of(path)? {
+            Resolution::Open(root, ()) => Resolution::Open(cell.get_or_init(|| root).clone(), ()),
+            missing @ Resolution::Missing(_) => missing,
         })
     }
 
-    /// The canonical path of the root, by which the pause points of test
-    /// builds name the reads below it.
-    #[cfg(test)]
+    /// The site root whose directory has `identity`, while an `Arc` of it
+    /// lives.
+    pub(crate) fn living(identity: &crate::platform::DirIdentity) -> Option<Arc<Self>> {
+        ROOTS
+            .lock()
+            .or_poisoned()
+            .by_identity
+            .get(identity)
+            .and_then(Weak::upgrade)
+    }
+
+    /// The directory of the root.
+    pub(crate) fn directory(&self) -> &Directory {
+        &self.directory
+    }
+}
+
+/// The root of `path` under the lock of [`ROOTS`]: the root of `path`
+/// while one lives, otherwise [`Roots::register`] of what `opened` opened,
+/// whose error is the error of this function; and `claim` of that root,
+/// under the same lock.
+fn settle<T, E: From<io::Error>>(
+    path: &Path,
+    opened: io::Result<(Directory, crate::platform::DirIdentity)>,
+    claim: impl Fn(&Arc<SiteRoot>) -> Result<T, E>,
+) -> Result<(Arc<SiteRoot>, T), E> {
+    let mut roots = ROOTS.lock().or_poisoned();
+    let root = match roots.kept(path) {
+        Some(root) => root,
+        None => {
+            let (directory, identity) = opened?;
+            roots.register(path, directory, identity)
+        }
+    };
+    let claimed = claim(&root)?;
+    Ok((root, claimed))
+}
+
+#[cfg(test)]
+impl SiteRoot {
+    /// The site root at `path` for a specification: the root of
+    /// [`Resolution::Open`] of [`SiteRoot::of`] of `path`, and the error of
+    /// the kind `NotFound` for [`Resolution::Missing`]. Blocking I/O.
+    pub(crate) fn existing(path: &Path) -> io::Result<Arc<Self>> {
+        match Self::of(path)? {
+            Resolution::Open(root, ()) => Ok(root),
+            Resolution::Missing(_) => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+}
+
+/// Where the directory of a site root that does not exist would be: the
+/// canonical path of the longest prefix of the path that exists, and the
+/// names after it, which do not exist.
+#[derive(Debug)]
+pub(crate) struct Place {
+    existing: PathBuf,
+    missing: Vec<OsString>,
+    /// The path for which this place was found.
+    configured: PathBuf,
+}
+
+impl Place {
+    /// The place that `path` names: [`canonicalize_existing_prefix`] of
+    /// `path`, taking the error kind `NotFound` for a name that does not
+    /// exist, and the names after that prefix applied to it in order: a
+    /// `..` removes the last name, a `.` is skipped, and after each name
+    /// the path is canonicalized again when it resolves. Of the path that
+    /// this gives, [`canonicalize_existing_prefix`] again gives the
+    /// existing prefix and the missing names. Another error of a
+    /// canonicalization is the error of this function. Blocking I/O.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the place of a site_root path is where the path is resolved into a site root"
+    )]
+    fn of(path: &Path) -> io::Result<Self> {
+        let not_found = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+        let (existing, names) = canonicalize_existing_prefix(path, not_found)?;
+        let mut anchored = existing;
+        for name in &names {
+            if name == ".." {
+                anchored.pop();
+            } else if name != "." {
+                anchored.push(name);
+            }
+            // A `..` can expose an existing directory followed by more
+            // names; each exposed prefix is resolved before it is extended.
+            if let Ok(canonical) = anchored.canonicalize() {
+                anchored = canonical;
+            }
+        }
+        let (existing, missing) = canonicalize_existing_prefix(&anchored, not_found)?;
+        Ok(Self {
+            existing,
+            missing,
+            configured: path.to_path_buf(),
+        })
+    }
+
+    /// The path of the directory of the place.
+    fn path(&self) -> PathBuf {
+        let mut path = self.existing.clone();
+        path.extend(&self.missing);
+        path
+    }
+
+    /// Makes the directory of the place and returns its site root, with
+    /// what `claim` takes for it. `precheck` gets the existing prefix and
+    /// the missing names first, and nothing is made when it fails; then the
+    /// missing directories are made, and the directory is opened and
+    /// becomes the root of the path of the place as [`SiteRoot::of_with`]
+    /// says, with `claim` under the same lock. Blocking I/O.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the directory of a site root that does not exist is made here"
+    )]
+    pub(crate) fn make<T, E: From<io::Error>>(
+        self,
+        precheck: impl FnOnce(&Path, &[OsString]) -> Result<(), E>,
+        claim: impl Fn(&Arc<SiteRoot>) -> Result<T, E>,
+    ) -> Result<(Arc<SiteRoot>, T), E> {
+        precheck(&self.existing, &self.missing)?;
+        let path = self.path();
+        fs::create_dir_all(&path)?;
+        #[cfg(test)]
+        crate::checkpoint::blocking(
+            crate::checkpoint::BlockingStep::SiteRootOpening,
+            crate::checkpoint::Key::path(&self.configured),
+        )?;
+        settle(
+            &self.configured,
+            Directory::opened(&path, &self.configured),
+            claim,
+        )
+    }
+
+    /// The error of the lookup of the names of the page file `file` when
+    /// its kind is `InvalidFilename`; `None` when the lookup succeeds or
+    /// fails with an error of another kind. Each name of `file` in order is
+    /// looked up, without following a link, in the existing prefix of the
+    /// place, opened with ambient authority; a lookup that fails with the
+    /// kind `NotFound` goes on to the next name, and a lookup that fails
+    /// with another kind ends the lookup with its error. `None` also when
+    /// the existing prefix is not opened. Blocking I/O.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the names of a page are looked up on the volume of a site root that does not exist"
+    )]
+    pub(crate) fn unstorable(&self, file: &crate::path::Relative) -> Option<io::Error> {
+        let dir = Dir::open_ambient_dir(&self.existing, ambient_authority()).ok()?;
+        let looked_up =
+            file.as_path()
+                .iter()
+                .try_for_each(|name| match dir.symlink_metadata(name) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    looked_up => looked_up.map(drop),
+                });
+        match looked_up {
+            Err(error) if error.kind() == io::ErrorKind::InvalidFilename => Some(error),
+            Ok(()) | Err(_) => None,
+        }
+    }
+}
+
+/// Where the route of a package directory keeps the directory that
+/// [`Directory::held`] opened for it.
+pub(crate) type DirectoryCell = OnceLock<Arc<Directory>>;
+
+impl Directory {
+    /// The directory at `at`, opened: its canonical path, and the
+    /// capability of the directory at that path, opened with ambient
+    /// authority. Its spellings are the canonical path and the path that
+    /// [`std::path::absolute`] gives for `configured`. With the
+    /// [`crate::platform::DirIdentity`] of the opened directory. Blocking
+    /// I/O.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a directory is opened here from the path that names it"
+    )]
+    fn opened(at: &Path, configured: &Path) -> io::Result<(Self, crate::platform::DirIdentity)> {
+        let canonical = at.canonicalize()?;
+        let dir = Dir::open_ambient_dir(&canonical, ambient_authority())?;
+        let identity = crate::platform::dir_identity(&dir, &canonical)?;
+        let mut spellings = vec![canonical.clone()];
+        let configured = std::path::absolute(configured)?;
+        if configured != canonical {
+            spellings.push(configured);
+        }
+        let directory = Self {
+            dir,
+            canonical,
+            spellings: Mutex::new(spellings),
+        };
+        Ok((directory, identity))
+    }
+
+    /// Adds the spellings of `other` that this directory does not have.
+    fn adopt(&self, other: Self) {
+        let mut spellings = self.spellings.lock().or_poisoned();
+        for spelling in other
+            .spellings
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            if !spellings.contains(&spelling) {
+                spellings.push(spelling);
+            }
+        }
+    }
+
+    /// The package directory at `path`: the directory in `cell`; when
+    /// `cell` holds none, the directory at `path`, opened, which `cell`
+    /// keeps. A failure keeps nothing. Blocking I/O.
+    pub(crate) fn held(cell: &DirectoryCell, path: &Path) -> io::Result<Arc<Self>> {
+        if let Some(directory) = cell.get() {
+            return Ok(directory.clone());
+        }
+        let (directory, _) = Self::opened(path, path)?;
+        Ok(cell.get_or_init(|| Arc::new(directory)).clone())
+    }
+
+    /// The canonical path of the directory.
     pub(crate) fn canonical(&self) -> &Path {
         &self.canonical
     }
 
-    /// The directory of the root.
+    /// The capability of the directory.
     pub(crate) fn dir(&self) -> &Dir {
         &self.dir
     }
 
     /// The directories of `relative` below the root, other than the last
-    /// name, each opened at its path below the root as [`SiteRoot::below`]
+    /// name, each opened at its path below the root as [`Directory::below`]
     /// runs a step, in order while they exist. The first directory that
     /// does not exist ends the walk: [`Probe::missing`] holds its name and
     /// the names after it. A failure of an open other than `NotFound` ends
@@ -223,28 +483,35 @@ impl SiteRoot {
     /// [`Probe::deepest`] of `probe` and each directory below the root that
     /// holds it, outermost first; none when it is the root. The path of
     /// [`Probe::deepest`] below the root is canonicalized through the
-    /// capability as [`SiteRoot::below`] runs a step, and each directory
+    /// capability as [`Directory::below`] runs a step, and each directory
     /// that a name of the canonical path ends is opened through the
     /// capability.
     pub(crate) fn ancestry(&self, probe: &Probe) -> io::Result<Vec<Dir>> {
+        self.lineage(probe)
+            .map(|lineage| lineage.into_iter().map(|(_, dir)| dir).collect())
+    }
+
+    /// [`Directory::ancestry`] of `probe`, each directory with the name
+    /// that ends it in the canonical path.
+    pub(crate) fn lineage(&self, probe: &Probe) -> io::Result<Vec<(OsString, Dir)>> {
         if probe.path.as_os_str().is_empty() {
             return Ok(Vec::new());
         }
         let canonical = self.below(&probe.path, |path| self.dir.canonicalize(path))?;
         let mut path = PathBuf::new();
-        let mut ancestry = Vec::new();
+        let mut lineage = Vec::new();
         for component in canonical.components() {
             if let Component::Normal(name) = component {
                 path.push(name);
-                ancestry.push(self.dir.open_dir(&path)?);
+                lineage.push((name.to_os_string(), self.dir.open_dir(&path)?));
             }
         }
-        Ok(ancestry)
+        Ok(lineage)
     }
 
     /// The directory that holds the last name of `relative` and that name:
     /// the directories of `relative` below the root are opened in order,
-    /// each at its path below the root as [`SiteRoot::below`] runs a step,
+    /// each at its path below the root as [`Directory::below`] runs a step,
     /// and each is first made by `make` with the directory opened before it
     /// and its name; an error of `make` of the kind
     /// [`io::ErrorKind::AlreadyExists`] is passed over.
@@ -271,7 +538,7 @@ impl SiteRoot {
 
     /// `step` at `path`, a path below the root. When it fails with an error
     /// for which [`escapes`] holds, `step` runs again at the path that
-    /// [`SiteRoot::resolved`] gives for `path`; the error of that
+    /// [`Directory::resolved`] gives for `path`; the error of that
     /// resolution is the error of this function.
     fn below<T>(&self, path: &Path, step: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
         match step(path) {
@@ -290,7 +557,7 @@ impl SiteRoot {
     /// name taken, and a symlink is replaced by its target, which is read
     /// through the capability. A relative target stands in the place of the
     /// symlink. An absolute target that one of the spellings of the root
-    /// (see [`SiteRoot::resolve`]) is a prefix of, by components, stands for
+    /// (see [`Directory::opened`]) is a prefix of, by components, stands for
     /// the names after the longest such spelling, taken from the root. The
     /// path of the root itself is `.`.
     ///
@@ -356,14 +623,14 @@ impl SiteRoot {
     /// The directory of the entry is opened through the capability of the
     /// root, and the entry is looked at without being followed; an entry
     /// that is a symlink stands for its target, which the capability
-    /// resolves. These steps run at the path as [`SiteRoot::below`] runs a
+    /// resolves. These steps run at the path as [`Directory::below`] runs a
     /// step. [`OpenFault::of`] classifies the error of the step that fails.
     pub(crate) fn locate(&self, relative: &crate::path::Relative) -> Result<Located, OpenFault> {
         self.locate_path(relative.as_path())
     }
 
     /// The regular file `<name>.<extension>` next to the file of `located`,
-    /// found as [`SiteRoot::locate`] finds a file.
+    /// found as [`Directory::locate`] finds a file.
     pub(crate) fn sibling(&self, located: &Located, extension: &str) -> Result<Located, OpenFault> {
         let mut path = located.entry.clone().into_os_string();
         path.push(".");
@@ -412,7 +679,7 @@ impl SiteRoot {
     }
 }
 
-/// What [`SiteRoot::probe`] found of the directories of a path.
+/// What [`Directory::probe`] found of the directories of a path.
 pub(crate) struct Probe {
     /// The last directory of the path that exists, or the root.
     pub(crate) deepest: Dir,
@@ -431,7 +698,7 @@ fn push_names(names: &mut Vec<OsString>, path: &Path) {
     names[start..].reverse();
 }
 
-/// The error of a path that leads out of the site root, for which
+/// The error of a path that leads out of the directory, for which
 /// [`escapes`] holds.
 fn escape() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "file escapes site_root")
@@ -443,68 +710,38 @@ fn directories_of(relative: &crate::path::Relative) -> io::Result<Vec<OsString>>
     Ok(parent.iter().map(std::ffi::OsStr::to_os_string).collect())
 }
 
-/// The identity of a site root by which a static runtime keeps the policy
-/// bound for it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct RootKey(PathBuf);
+/// The key of a site root by which the uses of the root are kept: the
+/// root itself, compared by its address. A key holds its root.
+#[derive(Clone, Debug)]
+pub(crate) struct RootKey(Arc<SiteRoot>);
 
 impl RootKey {
-    /// The key of the site root at `path`: the canonical path of the root
-    /// that [`SiteRoot::resolve`] keeps for `path`, while an `Arc` of it
-    /// lives; otherwise the path that [`anchored`] gives for `path`, taking
-    /// the error kind `NotFound` for a name that does not exist. Another
-    /// error of that canonicalization is the error of this function.
-    /// Blocking I/O.
-    pub(crate) fn of(path: &Path) -> io::Result<Self> {
-        if let Some(root) = ROOTS.lock().or_poisoned().kept(path) {
-            return Ok(Self::of_root(&root));
-        }
-        anchored(path, |error| error.kind() == io::ErrorKind::NotFound).map(Self)
+    /// The key of `root`.
+    pub(crate) fn of_root(root: &Arc<SiteRoot>) -> Self {
+        Self(root.clone())
     }
 
-    /// The key of `root`: its canonical path.
-    pub(crate) fn of_root(root: &SiteRoot) -> Self {
-        Self(root.canonical.clone())
-    }
-
-    /// The key that [`RootKey::of`] gives, without a kept root, for a path
-    /// whose [`canonicalize_existing_prefix`] gives `existing` and `missing`.
-    /// Blocking I/O.
-    pub(crate) fn of_prefix(existing: &Path, missing: &[OsString]) -> Self {
-        Self(anchor_names(existing.to_path_buf(), missing))
+    /// The root of the key.
+    pub(crate) fn root(&self) -> &Arc<SiteRoot> {
+        &self.0
     }
 }
 
-/// The canonical path of the longest prefix of `path` that
-/// [`canonicalize_existing_prefix`] resolves while `retry` accepts the
-/// failure, with the names after it appended in order: a `..` removes the
-/// last name, and a `.` is skipped. After each name, the path is
-/// canonicalized again when it resolves, so a `..` that exposes an
-/// existing directory continues from its canonical path.
-pub(crate) fn anchored(path: &Path, retry: impl Fn(&io::Error) -> bool) -> io::Result<PathBuf> {
-    let (namespace, suffix) = canonicalize_existing_prefix(path, retry)?;
-    Ok(anchor_names(namespace, &suffix))
-}
-
-/// `namespace` with `names` appended in order, as [`anchored`] appends the
-/// names after the canonical prefix.
-fn anchor_names(mut namespace: PathBuf, names: &[OsString]) -> PathBuf {
-    for component in names {
-        if component == ".." {
-            namespace.pop();
-        } else if component != "." {
-            namespace.push(component);
-        }
-        // ParentDir can expose an existing alias followed by more missing
-        // components. Resolve each exposed prefix before extending it.
-        if let Ok(canonical) = namespace.canonicalize() {
-            namespace = canonical;
-        }
+impl PartialEq for RootKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
-    namespace
 }
 
-/// A regular file below a site root, as [`SiteRoot::locate`] found it.
+impl Eq for RootKey {}
+
+impl Hash for RootKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.0).hash(state);
+    }
+}
+
+/// A regular file below a site root, as [`Directory::locate`] found it.
 pub(crate) struct Located {
     /// The directory that holds the entry, opened through the root.
     dir: Dir,
@@ -540,7 +777,7 @@ impl Located {
     }
 }
 
-/// Why [`SiteRoot::locate`] or [`Located::open`] gives no file, with the
+/// Why [`Directory::locate`] or [`Located::open`] gives no file, with the
 /// error of the step that failed.
 #[derive(Debug)]
 pub(crate) enum OpenFault {
@@ -608,7 +845,11 @@ fn not_regular() -> io::Error {
 /// components while `retry` accepts the failure. Returns the canonical prefix
 /// and the popped components in path order. A prefix that empties out
 /// resolves the current directory.
-pub(crate) fn canonicalize_existing_prefix(
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the place of a site_root path is where the path is resolved into a site root"
+)]
+fn canonicalize_existing_prefix(
     path: &Path,
     retry: impl Fn(&io::Error) -> bool,
 ) -> io::Result<(PathBuf, Vec<OsString>)> {
@@ -643,6 +884,15 @@ pub(crate) fn canonicalize_existing_prefix(
     };
     suffix.reverse();
     Ok((canonical, suffix))
+}
+
+/// [`canonicalize_existing_prefix`] for a specification.
+#[cfg(test)]
+pub(crate) fn existing_prefix(
+    path: &Path,
+    retry: impl Fn(&io::Error) -> bool,
+) -> io::Result<(PathBuf, Vec<OsString>)> {
+    canonicalize_existing_prefix(path, retry)
 }
 
 /// A regular file opened for reading, with the status of the file that
@@ -882,7 +1132,7 @@ mod tests {
         fs::create_dir(&outside).unwrap();
         fs::write(site.join("folder/file"), "INSIDE").unwrap();
         fs::write(outside.join("file"), "OUTSIDE").unwrap();
-        let root = SiteRoot::open(&site).unwrap();
+        let (root, _) = Directory::opened(&site, &site).unwrap();
         // The resolution through the capability gives the path, the
         // namespace is replaced, and the capability opens that path.
         let relative = root.resolved(Path::new("folder/file")).unwrap();

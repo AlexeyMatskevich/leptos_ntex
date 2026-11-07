@@ -8,10 +8,27 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/policy.rs"
-find = "        let storage = blocking(\"static policy installation\", move || {\n            let mut lease = InstallLease::take(&root)?;\n            storage::Storage::open(&mut lease, &root, storage)\n        })\n        .await??;\n"
-replace = "        let storage = if ntex::rt::System::try_current().is_some() {\n            ntex::rt::spawn_blocking(move || {\n                let mut lease = InstallLease::take(&root)?;\n                storage::Storage::open(&mut lease, &root, storage)\n            })\n            .await\n            .map_err(|error| StaticPolicyError::Render(error.to_string()))??\n        } else {\n            let mut lease = InstallLease::take(&root)?;\n            storage::Storage::open(&mut lease, &root, storage)?\n        };\n"
+find = '''
+        let storage = blocking("static policy installation", move || {
+            installed(&root, storage, crate::platform::MANAGED_STORAGE)
+        })
+        .await??;
+'''
+replace = '''
+        let storage = if ntex::rt::System::try_current().is_some() {
+            ntex::rt::spawn_blocking(move || {
+                installed(&root, storage, crate::platform::MANAGED_STORAGE)
+            })
+            .await
+            .map_err(|error| StaticPolicyError::Render(error.to_string()))??
+        } else {
+            installed(&root, storage, crate::platform::MANAGED_STORAGE)?
+        };
+'''
 
 [[edit]]
 file = "src/static_routes/policy.rs"
-find = "use super::{StaticRuntime, blocking, storage, work::Report};"
-replace = "use super::{StaticRuntime, storage, work::Report};"
+find = '''
+use super::{StaticRuntime, blocking, storage, work::Report};'''
+replace = '''
+use super::{StaticRuntime, storage, work::Report};'''

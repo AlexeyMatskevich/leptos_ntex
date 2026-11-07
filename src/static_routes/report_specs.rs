@@ -419,16 +419,15 @@ impl AtRead {
     /// `file` that is absent, below a regular file or too long for the file
     /// system ends.
     pub(super) fn at_reads(file: &Path, looks: &[Self]) -> Vec<crate::checkpoint::Armed> {
-        let (canonical, missing) =
-            crate::fs_boundary::canonicalize_existing_prefix(file, |error| {
-                matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::NotADirectory
-                        | io::ErrorKind::InvalidFilename
-                )
-            })
-            .unwrap();
+        let (canonical, missing) = crate::fs_boundary::existing_prefix(file, |error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::NotADirectory
+                    | io::ErrorKind::InvalidFilename
+            )
+        })
+        .unwrap();
         let read = missing.iter().fold(canonical, |path, name| path.join(name));
         looks
             .iter()

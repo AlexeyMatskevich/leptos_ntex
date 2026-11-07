@@ -1,0 +1,45 @@
+about = "the start of a generation into a missing site root makes it without looking for a policy above it, so a generation into a missing site root below a managed directory renders its page and leaves the directories inside it before its publication is refused"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_a_generation_into_a_missing_site_root_below_a_managed_directory::when_a_cache_miss_starts_it::to_is_refused_before_its_render_without_making_a_directory",
+    "static_routes::policy::specs::installation::expect_a_generation_into_a_missing_site_root_below_a_managed_directory::when_try_generate_starts_it::to_is_refused_before_its_render_without_making_a_directory",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+                    place
+                        .make(
+                            |existing, missing| {
+                                storage::unmanaged_above(
+                                    existing,
+                                    missing,
+                                    StaticStorageError::BindingRequired,
+                                )
+                            },
+'''
+replace = '''
+                    place
+                        .make(
+                            |_, _| Ok::<_, StaticStorageError>(()),
+'''
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+                        place
+                            .make(
+                                |existing, missing| {
+                                    storage::unmanaged_above(
+                                        existing,
+                                        missing,
+                                        StaticStorageError::BindingRequired,
+                                    )
+                                },
+'''
+replace = '''
+                        place
+                            .make(
+                                |_, _| Ok::<_, StaticStorageError>(()),
+'''

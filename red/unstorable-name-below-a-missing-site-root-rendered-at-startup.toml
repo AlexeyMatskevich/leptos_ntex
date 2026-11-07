@@ -1,4 +1,4 @@
-about = "unstorable gives no error when the site root does not resolve, so try_generate renders a page whose file name is longer than the file system holds on a site root that is not made yet"
+about = "the static generation of a startup page into a missing site root does not look up the names of its page file in the place of the root, so try_generate makes the site root and renders a page whose file name is longer than the file system holds"
 spec = "src/static_routes/report_specs.rs"
 target = "lib"
 fails = [
@@ -7,13 +7,9 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = """
-        None => {
-            let (existing, _) =
-"""
-replace = """
-        None => return None,
-        #[allow(unreachable_patterns)]
-        None => {
-            let (existing, _) =
-"""
+find = '''
+                    if let Some(error) = startup.then(|| place.unstorable(&file)).flatten() {
+'''
+replace = '''
+                    if let Some(error) = None::<io::Error> {
+'''

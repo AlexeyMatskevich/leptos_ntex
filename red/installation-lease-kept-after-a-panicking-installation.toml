@@ -1,4 +1,4 @@
-about = "The installation lease of a site root is not returned when the installation unwinds, so generation without a policy into that root is refused after the open returned the panic"
+about = "the installation lease of a site root is not returned when the installation unwinds, so generation without a policy into that root is refused after StaticRoutePolicy::open returned the panic"
 spec = "src/static_routes/policy_specs.rs"
 target = "lib"
 fails = [
@@ -8,5 +8,16 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/policy.rs"
-find = "impl Drop for InstallLease {\n    fn drop(&mut self) {\n        end_use(&self.0, |entry| &mut entry.installing);\n"
-replace = "impl Drop for InstallLease {\n    fn drop(&mut self) {\n        if std::thread::panicking() {\n            return;\n        }\n        end_use(&self.0, |entry| &mut entry.installing);\n"
+find = '''
+impl Drop for InstallLease {
+    fn drop(&mut self) {
+        end_use(&self.0, |entry| &mut entry.installing);
+'''
+replace = '''
+impl Drop for InstallLease {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        end_use(&self.0, |entry| &mut entry.installing);
+'''

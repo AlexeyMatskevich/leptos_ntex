@@ -1,4 +1,4 @@
-about = "InstallLease::resolve takes the error of its precheck for StaticStorageError::InvalidPolicy, so Storage::open refuses an installation into a site root inside managed storage as InvalidPolicy instead of UnsupportedRoot"
+about = "the installation of a policy takes the error of its precheck for StaticStorageError::InvalidPolicy, so an installation into a site root inside managed storage is refused as InvalidPolicy instead of UnsupportedRoot"
 spec = "src/static_routes/storage_specs.rs"
 target = "lib"
 fails = [
@@ -9,17 +9,9 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/policy.rs"
-find = """
-impl From<StaticStorageError> for Resolving {
-    fn from(error: StaticStorageError) -> Self {
-        Self(error.into())
-    }
-}
-"""
-replace = """
-impl From<StaticStorageError> for Resolving {
-    fn from(_: StaticStorageError) -> Self {
-        Self(StaticStorageError::InvalidPolicy.into())
-    }
-}
-"""
+find = '''
+                .map_err(|error| Installing(error.into()))
+'''
+replace = '''
+                .map_err(|_| Installing(StaticStorageError::InvalidPolicy.into()))
+'''

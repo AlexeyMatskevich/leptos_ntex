@@ -1,0 +1,21 @@
+about = "try_generate makes a missing site root and starts generation into it when it is called, before any page, so a call without static pages makes the site root and takes its lease, and a later open of a policy there is refused"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_try_generate_into_a_site_root::when_the_application_has_no_static_route::to_makes_no_site_root_and_lets_the_open_make_it",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+                            Ok(crate::fs_boundary::Resolution::Missing(_)) => {
+                                GenerationStart::Pending
+                            }
+'''
+replace = '''
+                            Ok(crate::fs_boundary::Resolution::Missing(place)) => place
+                                .make(|_, _| Ok::<_, io::Error>(()), |_| Ok(()))
+                                .map_or(GenerationStart::Unresolved, |(root, ())| {
+                                    runtime.start_generation(&root)
+                                }),
+'''

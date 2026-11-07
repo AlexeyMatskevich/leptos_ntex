@@ -7,7 +7,8 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = """
-            Self::Absent(_) if unstorable(site_root, root, file).is_some() => Stored::Unstorable,
-"""
-replace = ""
+find = '''
+            Self::Absent(_) if unstorable(root, file).is_some() => Stored::Unstorable,
+'''
+replace = '''
+'''

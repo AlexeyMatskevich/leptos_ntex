@@ -1,0 +1,18 @@
+about = "the case rule of a directory read by its path lists none of its entries, so a directory above the site root shows no rule"
+spec = "src/static_routes/case_rule_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::case_rule_specs::expect_the_case_rule_of_a_directory_with_one_entry::when_the_directory_is_read_by_its_path::to_is_read_from_that_entry",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+            Self::Path(dir) => fs::read_dir(dir)?
+                .flatten()
+'''
+replace = '''
+            Self::Path(dir) => fs::read_dir(dir)?
+                .take(0)
+                .flatten()
+'''

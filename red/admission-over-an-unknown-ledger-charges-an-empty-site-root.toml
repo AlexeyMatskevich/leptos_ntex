@@ -10,5 +10,9 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/storage.rs"
-find = "            None => inventory(self.root.dir())?,\n"
-replace = "            None => Usage::default(),\n"
+find = '''
+            None => inventory(self.root.directory().dir())?,
+'''
+replace = '''
+            None => Usage::default(),
+'''

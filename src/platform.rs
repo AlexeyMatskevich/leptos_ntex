@@ -87,6 +87,37 @@ mod imp {
         (metadata.dev(), metadata.ino())
     }
 
+    /// The [`EntryIdentity`] of the entry that `metadata`, read through a
+    /// capability, describes.
+    pub(crate) fn capability_identity(metadata: &cap_std::fs::Metadata) -> EntryIdentity {
+        use cap_std::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    }
+
+    /// The number of names of the inode that `metadata`, read through a
+    /// capability, describes: `Some` with `st_nlink`.
+    pub(crate) fn capability_link_count(metadata: &cap_std::fs::Metadata) -> Option<u64> {
+        use cap_std::fs::MetadataExt;
+        Some(metadata.nlink())
+    }
+
+    /// The device that holds the entry that `metadata`, read through a
+    /// capability, describes: `Some` with `st_dev`.
+    pub(crate) fn capability_device(metadata: &cap_std::fs::Metadata) -> Option<u64> {
+        use cap_std::fs::MetadataExt;
+        Some(metadata.dev())
+    }
+
+    /// The identity of an opened directory: its device and its inode.
+    pub(crate) type DirIdentity = (u64, u64);
+
+    /// The [`DirIdentity`] of `dir`, read from its descriptor.
+    pub(crate) fn dir_identity(dir: &Dir, _canonical: &Path) -> io::Result<DirIdentity> {
+        use cap_std::fs::MetadataExt;
+        let metadata = dir.dir_metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+
     /// The time of the last change of the status of the file that
     /// `metadata` describes: [`since_the_epoch`] of `st_ctime` and
     /// `st_ctime_nsec`.
@@ -120,22 +151,25 @@ mod imp {
     /// following a symlink. `None` means the entry is missing or its
     /// spelling cannot be observed.
     pub(crate) fn stored_entry_name(
-        dir: &Path,
+        dir: &Dir,
         name: &OsStr,
         fold: impl Fn(&OsStr) -> OsString,
     ) -> Option<OsString> {
         // A concurrent replacement between the lookup and the listing yields
         // a new identity; the second attempt observes the replaced entry.
         for _ in 0..2 {
-            let metadata = fs::symlink_metadata(dir.join(name)).ok()?;
-            let identity = entry_identity(&metadata);
-            let mut candidates = fs::read_dir(dir)
+            let metadata = dir.symlink_metadata(name).ok()?;
+            let identity = capability_identity(&metadata);
+            let (_, inode) = identity;
+            let mut candidates = dir
+                .entries()
                 .ok()?
                 .flatten()
                 .filter(|entry| {
-                    entry.ino() == metadata.ino()
-                        && fs::symlink_metadata(entry.path())
-                            .is_ok_and(|listed| entry_identity(&listed) == identity)
+                    entry.ino() == inode
+                        && dir
+                            .symlink_metadata(entry.file_name())
+                            .is_ok_and(|listed| capability_identity(&listed) == identity)
                 })
                 .map(|entry| entry.file_name())
                 .collect::<Vec<_>>();
@@ -206,10 +240,11 @@ mod imp {
         0
     }
 
-    /// The file type, the length, the modification time and the creation
-    /// time of a directory entry.
+    /// Whether a directory entry is a directory and whether it is a
+    /// symlink, its length, its modification time and its creation time.
     pub(crate) type EntryIdentity = (
-        fs::FileType,
+        bool,
+        bool,
         u64,
         Option<std::time::SystemTime>,
         Option<std::time::SystemTime>,
@@ -218,11 +253,48 @@ mod imp {
     /// The [`EntryIdentity`] of the entry that `metadata` describes.
     pub(crate) fn entry_identity(metadata: &fs::Metadata) -> EntryIdentity {
         (
-            metadata.file_type(),
+            metadata.is_dir(),
+            metadata.is_symlink(),
             metadata.len(),
             metadata.modified().ok(),
             metadata.created().ok(),
         )
+    }
+
+    /// The [`EntryIdentity`] of the entry that `metadata`, read through a
+    /// capability, describes.
+    pub(crate) fn capability_identity(metadata: &cap_std::fs::Metadata) -> EntryIdentity {
+        (
+            metadata.is_dir(),
+            metadata.is_symlink(),
+            metadata.len(),
+            metadata
+                .modified()
+                .ok()
+                .map(cap_std::time::SystemTime::into_std),
+            metadata
+                .created()
+                .ok()
+                .map(cap_std::time::SystemTime::into_std),
+        )
+    }
+
+    /// `None`.
+    pub(crate) fn capability_link_count(_metadata: &cap_std::fs::Metadata) -> Option<u64> {
+        None
+    }
+
+    /// `None`.
+    pub(crate) fn capability_device(_metadata: &cap_std::fs::Metadata) -> Option<u64> {
+        None
+    }
+
+    /// The identity of an opened directory: its canonical path.
+    pub(crate) type DirIdentity = std::path::PathBuf;
+
+    /// The [`DirIdentity`] of `dir`, whose canonical path is `canonical`.
+    pub(crate) fn dir_identity(_dir: &Dir, canonical: &Path) -> io::Result<DirIdentity> {
+        Ok(canonical.to_path_buf())
     }
 
     /// The creation time of the file that `metadata` describes, when the
@@ -253,17 +325,16 @@ mod imp {
     /// following a symlink. `None` means the entry is missing or its
     /// spelling cannot be observed.
     pub(crate) fn stored_entry_name(
-        dir: &Path,
+        dir: &Dir,
         name: &OsStr,
         _fold: impl Fn(&OsStr) -> OsString,
     ) -> Option<OsString> {
-        let metadata = fs::symlink_metadata(dir.join(name)).ok()?;
+        let metadata = dir.symlink_metadata(name).ok()?;
         if metadata.is_symlink() {
             return Some(name.to_os_string());
         }
         Some(
-            dir.join(name)
-                .canonicalize()
+            dir.canonicalize(name)
                 .ok()
                 .and_then(|canonical| canonical.file_name().map(OsStr::to_os_string))
                 .unwrap_or_else(|| name.to_os_string()),

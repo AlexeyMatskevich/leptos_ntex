@@ -1,13 +1,15 @@
-about = "the resolution of a site root does not look up the root that an earlier call returned for the same path, so a static route that reads first after the file fallback answered and the root symlink at the path was re-pointed reads the new target"
+about = "SiteRoot::of_with does not look up the root that an earlier call returned for the same path, so a static route that reads first after the file fallback answered and the root symlink at the path was re-pointed reads the new target"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
-fails = ["fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_file_fallback_answered_first_and_the_root_symlink_is_repointed::to_serves_the_page_of_the_first_directory"]
+fails = [
+    "fs_boundary::specs::expect_the_site_root_representative::when_a_static_route_reads_its_stored_page::when_the_file_fallback_answered_first_and_the_root_symlink_is_repointed::to_serves_the_page_of_the_first_directory",
+]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
+find = '''
         self.by_configured.get(path).and_then(Weak::upgrade)
-"""
-replace = """
+'''
+replace = '''
         self.by_configured.get(path).and_then(Weak::upgrade).filter(|_| false)
-"""
+'''

@@ -28,7 +28,7 @@ enum NativeNames {
 #[derive(Debug)]
 struct Observation {
     names: NativeNames,
-    canonical_dir: PathBuf,
+    root: Arc<crate::fs_boundary::SiteRoot>,
     stored: &'static str,
     stored_key: StaticWorkKey,
     alias_key: StaticWorkKey,
@@ -69,6 +69,33 @@ fn same_entry(dir: &Path, stored: &str, alias: &str) -> NativeNames {
         Err(error) if error.kind() == io::ErrorKind::NotFound => NativeNames::Distinct,
         Err(error) => panic!("native lookup fixture failed: {error}"),
     }
+}
+
+/// The page file `name` below the site root.
+fn file(name: impl AsRef<Path>) -> crate::path::Relative {
+    crate::path::AssetPath::parse(name.as_ref().to_str().unwrap(), 0)
+        .unwrap()
+        .relative()
+        .clone()
+}
+
+/// The key of the work of the page file `name` below `root`.
+fn key(root: &Arc<crate::fs_boundary::SiteRoot>, name: impl AsRef<Path>) -> StaticWorkKey {
+    StaticWorkKey::of(root, &file(name))
+}
+
+/// The key of the stored spelling of the entry below the site root of the
+/// work.
+fn entry_of(key: &StaticWorkKey) -> &(RootKey, PathBuf) {
+    &key.keys[0]
+}
+
+/// The key of the published spelling of the entry below the site root of
+/// the work, when it differs from the stored one.
+fn published_of(key: &StaticWorkKey) -> Option<&(RootKey, PathBuf)> {
+    key.keys
+        .get(1)
+        .filter(|(anchor, _)| *anchor == entry_of(key).0)
 }
 
 fn observe(entry: Entry, spelling: Spelling, seeded: bool) -> Observation {
@@ -116,15 +143,16 @@ fn observe(entry: Entry, spelling: Spelling, seeded: bool) -> Observation {
             names
         }
     };
+    let root = crate::fs_boundary::SiteRoot::existing(dir).unwrap();
     Observation {
         names,
-        canonical_dir: dir.canonicalize().unwrap(),
         stored,
-        stored_key: static_work_key(&dir.join(stored)),
-        alias_key: static_work_key(&dir.join(alias)),
+        stored_key: key(&root, stored),
+        alias_key: key(&root, alias),
         other_key: matches!(entry, Entry::Symlink | Entry::Hardlinked)
-            .then(|| static_work_key(&dir.join("Other.html"))),
-        target_key: static_work_key(&dir.join("seed.html")),
+            .then(|| key(&root, "Other.html")),
+        target_key: key(&root, "seed.html"),
+        root,
     }
 }
 
@@ -142,7 +170,8 @@ fn observe_replacement(spelling: Spelling, adopts_published_spelling: bool) -> R
     let (stored, alias) = spellings(spelling);
     symlink("seed.html", dir.join(stored)).unwrap();
     let names = same_entry(dir, stored, alias);
-    let before = static_work_key(&dir.join(alias));
+    let root = crate::fs_boundary::SiteRoot::existing(dir).unwrap();
+    let before = key(&root, alias);
     // Publication prepares a temporary file and renames it over the entry
     // under the requested spelling.
     fs::write(dir.join(".leptos-temp.tmp"), "published").unwrap();
@@ -163,39 +192,37 @@ fn observe_replacement(spelling: Spelling, adopts_published_spelling: bool) -> R
     Replacement {
         names,
         before,
-        alias_after: static_work_key(&dir.join(alias)),
-        stored_after: static_work_key(&dir.join(stored)),
+        alias_after: key(&root, alias),
+        stored_after: key(&root, stored),
     }
 }
 
-fn observe_non_directory_parent() -> (PathBuf, StaticWorkKey) {
+fn observe_non_directory_parent() -> (Arc<crate::fs_boundary::SiteRoot>, StaticWorkKey) {
     let site = site(true);
-    let parent = site.dir.join("seed.html");
-    let requested = parent.join("child.html");
-    (parent.canonicalize().unwrap(), static_work_key(&requested))
+    let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
+    let key = key(&root, "seed.html/child.html");
+    (root, key)
 }
 
 fn be_anchored_in_the_directory(actual: &Observation) -> AssertionResult {
-    let key = &actual.stored_key;
-    let anchored = key.entry.parent() == Some(actual.canonical_dir.as_path())
-        && key
-            .entry
-            .file_name()
+    let (anchor, names) = entry_of(&actual.stored_key);
+    let anchored = *anchor == RootKey::of_root(&actual.root)
+        && names
+            .to_str()
             .is_some_and(|name| name.eq_ignore_ascii_case(actual.stored))
-        && key.published.is_none();
+        && published_of(&actual.stored_key).is_none();
     if anchored {
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
-            "expected the key of {} anchored in {}; actual {actual:?}",
+            "expected the key of {} anchored in the site root; actual {actual:?}",
             actual.stored,
-            actual.canonical_dir.display()
         )]))
     }
 }
 
 fn respect_native_names(actual: &Observation) -> AssertionResult {
-    let shared = actual.alias_key.entry == actual.stored_key.entry;
+    let shared = entry_of(&actual.alias_key) == entry_of(&actual.stored_key);
     let expected = match actual.names {
         NativeNames::Equivalent => shared,
         NativeNames::Distinct => !shared,
@@ -212,7 +239,7 @@ fn respect_native_names(actual: &Observation) -> AssertionResult {
 }
 
 fn not_follow_the_link(actual: &Observation) -> AssertionResult {
-    if actual.stored_key.entry != actual.target_key.entry {
+    if entry_of(&actual.stored_key) != entry_of(&actual.target_key) {
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
@@ -226,7 +253,9 @@ fn keep_other_entry_distinct(actual: &Observation) -> AssertionResult {
         .other_key
         .as_ref()
         .expect("fixture creates Other.html");
-    if other.entry != actual.stored_key.entry && other.entry != actual.alias_key.entry {
+    if entry_of(other) != entry_of(&actual.stored_key)
+        && entry_of(other) != entry_of(&actual.alias_key)
+    {
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
@@ -256,13 +285,20 @@ fn keep_the_key_stable(actual: &Replacement) -> AssertionResult {
     }
 }
 
-fn keep_the_requested_name_under_the_parent(actual: &(PathBuf, StaticWorkKey)) -> AssertionResult {
-    let (parent, key) = actual;
-    if key.entry == parent.join("child.html") && key.published.is_none() {
+fn keep_the_requested_names_below_the_root(
+    actual: &(Arc<crate::fs_boundary::SiteRoot>, StaticWorkKey),
+) -> AssertionResult {
+    let (root, key) = actual;
+    if key.keys
+        == [(
+            RootKey::of_root(root),
+            PathBuf::from("seed.html/child.html"),
+        )]
+    {
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
-            "expected the requested name under its resolved parent as best-effort key; actual {actual:?}"
+            "expected the requested names below the site root as best-effort key; actual {actual:?}"
         )]))
     }
 }
@@ -341,6 +377,6 @@ lets_expect! {
         }
     }
     expect(observe_non_directory_parent()) as static_work_entry_key_lookup_error {
-        to keeps_the_requested_name_under_the_resolved_parent { keep_the_requested_name_under_the_parent }
+        to keeps_the_requested_names_below_the_site_root { keep_the_requested_names_below_the_root }
     }
 }

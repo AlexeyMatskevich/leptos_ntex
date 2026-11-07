@@ -1,12 +1,15 @@
-about = "a read of a stored page takes each error of the resolution of the site root for a failed read, so the handler of a static route answers 500 without a render for a site root that is not made yet, and reports the read of a site root below a regular file"
+about = "a read of a stored page takes each error of the resolution of the site root for a failed read, so the handler of a static route reports the read of a site root below a regular file"
 spec = "src/static_routes/stored_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_site_root_is_not_made_yet::to_renders_and_publishes_the_page",
     "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_site_root_is_below_a_regular_file::to_fails_before_the_page_renders",
 ]
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            Unread::of_fault(crate::fs_boundary::OpenFault::of(error))\n                .probed(&site_root, None, &file)\n"
-replace = "            Stored::Failed(error)\n"
+find = '''
+            Err(error) => Unread::of_fault(crate::fs_boundary::OpenFault::of(error)).into(),
+'''
+replace = '''
+            Err(error) => Stored::Failed(error),
+'''

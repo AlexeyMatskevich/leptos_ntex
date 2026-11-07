@@ -1,18 +1,20 @@
-about = "a `..` in a spelling of a path keeps the name before it when that name does not exist, so a site root spelled through a missing directory and `..` gets a key other than that of the directory it names"
+about = "Place::of keeps a missing name before a `..` instead of taking it back, so a site root spelled through a missing directory and `..` names a missing place: the start of a generation makes that directory and an open makes it too"
 spec = "src/static_routes/policy_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::policy::specs::start::expect_the_generation_start::when_try_generate_starts_it::when_the_site_root_is_spelled_through_a_missing_directory_and_its_parent::to_refuses_a_later_binding",
-    "static_routes::policy::specs::start::expect_the_generation_start::when_try_generate_starts_it::when_the_site_root_is_spelled_through_a_missing_directory_and_its_parent::when_the_policy_is_bound_before::to_is_governed_by_it",
-    "static_routes::policy::specs::start::expect_the_generation_start::when_a_cache_miss_starts_it::when_the_site_root_is_spelled_through_a_missing_directory_and_its_parent::to_refuses_a_later_binding",
-    "static_routes::policy::specs::start::expect_the_generation_start::when_a_cache_miss_starts_it::when_the_site_root_is_spelled_through_a_missing_directory_and_its_parent::when_the_policy_is_bound_before::to_is_governed_by_it",
+    "static_routes::policy::specs::installation::expect_a_generation_into_a_site_root_spelled_through_a_missing_directory_and_its_parent::when_a_cache_miss_starts_it::to_publishes_into_the_directory_above_without_making_the_missing_one",
+    "static_routes::policy::specs::installation::expect_a_generation_into_a_site_root_spelled_through_a_missing_directory_and_its_parent::when_a_cache_miss_starts_it::when_a_policy_of_that_directory_is_bound::to_publishes_into_the_directory_above_without_making_the_missing_one",
+    "static_routes::policy::specs::installation::expect_a_generation_into_a_site_root_spelled_through_a_missing_directory_and_its_parent::when_try_generate_starts_it::to_publishes_into_the_directory_above_without_making_the_missing_one",
+    "static_routes::policy::specs::installation::expect_a_generation_into_a_site_root_spelled_through_a_missing_directory_and_its_parent::when_try_generate_starts_it::when_a_policy_of_that_directory_is_bound::to_publishes_into_the_directory_above_without_making_the_missing_one",
+    "static_routes::policy::specs::installation::expect_an_open_of_a_policy_through_a_missing_directory_and_its_parent_after_a_generation::when_a_cache_miss_started_the_generation::to_is_refused_without_making_the_missing_directory",
+    "static_routes::policy::specs::installation::expect_an_open_of_a_policy_through_a_missing_directory_and_its_parent_after_a_generation::when_try_generate_started_the_generation::to_is_refused_without_making_the_missing_directory",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-            namespace.pop();
-"""
-replace = """
-            namespace.push(component);
-"""
+find = '''
+                anchored.pop();
+'''
+replace = '''
+                anchored.push(name);
+'''

@@ -884,6 +884,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose path resolved then could not bind a policy installed there
   afterwards, and its later publications into that site root failed with
   `StaticStorageError::BindingRequired`.
+- Use one directory for a `site_root` in the generation and the
+  publication of a static page, the installation of a policy and the reads
+  of the handlers, as the section "Static routes and deployment" of the
+  README says. `StaticRouteGenerator::try_generate` makes a `site_root` that
+  does not exist before the render of its first static page; a cache miss or
+  `try_generate` whose generation starts into a `site_root` that does not
+  exist below a directory that a policy manages fails with
+  `StaticStorageError::BindingRequired` before the page renders. For the
+  generation and publication of a static page, `StaticRoutePolicy::open`
+  and the file fallback, `site/missing/..`, a `site_root` spelled through a
+  directory that does not exist and `..`, names `site`, and `site/missing`
+  is not made. In 0.8.0 a cache miss or `try_generate` without a policy
+  published into the new target of a `site_root` symlink re-pointed after
+  its generation started, a publication without a policy through
+  `site/missing/..` made `site/missing`, the file fallback found no file of
+  `site` through that spelling, a cache miss or a page of `try_generate`
+  that joined a generation under a policy while the generation waited for
+  an event of its regeneration stream, through a `site_root` one or two
+  directories above or one directory below the site root of that policy,
+  failed with `StaticStorageError::UnsupportedRoot`, and a generation into a
+  `site_root` that did not exist below a directory that a policy manages
+  rendered its page before its publication was refused.
 - Derive the `ETag` of the stored page of a static route, when the page has
   a metadata record, from the bytes of the record whose status and header
   fields the page is sent with, as the rustdoc of `RecordTag` in
@@ -908,7 +930,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recorded next at another path.
 - Take the steps of a static publication in the order that the rustdoc of
   `publication::Step` in `src/static_routes/publication.rs` gives, and look
-  up the names of the path of the page as the rustdoc of `SiteRoot::probe`
+  up the names of the path of the page as the rustdoc of `Directory::probe`
   in `src/fs_boundary.rs` gives it. For example, 0.8.0 failed a publication
   whose HTML and metadata record it had both renamed into place when the
   sync of the directory of the page then failed; created entries below the
@@ -1396,7 +1418,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read the page of that directory. Below the directory that they read, or
   that a static page is published into, a symlink in the path of a file that
   they serve, or of the directory of the page, is followed as the rustdoc of
-  `SiteRoot::below` in `src/fs_boundary.rs` gives; 0.8.0 resolved the target
+  `Directory::below` in `src/fs_boundary.rs` gives; 0.8.0 resolved the target
   of such a symlink through the paths then on disk, and followed it when that
   gave a path below the canonical path of that directory.
 - Publish static pages and install a `StaticRoutePolicy` into the directory

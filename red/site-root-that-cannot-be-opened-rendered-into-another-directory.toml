@@ -1,0 +1,17 @@
+about = "the start of a generation whose site root cannot be opened takes another directory for its site root, so a cache miss of a site root that is a regular file renders the page and answers with it instead of 500 before a render"
+spec = "tests/static_work_identity.rs"
+target = "static_work_identity"
+fails = [
+    "lookup_error::expect_static_key_lookup_error::when_the_site_root_is_a_regular_file::to_answers_500_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+            let root = match crate::fs_boundary::SiteRoot::of(&site_root)? {
+'''
+replace = '''
+            let root = match crate::fs_boundary::SiteRoot::of(&site_root)
+                .or_else(|_| crate::fs_boundary::SiteRoot::of(&std::env::temp_dir()))?
+            {
+'''

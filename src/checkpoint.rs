@@ -80,13 +80,12 @@ pub(crate) enum BlockingStep {
     /// The open of a file of the site or of its package directory, for a
     /// request to the file fallback or to the package route, starts.
     AssetOpening,
-    /// `Storage::open`, the open of the storage of a static policy, starts.
+    /// The installation of a static policy took its site root and its
+    /// installation lease, and opens the storage of the policy next.
     PolicyStorageOpening,
-    /// `Storage::open` moved its installation lease to the site root that it
-    /// resolved, and opens the control file of that root next.
-    PolicyRootCovered,
-    /// `SiteRoot::resolve` found no root for its path, and opens the
-    /// directory at the path next.
+    /// `SiteRoot::of_with` found no root for its path and the directory of
+    /// the path exists, or `Place::make` made the directory of its place;
+    /// the directory is opened next.
     SiteRootOpening,
 }
 

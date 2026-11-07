@@ -39,7 +39,7 @@ use ntex::http::{StatusCode, header};
 use ntex::web::{ErrorRenderer, HttpResponse};
 use or_poisoned::OrPoisoned;
 #[cfg(test)]
-use publication_fixture::{is_stray_entry, publish, static_path};
+use publication_fixture::{is_stray_entry, publish, static_path, write_at_site_root};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
 use std::{
@@ -202,65 +202,177 @@ fn paths_stopped(cause: Stopped) -> StaticPolicyError {
 // the future it creates is polled locally in the life of its render. The
 // factory is given the request scope that owns the generation, and the
 // request of the render is registered there.
-struct RenderTemplate {
-    options: LeptosOptions,
-    artifact: ArtifactPath,
+struct RenderCallbacks {
     render: Box<
         dyn Fn(crate::request::ScopeId) -> futures::future::LocalBoxFuture<'static, RenderedRoute>
             + Send,
     >,
 }
 
-// Generation work is keyed by the entry that the path of the page under
-// `site_root` names when the work starts, never by a symlink target:
-// publication replaces the final entry, not its target. An existing entry is
-// identified by its stored spelling as listed by its parent directory, which
-// the native lookup of the requested spelling selects through the entry
-// inode. A missing entry keeps the requested spelling. Where the parent
-// demonstrably folds ASCII case, both spellings fold so that aliases of one
-// future or replaced entry agree.
-// `static_work_key` is best-effort: filesystem errors in it must not prevent
-// the renderer from producing an inline error response.
+/// Where a static work publishes the page that it renders and reads it
+/// back: the page file of `artifact` below the site root of `frame`.
+struct Destination {
+    frame: Frame,
+    artifact: ArtifactPath,
+    /// The `site_root` of the options of the caller that registered the
+    /// work, as those options spell it: the path below which the
+    /// publication names the page file in its warnings.
+    site_root: PathBuf,
+}
+
+impl Destination {
+    /// The destination of a work registered with `options`, under `policy`
+    /// when one governs the work and in `root` otherwise.
+    fn new(
+        root: Arc<crate::fs_boundary::SiteRoot>,
+        policy: Option<StaticRoutePolicy>,
+        artifact: ArtifactPath,
+        options: &LeptosOptions,
+    ) -> Self {
+        Self {
+            frame: match policy {
+                Some(policy) => Frame::Bound(policy),
+                None => Frame::Unbound(root),
+            },
+            artifact,
+            site_root: PathBuf::from(&*options.site_root),
+        }
+    }
+
+    /// The path that names the page file in the warnings of its
+    /// publication.
+    fn file_path(&self) -> PathBuf {
+        self.site_root.join(self.artifact.file().as_path())
+    }
+}
+
+/// The site root of a [`Destination`].
+#[derive(Clone)]
+enum Frame {
+    /// The site root of the policy that governs the work.
+    Bound(StaticRoutePolicy),
+    /// The site root of a work without a policy.
+    Unbound(Arc<crate::fs_boundary::SiteRoot>),
+}
+
+impl Frame {
+    /// The site root of the frame.
+    fn root(&self) -> &Arc<crate::fs_boundary::SiteRoot> {
+        match self {
+            Self::Bound(policy) => policy.storage().root(),
+            Self::Unbound(root) => root,
+        }
+    }
+
+    /// The policy that governs the work, if any.
+    fn policy(&self) -> Option<&StaticRoutePolicy> {
+        match self {
+            Self::Bound(policy) => Some(policy),
+            Self::Unbound(_) => None,
+        }
+    }
+
+    /// The publisher that publishes into the site root of the frame.
+    fn publisher(&self) -> storage::Publisher<'_> {
+        match self {
+            Self::Bound(policy) => storage::Publisher::Bound(policy.storage()),
+            Self::Unbound(root) => storage::Publisher::Unbound(root),
+        }
+    }
+}
+
+// Generation work is keyed by the entry that the path of the page names
+// below the site root that the work publishes into, never by a symlink
+// target: publication replaces the final entry, not its target. The names
+// below the root are the canonical names of the existing directories,
+// found through the root as publication finds them, then the missing names
+// as requested. An existing entry is identified by its stored spelling as
+// listed by its parent directory, which the native lookup of the requested
+// spelling selects through the entry inode. A missing entry keeps the
+// requested spelling. Where the parent demonstrably folds ASCII case, both
+// spellings fold so that aliases of one future or replaced entry agree.
+// Each directory on the path whose identity is the identity of a site root
+// that the process holds anchors the key too, with the names below it, so
+// that the works of nested site roots that name one entry meet.
+// `StaticWorkKey::of` is best-effort: filesystem errors in it must not
+// prevent the renderer from producing an inline error response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StaticWorkKey {
-    entry: PathBuf,
-    // The spelling this work publishes under when it differs from the
-    // stored spelling after folding: a filesystem may adopt it on replacement.
-    published: Option<PathBuf>,
+    // Each anchor with the names of the entry below it, and with the
+    // spelling this work publishes under when it differs from the stored
+    // spelling after folding: a filesystem may adopt it on replacement.
+    keys: Vec<(RootKey, PathBuf)>,
 }
 
 impl StaticWorkKey {
-    fn keys(&self) -> impl Iterator<Item = &PathBuf> {
-        std::iter::once(&self.entry).chain(self.published.as_ref())
+    fn keys(&self) -> impl Iterator<Item = &(RootKey, PathBuf)> {
+        self.keys.iter()
     }
-}
 
-fn static_work_key(path: &Path) -> StaticWorkKey {
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let (Some(name), Some(parent)) = (absolute.file_name(), absolute.parent()) else {
-        return StaticWorkKey {
-            entry: absolute,
-            published: None,
+    /// The key of the work of the page file `file` below `root`. Blocking
+    /// I/O.
+    fn of(root: &Arc<crate::fs_boundary::SiteRoot>, file: &crate::path::Relative) -> Self {
+        let own = RootKey::of_root(root);
+        let requested = file.as_path();
+        let directory = root.directory();
+        let Some(name) = requested.file_name() else {
+            return Self {
+                keys: vec![(own, requested.to_path_buf())],
+            };
         };
-    };
-    let namespace = static_namespace(parent);
-    let rule = ascii_case_rule(&namespace);
-    let stored = crate::platform::stored_entry_name(&namespace, name, |name| rule.fold(name))
-        .unwrap_or_else(|| name.to_os_string());
-    let entry = namespace.join(rule.fold(&stored));
-    let published = namespace.join(rule.fold(name));
-    StaticWorkKey {
-        published: (published != entry).then_some(published),
-        entry,
+        let found = directory.probe(file).and_then(|probe| {
+            let lineage = directory.lineage(&probe)?;
+            Ok((probe, lineage))
+        });
+        let Ok((probe, lineage)) = found else {
+            return Self {
+                keys: vec![(own, requested.to_path_buf())],
+            };
+        };
+        let inside = lineage
+            .iter()
+            .rev()
+            .map(|(_, dir)| dir)
+            .chain([directory.dir()]);
+        let rule = ascii_case_rule(inside, directory.canonical());
+        let stored = probe
+            .missing
+            .is_empty()
+            .then(|| {
+                crate::platform::stored_entry_name(&probe.deepest, name, |name| rule.fold(name))
+            })
+            .flatten()
+            .unwrap_or_else(|| name.to_os_string());
+        let entry = rule.fold(&stored);
+        let published = rule.fold(name);
+        // The names below each directory of the lineage, outermost first,
+        // and below the root.
+        let below = |from: usize| {
+            let mut names = PathBuf::new();
+            names.extend(lineage.iter().skip(from).map(|(name, _)| name));
+            names.extend(&probe.missing);
+            names
+        };
+        let mut anchors = vec![(own, below(0))];
+        let mut canonical = directory.canonical().to_path_buf();
+        for (index, (name, dir)) in lineage.iter().enumerate() {
+            canonical.push(name);
+            let held = crate::platform::dir_identity(dir, &canonical)
+                .ok()
+                .and_then(|identity| crate::fs_boundary::SiteRoot::living(&identity));
+            if let Some(held) = held {
+                anchors.push((RootKey::of_root(&held), below(index + 1)));
+            }
+        }
+        let mut keys = Vec::new();
+        for (anchor, names) in anchors {
+            keys.push((anchor.clone(), names.join(&entry)));
+            if published != entry {
+                keys.push((anchor, names.join(&published)));
+            }
+        }
+        Self { keys }
     }
-}
-
-// A missing suffix must stay anchored to the same absolute parent before and
-// after publication creates it.
-fn static_namespace(parent: &Path) -> PathBuf {
-    // Every failure, not only NotFound, walks back: an inaccessible suffix must
-    // still anchor to its existing ancestor.
-    crate::fs_boundary::anchored(parent, |_| true).unwrap_or_else(|_| parent.to_path_buf())
 }
 
 /// Whether one directory resolves ASCII letters of a name regardless of case.
@@ -318,21 +430,47 @@ fn is_single_entry(metadata: &fs::Metadata) -> bool {
     metadata.is_dir() || crate::platform::link_count(metadata) == Some(1)
 }
 
-fn ascii_case_rule(namespace: &Path) -> CaseRule {
-    let mut dir = namespace.to_path_buf();
+/// The [`CaseRule`] of the directory that holds an entry: observed in
+/// `inside`, the directories from that directory up to the site root,
+/// innermost first, each through its capability, and then in each
+/// directory above `root`, the canonical path of the root, by its path. A
+/// directory on another device than the directory before it ends the walk
+/// with [`CaseRule::Unknown`]: a mounted root follows the rule of its own
+/// volume, not of the directory that holds its name.
+fn ascii_case_rule<'a>(
+    inside: impl Iterator<Item = &'a cap_std::fs::Dir>,
+    root: &Path,
+) -> CaseRule {
     let mut device = None;
-    loop {
+    let mut on = |current: Option<u64>| {
+        if let Some(current) = current {
+            if device.is_some_and(|device| device != current) {
+                return false;
+            }
+            device = Some(current);
+        }
+        true
+    };
+    for dir in inside {
+        let Ok(metadata) = dir.dir_metadata() else {
+            continue;
+        };
+        if !on(crate::platform::capability_device(&metadata)) {
+            return CaseRule::Unknown;
+        }
+        match observe_case_rule(&Listing::Held(dir)) {
+            CaseRule::Unknown => {}
+            rule => return rule,
+        }
+    }
+    let mut dir = root.to_path_buf();
+    while dir.pop() {
         match fs::symlink_metadata(&dir) {
             Ok(metadata) if metadata.is_dir() => {
-                if let Some(current) = crate::platform::device(&metadata) {
-                    // A mounted root follows the rule of its own volume, not
-                    // of the directory that holds its name.
-                    if device.is_some_and(|device| device != current) {
-                        return CaseRule::Unknown;
-                    }
-                    device = Some(current);
+                if !on(crate::platform::device(&metadata)) {
+                    return CaseRule::Unknown;
                 }
-                match observe_case_rule(&dir) {
+                match observe_case_rule(&Listing::Path(&dir)) {
                     CaseRule::Unknown => {}
                     rule => return rule,
                 }
@@ -340,42 +478,90 @@ fn ascii_case_rule(namespace: &Path) -> CaseRule {
             Ok(_) => return CaseRule::Unknown,
             Err(_) => {}
         }
-        if !dir.pop() {
-            return CaseRule::Unknown;
-        }
+    }
+    CaseRule::Unknown
+}
+
+/// A directory whose case rule [`observe_case_rule`] reads: through its
+/// capability, or by its path.
+enum Listing<'a> {
+    Held(&'a cap_std::fs::Dir),
+    Path(&'a Path),
+}
+
+/// What [`observe_case_rule`] reads of one entry of a directory.
+struct Status {
+    identity: crate::platform::EntryIdentity,
+    /// Whether the entry is a directory or a file with one name.
+    single: bool,
+}
+
+impl Listing<'_> {
+    /// The names of the entries of the directory.
+    fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
+        Ok(match self {
+            Self::Held(dir) => dir
+                .entries()?
+                .flatten()
+                .map(|entry| entry.file_name())
+                .collect(),
+            Self::Path(dir) => fs::read_dir(dir)?
+                .flatten()
+                .map(|entry| entry.file_name())
+                .collect(),
+        })
+    }
+
+    /// The [`Status`] of the entry `name`, without following a symlink.
+    fn status(&self, name: &std::ffi::OsStr) -> io::Result<Status> {
+        Ok(match self {
+            Self::Held(dir) => {
+                let metadata = dir.symlink_metadata(name)?;
+                Status {
+                    identity: crate::platform::capability_identity(&metadata),
+                    single: metadata.is_dir()
+                        || crate::platform::capability_link_count(&metadata) == Some(1),
+                }
+            }
+            Self::Path(dir) => {
+                let metadata = fs::symlink_metadata(dir.join(name))?;
+                Status {
+                    identity: crate::platform::entry_identity(&metadata),
+                    single: is_single_entry(&metadata),
+                }
+            }
+        })
     }
 }
 
-fn observe_case_rule(dir: &Path) -> CaseRule {
-    let Ok(entries) = fs::read_dir(dir) else {
+fn observe_case_rule(dir: &Listing<'_>) -> CaseRule {
+    let Ok(names) = dir.names() else {
         return CaseRule::Unknown;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
+    for name in names {
         if is_transient_publication_name(&name) {
             continue;
         }
         let Some(swapped) = swap_ascii_case(&name) else {
             continue;
         };
-        let Ok(original) = fs::symlink_metadata(dir.join(&name)) else {
+        let Ok(original) = dir.status(&name) else {
             continue;
         };
-        if !is_single_entry(&original) {
+        if !original.single {
             continue;
         }
-        let identity = crate::platform::entry_identity(&original);
-        let swapped = fs::symlink_metadata(dir.join(swapped));
+        let swapped = dir.status(&swapped);
         // The entry must outlive both lookups: a removal in between would
         // make a missing swapped name look like a case-distinct namespace.
-        let Ok(retained) = fs::symlink_metadata(dir.join(&name)) else {
+        let Ok(retained) = dir.status(&name) else {
             continue;
         };
-        if crate::platform::entry_identity(&retained) != identity {
+        if retained.identity != original.identity {
             continue;
         }
         match swapped {
-            Ok(alias) if crate::platform::entry_identity(&alias) == identity => {
+            Ok(alias) if alias.identity == original.identity => {
                 return CaseRule::Folds;
             }
             Ok(_) => return CaseRule::Distinct,
@@ -388,13 +574,22 @@ fn observe_case_rule(dir: &Path) -> CaseRule {
 
 impl StaticRuntime {
     /// The static generation of `artifact` for `demand`, which the caller
-    /// joins or starts. Before the caller is admitted, a blocking task looks
-    /// up the key of the work. For [`Demand::Startup`], when `RootKey::of`
-    /// of the site root succeeds, that task also takes [`unstorable`] of the
-    /// page file, with the root that
-    /// [`SiteRoot::resolve`](crate::fs_boundary::SiteRoot::resolve) of the
-    /// site root gives when it succeeds; an error that it gives ends the call
-    /// before a render as the refusal [`NotAdmitted::Fault`] with that error.
+    /// joins or starts. Before the caller is admitted, a blocking task
+    /// takes the site root of the work: [`SiteRoot::of`] of the site root
+    /// of `options`, and, for [`Resolution::Missing`], [`Place::make`] of
+    /// that place, with `storage::unmanaged_above` refusing with
+    /// [`StaticStorageError::BindingRequired`] as its precheck. For
+    /// [`Demand::Startup`] that task first takes [`unstorable`] of the page
+    /// file in the root, or [`Place::unstorable`] of it in the place, and
+    /// an error that it gives ends the call before the place is made and
+    /// before a render as the refusal [`NotAdmitted::Fault`] with that
+    /// error. The task then takes the key of the work in that root, and the
+    /// runtime starts generating into the root.
+    ///
+    /// [`SiteRoot::of`]: crate::fs_boundary::SiteRoot::of
+    /// [`Resolution::Missing`]: crate::fs_boundary::Resolution::Missing
+    /// [`Place::make`]: crate::fs_boundary::Place::make
+    /// [`Place::unstorable`]: crate::fs_boundary::Place::unstorable
     async fn render<IV: IntoView + 'static>(
         self: &Arc<Self>,
         demand: Demand,
@@ -406,37 +601,62 @@ impl StaticRuntime {
     ) -> StaticResult {
         let path: Arc<str> = artifact.route().as_str().into();
         let site_root = PathBuf::from(&*options.site_root);
-        let key = site_root.join(artifact.file().as_path());
-        let file = (demand == Demand::Startup).then(|| artifact.file().clone());
-        let (root, key) = match blocking("static work key lookup", move || {
-            RootKey::of(&site_root).map(|root| {
-                let unstored = file.and_then(|file| {
-                    let root = crate::fs_boundary::SiteRoot::resolve(&site_root).ok();
-                    unstorable(&site_root, root.as_deref(), &file)
-                });
-                (root, static_work_key(&key), unstored)
-            })
+        let file = artifact.file().clone();
+        let startup = demand == Demand::Startup;
+        let found = blocking("static work key lookup", move || {
+            let root = match crate::fs_boundary::SiteRoot::of(&site_root)? {
+                crate::fs_boundary::Resolution::Open(root, ()) => {
+                    if let Some(error) = startup
+                        .then(|| unstorable(root.directory(), &file))
+                        .flatten()
+                    {
+                        return Ok(Err(error));
+                    }
+                    root
+                }
+                crate::fs_boundary::Resolution::Missing(place) => {
+                    if let Some(error) = startup.then(|| place.unstorable(&file)).flatten() {
+                        return Ok(Err(error));
+                    }
+                    place
+                        .make(
+                            |existing, missing| {
+                                storage::unmanaged_above(
+                                    existing,
+                                    missing,
+                                    StaticStorageError::BindingRequired,
+                                )
+                            },
+                            |_| Ok::<_, StaticStorageError>(()),
+                        )?
+                        .0
+                }
+            };
+            let key = StaticWorkKey::of(&root, &file);
+            Ok::<_, StaticStorageError>(Ok((root, key)))
         })
         .await
         .map_err(StaticPolicyError::from)
-        .and_then(|found| found.map_err(|error| StaticStorageError::from(error).into()))
-        {
-            Ok((root, key, None)) => (root, key),
-            Ok((_, _, Some(error))) => {
+        .and_then(|found| found.map_err(StaticPolicyError::from));
+        let (root, key) = match found {
+            Ok(Ok(found)) => found,
+            Ok(Err(error)) => {
                 let error = StaticStorageError::from(error).into();
                 return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into());
             }
             Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into()),
         };
-        let started = self.policy.lock().or_poisoned().start(&root);
+        let started = self
+            .policy
+            .lock()
+            .or_poisoned()
+            .start(&RootKey::of_root(&root));
         let policy = match started {
             Ok(policy) => policy,
             Err(error) => return Err(self.not_admitted(&path, NotAdmitted::Fault(error)).into()),
         };
         let route = artifact.route().clone();
-        let callbacks = RenderTemplate {
-            options,
-            artifact,
+        let callbacks = RenderCallbacks {
             render: Box::new(move |owner| {
                 Box::pin(StaticRouteGenerator::render_route(
                     route.clone(),
@@ -456,8 +676,9 @@ impl StaticRuntime {
             owner: crate::entry::work_scope(),
             callbacks,
         };
-        // Callbacks a work does not use are destroyed here, after `admit`
-        // returns and outside the locks of the work.
+        // Callbacks a work does not use, and the parts of a destination of a
+        // work that this caller did not register, are destroyed here, after
+        // `admit` returns and outside the locks of the work.
         match self.admit(entry) {
             Admission::Started {
                 caller,
@@ -469,11 +690,12 @@ impl StaticRuntime {
                 // task keeps the life in which it starts, such as the branch
                 // of a static route in the calls of `try_generate` into the
                 // application, and stops no life when it panics.
+                let destination = Destination::new(root, policy, artifact, &options);
                 let task = WhileOpen::new(seat, |seat| {
                     let started_in = Life::current();
                     async move {
                         let _started_in = started_in;
-                        Generation::new(seat, policy, regenerate, callbacks)
+                        Generation::new(seat, destination, regenerate, callbacks)
                             .run()
                             .await
                     }
@@ -484,17 +706,90 @@ impl StaticRuntime {
                 caller.await
             }
             Admission::Joined { caller, unused } => {
-                drop(unused);
+                drop((unused, root, policy, artifact, options));
                 caller.await
             }
             Admission::Refused { refusal, unused } => {
-                drop(unused);
+                drop((unused, root, policy, artifact, options));
                 Err(self.not_admitted(&path, refusal).into())
             }
             Admission::Unowned { error, unused } => {
-                drop(unused);
+                drop((unused, root, policy, artifact, options));
                 Err(self.not_admitted(&path, NotAdmitted::NoScope(error)).into())
             }
+        }
+    }
+}
+
+impl StaticRuntime {
+    /// The start of generation into `root` for a call of
+    /// [`StaticRouteGenerator::try_generate`]: [`PolicyState::start`] of
+    /// the key of `root`.
+    fn start_generation(&self, root: &Arc<crate::fs_boundary::SiteRoot>) -> GenerationStart {
+        match self
+            .policy
+            .lock()
+            .or_poisoned()
+            .start(&RootKey::of_root(root))
+        {
+            Ok(policy) => GenerationStart::Started(policy),
+            Err(refusal) => GenerationStart::Refused(refusal),
+        }
+    }
+
+    /// The start of a [`GenerationStart::Pending`] generation into the site
+    /// root at `site_root`, for the page file `file`, in a blocking task:
+    /// for [`Resolution::Open`] of [`SiteRoot::of`] of `site_root`,
+    /// [`StaticRuntime::start_generation`] of that root. For
+    /// [`Resolution::Missing`], [`GenerationStart::Pending`] when
+    /// [`Place::unstorable`] of `file` gives an error, and otherwise
+    /// [`Place::make`] of the place, with `storage::unmanaged_above`
+    /// refusing with [`StaticStorageError::BindingRequired`] as its
+    /// precheck, and the start of generation into the root that it makes.
+    /// An error of that precheck is [`GenerationStart::Refused`] with it;
+    /// another error of the task, and a task that does not complete, is
+    /// [`GenerationStart::Unresolved`].
+    ///
+    /// [`SiteRoot::of`]: crate::fs_boundary::SiteRoot::of
+    /// [`Resolution::Open`]: crate::fs_boundary::Resolution::Open
+    /// [`Resolution::Missing`]: crate::fs_boundary::Resolution::Missing
+    /// [`Place::make`]: crate::fs_boundary::Place::make
+    /// [`Place::unstorable`]: crate::fs_boundary::Place::unstorable
+    async fn start_pending(
+        &self,
+        site_root: PathBuf,
+        file: crate::path::Relative,
+    ) -> GenerationStart {
+        let found =
+            blocking(
+                "static generation start",
+                move || match crate::fs_boundary::SiteRoot::of(&site_root)? {
+                    crate::fs_boundary::Resolution::Open(root, ()) => Ok(Some(root)),
+                    crate::fs_boundary::Resolution::Missing(place) => {
+                        if place.unstorable(&file).is_some() {
+                            return Ok(None);
+                        }
+                        place
+                            .make(
+                                |existing, missing| {
+                                    storage::unmanaged_above(
+                                        existing,
+                                        missing,
+                                        StaticStorageError::BindingRequired,
+                                    )
+                                },
+                                |_| Ok::<_, StaticStorageError>(()),
+                            )
+                            .map(|(root, ())| Some(root))
+                    }
+                },
+            )
+            .await;
+        match found {
+            Ok(Ok(Some(root))) => self.start_generation(&root),
+            Ok(Ok(None)) => GenerationStart::Pending,
+            Ok(Err(StaticStorageError::Io(_))) | Err(_) => GenerationStart::Unresolved,
+            Ok(Err(refusal)) => GenerationStart::Refused(refusal.into()),
         }
     }
 }
@@ -502,6 +797,12 @@ impl StaticRuntime {
 /// The outcome of the start of generation into its site root for one call
 /// of [`StaticRouteGenerator::try_generate`].
 enum GenerationStart {
+    /// The directory of the site root does not exist yet; the first page
+    /// whose path names the file of a static page, and whose file names
+    /// [`Place::unstorable`] does not refuse, starts the generation.
+    ///
+    /// [`Place::unstorable`]: crate::fs_boundary::Place::unstorable
+    Pending,
     /// The site root does not resolve; each render of a page resolves it
     /// again.
     Unresolved,
@@ -672,14 +973,17 @@ impl StaticRouteGenerator {
                 let routes = routes.clone();
                 Box::new(move |options| {
                     let options = options.clone();
-                    let start = match RootKey::of(Path::new(&*options.site_root)) {
-                        Err(_) => GenerationStart::Unresolved,
-                        Ok(root) => match runtime.policy.lock().or_poisoned().start(&root) {
-                            Ok(policy) => GenerationStart::Started(policy),
-                            Err(refusal) => GenerationStart::Refused(refusal),
-                        },
-                    };
-                    let managed = matches!(start, GenerationStart::Started(Some(_)));
+                    let mut start =
+                        match crate::fs_boundary::SiteRoot::of(Path::new(&*options.site_root)) {
+                            Err(_) => GenerationStart::Unresolved,
+                            Ok(crate::fs_boundary::Resolution::Open(root, ())) => {
+                                runtime.start_generation(&root)
+                            }
+                            Ok(crate::fs_boundary::Resolution::Missing(_)) => {
+                                GenerationStart::Pending
+                            }
+                        };
+                    let mut managed = matches!(start, GenerationStart::Started(Some(_)));
                     Box::pin(async move {
                         let life = Life::over(owner, None);
                         // The life is new, so it runs the callback. When the
@@ -717,7 +1021,18 @@ impl StaticRouteGenerator {
                             };
                             for path in paths {
                                 let path = path.to_string();
-                                let render = match (ArtifactPath::parse(&path), &start) {
+                                let parsed = ArtifactPath::parse(&path);
+                                if let (Ok(artifact), GenerationStart::Pending) = (&parsed, &start)
+                                {
+                                    start = runtime
+                                        .start_pending(
+                                            PathBuf::from(&*options.site_root),
+                                            artifact.file().clone(),
+                                        )
+                                        .await;
+                                    managed = matches!(start, GenerationStart::Started(Some(_)));
+                                }
+                                let render = match (parsed, &start) {
                                     (Ok(_), GenerationStart::Refused(refusal)) => {
                                         futures::future::Either::Right(futures::future::ready(Err(
                                             runtime
@@ -730,7 +1045,9 @@ impl StaticRouteGenerator {
                                     }
                                     (
                                         Ok(artifact),
-                                        GenerationStart::Unresolved | GenerationStart::Started(_),
+                                        GenerationStart::Pending
+                                        | GenerationStart::Unresolved
+                                        | GenerationStart::Started(_),
                                     ) => {
                                         // Its generation starts in the branch.
                                         let render = route_life.work(runtime.render(
@@ -1246,19 +1563,13 @@ impl Unread {
         }
     }
 
-    /// What a read of the page file `file` below the site root at
-    /// `site_root`, in `root` when it resolved, found when it ended with
-    /// this: [`Stored::Unstorable`] for [`Unread::Absent`] when
-    /// [`unstorable`] of `file` gives an error, and the [`Stored`] that this
-    /// converts into otherwise. Blocking I/O.
-    fn probed(
-        self,
-        site_root: &Path,
-        root: Option<&crate::fs_boundary::SiteRoot>,
-        file: &crate::path::Relative,
-    ) -> Stored {
+    /// What a read of the page file `file` below `root` found when it ended
+    /// with this: [`Stored::Unstorable`] for [`Unread::Absent`] when
+    /// [`unstorable`] of `file` in `root` gives an error, and the
+    /// [`Stored`] that this converts into otherwise. Blocking I/O.
+    fn probed(self, root: &crate::fs_boundary::Directory, file: &crate::path::Relative) -> Stored {
         match self {
-            Self::Absent(_) if unstorable(site_root, root, file).is_some() => Stored::Unstorable,
+            Self::Absent(_) if unstorable(root, file).is_some() => Stored::Unstorable,
             unread => unread.into(),
         }
     }
@@ -1278,7 +1589,7 @@ impl Unread {
 /// memory of verified pairs.
 ///
 /// Each step of the read that fails ends it with an [`Unread`]:
-/// - [`Unread::of_fault`] of the fault of [`SiteRoot::locate`] of `file`,
+/// - [`Unread::of_fault`] of the fault of [`Directory::locate`] of `file`,
 ///   and of the open of the HTML;
 /// - the error of [`open_static_metadata`];
 /// - [`Unread::Damaged`] when the metadata record does not parse as JSON,
@@ -1289,9 +1600,9 @@ impl Unread {
 ///   directory of the page and the read of the metadata record and of the
 ///   HTML.
 ///
-/// [`SiteRoot::locate`]: crate::fs_boundary::SiteRoot::locate
+/// [`Directory::locate`]: crate::fs_boundary::Directory::locate
 fn read_paired_static_file(
-    root: &crate::fs_boundary::SiteRoot,
+    root: &crate::fs_boundary::Directory,
     file: &crate::path::Relative,
     now: std::time::SystemTime,
 ) -> Result<(Representation, Option<ResponseParts>), Unread> {
@@ -1357,7 +1668,7 @@ fn read_paired_static_file(
 }
 
 /// [`read_paired_static_file`] of the file at `file`, a path below `root`,
-/// under the site root that [`SiteRoot::resolve`](crate::fs_boundary::SiteRoot::resolve)
+/// under the site root that [`SiteRoot::existing`](crate::fs_boundary::SiteRoot::existing)
 /// gives for `root`, with the error of an [`Unread`].
 #[cfg(test)]
 fn read_page(root: &Path, file: &Path) -> io::Result<(Representation, Option<ResponseParts>)> {
@@ -1374,8 +1685,11 @@ fn read_page_at(
     let below = file.strip_prefix(root).map_err(io::Error::other)?;
     let asset = crate::path::AssetPath::parse(&below.to_string_lossy(), 0)
         .map_err(|refusal| io::Error::other(format!("{refusal:?}")))?;
-    let site = crate::fs_boundary::SiteRoot::resolve(root)?;
-    read_paired_static_file(&site, asset.relative(), now).map_err(Unread::into_error)
+    let crate::fs_boundary::Resolution::Open(site, ()) = crate::fs_boundary::SiteRoot::of(root)?
+    else {
+        return Err(io::ErrorKind::NotFound.into());
+    };
+    read_paired_static_file(site.directory(), asset.relative(), now).map_err(Unread::into_error)
 }
 
 fn parse_static_snapshot(
@@ -1442,7 +1756,7 @@ fn stored_parts(status: Option<u16>, headers: &[(String, Vec<u8>)]) -> io::Resul
 /// without that lock is outside the guarantee that the section "Static
 /// routes and deployment" of the README gives.
 fn remember_published(
-    root: &crate::fs_boundary::SiteRoot,
+    root: &crate::fs_boundary::Directory,
     file_path: &Path,
     file: &crate::path::Relative,
     dir: &cap_std::fs::Dir,
@@ -1476,31 +1790,24 @@ fn remember_published(
     Ok(())
 }
 
+/// Publishes `html` as the page of `destination` into the site root of its
+/// frame.
 async fn write_static_route_managed(
-    options: &LeptosOptions,
+    destination: &Destination,
     response_options: Option<ResponseOptions>,
-    artifact: ArtifactPath,
     html: String,
-    policy: Option<StaticRoutePolicy>,
     render_permit: Option<Permit>,
 ) -> Result<(), StaticPolicyError> {
     let snapshot = response_options
         .map(|options| options.0.read().or_poisoned().clone())
         .unwrap_or_default();
-    let file_path = Path::new(&*options.site_root).join(artifact.file().as_path());
-    let root_path = PathBuf::from(&*options.site_root);
+    let file_path = destination.file_path();
+    let (frame, artifact) = (destination.frame.clone(), destination.artifact.clone());
     blocking("static page publication", move || {
         // The blocking operation owns its render permit even if its async
         // caller is canceled. Root coordination covers all staging and cleanup.
         let _render_permit = render_permit;
-        publication::publish(
-            &root_path,
-            policy.as_ref().map(StaticRoutePolicy::storage),
-            &artifact,
-            &file_path,
-            &html,
-            &snapshot,
-        )
+        publication::publish(frame.publisher(), &artifact, &file_path, &html, &snapshot)
     })
     .await??;
     Ok(())
@@ -1700,13 +2007,14 @@ impl From<Unread> for Stored {
 }
 
 /// Reads the stored page in `file` under the site root at `site_root` in a
-/// blocking task, as a cache hit reads it, through the root that
+/// blocking task, as a cache hit reads it, through what
 /// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held) gives for `held`
-/// and `site_root`: [`read_paired_static_file`] in that root, whose error
-/// the same task takes [`Unread::probed`] with that root, and
-/// [`Unread::of_fault`] of [`OpenFault::of`] of the error of
-/// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held), which it takes
-/// [`Unread::probed`] without a root. When
+/// and `site_root`: for a root, [`read_in`] of `file` in it; for
+/// [`Resolution::Missing`](crate::fs_boundary::Resolution::Missing),
+/// [`Stored::Unstorable`] when
+/// [`Place::unstorable`](crate::fs_boundary::Place::unstorable) of `file`
+/// gives an error and [`Stored::Absent`] otherwise; for its error,
+/// [`Unread::of_fault`] of [`OpenFault::of`] of it, as [`Stored`]. When
 /// [`blocking`] gives its error, an [`Incomplete`], the read is
 /// [`Stored::Failed`] with it.
 ///
@@ -1715,61 +2023,57 @@ pub(super) async fn read_stored(
     (held, site_root): (Arc<crate::fs_boundary::RootCell>, PathBuf),
     file: crate::path::Relative,
 ) -> Stored {
-    match blocking("static page read", move || {
-        let root = crate::fs_boundary::SiteRoot::held(&held, &site_root).map_err(|error| {
-            Unread::of_fault(crate::fs_boundary::OpenFault::of(error))
-                .probed(&site_root, None, &file)
-        })?;
-        read_paired_static_file(&root, &file, std::time::SystemTime::now())
-            .map_err(|unread| unread.probed(&site_root, Some(&root), &file))
-    })
+    read_blocking(
+        move || match crate::fs_boundary::SiteRoot::held(&held, &site_root) {
+            Ok(crate::fs_boundary::Resolution::Open(root, ())) => read_in(&root, &file),
+            Ok(crate::fs_boundary::Resolution::Missing(place)) => match place.unstorable(&file) {
+                Some(_) => Stored::Unstorable,
+                None => Stored::Absent,
+            },
+            Err(error) => Unread::of_fault(crate::fs_boundary::OpenFault::of(error)).into(),
+        },
+    )
     .await
-    {
-        Ok(Ok((file, parts))) => Stored::Page(Box::new(file), parts),
-        Ok(Err(stored)) => stored,
-        Err(incomplete) => Stored::Failed(io::Error::other(incomplete)),
+}
+
+/// [`read_in`] of `file` in `root`, in a blocking task, as [`read_stored`]
+/// runs it.
+pub(super) async fn read_stored_in(
+    root: Arc<crate::fs_boundary::SiteRoot>,
+    file: crate::path::Relative,
+) -> Stored {
+    read_blocking(move || read_in(&root, &file)).await
+}
+
+/// `read` in a blocking task; when [`blocking`] gives its error, an
+/// [`Incomplete`], [`Stored::Failed`] with it.
+async fn read_blocking(read: impl FnOnce() -> Stored + Send + 'static) -> Stored {
+    blocking("static page read", read)
+        .await
+        .unwrap_or_else(|incomplete| Stored::Failed(io::Error::other(incomplete)))
+}
+
+/// The stored page in `file` under `root`: [`read_paired_static_file`] in
+/// it, whose error is taken [`Unread::probed`] in `root`. Blocking I/O.
+fn read_in(root: &crate::fs_boundary::SiteRoot, file: &crate::path::Relative) -> Stored {
+    match read_paired_static_file(root.directory(), file, std::time::SystemTime::now()) {
+        Ok((page, parts)) => Stored::Page(Box::new(page), parts),
+        Err(unread) => unread.probed(root.directory(), file),
     }
 }
 
-/// The error of the lookup of the names of the page file `file` below the
-/// site root at `site_root` when its kind is `InvalidFilename`; `None` when
-/// the lookup succeeds or fails with an error of another kind. With `root`,
-/// the site root at `site_root`, the lookup is
-/// [`SiteRoot::probe`](crate::fs_boundary::SiteRoot::probe) of `file` in it.
-/// Without it, each name of `file` in order is looked up, without following
-/// a link, in the directory that
-/// [`canonicalize_existing_prefix`](crate::fs_boundary::canonicalize_existing_prefix)
-/// of `site_root` gives, taking the kind `NotFound` for a name that does not
-/// exist, opened with ambient authority; a lookup that fails with the kind
-/// `NotFound` goes on to the next name, and a lookup that fails with
-/// another kind ends the lookup with its error. Without `root`, `None` also
-/// when that directory is not found or opened. Blocking I/O.
+/// The error of the lookup of the names of the page file `file` below
+/// `root` when its kind is `InvalidFilename`; `None` when the lookup
+/// succeeds or fails with an error of another kind. The lookup is
+/// [`Directory::probe`](crate::fs_boundary::Directory::probe) of `file` in
+/// `root`. Blocking I/O.
 fn unstorable(
-    site_root: &Path,
-    root: Option<&crate::fs_boundary::SiteRoot>,
+    root: &crate::fs_boundary::Directory,
     file: &crate::path::Relative,
 ) -> Option<io::Error> {
-    let looked_up = match root {
-        Some(root) => root.probe(file).map(drop),
-        None => {
-            let (existing, _) =
-                crate::fs_boundary::canonicalize_existing_prefix(site_root, |error| {
-                    error.kind() == io::ErrorKind::NotFound
-                })
-                .ok()?;
-            let dir =
-                cap_std::fs::Dir::open_ambient_dir(existing, cap_std::ambient_authority()).ok()?;
-            file.as_path()
-                .iter()
-                .try_for_each(|name| match dir.symlink_metadata(name) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                    looked_up => looked_up.map(drop),
-                })
-        }
-    };
-    match looked_up {
+    match root.probe(file) {
         Err(error) if error.kind() == io::ErrorKind::InvalidFilename => Some(error),
-        Ok(()) | Err(_) => None,
+        Ok(_) | Err(_) => None,
     }
 }
 

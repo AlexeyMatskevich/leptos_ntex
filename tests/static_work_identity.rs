@@ -184,14 +184,19 @@ fn root_identity(relative: bool, existing: bool, suffix: RootSuffix) -> RootObse
     run(async move {
         let routes = listings();
         let root = Root::new(relative, existing);
-        let site = match suffix {
-            RootSuffix::Plain => root.0.clone(),
-            RootSuffix::ParentDir => root.0.join("missing/../site"),
+        // `site` and the directory that it names, where a `..` after a
+        // missing name takes back that name.
+        let (site, named) = match suffix {
+            RootSuffix::Plain => (root.0.clone(), root.0.clone()),
+            RootSuffix::ParentDir => (root.0.join("missing/../site"), root.0.join("site")),
             #[cfg(unix)]
             RootSuffix::ParentSymlink => {
                 std::fs::create_dir_all(root.0.join("actual")).unwrap();
                 std::os::unix::fs::symlink("actual", root.0.join("parent_link")).unwrap();
-                root.0.join("missing/../parent_link/new_missing_dir")
+                (
+                    root.0.join("missing/../parent_link/new_missing_dir"),
+                    root.0.join("parent_link/new_missing_dir"),
+                )
             }
         };
         let signals = Arc::new(Signals::default());
@@ -212,7 +217,7 @@ fn root_identity(relative: bool, existing: bool, suffix: RootSuffix) -> RootObse
             test::call_service(&app, test::TestRequest::with_uri("/first").to_request()).await;
         let first_status = first.status();
         let first_body = String::from_utf8(test::read_body(first).await.to_vec()).unwrap();
-        std::fs::remove_file(site.join("first.html")).unwrap();
+        std::fs::remove_file(named.join("first.html")).unwrap();
         signals.revision.store(2, Ordering::SeqCst);
         let second =
             test::call_service(&app, test::TestRequest::with_uri("/first").to_request()).await;
@@ -546,27 +551,42 @@ mod parent_alias {
 #[cfg(unix)]
 mod lookup_error {
     use super::*;
-    fn observe() -> (StatusCode, bool, usize) {
+    /// Where the regular file of [`observe`] is.
+    #[derive(Clone, Copy)]
+    enum Below {
+        /// Below the site root, on the path of the page.
+        TheSiteRoot,
+        /// At the path of the site root.
+        AtTheSiteRoot,
+    }
+    /// The status of the answer to the static route of a page whose view
+    /// sets the status 404, whether its body is the view, and the renders
+    /// of the view, where a regular file is where `file` says.
+    fn observe(file: Below) -> (StatusCode, bool, usize) {
         run(async move {
             let root = Root::new(false, true);
             let storage = root.0.join("not-a-directory");
-            std::fs::write(&storage, "ordinary-file-site-root").unwrap();
+            std::fs::write(&storage, "ordinary-file-below-the-site-root").unwrap();
             assert_eq!(
                 std::fs::metadata(storage.join("denied.html"))
                     .expect_err("fixture requires lookup through a non-directory")
                     .kind(),
                 std::io::ErrorKind::NotADirectory,
-                "file-root fixture must distinguish invalid lookup from another I/O error"
+                "the fixture requires a lookup through a non-directory below the site root"
             );
             let renders = Arc::new(AtomicUsize::new(0));
             let observed = renders.clone();
+            let (site_root, page) = match file {
+                Below::TheSiteRoot => (root.0.clone(), "/not-a-directory/denied"),
+                Below::AtTheSiteRoot => (storage.clone(), "/denied"),
+            };
             let route = NtexRouteListing::new(
-                "/denied".into(),
+                page.into(),
                 SsrMode::Static(StaticRoute::new()),
                 [leptos_router::Method::Get],
                 Vec::new(),
             );
-            let app = test::init_service(App::new().state(options_path(&storage)).leptos_routes(
+            let app = test::init_service(App::new().state(options_path(&site_root)).leptos_routes(
                 vec![route],
                 move || {
                     renders.fetch_add(1, Ordering::SeqCst);
@@ -577,7 +597,7 @@ mod lookup_error {
             ))
             .await;
             let response =
-                test::call_service(&app, test::TestRequest::with_uri("/denied").to_request()).await;
+                test::call_service(&app, test::TestRequest::with_uri(page).to_request()).await;
             let status = response.status();
             let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
             (
@@ -588,8 +608,13 @@ mod lookup_error {
         })
     }
     lets_expect! {
-        expect(observe()) as static_key_lookup_error {
+        expect(observe(file)) as static_key_lookup_error {
+            let file = Below::TheSiteRoot;
             to preserves_inline_error_rendering { equal((StatusCode::NOT_FOUND, true, 1)) }
+            when the_site_root_is_a_regular_file {
+                let file = Below::AtTheSiteRoot;
+                to answers_500_without_a_render { equal((StatusCode::INTERNAL_SERVER_ERROR, false, 0)) }
+            }
         }
     }
 }

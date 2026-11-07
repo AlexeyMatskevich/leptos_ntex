@@ -1,0 +1,66 @@
+about = "a render that a caller offers to a static work under a policy is refused with StaticStorageError::UnsupportedRoot at its publication when the site root of the caller is not the site root of the policy"
+spec = "src/static_routes/work_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_the_directory_above::to_publishes_it_into_its_own_page_file_and_serves_it",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_the_directory_above::when_the_caller_is_a_startup_page::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_two_directories_above::to_publishes_it_into_its_own_page_file_and_serves_it",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_two_directories_above::when_the_caller_is_a_startup_page::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_a_held_directory_below::to_publishes_it_into_its_own_page_file_and_serves_it",
+    "static_routes::work_specs::expect_a_resting_generation_offered_the_render_of_a_caller_of_one_page_file::when_the_site_root_of_the_caller_is_a_held_directory_below::when_the_caller_is_a_startup_page::to_publishes_it_into_its_own_page_file_and_completes_the_page",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+struct RenderCallbacks {
+    render: Box<
+'''
+replace = '''
+struct RenderCallbacks {
+    root: Option<Arc<crate::fs_boundary::SiteRoot>>,
+    render: Box<
+'''
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+        let callbacks = RenderCallbacks {
+            render: Box::new(move |owner| {
+'''
+replace = '''
+        let callbacks = RenderCallbacks {
+            root: Some(root.clone()),
+            render: Box::new(move |owner| {
+'''
+
+[[edit]]
+file = "src/static_routes/work_cell_specs.rs"
+find = '''
+    RenderCallbacks {
+        render: Box::new(move |_| {
+'''
+replace = '''
+    RenderCallbacks {
+        root: None,
+        render: Box::new(move |_| {
+'''
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = '''
+                let result = Self::write(&self.destination, &life, html, render_slot).await;
+'''
+replace = '''
+                let result = match (&self.destination.frame, &self.callbacks.root) {
+                    (super::Frame::Bound(policy), Some(root))
+                        if !std::sync::Arc::ptr_eq(policy.storage().root(), root) =>
+                    {
+                        drop(render_slot);
+                        Err(super::Failure::from(super::StaticPolicyError::from(
+                            super::StaticStorageError::UnsupportedRoot,
+                        )))
+                    }
+                    _ => Self::write(&self.destination, &life, html, render_slot).await,
+                };
+'''

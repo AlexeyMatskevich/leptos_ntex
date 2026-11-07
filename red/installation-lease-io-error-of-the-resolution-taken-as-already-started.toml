@@ -1,25 +1,19 @@
-about = "InstallLease::resolve takes an I/O error of SiteRoot::resolve_or_create for StaticPolicyError::AlreadyStarted, so an open whose site root path names no directory after the symlink above it was re-pointed as the open opens the site root reports AlreadyStarted instead of the I/O error"
+about = "the installation of a policy takes an I/O error of SiteRoot::made for StaticPolicyError::AlreadyStarted, so an open at a path below a regular file reports AlreadyStarted instead of the error of the path"
 spec = "src/static_routes/policy_specs.rs"
 target = "lib"
 fails = [
-    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_on_the_shared_runtime_starts_the_generation::when_the_generation_starts_before_the_open_goes_on_and_its_page_after_the_open::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::when_the_symlink_is_the_parent_of_the_site_root::to_fails_the_open_as_its_path_names_no_directory",
-    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_before_the_open_goes_on_and_its_page_after_the_open::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::when_the_symlink_is_the_parent_of_the_site_root::to_fails_the_open_as_its_path_names_no_directory",
-    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_before_the_open_goes_on_and_its_page_after_the_open::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::when_the_symlink_is_the_parent_of_the_site_root::to_fails_the_open_as_its_path_names_no_directory",
+    "static_routes::policy::specs::installation::expect_an_open_of_a_policy_below_a_regular_file::to_fails_with_the_error_of_the_path",
 ]
 
 [[edit]]
 file = "src/static_routes/policy.rs"
-find = """
-impl From<io::Error> for Resolving {
+find = '''
     fn from(error: io::Error) -> Self {
         Self(StaticStorageError::from(error).into())
     }
-}
-"""
-replace = """
-impl From<io::Error> for Resolving {
+'''
+replace = '''
     fn from(_: io::Error) -> Self {
         Self(StaticPolicyError::AlreadyStarted)
     }
-}
-"""
+'''

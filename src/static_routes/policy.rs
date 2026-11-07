@@ -6,7 +6,6 @@ use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::OsString,
     fmt, io,
     path::Path,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
@@ -185,7 +184,7 @@ struct PolicyInner {
 /// counted and never evicted.
 ///
 /// Bind listings or their generator before the root starts generating: a
-/// binding is scoped to its canonical site root, so one runtime can serve
+/// binding is scoped to its site root, so one runtime can serve
 /// several managed roots. Read hits do not take permits or the root
 /// publication lock. Publication uses logical named file bytes, not physical
 /// disk usage or application/SSR memory; noncooperating writers are outside the
@@ -221,8 +220,7 @@ impl StaticRoutePolicy {
     ) -> Result<Self, StaticPolicyError> {
         let root = root.as_ref().to_path_buf();
         let storage = blocking("static policy installation", move || {
-            let mut lease = InstallLease::take(&root)?;
-            storage::Storage::open(&mut lease, &root, storage)
+            installed(&root, storage, crate::platform::MANAGED_STORAGE)
         })
         .await??;
         Ok(Self(Arc::new(PolicyInner {
@@ -364,6 +362,10 @@ fn end_use(root: &RootKey, count: fn(&mut RootUse) -> &mut usize) {
 }
 
 /// [`end_use`] in `uses`, the map that [`root_uses`] locked.
+#[allow(
+    clippy::mutable_key_type,
+    reason = "a RootKey hashes and compares by the address of its site root"
+)]
 fn end_use_in(
     uses: &mut HashMap<RootKey, RootUse>,
     root: &RootKey,
@@ -403,18 +405,16 @@ impl Drop for UnmanagedLease {
     }
 }
 
-/// An installation of a policy into the site root of its key runs;
-/// [`storage::Storage::open`] takes it and gets the site root that it
-/// installs into from [`InstallLease::resolve`]. It ends when it is dropped.
+/// An installation of a policy into the site root of its key runs; it
+/// ends when it is dropped.
 #[derive(Debug)]
 pub(super) struct InstallLease(RootKey);
 
 impl InstallLease {
-    /// The lease of the site root at `root`, keyed by [`RootKey::of`], or
-    /// [`StaticPolicyError::AlreadyStarted`] while an [`UnmanagedLease`] of
-    /// that key lives. Blocking I/O.
-    pub(super) fn take(root: &Path) -> Result<Self, StaticPolicyError> {
-        let root = RootKey::of(root).map_err(StaticStorageError::from)?;
+    /// The lease of `root`, or [`StaticPolicyError::AlreadyStarted`] while
+    /// an [`UnmanagedLease`] of `root` lives.
+    pub(super) fn take(root: &Arc<SiteRoot>) -> Result<Self, StaticPolicyError> {
+        let root = RootKey::of_root(root);
         let mut uses = root_uses();
         let entry = uses.entry(root.clone()).or_default();
         if entry.unmanaged != 0 {
@@ -424,74 +424,52 @@ impl InstallLease {
         Ok(Self(root))
     }
 
-    /// The site root at `root` that [`SiteRoot::resolve_or_create`] gives
-    /// with `precheck`, with this lease moved by [`InstallLease::cover`] to
-    /// the key that [`RootKey::of_prefix`] gives for what `precheck` gets,
-    /// after `precheck` and before a directory is made, and then to the key
-    /// of the root that it gives. Blocking I/O.
-    pub(super) fn resolve(
-        &mut self,
-        root: &Path,
-        precheck: impl FnOnce(&Path, &[OsString]) -> Result<(), StaticStorageError>,
-    ) -> Result<Covered<'_>, StaticPolicyError> {
-        let root = SiteRoot::resolve_or_create(root, |existing, missing| {
-            precheck(existing, missing)?;
-            self.cover(RootKey::of_prefix(existing, missing))
-                .map_err(Resolving)
-        })
-        .map_err(|Resolving(error)| error)?;
-        self.cover(RootKey::of_root(&root))?;
-        Ok(Covered { root, _lease: self })
-    }
-
-    /// Moves this lease to `key`, under the lock of [`ROOT_USES`]: nothing
-    /// when the lease has that key; otherwise, while no [`UnmanagedLease`]
-    /// of `key` lives, `key` takes the installation and the key of the
-    /// lease ends it; else [`StaticPolicyError::AlreadyStarted`], with the
-    /// lease left at its key.
-    fn cover(&mut self, key: RootKey) -> Result<(), StaticPolicyError> {
-        if key == self.0 {
-            return Ok(());
-        }
-        let mut uses = root_uses();
-        let entry = uses.entry(key.clone()).or_default();
-        if entry.unmanaged != 0 {
-            return Err(StaticPolicyError::AlreadyStarted);
-        }
-        entry.installing += 1;
-        end_use_in(&mut uses, &self.0, |entry| &mut entry.installing);
-        self.0 = key;
-        Ok(())
-    }
-}
-
-/// A site root that [`InstallLease::resolve`] moved its lease to, while
-/// that lease lives.
-pub(super) struct Covered<'lease> {
-    root: Arc<SiteRoot>,
-    _lease: &'lease InstallLease,
-}
-
-impl Covered<'_> {
+    /// The site root of the lease.
     pub(super) fn root(&self) -> &Arc<SiteRoot> {
-        &self.root
+        self.0.root()
     }
 }
 
-/// The error of [`InstallLease::resolve`] inside
-/// [`SiteRoot::resolve_or_create`].
-struct Resolving(StaticPolicyError);
+/// The error of [`installed`] inside [`SiteRoot::made`].
+struct Installing(StaticPolicyError);
 
-impl From<io::Error> for Resolving {
+impl From<io::Error> for Installing {
     fn from(error: io::Error) -> Self {
         Self(StaticStorageError::from(error).into())
     }
 }
 
-impl From<StaticStorageError> for Resolving {
-    fn from(error: StaticStorageError) -> Self {
-        Self(error.into())
-    }
+/// Installs the storage policy `limits` into the site root that
+/// [`SiteRoot::made`] gives for `root`, with the [`InstallLease`] of that
+/// root as its claim, and with a precheck that refuses with
+/// [`StaticStorageError::UnsupportedPlatform`] when `supported` is not set
+/// and otherwise runs `storage::unmanaged_above` with
+/// [`StaticStorageError::UnsupportedRoot`]. [`StaticRoutePolicy::open`]
+/// passes [`crate::platform::MANAGED_STORAGE`]. Blocking I/O.
+pub(super) fn installed(
+    root: &Path,
+    limits: StaticStorageLimits,
+    supported: bool,
+) -> Result<storage::Storage, StaticPolicyError> {
+    let (_, lease) = SiteRoot::made(
+        root,
+        |existing, missing| {
+            if !supported {
+                return Err(Installing(StaticStorageError::UnsupportedPlatform.into()));
+            }
+            storage::unmanaged_above(existing, missing, StaticStorageError::UnsupportedRoot)
+                .map_err(|error| Installing(error.into()))
+        },
+        |root| InstallLease::take(root).map_err(Installing),
+    )
+    .map_err(|Installing(error)| error)?;
+    #[cfg(test)]
+    crate::checkpoint::blocking(
+        crate::checkpoint::BlockingStep::PolicyStorageOpening,
+        crate::checkpoint::Key::path(root),
+    )
+    .map_err(StaticStorageError::from)?;
+    Ok(storage::Storage::open(&lease, limits)?)
 }
 
 impl Drop for InstallLease {

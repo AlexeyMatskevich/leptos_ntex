@@ -14,10 +14,18 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "        let canonical = self.below(&probe.path, |path| self.dir.canonicalize(path))?;\n"
-replace = "        let canonical = probe.path.clone();\n"
+find = '''
+        let canonical = self.below(&probe.path, |path| self.dir.canonicalize(path))?;
+'''
+replace = '''
+        let canonical = probe.path.clone();
+'''
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "                ancestry.push(self.dir.open_dir(&path)?);\n"
-replace = "                ancestry.push(self.below(&path, |path| self.dir.open_dir(path))?);\n"
+find = '''
+                lineage.push((name.to_os_string(), self.dir.open_dir(&path)?));
+'''
+replace = '''
+                lineage.push((name.to_os_string(), self.below(&path, |path| self.dir.open_dir(path))?));
+'''

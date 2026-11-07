@@ -3,9 +3,7 @@
 //! where they are destroyed, and the policy has real permit pools.
 
 use super::*;
-use crate::path::ArtifactPath;
 use crate::static_routes::{RenderedError, StaticOutcome, StaticStorageLimits, StaticWorkLimits};
-use leptos::config::LeptosOptions;
 use lets_expect::*;
 use std::cell::Cell;
 
@@ -79,10 +77,8 @@ fn published() -> Rendered {
     }
 }
 
-fn callbacks(capture: Capture) -> RenderTemplate {
-    RenderTemplate {
-        options: LeptosOptions::builder().output_name("work_cell").build(),
-        artifact: ArtifactPath::from("/cell"),
+fn callbacks(capture: Capture) -> RenderCallbacks {
+    RenderCallbacks {
         render: Box::new(move |_| {
             let _capture = &capture;
             Box::pin(async { Err("the cell does not render".into()) })
@@ -387,7 +383,7 @@ struct Bench {
     /// result.
     lost_channels: usize,
     /// The callbacks the task renders with.
-    task_callbacks: Option<RenderTemplate>,
+    task_callbacks: Option<RenderCallbacks>,
     /// Render slots held outside the work: by a publication or another work.
     slots: Vec<Permit>,
     /// Waiting and stream units held by other works.
@@ -462,10 +458,10 @@ impl Bench {
         owner: Result<crate::request::ScopeId, crate::RequestAccessError>,
     ) -> Admission {
         self.runtime.admit(Entry {
-            key: StaticWorkKey {
-                entry: self.root.join("cell.html"),
-                published: None,
-            },
+            key: StaticWorkKey::of(
+                &crate::fs_boundary::SiteRoot::existing(&self.root).unwrap(),
+                &crate::path::ArtifactPath::from("/cell").file().clone(),
+            ),
             path: "/cell".into(),
             demand,
             policy: Some(self.policy.clone()),
@@ -1089,10 +1085,10 @@ fn scope_closing_over_a_panicking_destructor() -> (bool, usize) {
     };
     bench.callers.push(caller);
     let Admission::Started { caller, seat, .. } = bench.runtime.admit(Entry {
-        key: StaticWorkKey {
-            entry: bench.root.join("other.html"),
-            published: None,
-        },
+        key: StaticWorkKey::of(
+            &crate::fs_boundary::SiteRoot::existing(&bench.root).unwrap(),
+            &crate::path::ArtifactPath::from("/other").file().clone(),
+        ),
         path: "/other".into(),
         demand: Demand::Request,
         policy: Some(bench.policy.clone()),
@@ -1137,10 +1133,10 @@ fn closing_reports(destructor: Destructor) -> Closing {
     };
     bench.callers.push(caller);
     let Admission::Started { caller, seat, .. } = bench.runtime.admit(Entry {
-        key: StaticWorkKey {
-            entry: bench.root.join("other.html"),
-            published: None,
-        },
+        key: StaticWorkKey::of(
+            &crate::fs_boundary::SiteRoot::existing(&bench.root).unwrap(),
+            &crate::path::ArtifactPath::from("/other").file().clone(),
+        ),
         path: "/other".into(),
         demand: Demand::Request,
         policy: Some(bench.policy.clone()),

@@ -1,4 +1,4 @@
-about = "Storage::open takes an error of the installation into the covered site root for StaticStorageError::InvalidPolicy, so it refuses a policy that differs from the installed one as InvalidPolicy instead of PolicyMismatch"
+about = "the installation of a policy takes an error of Storage::open for StaticStorageError::InvalidPolicy, so it refuses a policy that differs from the installed one as InvalidPolicy instead of PolicyMismatch"
 spec = "src/static_routes/storage_specs.rs"
 target = "lib"
 fails = [
@@ -6,10 +6,10 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes/storage.rs"
-find = """
-        Ok(Self::install(&root, limits)?)
-"""
-replace = """
-        Ok(Self::install(&root, limits).map_err(|_| StaticStorageError::InvalidPolicy)?)
-"""
+file = "src/static_routes/policy.rs"
+find = '''
+    Ok(storage::Storage::open(&lease, limits)?)
+'''
+replace = '''
+    Ok(storage::Storage::open(&lease, limits).map_err(|_| StaticStorageError::InvalidPolicy)?)
+'''

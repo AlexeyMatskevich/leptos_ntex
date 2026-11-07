@@ -1,4 +1,4 @@
-about = "a `..` in a spelling of a path keeps the name before it when that name does not exist, so a site root spelled through a missing directory and `..` gets a key other than that of the directory it names"
+about = "Place::of keeps a missing name before a `..` instead of taking it back, so a site root spelled through a missing directory and `..` names another site root than the directory above, and its caller does not join the work of that directory"
 spec = "src/static_routes/work_specs.rs"
 target = "lib"
 fails = [
@@ -8,9 +8,9 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-            namespace.pop();
-"""
-replace = """
-            namespace.push(component);
-"""
+find = '''
+                anchored.pop();
+'''
+replace = '''
+                anchored.push(name);
+'''

@@ -236,7 +236,7 @@ fn after_a_killed_publisher(
         let policy = StaticRoutePolicy::open(&site, limits, StaticWorkLimits::new())
             .await
             .unwrap();
-        write_static_route_managed(
+        write_at_site_root(
             &options,
             None,
             "/page".into(),
@@ -378,7 +378,7 @@ fn unbound_into_a_managed_directory() -> PublicationIntoAManagedDirectory {
         )
         .await
         .unwrap();
-        write_static_route_managed(
+        write_at_site_root(
             &options,
             None,
             "/sub/page".into(),
@@ -461,7 +461,7 @@ fn over_a_remnant_that_cannot_be_removed(
             ),
             None => None,
         };
-        let refused = write_static_route_managed(
+        let refused = write_at_site_root(
             &options,
             None,
             "/pages/page".into(),
@@ -475,7 +475,7 @@ fn over_a_remnant_that_cannot_be_removed(
         let kept_the_staged_file = fs::symlink_metadata(pages.join(PAGE_STAGING_NAME)).is_ok();
         fs::set_permissions(&pages, fs::Permissions::from_mode(0o755)).unwrap();
         fs::remove_file(pages.join(PAGE_STAGING_NAME)).unwrap();
-        let published_once_removed = write_static_route_managed(
+        let published_once_removed = write_at_site_root(
             &options,
             None,
             "/pages/page".into(),

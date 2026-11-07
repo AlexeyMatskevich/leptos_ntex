@@ -1,6 +1,6 @@
 //! Cooperating-process admission for the static publication transaction.
 
-use super::policy::{Covered, InstallLease, StaticPolicyError};
+use super::policy::InstallLease;
 use crate::fs_boundary::{
     Anchor, FileLock, LockEntryError, LockError, LockMode, Probe, SiteRoot, open_lock_entry,
 };
@@ -78,10 +78,9 @@ pub enum StaticStorageError {
     PolicyMismatch,
     /// A publisher must bind the policy that is installed for its
     /// destination; a runtime that starts generating into a site root
-    /// without a policy while that root is the last one that a running
-    /// installation by
+    /// without a policy while a running installation by
     /// [`StaticRoutePolicy::open`](crate::StaticRoutePolicy::open) of this
-    /// process took gets this error at that start.
+    /// process holds that site root gets this error at that start.
     BindingRequired,
     /// The persistent control record is malformed or has an unknown version.
     InvalidPolicy,
@@ -302,14 +301,14 @@ fn ancestor_policy(path: &Path) -> Result<bool, StaticStorageError> {
     Ok(false)
 }
 
-/// The `precheck` of [`SiteRoot::resolve_or_create`] for a site root that
-/// a policy is installed in or that a publisher without a policy writes
-/// into: `overlap` when a directory above the root carries a policy,
-/// looked for in `existing`, when `missing` names the directories of the
-/// root that do not exist, and in each directory above `existing`. It runs
-/// before a directory of the root is made, so a refused root takes no
-/// entry inside a managed directory.
-fn unmanaged_above(
+/// The `precheck` for a site root that a policy is installed in or that a
+/// generation without a policy writes into:
+/// `overlap` when a directory above the root carries a policy, looked for
+/// in `existing`, when `missing` names the directories of the root that do
+/// not exist, and in each directory above `existing`. It runs before a
+/// directory of the root is made, so a refused root takes no entry inside
+/// a managed directory.
+pub(super) fn unmanaged_above(
     existing: &Path,
     missing: &[OsString],
     overlap: StaticStorageError,
@@ -339,52 +338,13 @@ struct StorageInner {
 #[derive(Clone, Debug)]
 pub(super) struct Storage(Arc<StorageInner>);
 impl Storage {
-    /// Installs the policy `limits` into the site root that
-    /// [`InstallLease::resolve`] of `lease` gives for `root`.
+    /// Installs the policy `limits` into the site root of `lease`.
     pub(super) fn open(
-        lease: &mut InstallLease,
-        root: &Path,
-        limits: StaticStorageLimits,
-    ) -> Result<Self, StaticPolicyError> {
-        Self::open_on(crate::platform::MANAGED_STORAGE, lease, root, limits)
-    }
-    /// [`Storage::open`] when `supported` is set; otherwise
-    /// [`StaticPolicyError::Storage`] with
-    /// [`StaticStorageError::UnsupportedPlatform`], returned before an entry is
-    /// created. [`Storage::open`] passes [`crate::platform::MANAGED_STORAGE`].
-    fn open_on(
-        supported: bool,
-        lease: &mut InstallLease,
-        path: &Path,
-        limits: StaticStorageLimits,
-    ) -> Result<Self, StaticPolicyError> {
-        #[cfg(test)]
-        crate::checkpoint::blocking(
-            crate::checkpoint::BlockingStep::PolicyStorageOpening,
-            crate::checkpoint::Key::path(path),
-        )
-        .map_err(StaticStorageError::from)?;
-        if !supported {
-            return Err(StaticStorageError::UnsupportedPlatform.into());
-        }
-        let root = lease.resolve(path, |existing, missing| {
-            unmanaged_above(existing, missing, StaticStorageError::UnsupportedRoot)
-        })?;
-        #[cfg(test)]
-        crate::checkpoint::blocking(
-            crate::checkpoint::BlockingStep::PolicyRootCovered,
-            crate::checkpoint::Key::path(path),
-        )
-        .map_err(StaticStorageError::from)?;
-        Ok(Self::install(&root, limits)?)
-    }
-    /// Installs the policy `limits` into the site root of `root`.
-    fn install(
-        root: &Covered<'_>,
+        lease: &InstallLease,
         limits: StaticStorageLimits,
     ) -> Result<Self, StaticStorageError> {
-        let root = root.root().clone();
-        let dir = root.dir();
+        let root = lease.root().clone();
+        let dir = root.directory().dir();
         // Installation must not wait behind a publisher: a stalled lease
         // (for example a descriptor inherited by a fork) would otherwise
         // hang startup silently. Publication itself waits, see coordinate.
@@ -549,37 +509,41 @@ pub(super) struct PublicationGuard {
     // Whether the publication moved the generation before it changed the root.
     announced: Cell<bool>,
 }
-/// Takes the root publication lease of the site root at `root`: exclusive
-/// for a bound publisher, whose admission accounts the whole site, shared
-/// for an unlimited one. Publication runs on the blocking pool, so
-/// incompatible holders are awaited rather than refused; concurrent renders
-/// serialize only at their publication step.
+/// Who publishes into a site root.
+#[derive(Clone, Copy)]
+pub(super) enum Publisher<'a> {
+    /// A publisher bound to the policy whose storage this is; it publishes
+    /// into the site root of the policy.
+    Bound(&'a Storage),
+    /// A publisher without a policy, which publishes into this site root.
+    Unbound(&'a Arc<SiteRoot>),
+}
+
+/// Takes the root publication lease of the site root of `publisher`:
+/// exclusive for a bound publisher, whose admission accounts the whole
+/// site, shared for an unlimited one. Publication runs on the blocking
+/// pool, so incompatible holders are awaited rather than refused;
+/// concurrent renders serialize only at their publication step.
 ///
-/// A bound publisher takes the site root that [`SiteRoot::resolve`] gives
-/// for `root`, and is refused with [`StaticStorageError::UnsupportedRoot`]
-/// unless it is the site root of `storage`. An unlimited one takes the site
-/// root that [`SiteRoot::resolve_or_create`] gives for `root`, refused with
-/// [`StaticStorageError::BindingRequired`] when a directory above the root
-/// carries a policy.
-pub(super) fn coordinate(
-    root: &Path,
-    storage: Option<&Storage>,
-) -> Result<PublicationGuard, StaticStorageError> {
-    let root = if let Some(storage) = storage {
+/// An unlimited publisher is refused with
+/// [`StaticStorageError::BindingRequired`] when a directory above its site
+/// root carries a policy.
+pub(super) fn coordinate(publisher: Publisher<'_>) -> Result<PublicationGuard, StaticStorageError> {
+    let (root, storage) = match publisher {
         // The ancestors of a bound root were checked at installation and
         // cannot become managed afterwards: an ancestor installation finds
         // this root's record.
-        let root = SiteRoot::resolve(root)?;
-        if !Arc::ptr_eq(&root, storage.root()) {
-            return Err(StaticStorageError::UnsupportedRoot);
+        Publisher::Bound(storage) => (storage.root().clone(), Some(storage)),
+        Publisher::Unbound(root) => {
+            unmanaged_above(
+                root.directory().canonical(),
+                &[],
+                StaticStorageError::BindingRequired,
+            )?;
+            (root.clone(), None)
         }
-        root
-    } else {
-        SiteRoot::resolve_or_create(root, |existing, missing| {
-            unmanaged_above(existing, missing, StaticStorageError::BindingRequired)
-        })?
     };
-    let dir = root.dir();
+    let dir = root.directory().dir();
     let mode = if storage.is_some() {
         LockMode::Exclusive
     } else {
@@ -603,13 +567,13 @@ pub(super) fn coordinate(
     })
 }
 impl PublicationGuard {
-    /// The site root of the publication.
-    pub(super) fn site_root(&self) -> &Arc<SiteRoot> {
-        &self.root
+    /// The directory of the site root of the publication.
+    pub(super) fn site_root(&self) -> &crate::fs_boundary::Directory {
+        self.root.directory()
     }
     #[cfg(test)]
     pub(super) fn dir(&self) -> &Dir {
-        self.root.dir()
+        self.root.directory().dir()
     }
     #[cfg(test)]
     pub(super) fn control_file(&self) -> fs::File {
@@ -636,7 +600,7 @@ impl PublicationGuard {
         // resolved. Managed scans detect an installed descendant policy
         // instead.
         let Some(storage) = &self.storage else {
-            for dir in self.root.ancestry(probe)? {
+            for dir in self.root.directory().ancestry(probe)? {
                 if active_policy(Anchor::Capability(&dir))? {
                     return Err(StaticStorageError::BindingRequired);
                 }
@@ -652,7 +616,7 @@ impl PublicationGuard {
         let dir = &probe.deepest;
         let total = match self.base()?.and_then(|base| ledger.applied_to(base)) {
             Some(usage) => usage,
-            None => inventory(self.root.dir())?,
+            None => inventory(self.root.directory().dir())?,
         };
         let mut usage = total;
         usage.bytes = add(add(usage.bytes, html_bytes)?, metadata_bytes)?;
@@ -698,7 +662,7 @@ impl PublicationGuard {
         let base = match storage.cached(generation) {
             Some(usage) => usage,
             None => {
-                let usage = inventory(self.root.dir())?;
+                let usage = inventory(self.root.directory().dir())?;
                 storage.remember(Some(Cached { generation, usage }));
                 usage
             }

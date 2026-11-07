@@ -1,4 +1,4 @@
-about = "the static generation of a startup page does not call unstorable before its render, so try_generate renders a page whose file the file system cannot name"
+about = "the static generation of a startup page does not look up the names of its page file before its render, so try_generate renders a page whose file the file system cannot name"
 spec = "src/static_routes/report_specs.rs"
 target = "lib"
 fails = [
@@ -10,9 +10,12 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = """
-        let file = (demand == Demand::Startup).then(|| artifact.file().clone());
-"""
-replace = """
-        let file: Option<crate::path::Relative> = None;
-"""
+find = '''
+                    if let Some(error) = startup
+                        .then(|| unstorable(root.directory(), &file))
+                        .flatten()
+                    {
+'''
+replace = '''
+                    if let Some(error) = None::<io::Error> {
+'''

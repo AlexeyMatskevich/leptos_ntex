@@ -1,0 +1,15 @@
+about = "Place::of keeps a missing name before a `..` instead of taking it back, so the file fallback of a site root spelled through a missing directory and `..` finds no site root and answers 404"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_file_fallback_of_a_site_root_spelled_through_a_missing_directory_and_its_parent::to_serves_the_file_of_the_directory_above_without_making_the_missing_one",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = '''
+                anchored.pop();
+'''
+replace = '''
+                anchored.push(name);
+'''

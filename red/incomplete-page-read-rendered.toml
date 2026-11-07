@@ -8,5 +8,9 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "        Err(incomplete) => Stored::Failed(io::Error::other(incomplete)),\n"
-replace = "        Err(incomplete) => Stored::Damaged(io::Error::other(incomplete)),\n"
+find = '''
+        .unwrap_or_else(|incomplete| Stored::Failed(io::Error::other(incomplete)))
+'''
+replace = '''
+        .unwrap_or_else(|incomplete| Stored::Damaged(io::Error::other(incomplete)))
+'''

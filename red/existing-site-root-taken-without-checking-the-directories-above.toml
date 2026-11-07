@@ -1,18 +1,15 @@
-about = "the directories above a site root that exists and that the process does not keep are looked at for a policy only when a directory of its path is missing, so an installation or a publication without a policy into an existing root below a managed directory is not refused"
+about = "SiteRoot::made takes a site root whose directory exists without its precheck, so an installation into an existing site root below a managed directory, or into one that the process keeps from before the policy above, is not refused"
 spec = "src/static_routes/storage_specs.rs"
 target = "lib"
 fails = [
     "static_routes::storage::specs::filesystem::expect_a_site_root_inside_managed_storage::when_it_exists::to_refuses_installation_and_writes_nothing",
-    "static_routes::storage::specs::filesystem::expect_a_site_root_inside_managed_storage::when_it_exists::when_the_publisher_has_no_binding::to_refuses_publication_and_writes_nothing",
+    "static_routes::storage::specs::filesystem::expect_a_site_root_inside_managed_storage::when_the_process_keeps_it_from_before_the_policy_above::to_refuses_installation_and_writes_nothing",
 ]
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-        precheck(&existing, &missing)?;
-        if !missing.is_empty() {
-"""
-replace = """
-        if !missing.is_empty() {
-            precheck(&existing, &missing)?;
-"""
+find = '''
+                precheck(&root.directory.canonical, &[])?;
+'''
+replace = '''
+'''

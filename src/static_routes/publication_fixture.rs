@@ -1,7 +1,10 @@
 //! The publisher, the page files and the stray entries that specifications
 //! of static work use.
 
-use super::{METADATA_DIRECTORY, StaticPolicyError, write_static_route_managed};
+use super::{
+    METADATA_DIRECTORY, Permit, StaticPolicyError, StaticRoutePolicy, StaticStorageError, storage,
+    write_static_route_managed,
+};
 use crate::path::ArtifactPath;
 use crate::response::ResponseOptions;
 use leptos::config::LeptosOptions;
@@ -17,7 +20,53 @@ pub(super) async fn publish(
     path: &str,
     html: String,
 ) -> Result<(), StaticPolicyError> {
-    write_static_route_managed(options, response_options, path.into(), html, None, None).await
+    write_at_site_root(options, response_options, path.into(), html, None, None).await
+}
+
+/// [`write_static_route_managed`] into the site root that a generation of
+/// `options` with `policy` publishes into: the site root of `policy`; without
+/// a policy, the root of [`Resolution::Open`] of [`SiteRoot::of`] of the site
+/// root of `options`, and for [`Resolution::Missing`] the root that
+/// [`Place::make`] gives, with `storage::unmanaged_above` refusing with
+/// [`StaticStorageError::BindingRequired`] as its precheck, as a generation
+/// takes it when it starts.
+///
+/// [`SiteRoot::of`]: crate::fs_boundary::SiteRoot::of
+/// [`Resolution::Open`]: crate::fs_boundary::Resolution::Open
+/// [`Resolution::Missing`]: crate::fs_boundary::Resolution::Missing
+/// [`Place::make`]: crate::fs_boundary::Place::make
+pub(super) async fn write_at_site_root(
+    options: &LeptosOptions,
+    response_options: Option<ResponseOptions>,
+    artifact: ArtifactPath,
+    html: String,
+    policy: Option<StaticRoutePolicy>,
+    render_permit: Option<Permit>,
+) -> Result<(), StaticPolicyError> {
+    let root = match &policy {
+        Some(policy) => policy.storage().root().clone(),
+        None => match crate::fs_boundary::SiteRoot::of(Path::new(&*options.site_root))
+            .map_err(StaticStorageError::from)?
+        {
+            crate::fs_boundary::Resolution::Open(root, ()) => root,
+            crate::fs_boundary::Resolution::Missing(place) => {
+                place
+                    .make(
+                        |existing, missing| {
+                            storage::unmanaged_above(
+                                existing,
+                                missing,
+                                StaticStorageError::BindingRequired,
+                            )
+                        },
+                        |_| Ok::<_, StaticStorageError>(()),
+                    )?
+                    .0
+            }
+        },
+    };
+    let destination = super::Destination::new(root, policy, artifact, options);
+    write_static_route_managed(&destination, response_options, html, render_permit).await
 }
 
 /// Whether `name` is a hidden entry of static publication other than its

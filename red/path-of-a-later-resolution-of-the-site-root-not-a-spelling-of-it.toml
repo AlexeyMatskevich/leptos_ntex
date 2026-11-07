@@ -1,4 +1,4 @@
-about = "a path for which a later call of SiteRoot::resolve returns a root that another path opened is not one of the spellings of the root, so a symlink below the root whose absolute target names the root by that path is refused"
+about = "a path for which a later call of SiteRoot::of_with returns a root that another path opened does not add its spellings to the root, so a symlink below the root whose absolute target names the root by that path is refused"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
@@ -9,11 +9,11 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = """
-                    if !spellings.contains(&spelling) {
-                        spellings.push(spelling);
-                    }
-"""
-replace = """
-                    let _ = (&mut spellings, spelling);
-"""
+find = '''
+            if !spellings.contains(&spelling) {
+                spellings.push(spelling);
+            }
+'''
+replace = '''
+            let _ = (&mut spellings, spelling);
+'''
