@@ -1,0 +1,15 @@
+about = "a publication moves the publication generation before it looks up the names of its page, so a panic in that lookup or in its admission leaves the storage of its policy without an inventory at the generation of the control record"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_admission_fails::when_it_panics::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_admission_fails::when_it_panics::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_lookup_of_the_names_fails::when_it_panics::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_lookup_of_the_names_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_lookup_of_the_names_fails::when_it_panics::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "    let probe = step(Step::Names, file_path, || root.probe(artifact.file()))?;\n"
+replace = "    coordination.reclaim_before_admission(|| Ok(Some(())), |()| Ok::<_, io::Error>(()))?;\n    let probe = step(Step::Names, file_path, || root.probe(artifact.file()))?;\n"

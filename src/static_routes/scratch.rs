@@ -1,13 +1,16 @@
 //! Staging of the files of a page under the scratch lock of its name.
 
+use super::publication::Tracked;
 use super::*;
 
 /// The scratch lock of a page file in its directory, held exclusively
 /// from [`ScratchLock::acquire`] or [`ScratchLock::awaiting`] until it is
-/// dropped.
-pub(super) struct ScratchLock {
+/// dropped. It changes the directory through a [`Tracked`] directory of its
+/// ledger.
+pub(super) struct ScratchLock<'l> {
     dir: cap_std::fs::Dir,
     name: PathBuf,
+    ledger: &'l storage::Ledger,
     _lock: crate::fs_boundary::FileLock,
 }
 
@@ -43,13 +46,13 @@ pub(super) fn staging_name(destination: &Path) -> PathBuf {
 }
 
 /// The staging names of the page file `name` in `dir` that a regular
-/// file is under.
-fn staged_files(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<Vec<PathBuf>> {
+/// file is under, each with the length of that file.
+fn staged_files(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
     let mut staged = Vec::new();
     for part in Part::ALL {
         let staging = staging_name(&part.destination(name));
         match dir.symlink_metadata(&staging) {
-            Ok(metadata) if metadata.is_file() => staged.push(staging),
+            Ok(metadata) if metadata.is_file() => staged.push((staging, metadata.len())),
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -58,7 +61,7 @@ fn staged_files(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<Vec<PathBuf>>
     Ok(staged)
 }
 
-impl ScratchLock {
+impl<'l> ScratchLock<'l> {
     /// Waits for the scratch lock of the page file `name` in `dir`, one
     /// of the lock files that [`lock_name`] names, and removes the files
     /// that an earlier holder staged for the page and left.
@@ -71,8 +74,15 @@ impl ScratchLock {
     /// the lock is not returned, and the error names the file; the page cannot
     /// be staged while the file stays. An entry of another type is not a staged
     /// file; it is left in place, and [`ScratchLock::stage`] refuses it.
-    pub(super) fn acquire(dir: cap_std::fs::Dir, name: &Path) -> io::Result<Self> {
-        Self::awaiting(dir, name, || Ok(()))
+    ///
+    /// `ledger` records the changes of the directory that the lock and its
+    /// staged files make.
+    pub(super) fn acquire(
+        dir: cap_std::fs::Dir,
+        name: &Path,
+        ledger: &'l storage::Ledger,
+    ) -> io::Result<Self> {
+        Self::awaiting(dir, name, ledger, || Ok(()))
     }
 
     /// [`ScratchLock::acquire`] that runs `waiting` when another holder
@@ -80,17 +90,13 @@ impl ScratchLock {
     pub(super) fn awaiting(
         dir: cap_std::fs::Dir,
         name: &Path,
+        ledger: &'l storage::Ledger,
         waiting: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Self> {
-        let lock = match crate::fs_boundary::try_lock_entry(&dir, &lock_name(name))? {
-            Some(lock) => lock,
-            None => {
-                waiting()?;
-                crate::fs_boundary::lock_entry(&dir, &lock_name(name), true)?
-            }
-        };
-        for staging in staged_files(&dir, name)? {
-            dir.remove_file(&staging).map_err(|error| {
+        let at = Tracked::new(&dir, ledger);
+        let lock = at.lock(&lock_name(name), waiting)?;
+        for (staging, len) in staged_files(&dir, name)? {
+            at.remove_file(&staging, len).map_err(|error| {
                 io::Error::new(
                     error.kind(),
                     format!(
@@ -104,6 +110,7 @@ impl ScratchLock {
         Ok(Self {
             dir,
             name: name.to_owned(),
+            ledger,
             _lock: lock,
         })
     }
@@ -138,6 +145,11 @@ impl ScratchLock {
         &self.name
     }
 
+    /// [`ScratchLock::dir`] with the ledger of the lock.
+    fn at(&self) -> Tracked<'_> {
+        Tracked::new(&self.dir, self.ledger)
+    }
+
     /// Writes and syncs `contents` under the [`staging_name`] of `part`.
     ///
     /// [`ScratchLock::acquire`] or [`ScratchLock::awaiting`] removed the
@@ -146,50 +158,49 @@ impl ScratchLock {
     /// another type: staging fails with [`io::ErrorKind::AlreadyExists`] and
     /// an error that names the entry.
     pub(super) fn stage(&self, part: Part, contents: &[u8]) -> io::Result<Staged<'_>> {
-        use std::io::Write;
         let destination = part.destination(&self.name);
         let staging = staging_name(&destination);
-        let mut options = cap_std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        let mut file =
-            self.dir
-                .open_with(&staging, &options)
-                .map_err(|error| match error.kind() {
-                    io::ErrorKind::AlreadyExists => io::Error::new(
-                        error.kind(),
-                        format!(
-                            "cannot stage {}: the staging entry {} beside {} is not a regular file",
-                            destination.display(),
-                            staging.display(),
-                            self.name.display(),
-                        ),
+        let at = self.at();
+        let mut file = at
+            .create_new(&staging)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => io::Error::new(
+                    error.kind(),
+                    format!(
+                        "cannot stage {}: the staging entry {} beside {} is not a regular file",
+                        destination.display(),
+                        staging.display(),
+                        self.name.display(),
                     ),
-                    _ => error,
-                })?;
-        let staged = Staged {
-            dir: &self.dir,
+                ),
+                _ => error,
+            })?;
+        let mut staged = Staged {
+            at,
             staging: Some(staging),
             destination,
+            len: 0,
         };
-        file.write_all(contents)?;
-        file.sync_all()?;
+        at.write(&mut file, contents)?;
+        staged.len = contents.len() as u64;
         Ok(staged)
     }
 }
 
-/// A file staged under its [`ScratchLock`]. Dropping it before
-/// [`Staged::publish`] removes the staging entry.
+/// A file staged under its [`ScratchLock`], of `len` bytes. Dropping it
+/// before [`Staged::publish`] removes the staging entry.
 pub(super) struct Staged<'l> {
-    dir: &'l cap_std::fs::Dir,
+    at: Tracked<'l>,
     staging: Option<PathBuf>,
     destination: PathBuf,
+    len: u64,
 }
 
 impl Staged<'_> {
     /// Renames the staged file over its destination.
     pub(super) fn publish(mut self) -> io::Result<()> {
         if let Some(staging) = self.staging.take()
-            && let Err(error) = self.dir.rename(&staging, self.dir, &self.destination)
+            && let Err(error) = self.at.rename(&staging, &self.destination)
         {
             self.staging = Some(staging);
             return Err(error);
@@ -201,7 +212,7 @@ impl Staged<'_> {
 impl Drop for Staged<'_> {
     fn drop(&mut self) {
         if let Some(staging) = self.staging.take() {
-            let _ = self.dir.remove_file(staging);
+            let _ = self.at.remove_file(&staging, self.len);
         }
     }
 }

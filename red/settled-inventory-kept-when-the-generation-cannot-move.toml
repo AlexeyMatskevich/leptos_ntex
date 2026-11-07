@@ -1,0 +1,11 @@
+about = "a publication whose ledger knows its changes and whose admission moved the publication generation to u64::MAX leaves its inventory in the storage at the generation that the control record carries"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::accounting::expect_the_end_of_an_admitted_publication::when_the_generation_can_move_only_once_more::when_the_ledger_knows_its_changes::to_keeps_no_inventory_at_the_last_generation",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            (Some(usage), Ok(())) => Some(Cached {\n"
+replace = "            (Some(usage), _) => Some(Cached {\n"

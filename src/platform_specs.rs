@@ -29,11 +29,15 @@ fn synced_directory(opened: Opened) -> Result<(), String> {
         Opened::FromItsPath => Dir::open_ambient_dir(&*site, ambient_authority()).unwrap(),
         Opened::AsTheSiteRootBeneathItself => {
             let root = SiteRoot::resolve(&site).unwrap();
-            root.destination(&page("page.html")).unwrap().0
+            root.destination(&page("page.html"), |dir, name| dir.create_dir(name))
+                .unwrap()
+                .0
         }
         Opened::AsAFolderBeneathTheSiteRoot => {
             let root = SiteRoot::resolve(&site).unwrap();
-            root.destination(&page("folder/page.html")).unwrap().0
+            root.destination(&page("folder/page.html"), |dir, name| dir.create_dir(name))
+                .unwrap()
+                .0
         }
     };
     dir.write("page.html", "PAGE").unwrap();

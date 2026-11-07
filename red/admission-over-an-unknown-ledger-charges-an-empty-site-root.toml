@@ -1,0 +1,14 @@
+about = "an admission whose ledger gives no inventory charges the publication over an empty site root in place of an inventory of the site root"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_the_changes_take_the_inventory_past_the_range_of_a_u64::to_takes_one",
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_an_operation_failed::to_takes_one",
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_the_storage_keeps_no_inventory::when_the_changes_take_the_inventory_past_the_range_of_a_u64::to_takes_two",
+    "static_routes::storage::specs::accounting::expect_the_inventories_of_an_admission::when_the_storage_keeps_no_inventory::when_an_operation_failed::to_takes_two",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            None => inventory(self.root.dir())?,\n"
+replace = "            None => Usage::default(),\n"

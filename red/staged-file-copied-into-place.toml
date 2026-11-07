@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "            && let Err(error) = self.dir.rename(&staging, self.dir, &self.destination)\n"
-replace = "            && let Err(error) = self.dir.copy(&staging, self.dir, &self.destination).map(drop)\n"
+find = "            && let Err(error) = self.at.rename(&staging, &self.destination)\n"
+replace = "            && let Err(error) = self\n                .at\n                .dir()\n                .copy(&staging, self.at.dir(), &self.destination)\n                .map(drop)\n"

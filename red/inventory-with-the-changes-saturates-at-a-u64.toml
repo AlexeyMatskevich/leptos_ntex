@@ -1,0 +1,11 @@
+about = "a ledger adds the bytes of its changes to the inventory with saturating arithmetic, so an inventory past the range of a u64 is taken as the largest u64 in place of none"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_the_inventory_with_the_changes_passes_the_range_of_a_u64::to_knows_no_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "                .checked_add(changes.added.bytes)?\n"
+replace = "                .saturating_add(changes.added.bytes)\n"

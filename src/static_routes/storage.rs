@@ -2,12 +2,12 @@
 
 use super::policy::InstallLease;
 use crate::fs_boundary::{
-    Anchor, FileLock, LockEntryError, LockError, LockMode, SiteRoot, open_lock_entry,
+    Anchor, FileLock, LockEntryError, LockError, LockMode, Probe, SiteRoot, open_lock_entry,
 };
 use cap_std::fs::Dir;
 use std::{
     cell::{Cell, RefCell},
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fmt, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
@@ -405,7 +405,7 @@ impl Storage {
     pub(super) fn root(&self) -> &Arc<SiteRoot> {
         &self.0.root
     }
-    fn cached(&self, generation: u64) -> Option<Usage> {
+    pub(super) fn cached(&self, generation: u64) -> Option<Usage> {
         (*self
             .0
             .cached
@@ -423,12 +423,102 @@ impl Storage {
     }
 }
 
-// Accounting state between admission and commit of one publication.
-struct Pending {
-    total: Usage,
-    before: Usage,
-    existing: Dir,
-    created: Option<std::ffi::OsString>,
+/// What a change of the site root adds to its inventory and removes from
+/// it, counted as [`inventory`] counts entries and bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Effect {
+    added: Usage,
+    removed: Usage,
+}
+impl Effect {
+    /// No change.
+    pub(super) const NONE: Self = Self {
+        added: Usage {
+            bytes: 0,
+            entries: 0,
+        },
+        removed: Usage {
+            bytes: 0,
+            entries: 0,
+        },
+    };
+    /// One entry made, with `bytes` bytes.
+    pub(super) const fn made(bytes: u64) -> Self {
+        Self {
+            added: Usage { bytes, entries: 1 },
+            ..Self::NONE
+        }
+    }
+    /// `bytes` bytes written into an entry that is there.
+    pub(super) const fn written(bytes: u64) -> Self {
+        Self {
+            added: Usage { bytes, entries: 0 },
+            ..Self::NONE
+        }
+    }
+    /// One entry removed, with `bytes` bytes.
+    pub(super) const fn removed(bytes: u64) -> Self {
+        Self {
+            removed: Usage { bytes, entries: 1 },
+            ..Self::NONE
+        }
+    }
+    /// This effect and then `other`; `None` past the range of a u64.
+    fn and(self, other: Self) -> Option<Self> {
+        let sum = |a: Usage, b: Usage| {
+            Some(Usage {
+                bytes: a.bytes.checked_add(b.bytes)?,
+                entries: a.entries.checked_add(b.entries)?,
+            })
+        };
+        Some(Self {
+            added: sum(self.added, other.added)?,
+            removed: sum(self.removed, other.removed)?,
+        })
+    }
+}
+
+/// The changes that one publication made to its site root, which the
+/// operations that make them record.
+#[derive(Debug)]
+pub(super) struct Ledger(Cell<Option<Effect>>);
+impl Ledger {
+    /// A ledger of no changes.
+    pub(super) fn new() -> Self {
+        Self(Cell::new(Some(Effect::NONE)))
+    }
+    /// Records `result`, the result of an operation that changes the site
+    /// root, and returns it: for `Ok`, the effect that `effect` gives for
+    /// its value is added to the changes. For `Err`, or when the sum leaves
+    /// the range of a u64, the ledger no longer knows the changes, and stays
+    /// so.
+    pub(super) fn record<T>(
+        &self,
+        result: io::Result<T>,
+        effect: impl FnOnce(&T) -> Effect,
+    ) -> io::Result<T> {
+        let changes = match &result {
+            Ok(value) => self.0.get().and_then(|changes| changes.and(effect(value))),
+            Err(_) => None,
+        };
+        self.0.set(changes);
+        result
+    }
+    /// `base` with the changes; `None` when the ledger does not know them
+    /// or the result leaves the range of a u64.
+    fn applied_to(&self, base: Usage) -> Option<Usage> {
+        let changes = self.0.get()?;
+        Some(Usage {
+            bytes: base
+                .bytes
+                .checked_add(changes.added.bytes)?
+                .checked_sub(changes.removed.bytes)?,
+            entries: base
+                .entries
+                .checked_add(changes.added.entries)?
+                .checked_sub(changes.removed.entries)?,
+        })
+    }
 }
 
 pub(super) struct PublicationGuard {
@@ -437,7 +527,11 @@ pub(super) struct PublicationGuard {
     root: Arc<SiteRoot>,
     storage: Option<Storage>,
     generation: Cell<u64>,
-    pending: RefCell<Option<Pending>>,
+    // The inventory as of the generation that `coordinate` read, before the
+    // publication changed the root.
+    base: Cell<Option<Usage>>,
+    // Whether the publication moved the generation before it changed the root.
+    announced: Cell<bool>,
 }
 /// Takes the root publication lease of the site root at `root`: exclusive
 /// for a bound publisher, whose admission accounts the whole site, shared
@@ -488,7 +582,8 @@ pub(super) fn coordinate(
         root,
         storage: storage.cloned(),
         generation: Cell::new(generation),
-        pending: RefCell::new(None),
+        base: Cell::new(None),
+        announced: Cell::new(false),
     })
 }
 impl PublicationGuard {
@@ -508,21 +603,24 @@ impl PublicationGuard {
             .try_clone()
             .expect("control descriptor clone")
     }
-    /// Accounts the complete publication peak of `file` against the bound
-    /// limits, or checks that an unlimited destination is not managed.
+    /// Accounts the complete publication peak of `file`, whose directories
+    /// `probe` looked up, against the bound limits, over the inventory of
+    /// the site root changed by `ledger`, or checks that an unlimited
+    /// destination is not managed.
     pub(super) fn admit(
         &self,
+        probe: &Probe,
         file: &crate::path::Relative,
         html_bytes: u64,
         metadata_bytes: u64,
+        ledger: &Ledger,
     ) -> Result<(), StaticStorageError> {
         // Unlimited publishers need only inspect their destination ancestry
         // inside this root; the root's own ancestors were checked when it was
         // resolved. Managed scans detect an installed descendant policy
         // instead.
-        let probe = self.root.probe(file)?;
         let Some(storage) = &self.storage else {
-            for dir in self.root.ancestry(&probe)? {
+            for dir in self.root.ancestry(probe)? {
                 if active_policy(Anchor::Capability(&dir))? {
                     return Err(StaticStorageError::BindingRequired);
                 }
@@ -535,16 +633,10 @@ impl PublicationGuard {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "file has no name"))?;
         let missing_parents =
             u64::try_from(probe.missing.len()).map_err(|_| StaticStorageError::Overflow)?;
-        let created = probe.missing.into_iter().next();
-        let dir = probe.deepest;
-        let generation = self.generation.get();
-        let total = match storage.cached(generation) {
+        let dir = &probe.deepest;
+        let total = match self.base()?.and_then(|base| ledger.applied_to(base)) {
             Some(usage) => usage,
-            None => {
-                let usage = inventory(self.root.dir())?;
-                storage.remember(Some(Cached { generation, usage }));
-                usage
-            }
+            None => inventory(self.root.dir())?,
         };
         let mut usage = total;
         usage.bytes = add(add(usage.bytes, html_bytes)?, metadata_bytes)?;
@@ -554,30 +646,49 @@ impl PublicationGuard {
             // Scratch lock, publication lock and the metadata directory.
             entries = add(entries, 3)?;
         } else {
-            entries = add(entries, missing_entry(&dir, &super::lock_name(name))?)?;
+            entries = add(entries, missing_entry(dir, &super::lock_name(name))?)?;
             entries = add(
                 entries,
-                missing_entry(&dir, Path::new(super::PUBLICATION_LOCK))?,
+                missing_entry(dir, Path::new(super::PUBLICATION_LOCK))?,
             )?;
             entries = add(
                 entries,
-                missing_entry(&dir, Path::new(super::METADATA_DIRECTORY))?,
+                missing_entry(dir, Path::new(super::METADATA_DIRECTORY))?,
             )?;
         }
         usage.entries = add(usage.entries, entries)?;
         check_limits(usage, storage.0.limits)?;
-        let before = local_usage(&dir, created.as_deref())?;
         // Announce the publication before creating files: a process that
         // crashes here leaves a generation no cache matches, so every
         // cooperating publisher re-scans the remnants.
-        self.bump()?;
-        *self.pending.borrow_mut() = Some(Pending {
-            total,
-            before,
-            existing: dir,
-            created,
-        });
+        if !self.announced.get() {
+            self.bump()?;
+        }
         Ok(())
+    }
+    /// The inventory of the site root as of the generation that
+    /// [`coordinate`] read: the inventory that the storage keeps at that
+    /// generation, or else an inventory of the site root taken at the first
+    /// call, which the storage then keeps at that generation. `None` for a
+    /// publisher without a policy.
+    fn base(&self) -> Result<Option<Usage>, StaticStorageError> {
+        let Some(storage) = &self.storage else {
+            return Ok(None);
+        };
+        if let Some(base) = self.base.get() {
+            return Ok(Some(base));
+        }
+        let generation = self.generation.get();
+        let base = match storage.cached(generation) {
+            Some(usage) => usage,
+            None => {
+                let usage = inventory(self.root.dir())?;
+                storage.remember(Some(Cached { generation, usage }));
+                usage
+            }
+        };
+        self.base.set(Some(base));
+        Ok(Some(base))
     }
     /// Before the admission of a bound publisher, runs `find`, which must not
     /// change the root, and, when it finds something, announces the publication
@@ -599,6 +710,7 @@ impl PublicationGuard {
         let Some(found) = find()? else {
             return Ok(None);
         };
+        self.base()?;
         self.bump()?;
         let reclaimed = reclaim(found)?;
         Ok(Some(reclaimed))
@@ -607,36 +719,24 @@ impl PublicationGuard {
         let next = add(self.generation.get(), 1)?;
         write_generation(self.control.borrow_mut().file_mut(), next)?;
         self.generation.set(next);
+        self.announced.set(true);
         Ok(())
     }
-    /// Records a completed publication: the site inventory changes exactly by
-    /// the difference observed in the touched directory, so the cached total
-    /// stays exact without another full scan. Any failure here only drops the
-    /// cache; the publication itself has already been committed to disk.
-    pub(super) fn commit(&self) {
+    /// Ends the accounting of a publication that moved the generation by
+    /// moving it again: the storage keeps at the new generation what
+    /// [`Ledger::applied_to`] gives for `ledger` over the inventory that
+    /// [`PublicationGuard::base`] took, or no inventory when that gives none
+    /// or the generation cannot move again. A publisher without a policy, or
+    /// a publication that did not move the generation, changes nothing here.
+    pub(super) fn settle(&self, ledger: &Ledger) {
         let Some(storage) = &self.storage else {
             return;
         };
-        let Some(pending) = self.pending.borrow_mut().take() else {
+        if !self.announced.get() {
             return;
-        };
-        let updated = local_usage(&pending.existing, pending.created.as_deref())
-            .ok()
-            .and_then(|after| {
-                Some(Usage {
-                    bytes: pending
-                        .total
-                        .bytes
-                        .checked_sub(pending.before.bytes)?
-                        .checked_add(after.bytes)?,
-                    entries: pending
-                        .total
-                        .entries
-                        .checked_sub(pending.before.entries)?
-                        .checked_add(after.entries)?,
-                })
-            });
-        let cached = match (updated, self.bump()) {
+        }
+        let usage = self.base.get().and_then(|base| ledger.applied_to(base));
+        let cached = match (usage, self.bump()) {
             (Some(usage), Ok(())) => Some(Cached {
                 generation: self.generation.get(),
                 usage,
@@ -687,6 +787,11 @@ fn charge(usage: &mut Usage, metadata: &cap_std::fs::Metadata) -> Result<(), Sta
 }
 /// Every entry below `root`, refusing a managed descendant.
 pub(super) fn inventory(root: &Dir) -> Result<Usage, StaticStorageError> {
+    #[cfg(test)]
+    crate::checkpoint::observed(
+        crate::checkpoint::Observed::InventoryTaken,
+        crate::checkpoint::Key::address(root),
+    );
     let mut usage = Usage::default();
     let mut directories = vec![root.entries()?];
     while let Some(entries) = directories.last_mut() {
@@ -707,26 +812,6 @@ pub(super) fn inventory(root: &Dir) -> Result<Usage, StaticStorageError> {
     }
     Ok(usage)
 }
-/// The entries a publication into `dir` can touch: its direct children, the
-/// metadata directory below it and, when publication creates a new
-/// subdirectory chain, that chain. Taken before and after publication, the
-/// difference is the exact change of the site inventory.
-fn local_usage(dir: &Dir, created: Option<&OsStr>) -> Result<Usage, StaticStorageError> {
-    let mut usage = Usage::default();
-    for entry in dir.entries()? {
-        let entry = entry?;
-        let metadata = entry.metadata()?;
-        charge(&mut usage, &metadata)?;
-        let name = entry.file_name();
-        if metadata.is_dir() && (name == super::METADATA_DIRECTORY || Some(&*name) == created) {
-            let nested = inventory(&entry.open_dir()?)?;
-            usage.bytes = add(usage.bytes, nested.bytes)?;
-            usage.entries = add(usage.entries, nested.entries)?;
-        }
-    }
-    Ok(usage)
-}
-
 #[cfg(test)]
 #[path = "storage_specs.rs"]
 mod specs;

@@ -213,17 +213,19 @@ impl SiteRoot {
     /// The directory that holds the last name of `relative` and that name:
     /// the directories of `relative` below the root are opened in order,
     /// each at its path below the root as [`SiteRoot::below`] runs a step,
-    /// and each that does not exist is made first in the directory opened
-    /// before it.
+    /// and each is first made by `make` with the directory opened before it
+    /// and its name; an error of `make` of the kind
+    /// [`io::ErrorKind::AlreadyExists`] is passed over.
     pub(crate) fn destination(
         &self,
         relative: &crate::path::Relative,
+        make: impl Fn(&Dir, &Path) -> io::Result<()>,
     ) -> io::Result<(Dir, OsString)> {
         let names = directories_of(relative)?;
         let mut dir = self.dir.try_clone()?;
         let mut path = PathBuf::new();
         for name in &names {
-            match dir.create_dir(name) {
+            match make(&dir, Path::new(name)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
@@ -634,16 +636,29 @@ pub(crate) fn open_lock_entry(
     create: bool,
 ) -> Result<fs::File, LockEntryError> {
     if create {
-        match anchor.open(name, true, true) {
-            Ok(file) => return checked_lock_file(file),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
+        return open_or_make_lock_entry(anchor, name).map(|(file, _)| file);
     }
     if !anchor.is_regular_entry(name)? {
         return Err(LockEntryError::NotRegular);
     }
-    checked_lock_file(anchor.open(name, create, false)?)
+    checked_lock_file(anchor.open(name, false, false)?)
+}
+
+/// [`open_lock_entry`] that creates the entry when it is not there, and
+/// whether it created it.
+pub(crate) fn open_or_make_lock_entry(
+    anchor: Anchor<'_>,
+    name: &Path,
+) -> Result<(fs::File, bool), LockEntryError> {
+    match anchor.open(name, true, true) {
+        Ok(file) => return checked_lock_file(file).map(|file| (file, true)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    if !anchor.is_regular_entry(name)? {
+        return Err(LockEntryError::NotRegular);
+    }
+    checked_lock_file(anchor.open(name, true, false)?).map(|file| (file, false))
 }
 
 fn checked_lock_file(file: fs::File) -> Result<fs::File, LockEntryError> {
@@ -737,36 +752,18 @@ impl Drop for FileLock {
 }
 
 /// Opens (creating when `write` is set) and locks a lock entry, waiting for
-/// incompatible holders when `wait` is set. Writers take the exclusive lease,
-/// readers the shared one.
-fn locked_entry(dir: &Dir, name: &Path, write: bool, wait: bool) -> Result<FileLock, LockError> {
-    let file = open_lock_entry(Anchor::Capability(dir), name, write)
-        .map_err(|error| LockError::Io(error.into()))?;
+/// incompatible holders. Writers take the exclusive lease, readers the shared one.
+pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<FileLock> {
+    let file = open_lock_entry(Anchor::Capability(dir), name, write)?;
     let mode = if write {
         LockMode::Exclusive
     } else {
         LockMode::Shared
     };
-    FileLock::acquire(file, mode, wait)
-}
-
-/// Opens (creating when `write` is set) and locks a lock entry, waiting for
-/// incompatible holders. Writers take the exclusive lease, readers the shared one.
-pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<FileLock> {
-    locked_entry(dir, name, write, true).map_err(|error| match error {
+    FileLock::acquire(file, mode, true).map_err(|error| match error {
         LockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
         LockError::Io(error) => error,
     })
-}
-
-/// [`lock_entry`] of a writer without waiting: `None` where
-/// `FileLock::acquire` gives `LockError::WouldBlock`.
-pub(crate) fn try_lock_entry(dir: &Dir, name: &Path) -> io::Result<Option<FileLock>> {
-    match locked_entry(dir, name, true, false) {
-        Ok(lock) => Ok(Some(lock)),
-        Err(LockError::WouldBlock) => Ok(None),
-        Err(LockError::Io(error)) => Err(error),
-    }
 }
 
 #[cfg(all(test, unix))]

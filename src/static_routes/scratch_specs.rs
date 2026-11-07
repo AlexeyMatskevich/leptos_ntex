@@ -19,7 +19,8 @@ fn occupied_temporary() -> (Result<(), io::ErrorKind>, String, bool) {
     std::os::unix::fs::symlink(&outside, root.join(&name)).unwrap();
     let dir =
         cap_std::fs::Dir::open_ambient_dir(root.as_path(), cap_std::ambient_authority()).unwrap();
-    let lock = ScratchLock::acquire(dir, Path::new("page.html")).unwrap();
+    let ledger = storage::Ledger::new();
+    let lock = ScratchLock::acquire(dir, Path::new("page.html"), &ledger).unwrap();
     let result = lock
         .stage(Part::Html, b"RENDER")
         .map(drop)
@@ -95,7 +96,8 @@ fn staging_over(part: Part, occupant: Occupant) -> StagingOverOccupant {
     }
     let dir =
         cap_std::fs::Dir::open_ambient_dir(root.as_path(), cap_std::ambient_authority()).unwrap();
-    let lock = ScratchLock::acquire(dir, Path::new("page.html")).unwrap();
+    let ledger = storage::Ledger::new();
+    let lock = ScratchLock::acquire(dir, Path::new("page.html"), &ledger).unwrap();
     let staged = lock
         .stage(part, b"RENDER")
         .and_then(|staged| {

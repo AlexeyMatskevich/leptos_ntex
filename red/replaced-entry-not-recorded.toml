@@ -1,0 +1,20 @@
+about = "the entry that the rename of a staged file replaces is left out of the ledger of the publication, so the storage of its policy keeps an inventory of the site root that still counts that entry"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_an_earlier_pair_is_stored::to_keeps_the_inventory_of_the_replacement",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_removal_of_a_staged_file_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_removal_of_a_staged_file_fails::when_it_panics::when_an_earlier_pair_is_stored::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_html_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_after_making_the_metadata_directory_fails::when_it_panics::when_the_metadata_directory_exists::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_after_making_the_metadata_directory_fails::when_the_metadata_directory_exists::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_directory_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_metadata_directory_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_page_is_a_symlink::to_keeps_the_inventory_without_the_symlink",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_record_is_a_symlink::to_keeps_the_inventory_without_the_symlink",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "            Ok(metadata) if metadata.is_file() => Effect::removed(metadata.len()),\n            Ok(_) => Effect::removed(0),\n"
+replace = "            Ok(_) => Effect::NONE,\n"

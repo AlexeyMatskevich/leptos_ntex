@@ -1,0 +1,21 @@
+about = "the admission of a publication charges the inventory of the site root from before the files that the publication reclaimed were removed, so the storage limits refuse it at the peak of its own files"
+spec = "src/static_routes/scratch_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::to_publishes_the_page_at_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_hidden_file_of_no_publisher_is_beside_it::to_publishes_the_page_and_counts_the_hidden_file",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_hidden_file_of_no_publisher_is_beside_it::when_one_entry_is_missing::to_refuses_the_peak_with_the_hidden_file",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_remnant_of_another_page_is_beside_it::to_publishes_the_page_and_counts_the_other_remnant",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_a_remnant_of_another_page_is_beside_it::when_one_entry_is_missing::to_refuses_the_peak_with_the_other_remnant",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_bytes_are_bounded::to_publishes_the_page_at_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_bytes_are_bounded::when_one_byte_is_missing::to_refuses_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_one_entry_is_missing::to_refuses_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_the_metadata_was_staged_too::to_publishes_the_page_at_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_the_metadata_was_staged_too::when_bytes_are_bounded::to_publishes_the_page_at_the_peak_of_its_own_files",
+    "static_routes::scratch::specs::expect_a_publication_after_a_publisher_killed_after_staging::when_the_metadata_was_staged_too::when_one_entry_is_missing::to_refuses_the_peak_of_its_own_files",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        let total = match self.base()?.and_then(|base| ledger.applied_to(base)) {\n"
+replace = "        let total = match self.base()?.and_then(|base| ledger.applied_to(base).map(|_| base)) {\n"

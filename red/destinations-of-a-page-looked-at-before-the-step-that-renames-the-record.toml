@@ -18,5 +18,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/publication.rs"
-find = "    step(Step::MetadataRename, file_path, || {\n        destinations(dir, scratch.name())?;\n        staged_metadata.publish()\n    })?;\n"
-replace = "    destinations(dir, scratch.name())?;\n    step(Step::MetadataRename, file_path, || staged_metadata.publish())?;\n"
+find = "    step(Step::MetadataRename, file_path, || {\n        destinations(at, scratch.name())?;\n        staged_metadata.publish()\n    })?;\n"
+replace = "    destinations(at, scratch.name())?;\n    step(Step::MetadataRename, file_path, || staged_metadata.publish())?;\n"

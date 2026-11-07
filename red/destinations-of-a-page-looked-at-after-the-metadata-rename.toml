@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/publication.rs"
-find = "        destinations(dir, scratch.name())?;\n        staged_metadata.publish()\n"
-replace = "        staged_metadata.publish()?;\n        destinations(dir, scratch.name())\n"
+find = "        destinations(at, scratch.name())?;\n        staged_metadata.publish()\n"
+replace = "        staged_metadata.publish()?;\n        destinations(at, scratch.name())\n"

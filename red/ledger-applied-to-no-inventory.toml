@@ -1,0 +1,15 @@
+about = "a ledger applies its changes to an empty inventory in place of the inventory before the publication"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::to_keeps_the_inventory",
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_an_entry_is_made::to_adds_the_entry_and_its_bytes",
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_an_entry_is_made_and_another_is_removed::to_applies_both",
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_bytes_are_written::to_adds_the_bytes",
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_the_inventory_with_the_changes_passes_the_range_of_a_u64::to_knows_no_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        let changes = self.0.get()?;\n        Some(Usage {\n"
+replace = "        let changes = self.0.get()?;\n        let base = Usage::default();\n        Some(Usage {\n"

@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "            dir.remove_file(&staging).map_err(|error| {\n                io::Error::new(\n                    error.kind(),\n                    format!(\n                        \"cannot remove {} beside {}, a temporary file that an earlier publication of the page left: {error}\",\n                        staging.display(),\n                        name.display(),\n                    ),\n                )\n            })?;\n"
-replace = "            dir.remove_file(&staging)?;\n"
+find = "            at.remove_file(&staging, len).map_err(|error| {\n                io::Error::new(\n                    error.kind(),\n                    format!(\n                        \"cannot remove {} beside {}, a temporary file that an earlier publication of the page left: {error}\",\n                        staging.display(),\n                        name.display(),\n                    ),\n                )\n            })?;\n"
+replace = "            at.remove_file(&staging, len)?;\n"

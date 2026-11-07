@@ -1154,7 +1154,7 @@ mod steps {
             when the_removal_of_a_staged_file_fails {
                 let step = Step::Reclaim;
                 let holds = Holds::AStagedFile;
-                to fails_after_announcing_it_and_leaves_the_file_to_the_next_publication { equal(file_left(failed(), 1)) }
+                to fails_after_announcing_it_and_leaves_the_file_to_the_next_publication { equal(file_left(failed(), 2)) }
                 when no_staged_file_is_left { let holds = Holds::Nothing; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 2)) } }
                 when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 2)) } }
                 when it_panics {
@@ -1180,7 +1180,7 @@ mod steps {
                 let step = Step::Admission;
                 to fails_without_announcing_it { equal(left(failed(), Read::Absent, 0)) }
                 when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_keeps_the_earlier_pair_without_announcing_it { equal(left(failed(), earlier(), 0)) } }
-                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_after_announcing_the_removal_of_the_file { equal(left(failed(), Read::Absent, 1)) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_after_announcing_the_removal_of_the_file { equal(left(failed(), Read::Absent, 2)) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_without_announcing_it { equal(left(Outcome::Incomplete, Read::Absent, 0)) }
@@ -1202,14 +1202,14 @@ mod steps {
             }
             when making_the_directory_fails {
                 let step = Step::Directory;
-                to fails_after_announcing_it { equal(left(failed(), Read::Absent, 1)) }
-                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_keeps_the_earlier_pair { equal(left(failed(), earlier(), 1)) } }
+                to fails_after_announcing_it { equal(left(failed(), Read::Absent, 2)) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_keeps_the_earlier_pair { equal(left(failed(), earlier(), 2)) } }
                 when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_after_removing_the_file { equal(left(failed(), Read::Absent, 2)) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_after_announcing_it { equal(left(Outcome::Incomplete, Read::Absent, 1)) }
                     when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to stops_and_keeps_the_earlier_pair { equal(left(Outcome::Incomplete, earlier(), 1)) } }
-                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 2)) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) } }
                 }
                 when the_publisher_has_no_policy {
                     let publisher = Publisher::WithoutAPolicy;
@@ -1226,14 +1226,14 @@ mod steps {
             }
             when staging_fails {
                 let step = Step::Staging;
-                to fails_after_announcing_it { equal(left(failed(), Read::Absent, 1)) }
-                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_keeps_the_earlier_pair { equal(left(failed(), earlier(), 1)) } }
+                to fails_after_announcing_it { equal(left(failed(), Read::Absent, 2)) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_keeps_the_earlier_pair { equal(left(failed(), earlier(), 2)) } }
                 when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_after_removing_the_file { equal(left(failed(), Read::Absent, 2)) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_after_announcing_it { equal(left(Outcome::Incomplete, Read::Absent, 1)) }
                     when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to stops_and_keeps_the_earlier_pair { equal(left(Outcome::Incomplete, earlier(), 1)) } }
-                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 2)) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) } }
                 }
                 when the_publisher_has_no_policy {
                     let publisher = Publisher::WithoutAPolicy;
@@ -1250,20 +1250,20 @@ mod steps {
             }
             when the_step_after_staging_fails {
                 let step = Step::LockAndMetadataDirectory;
-                to fails_and_removes_the_staged_files { equal(left(failed(), Read::Absent, 1)) }
-                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_removes_the_staged_files_and_keeps_the_earlier_pair { equal(left(failed(), earlier(), 1)) } }
+                to fails_and_removes_the_staged_files { equal(left(failed(), Read::Absent, 2)) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_removes_the_staged_files_and_keeps_the_earlier_pair { equal(left(failed(), earlier(), 2)) } }
                 when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_after_removing_the_file { equal(left(failed(), Read::Absent, 2)) } }
                 when a_directory_has_the_name_of_the_page {
                     let holds = Holds::ADirectoryAtThePage;
-                    to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 1)) }
-                    when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 1)) } }
+                    to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 2)) }
+                    when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 2)) } }
                 }
-                when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to fails_and_keeps_the_directory { equal(directory_left(failed(), 1)) } }
+                when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to fails_and_keeps_the_directory { equal(directory_left(failed(), 2)) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_and_removes_the_staged_files { equal(left(Outcome::Incomplete, Read::Absent, 1)) }
                     when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to stops_removes_the_staged_files_and_keeps_the_earlier_pair { equal(left(Outcome::Incomplete, earlier(), 1)) } }
-                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 2)) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) } }
                     when a_directory_has_the_name_of_the_page {
                         let holds = Holds::ADirectoryAtThePage;
                         to stops_with_the_directory_in_place { equal(beside_a_directory(Outcome::Incomplete, 1)) }
@@ -1298,24 +1298,24 @@ mod steps {
             }
             when the_sync_after_making_the_metadata_directory_fails {
                 let step = Step::MetadataDirectoryMade;
-                to fails_before_renaming_a_file { equal(left(failed(), Read::Absent, 1)) }
+                to fails_before_renaming_a_file { equal(left(failed(), Read::Absent, 2)) }
                 when the_metadata_directory_exists { let holds = Holds::AnEarlierPair; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 2)) } }
                 when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_after_removing_the_file { equal(left(failed(), Read::Absent, 2)) } }
                 when a_directory_has_the_name_of_the_page {
                     let holds = Holds::ADirectoryAtThePage;
-                    to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 1)) }
-                    when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(io::ErrorKind::IsADirectory), 1)) } }
+                    to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 2)) }
+                    when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(io::ErrorKind::IsADirectory), 2)) } }
                 }
                 when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 2)) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_before_renaming_a_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) }
                     when the_metadata_directory_exists { let holds = Holds::AnEarlierPair; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 2)) } }
-                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 2)) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) } }
                     when a_directory_has_the_name_of_the_page {
                         let holds = Holds::ADirectoryAtThePage;
                         to stops_with_the_directory_in_place { equal(beside_a_directory(Outcome::Incomplete, 1)) }
-                        when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(io::ErrorKind::IsADirectory), 1)) } }
+                        when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to takes_no_such_step_and_fails_on_the_directory { equal(beside_a_directory(Outcome::Failed(io::ErrorKind::IsADirectory), 2)) } }
                     }
                     when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to takes_no_such_step_and_publishes_the_page { equal(left(Outcome::Published, new(), 2)) } }
                 }
@@ -1346,20 +1346,20 @@ mod steps {
             }
             when the_rename_of_the_metadata_record_fails {
                 let step = Step::MetadataRename;
-                to fails_before_renaming_a_file { equal(left(failed(), Read::Absent, 1)) }
-                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_keeps_the_earlier_pair { equal(left(failed(), earlier(), 1)) } }
+                to fails_before_renaming_a_file { equal(left(failed(), Read::Absent, 2)) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_keeps_the_earlier_pair { equal(left(failed(), earlier(), 2)) } }
                 when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_after_removing_the_file { equal(left(failed(), Read::Absent, 2)) } }
                 when a_directory_has_the_name_of_the_page {
                     let holds = Holds::ADirectoryAtThePage;
-                    to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 1)) }
-                    when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 1)) } }
+                    to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 2)) }
+                    when the_metadata_directory_exists { let holds = Holds::ADirectoryAtThePageBesideAnotherPair; to fails_with_the_error_of_the_step { equal(beside_a_directory(failed(), 2)) } }
                 }
-                when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to fails_and_keeps_the_directory { equal(directory_left(failed(), 1)) } }
+                when an_empty_directory_has_the_name_of_the_metadata_record { let holds = Holds::AnEmptyDirectoryAtTheRecord; to fails_and_keeps_the_directory { equal(directory_left(failed(), 2)) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_before_renaming_a_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) }
                     when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to stops_and_keeps_the_earlier_pair { equal(left(Outcome::Incomplete, earlier(), 1)) } }
-                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 2)) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) } }
                     when a_directory_has_the_name_of_the_page {
                         let holds = Holds::ADirectoryAtThePage;
                         to stops_with_the_directory_in_place { equal(beside_a_directory(Outcome::Incomplete, 1)) }
@@ -1394,14 +1394,14 @@ mod steps {
             }
             when the_sync_of_the_metadata_directory_fails {
                 let step = Step::MetadataSync;
-                to fails_with_the_new_record_and_no_html { equal(left(failed(), Read::Absent, 1)) }
-                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_leaves_the_earlier_html_unreplaced_beside_the_new_record { equal(left(failed(), Read::Damaged, 1)) } }
+                to fails_with_the_new_record_and_no_html { equal(left(failed(), Read::Absent, 2)) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_leaves_the_earlier_html_unreplaced_beside_the_new_record { equal(left(failed(), Read::Damaged, 2)) } }
                 when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_with_the_new_record_after_removing_the_file { equal(left(failed(), Read::Absent, 2)) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_with_the_new_record_and_no_html { equal(left(Outcome::Incomplete, Read::Absent, 1)) }
                     when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to stops_and_leaves_the_earlier_html_unreplaced_beside_the_new_record { equal(left(Outcome::Incomplete, Read::Damaged, 1)) } }
-                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_with_the_new_record_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 2)) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_with_the_new_record_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) } }
                 }
                 when the_publisher_has_no_policy {
                     let publisher = Publisher::WithoutAPolicy;
@@ -1418,14 +1418,14 @@ mod steps {
             }
             when the_rename_of_the_html_fails {
                 let step = Step::HtmlRename;
-                to fails_with_the_new_record_and_no_html { equal(left(failed(), Read::Absent, 1)) }
-                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_leaves_the_earlier_html_beside_the_new_record { equal(left(failed(), Read::Damaged, 1)) } }
+                to fails_with_the_new_record_and_no_html { equal(left(failed(), Read::Absent, 2)) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to fails_and_leaves_the_earlier_html_beside_the_new_record { equal(left(failed(), Read::Damaged, 2)) } }
                 when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to fails_with_the_new_record_after_removing_the_file { equal(left(failed(), Read::Absent, 2)) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_with_the_new_record_and_no_html { equal(left(Outcome::Incomplete, Read::Absent, 1)) }
                     when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to stops_and_leaves_the_earlier_html_beside_the_new_record { equal(left(Outcome::Incomplete, Read::Damaged, 1)) } }
-                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_with_the_new_record_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 2)) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_with_the_new_record_after_removing_the_file { equal(left(Outcome::Incomplete, Read::Absent, 1)) } }
                 }
                 when the_publisher_has_no_policy {
                     let publisher = Publisher::WithoutAPolicy;
@@ -1444,12 +1444,12 @@ mod steps {
                 let step = Step::DirectorySync;
                 to reports_it_and_publishes_the_page { equal(Interrupted { unsynced: 1, ..left(Outcome::Published, new(), 2) }) }
                 when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to reports_it_and_publishes_the_page { equal(Interrupted { unsynced: 1, ..left(Outcome::Published, new(), 2) }) } }
-                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to reports_it_and_publishes_the_page_after_removing_the_file { equal(Interrupted { unsynced: 1, ..left(Outcome::Published, new(), 3) }) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to reports_it_and_publishes_the_page_after_removing_the_file { equal(Interrupted { unsynced: 1, ..left(Outcome::Published, new(), 2) }) } }
                 when it_panics {
                     let ends = Ends::WithAPanic;
                     to stops_with_the_page_published { equal(left(Outcome::Incomplete, new(), 1)) }
                     when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to stops_with_the_page_published { equal(left(Outcome::Incomplete, new(), 1)) } }
-                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_with_the_page_published_after_removing_the_file { equal(left(Outcome::Incomplete, new(), 2)) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to stops_with_the_page_published_after_removing_the_file { equal(left(Outcome::Incomplete, new(), 1)) } }
                 }
                 when the_publisher_has_no_policy {
                     let publisher = Publisher::WithoutAPolicy;
@@ -1993,6 +1993,457 @@ mod steps {
                     when it_holds_a_dangling_symlink { let link = Link::Dangling; to refuses_the_publication_and_keeps_the_symlink { have(outcome) match_pattern!(Outcome::Failed(_)), have(at_the_name) equal(Entry::TheSymlink), have(read) equal(Read::Absent), have(targets) equal(untouched()) } }
                 }
             }
+        }
+    }
+
+    /// What the inventory that the storage of the policy keeps for its
+    /// site root holds after a publication, at the publication generation
+    /// of the control record.
+    #[derive(Debug, PartialEq)]
+    enum Cache {
+        /// An inventory equal to an inventory of the site root taken then.
+        Kept,
+        /// No inventory: the next admission takes an inventory of the site
+        /// root.
+        Dropped,
+        /// An inventory that an inventory of the site root taken then does
+        /// not equal.
+        Wrong {
+            cached: storage::Usage,
+            scanned: storage::Usage,
+        },
+    }
+
+    /// What the storage of `policy` keeps for the site root at `root`.
+    fn cache(policy: &StaticRoutePolicy, root: &Path) -> Cache {
+        let storage = policy.storage();
+        let generation = storage::generation(root).expect("the generation");
+        let scanned =
+            storage::inventory(storage.root().dir()).expect("the inventory of the site root");
+        match storage.cached(generation) {
+            None => Cache::Dropped,
+            Some(cached) if cached == scanned => Cache::Kept,
+            Some(cached) => Cache::Wrong { cached, scanned },
+        }
+    }
+
+    /// In a fresh site root that holds what `holds` says, under a policy
+    /// without limits installed before the earlier publication of
+    /// `holds` and after the other entries, the publication of `/page` as
+    /// `new-body` with `201`, whose `step`, if any, ends as `ends` says.
+    async fn cache_after(step: Option<Step>, ends: Ends, holds: Holds) -> Cache {
+        let root = temp_site_root("static_publication_cache");
+        let options = options(&root);
+        if let Holds::AStagedFile = holds {
+            fs::write(
+                root.join(scratch::staging_name(Path::new("page.html"))),
+                b"left",
+            )
+            .expect("the staged file of the fixture");
+        }
+        let policy =
+            StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
+                .await
+                .expect("the policy installs");
+        let file = static_path(&options, "/page").expect("the fixture names a page");
+        let publication = |body: &'static str, status| {
+            write_static_route_managed(
+                &options,
+                with_status(status),
+                "/page".into(),
+                body.into(),
+                Some(policy.clone()),
+                None,
+            )
+        };
+        match holds {
+            Holds::Nothing | Holds::AStagedFile => {}
+            Holds::AnEarlierPair => publication("earlier-body", StatusCode::ACCEPTED)
+                .await
+                .expect("the earlier publication"),
+            Holds::ADirectoryAtThePage
+            | Holds::ADirectoryAtThePageBesideAnotherPair
+            | Holds::AnEmptyDirectoryAtTheRecord => {
+                panic!("the fixture holds no such entry")
+            }
+        }
+        let armed = step.map(|step| {
+            let action = match ends {
+                Ends::WithAnError => BlockingAction::Fail(io::ErrorKind::Other),
+                Ends::WithAPanic => BlockingAction::Run(Box::new(|| {
+                    std::panic::resume_unwind(Box::new("the step panics"))
+                })),
+            };
+            arm_blocking(BlockingStep::Publication(step), Key::path(&file), action)
+        });
+        let _ = publication("new-body", StatusCode::CREATED).await;
+        drop(armed);
+        cache(&policy, &root)
+    }
+
+    lets_expect! {
+        expect(run_ntex(cache_after(step, ends, holds))) as cached_storage_inventory {
+            let step = None;
+            let ends = Ends::WithAnError;
+            let holds = Holds::Nothing;
+            to keeps_the_inventory_of_the_first_publication { equal(Cache::Kept) }
+            when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory_of_the_replacement { equal(Cache::Kept) } }
+            when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_after_removing_the_file { equal(Cache::Kept) } }
+            when the_lookup_of_the_names_fails {
+                let step = Some(Step::Names);
+                to keeps_the_inventory { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to keeps_the_inventory { equal(Cache::Kept) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory { equal(Cache::Kept) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory { equal(Cache::Kept) } }
+                }
+            }
+            when the_removal_of_a_staged_file_fails {
+                let step = Some(Step::Reclaim);
+                let holds = Holds::AStagedFile;
+                to keeps_the_inventory { equal(Cache::Kept) }
+                when no_staged_file_is_left { let holds = Holds::Nothing; to keeps_the_inventory_of_the_publication { equal(Cache::Kept) } }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory_of_the_publication { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when no_staged_file_is_left { let holds = Holds::Nothing; to keeps_the_inventory_of_the_publication { equal(Cache::Kept) } }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory_of_the_publication { equal(Cache::Kept) } }
+                }
+            }
+            when the_admission_fails {
+                let step = Some(Step::Admission);
+                to keeps_the_inventory { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_after_removing_the_file { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to keeps_the_inventory { equal(Cache::Kept) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory { equal(Cache::Kept) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+            when making_the_directory_fails {
+                let step = Some(Step::Directory);
+                to keeps_the_inventory { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_after_removing_the_file { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to drops_the_inventory { equal(Cache::Dropped) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+            when staging_fails {
+                let step = Some(Step::Staging);
+                to keeps_the_inventory { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_after_removing_the_file { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to drops_the_inventory { equal(Cache::Dropped) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+            when the_step_after_staging_fails {
+                let step = Some(Step::LockAndMetadataDirectory);
+                to keeps_the_inventory_after_removing_the_staged_files { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory_after_removing_the_staged_files { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_after_removing_the_staged_files { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to drops_the_inventory { equal(Cache::Dropped) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+            when the_sync_after_making_the_metadata_directory_fails {
+                let step = Some(Step::MetadataDirectoryMade);
+                to keeps_the_inventory_after_removing_the_staged_files { equal(Cache::Kept) }
+                when the_metadata_directory_exists { let holds = Holds::AnEarlierPair; to keeps_the_inventory_of_the_publication { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_after_removing_the_staged_files { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when the_metadata_directory_exists { let holds = Holds::AnEarlierPair; to keeps_the_inventory_of_the_publication { equal(Cache::Kept) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+            when the_rename_of_the_metadata_record_fails {
+                let step = Some(Step::MetadataRename);
+                to keeps_the_inventory_after_removing_the_staged_files { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory_after_removing_the_staged_files { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_after_removing_the_staged_files { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to drops_the_inventory { equal(Cache::Dropped) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+            when the_sync_of_the_metadata_directory_fails {
+                let step = Some(Step::MetadataSync);
+                to keeps_the_inventory_with_the_new_record { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory_with_the_new_record { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_with_the_new_record { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to drops_the_inventory { equal(Cache::Dropped) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+            when the_rename_of_the_html_fails {
+                let step = Some(Step::HtmlRename);
+                to keeps_the_inventory_with_the_new_record { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory_with_the_new_record { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_with_the_new_record { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to drops_the_inventory { equal(Cache::Dropped) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+            when the_sync_of_the_directory_fails {
+                let step = Some(Step::DirectorySync);
+                to keeps_the_inventory_of_the_publication { equal(Cache::Kept) }
+                when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to keeps_the_inventory_of_the_publication { equal(Cache::Kept) } }
+                when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to keeps_the_inventory_of_the_publication { equal(Cache::Kept) } }
+                when it_panics {
+                    let ends = Ends::WithAPanic;
+                    to drops_the_inventory { equal(Cache::Dropped) }
+                    when an_earlier_pair_is_stored { let holds = Holds::AnEarlierPair; to drops_the_inventory { equal(Cache::Dropped) } }
+                    when a_publisher_that_ended_left_a_staged_file { let holds = Holds::AStagedFile; to drops_the_inventory { equal(Cache::Dropped) } }
+                }
+            }
+        }
+    }
+
+    /// What the site root holds at the names that a publication of a page
+    /// looks at, besides the regular file `kept` with `KEPT` and the empty
+    /// directory `records`.
+    #[derive(Clone, Copy, Debug)]
+    enum Names {
+        /// The page is `/a/b/page`, and `a` does not exist.
+        TwoMissingDirectoriesOfThePage,
+        /// The page is `/a/b/page`, and `a/b` is an empty directory.
+        TwoDirectoriesOfThePage,
+        /// The pair of the page `/other`, whose publication made the lock
+        /// files of the directory and its metadata directory.
+        ThePairOfAnotherPage,
+        /// `page.html` is a symlink to `kept`.
+        ASymlinkAtThePage,
+        /// `.leptos-static-metadata/page.html`, in the metadata directory,
+        /// is a symlink to `kept`.
+        ASymlinkAtTheRecord,
+        /// `.leptos-static-metadata` is a symlink to `records`.
+        ASymlinkToADirectoryAtTheMetadataDirectory,
+        /// `.leptos-static-metadata/page.html`, in the metadata directory,
+        /// is an empty directory.
+        AnEmptyDirectoryAtTheRecord,
+        /// `.leptos-static-metadata/page.html`, in the metadata directory,
+        /// is a directory that holds the file `entry`.
+        ADirectoryWithAnEntryAtTheRecord,
+    }
+
+    /// In a fresh site root that holds what `names` says, under a policy
+    /// without limits installed before the publication of the other page
+    /// of `names` and after the other entries, the publication of the page
+    /// as `new-body` with `201`.
+    async fn cache_over(names: Names) -> (Outcome, Cache) {
+        let root = temp_site_root("static_publication_cache_names");
+        let options = options(&root);
+        fs::write(root.join("kept"), "KEPT").expect("the file of the fixture");
+        fs::create_dir(root.join("records")).expect("the directory of the fixture");
+        let record = root.join(metadata_name(Path::new("page.html")));
+        let made = |result: io::Result<()>| result.expect("the entry of the fixture");
+        let page = match names {
+            Names::TwoMissingDirectoriesOfThePage => "/a/b/page",
+            Names::TwoDirectoriesOfThePage => {
+                made(fs::create_dir_all(root.join("a/b")));
+                "/a/b/page"
+            }
+            Names::ThePairOfAnotherPage => "/page",
+            Names::ASymlinkAtThePage => {
+                made(std::os::unix::fs::symlink("kept", root.join("page.html")));
+                "/page"
+            }
+            Names::ASymlinkAtTheRecord => {
+                made(fs::create_dir(root.join(METADATA_DIRECTORY)));
+                made(std::os::unix::fs::symlink("../kept", &record));
+                "/page"
+            }
+            Names::ASymlinkToADirectoryAtTheMetadataDirectory => {
+                made(std::os::unix::fs::symlink(
+                    "records",
+                    root.join(METADATA_DIRECTORY),
+                ));
+                "/page"
+            }
+            Names::AnEmptyDirectoryAtTheRecord => {
+                made(fs::create_dir_all(&record));
+                "/page"
+            }
+            Names::ADirectoryWithAnEntryAtTheRecord => {
+                made(fs::create_dir_all(&record));
+                made(fs::write(record.join("entry"), "ENTRY"));
+                "/page"
+            }
+        };
+        let policy =
+            StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
+                .await
+                .expect("the policy installs");
+        let publication = |page: &'static str| {
+            write_static_route_managed(
+                &options,
+                with_status(StatusCode::CREATED),
+                page.into(),
+                "new-body".into(),
+                Some(policy.clone()),
+                None,
+            )
+        };
+        if let Names::ThePairOfAnotherPage = names {
+            publication("/other")
+                .await
+                .expect("the publication of the other page");
+        }
+        let published = outcome(publication(page).await);
+        (published, cache(&policy, &root))
+    }
+
+    lets_expect! {
+        expect(run_ntex(cache_over(names))) as cached_storage_inventory_over_the_names_of_a_page {
+            when two_directories_of_the_page_are_missing { let names = Names::TwoMissingDirectoriesOfThePage; to keeps_the_inventory_with_the_directories_it_made { equal((Outcome::Published, Cache::Kept)) } }
+            when the_directories_of_the_page_exist { let names = Names::TwoDirectoriesOfThePage; to keeps_the_inventory_with_the_directories_it_found { equal((Outcome::Published, Cache::Kept)) } }
+            when the_pair_of_another_page_is_beside_it { let names = Names::ThePairOfAnotherPage; to keeps_the_inventory_with_the_lock_files_it_found { equal((Outcome::Published, Cache::Kept)) } }
+            when the_page_is_a_symlink { let names = Names::ASymlinkAtThePage; to keeps_the_inventory_without_the_symlink { equal((Outcome::Published, Cache::Kept)) } }
+            when the_record_is_a_symlink { let names = Names::ASymlinkAtTheRecord; to keeps_the_inventory_without_the_symlink { equal((Outcome::Published, Cache::Kept)) } }
+            when the_metadata_directory_is_a_symlink_to_a_directory_of_the_root { let names = Names::ASymlinkToADirectoryAtTheMetadataDirectory; to keeps_the_inventory_with_the_record_in_that_directory { equal((Outcome::Published, Cache::Kept)) } }
+            when the_record_is_an_empty_directory { let names = Names::AnEmptyDirectoryAtTheRecord; to keeps_the_inventory_without_the_directory { equal((Outcome::Published, Cache::Kept)) } }
+            when the_record_is_a_directory_with_an_entry { let names = Names::ADirectoryWithAnEntryAtTheRecord; to fails_and_drops_the_inventory { equal((Outcome::Failed(io::ErrorKind::DirectoryNotEmpty), Cache::Dropped)) } }
+        }
+    }
+
+    /// An event in the site root of [`inventories_over`].
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Event {
+        /// The publication of `/page` as `new-body` with `201`.
+        Published,
+        /// That publication, whose step [`Step::Staging`] returns an error.
+        FailsAtAStepAfterItsAdmission,
+        /// That publication, whose step [`Step::Staging`] panics.
+        PanicsAtAStepAfterItsAdmission,
+        /// That publication, whose step [`Step::Names`] returns an error.
+        FailsAtTheLookupOfItsNames,
+        /// The publication of `/broken`, whose metadata record is a
+        /// directory that holds a file, so that its removal fails.
+        FailsAtAnOperationAfterItsAdmission,
+        /// The publication of `/page` with a body of more bytes than the
+        /// limit of the policy.
+        RefusedByTheLimits,
+        /// A second storage of the policy, opened as another process opens
+        /// it, is installed and publishes `/other`.
+        PublishedThroughAnotherStorage,
+    }
+
+    /// In a fresh site root, under a policy whose limit of logical file
+    /// bytes is 4096, installed after the record of `/broken` if an event
+    /// publishes it, the events of `events` in order: for each, the
+    /// inventories of the site root that it took and how far it moved the
+    /// publication generation of the control record.
+    async fn inventories_over(events: Vec<Event>) -> Vec<(u64, u64)> {
+        let root = temp_site_root("static_publication_inventories");
+        let options = options(&root);
+        if events.contains(&Event::FailsAtAnOperationAfterItsAdmission) {
+            let record = root.join(metadata_name(Path::new("broken.html")));
+            fs::create_dir_all(&record).expect("the record of the fixture");
+            fs::write(record.join("entry"), "ENTRY").expect("the entry of the fixture");
+        }
+        let limits = StaticStorageLimits::new().with_logical_file_bytes(4096);
+        let policy = StaticRoutePolicy::open(&*root, limits, StaticWorkLimits::new())
+            .await
+            .expect("the policy installs");
+        let file = static_path(&options, "/page").expect("the fixture names a page");
+        let site_root = Key::address(policy.storage().root().dir());
+        let generation = || storage::generation(&root).expect("the generation");
+        let mut observed = Vec::new();
+        for event in &events {
+            let before = generation();
+            let inventories = watch(Observed::InventoryTaken, site_root.clone());
+            let armed = match event {
+                Event::FailsAtAStepAfterItsAdmission => {
+                    Some((Step::Staging, BlockingAction::Fail(io::ErrorKind::Other)))
+                }
+                Event::PanicsAtAStepAfterItsAdmission => Some((
+                    Step::Staging,
+                    BlockingAction::Run(Box::new(|| {
+                        std::panic::resume_unwind(Box::new("the step panics"))
+                    })),
+                )),
+                Event::FailsAtTheLookupOfItsNames => {
+                    Some((Step::Names, BlockingAction::Fail(io::ErrorKind::Other)))
+                }
+                _ => None,
+            }
+            .map(|(step, action)| {
+                arm_blocking(BlockingStep::Publication(step), Key::path(&file), action)
+            });
+            let (page, body) = match event {
+                Event::FailsAtAnOperationAfterItsAdmission => ("/broken", "new-body".to_owned()),
+                Event::RefusedByTheLimits => ("/page", "x".repeat(8192)),
+                Event::PublishedThroughAnotherStorage => ("/other", "other-body".to_owned()),
+                _ => ("/page", "new-body".to_owned()),
+            };
+            if let Event::PublishedThroughAnotherStorage = event {
+                let lease = policy::InstallLease::take(&root).expect("the installation lease");
+                let theirs = storage::Storage::open(&lease, &root, limits)
+                    .expect("the second storage installs");
+                let artifact = ArtifactPath::parse(page).expect("the fixture names a page");
+                publication::publish(
+                    &root,
+                    Some(&theirs),
+                    &artifact,
+                    &root.join("other.html"),
+                    &body,
+                    &crate::response::ResponseParts::default(),
+                )
+                .expect("the publication through the second storage");
+            } else {
+                let _ = write_static_route_managed(
+                    &options,
+                    with_status(StatusCode::CREATED),
+                    page.into(),
+                    body,
+                    Some(policy.clone()),
+                    None,
+                )
+                .await;
+            }
+            drop(armed);
+            observed.push((inventories.passes(), generation() - before));
+        }
+        observed
+    }
+
+    lets_expect! {
+        expect(run_ntex(inventories_over(events.clone()))) as inventories_of_a_publication_under_a_policy {
+            when it_follows_the_installation { let events = vec![Event::Published]; to takes_none { equal(vec![(0, 2)]) } }
+            when it_follows_a_publication { let events = vec![Event::Published, Event::Published]; to takes_none { equal(vec![(0, 2), (0, 2)]) } }
+            when it_follows_a_publication_that_failed_at_a_step_after_its_admission { let events = vec![Event::FailsAtAStepAfterItsAdmission, Event::Published]; to takes_none { equal(vec![(0, 2), (0, 2)]) } }
+            when it_follows_a_publication_whose_operation_failed_after_its_admission { let events = vec![Event::FailsAtAnOperationAfterItsAdmission, Event::Published]; to takes_one { equal(vec![(0, 2), (1, 2)]) } }
+            when it_follows_a_publication_that_panicked_after_its_admission { let events = vec![Event::PanicsAtAStepAfterItsAdmission, Event::Published]; to takes_one { equal(vec![(0, 1), (1, 2)]) } }
+            when it_follows_a_publication_that_failed_at_the_lookup_of_its_names { let events = vec![Event::FailsAtTheLookupOfItsNames, Event::Published]; to takes_none_after_one_that_did_not_move_the_generation { equal(vec![(0, 0), (0, 2)]) } }
+            when it_follows_a_publication_refused_by_the_limits { let events = vec![Event::RefusedByTheLimits, Event::Published]; to takes_none_after_one_that_did_not_move_the_generation { equal(vec![(0, 0), (0, 2)]) } }
+            when it_follows_a_refusal_by_the_limits_that_took_an_inventory { let events = vec![Event::PanicsAtAStepAfterItsAdmission, Event::RefusedByTheLimits, Event::Published]; to takes_the_inventory_that_the_refusal_took { equal(vec![(0, 1), (1, 0), (0, 2)]) } }
+            when it_follows_a_publication_through_another_storage { let events = vec![Event::PublishedThroughAnotherStorage, Event::Published]; to takes_one { equal(vec![(1, 2), (1, 2)]) } }
         }
     }
 }

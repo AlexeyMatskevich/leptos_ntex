@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "                .map_err(|error| match error.kind() {\n                    io::ErrorKind::AlreadyExists => io::Error::new(\n"
-replace = "                .map_err(|error| match error.kind() {\n                    io::ErrorKind::NotFound => io::Error::new(\n"
+find = "            .map_err(|error| match error.kind() {\n                io::ErrorKind::AlreadyExists => io::Error::new(\n"
+replace = "            .map_err(|error| match error.kind() {\n                io::ErrorKind::NotFound => io::Error::new(\n"

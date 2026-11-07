@@ -1,0 +1,12 @@
+about = "a ledger whose additions pass the range of a u64 keeps the additions of the later change in place of knowing no changes"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_the_changes_pass_the_range_of_a_u64::to_knows_no_inventory",
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_the_entries_that_the_changes_add_pass_the_range_of_a_u64::to_knows_no_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            added: sum(self.added, other.added)?,\n"
+replace = "            added: sum(self.added, other.added).unwrap_or(other.added),\n"

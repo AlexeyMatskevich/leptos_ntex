@@ -344,7 +344,8 @@ const fn listed_observed(point: Observed) {
         | Observed::Reported
         | Observed::ControlProbedByPath
         | Observed::FileUnserved
-        | Observed::DirectoryUnsynced => (),
+        | Observed::DirectoryUnsynced
+        | Observed::InventoryTaken => (),
     }
 }
 const _: fn(Observed) = listed_observed;

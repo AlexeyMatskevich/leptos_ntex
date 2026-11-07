@@ -1,0 +1,17 @@
+about = "a publication opens the publication lock of the directory of its page without making the lock entry, so a publication into a directory without that entry fails"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_directories_of_the_page_exist::to_keeps_the_inventory_with_the_directories_it_found",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_metadata_directory_is_a_symlink_to_a_directory_of_the_root::to_keeps_the_inventory_with_the_record_in_that_directory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_page_is_a_symlink::to_keeps_the_inventory_without_the_symlink",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_record_is_a_directory_with_an_entry::to_fails_and_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_record_is_a_symlink::to_keeps_the_inventory_without_the_symlink",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_record_is_an_empty_directory::to_keeps_the_inventory_without_the_directory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_two_directories_of_the_page_are_missing::to_keeps_the_inventory_with_the_directories_it_made",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "            at.lock(Path::new(PUBLICATION_LOCK), || Ok(()))?,\n"
+replace = "            publication_lock(dir, false)?,\n"

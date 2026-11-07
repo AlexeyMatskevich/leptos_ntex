@@ -1,0 +1,29 @@
+about = "a publication that reclaims the files that a killed publisher staged for its page takes the inventory of the site root only at its admission, after it removed them, in place of before its reclaim"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_making_the_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_making_the_directory_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_staging_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_staging_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_admission_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_removal_of_a_staged_file_fails::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_html_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_html_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_metadata_record_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_metadata_record_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_step_after_staging_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_step_after_staging_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_after_making_the_metadata_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_after_making_the_metadata_directory_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_directory_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_metadata_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_metadata_directory_fails::when_it_panics::when_a_publisher_that_ended_left_a_staged_file::to_drops_the_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        self.base()?;\n        self.bump()?;\n        let reclaimed = reclaim(found)?;\n"
+replace = "        self.bump()?;\n        let reclaimed = reclaim(found)?;\n"

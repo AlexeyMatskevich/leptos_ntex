@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "            Ok(metadata) if metadata.is_file() => staged.push(staging),\n"
-replace = "            Ok(metadata) if !metadata.is_dir() => staged.push(staging),\n"
+find = "            Ok(metadata) if metadata.is_file() => staged.push((staging, metadata.len())),\n"
+replace = "            Ok(metadata) if !metadata.is_dir() => staged.push((staging, metadata.len())),\n"

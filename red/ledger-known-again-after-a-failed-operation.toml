@@ -1,0 +1,11 @@
+about = "a ledger that a failed operation made unknown starts again from no changes at the next operation that succeeds, so it forgets what the failed operation may have changed"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_a_change_follows_a_failed_operation::to_knows_no_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Ok(value) => self.0.get().and_then(|changes| changes.and(effect(value))),\n"
+replace = "            Ok(value) => self.0.get().unwrap_or(Effect::NONE).and(effect(value)),\n"

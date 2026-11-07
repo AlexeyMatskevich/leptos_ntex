@@ -143,6 +143,9 @@ pub(crate) enum Observed {
     /// that the sync of the directory of the page failed to
     /// [`crate::diag::report`] next; the key is the path of the page file.
     DirectoryUnsynced,
+    /// An inventory of the entries below a site root starts; the key is the
+    /// [`Key::address`] of the directory of the site root.
+    InventoryTaken,
 }
 
 /// Passes `step` for `key`: runs the first action armed there, if any.

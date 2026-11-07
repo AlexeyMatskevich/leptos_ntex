@@ -25,5 +25,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/scratch.rs"
-find = "            let _ = self.dir.remove_file(staging);\n"
+find = "            let _ = self.at.remove_file(&staging, self.len);\n"
 replace = "            let _ = staging;\n"

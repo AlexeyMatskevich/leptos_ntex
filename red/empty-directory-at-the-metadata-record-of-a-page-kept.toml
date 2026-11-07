@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/publication.rs"
-find = "    if is_directory(&record)? {\n        dir.remove_dir(&record)?;\n    }\n"
+find = "    if is_directory(&record)? {\n        at.remove_dir(&record)?;\n    }\n"
 replace = "    let _ = (record, is_directory);\n"

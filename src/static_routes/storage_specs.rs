@@ -44,6 +44,21 @@ fn below(path: impl AsRef<Path>) -> crate::path::Relative {
         .clone()
 }
 
+/// The admission by `guard` of the page file at `path` of `html` and
+/// `metadata` bytes over the directories that [`SiteRoot::probe`] looks up
+/// for it, before the publication changes the site root.
+#[cfg(all(test, unix))]
+fn admit_page(
+    guard: &PublicationGuard,
+    path: impl AsRef<Path>,
+    html: u64,
+    metadata: u64,
+) -> Result<(), StaticStorageError> {
+    let file = below(path);
+    let probe = guard.site_root().probe(&file)?;
+    guard.admit(&probe, &file, html, metadata, &Ledger::new())
+}
+
 #[cfg(all(test, unix))]
 fn exceeded(resource: &'static str, limit: u64, required: u64) -> StaticStorageError {
     StaticStorageError::LimitExceeded {
@@ -178,7 +193,7 @@ mod filesystem {
         let storage = install(&root, limits).unwrap();
         let guard = coordinate(&root, Some(&storage)).unwrap();
         let before = inventory(guard.dir()).unwrap();
-        let result = guard.admit(&below("page.html"), html, 16);
+        let result = admit_page(&guard, "page.html", html, 16);
         (result, before == inventory(guard.dir()).unwrap())
     }
     #[derive(Clone, Copy)]
@@ -223,7 +238,7 @@ mod filesystem {
         .unwrap();
         let guard = coordinate(&root, Some(&storage)).unwrap();
         let before = inventory(guard.dir()).unwrap();
-        let result = guard.admit(&below(relative), 4, 2);
+        let result = admit_page(&guard, relative, 4, 2);
         (result, before == inventory(guard.dir()).unwrap())
     }
 
@@ -301,12 +316,17 @@ mod filesystem {
         match which {
             Scope::Same => {
                 let storage = install(&root, limits)?;
-                coordinate(&root, Some(&storage))?.admit(&below("page.html"), 1, 1)
+                admit_page(&coordinate(&root, Some(&storage))?, "page.html", 1, 1)
             }
             Scope::Alias => {
                 let storage = install(&child, limits)?;
                 symlink(&child, root.join("alias")).unwrap();
-                coordinate(&root.join("alias"), Some(&storage))?.admit(&below("page.html"), 1, 1)
+                admit_page(
+                    &coordinate(&root.join("alias"), Some(&storage))?,
+                    "page.html",
+                    1,
+                    1,
+                )
             }
             Scope::Other => {
                 let storage = install(&child, limits)?;
@@ -322,11 +342,11 @@ mod filesystem {
             }
             Scope::ChildDestination => {
                 install(&child, limits)?;
-                coordinate(&root, None)?.admit(&below("child/new/page.html"), 1, 1)
+                admit_page(&coordinate(&root, None)?, "child/new/page.html", 1, 1)
             }
             Scope::SiblingDestination => {
                 install(&child, limits)?;
-                coordinate(&root, None)?.admit(&below("sibling/page.html"), 1, 1)
+                admit_page(&coordinate(&root, None)?, "sibling/page.html", 1, 1)
             }
         }
     }
@@ -364,75 +384,24 @@ mod filesystem {
             result,
         )
     }
-    /// The filesystem steps of one publication after admission, as the
-    /// publisher performs them: locks, metadata directory and entry, HTML.
-    fn publish_like_the_publisher(root: &Path, relative: &Path, html: &[u8], metadata: &[u8]) {
-        let file = root.join(relative);
-        let dir = file.parent().unwrap();
-        let name = Path::new(file.file_name().unwrap());
-        fs::create_dir_all(dir).unwrap();
-        fs::write(dir.join(crate::static_routes::lock_name(name)), b"").unwrap();
-        fs::write(dir.join(crate::static_routes::PUBLICATION_LOCK), b"").unwrap();
-        fs::create_dir_all(dir.join(crate::static_routes::METADATA_DIRECTORY)).unwrap();
-        fs::write(
-            dir.join(crate::static_routes::metadata_name(name)),
-            metadata,
-        )
-        .unwrap();
-        fs::write(&file, html).unwrap();
-    }
-    #[derive(Clone, Copy, Debug)]
-    enum Publication {
-        Flat,
-        Nested,
-        Replacement,
-        Remnant,
-    }
-    /// After commit the cached total must equal a fresh inventory, whatever the
-    /// publication touched, and the next admission must use it.
-    fn cached_inventory(publication: Publication) -> (bool, bool) {
-        let root = temp_site_root("static_storage_cache");
-        let relative = match publication {
-            Publication::Nested => Path::new("a/b/page.html"),
-            _ => Path::new("page.html"),
-        };
-        if matches!(publication, Publication::Replacement) {
-            publish_like_the_publisher(&root, relative, &[0; 64], &[0; 16]);
-        }
-        let storage = install(&root, StaticStorageLimits::new()).unwrap();
-        let guard = coordinate(&root, Some(&storage)).unwrap();
-        guard.admit(&below(relative), 32, 8).unwrap();
-        publish_like_the_publisher(&root, relative, &[1; 32], &[2; 8]);
-        if matches!(publication, Publication::Remnant) {
-            fs::write(
-                root.join(relative).with_file_name(".leptos-remnant.tmp"),
-                [0; 17],
-            )
-            .unwrap();
-        }
-        guard.commit();
-        let generation = read_record(&mut guard.control_file())
-            .unwrap()
-            .unwrap()
-            .generation;
-        let cached = storage.cached(generation);
-        let actual = inventory(guard.dir()).unwrap();
-        (cached == Some(actual), cached.is_some())
-    }
     /// Another cooperating process publishes between our admissions: its
     /// generation bump must retire our cached total before the next admission.
     fn foreign_publication() -> Result<(), StaticStorageError> {
         let root = temp_site_root("static_storage_foreign");
-        let limits = StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 + 100);
+        let limits = StaticStorageLimits::new().with_logical_file_bytes(RECORD_LEN as u64 + 177);
         let ours = install(&root, limits).unwrap();
         let theirs = install(&root, limits).unwrap();
-        {
-            let guard = coordinate(&root, Some(&theirs)).unwrap();
-            guard.admit(&below("page.html"), 60, 10).unwrap();
-            publish_like_the_publisher(&root, Path::new("page.html"), &[1; 60], &[2; 10]);
-            guard.commit();
-        }
-        coordinate(&root, Some(&ours))?.admit(&below("other.html"), 40, 0)
+        let artifact = crate::path::ArtifactPath::parse("/page").unwrap();
+        crate::static_routes::publication::publish(
+            &root,
+            Some(&theirs),
+            &artifact,
+            &root.join("page.html"),
+            &"x".repeat(60),
+            &crate::response::ResponseParts::default(),
+        )
+        .unwrap();
+        admit_page(&coordinate(&root, Some(&ours))?, "other.html", 40, 0)
     }
     /// What the `reclaim` of [`PublicationGuard::reclaim_before_admission`]
     /// does with the files `a.tmp` and `b.tmp` of the site root, which its
@@ -506,9 +475,12 @@ mod filesystem {
                 .unwrap()
                 .generation
         };
-        let admitted = coordinate(&root, Some(&storage))
-            .unwrap()
-            .admit(&below("page.html"), 7, 2);
+        let admitted = admit_page(
+            &coordinate(&root, Some(&storage)).unwrap(),
+            "page.html",
+            7,
+            2,
+        );
         AfterReclaim {
             generation,
             admitted,
@@ -526,9 +498,9 @@ mod filesystem {
         let limits = StaticStorageLimits::new();
         if bound {
             let storage = install(&site, limits)?;
-            coordinate(&site, Some(&storage))?.admit(&below("page.html"), 1, 1)
+            admit_page(&coordinate(&site, Some(&storage))?, "page.html", 1, 1)
         } else {
-            coordinate(&site, None)?.admit(&below("page.html"), 1, 1)
+            admit_page(&coordinate(&site, None)?, "page.html", 1, 1)
         }
     }
 
@@ -687,7 +659,7 @@ mod filesystem {
             if std::env::var_os(CRASH_ENV).is_some() {
                 // A cooperating publisher stages only after admission; the
                 // remnant therefore appears behind an announced publication.
-                guard.admit(&below("page.html"), 64, 16).unwrap();
+                admit_page(&guard, "page.html", 64, 16).unwrap();
                 fs::write(root.join(".abandoned-publication"), [0; 17]).unwrap();
             }
             println!("STORAGE_HELD");
@@ -764,7 +736,7 @@ mod filesystem {
             coordinate(&owned, Some(&competing)).map(|_| ())
         });
         let guard = coordinate(&root, Some(&storage)).unwrap();
-        let after = result.and_then(|()| guard.admit(&below("page.html"), 64, 16));
+        let after = result.and_then(|()| admit_page(&guard, "page.html", 64, 16));
         (during, after, inventory(guard.dir()).unwrap())
     }
 
@@ -912,15 +884,8 @@ mod filesystem {
                 to admits_the_disjoint_destination { equal(Ok(())) }
             }
         }
-        expect(cached_inventory(publication)) as cached_storage_inventory {
-            let publication = Publication::Flat;
-            to equals_a_fresh_scan_after_commit { equal((true, true)) }
-            when publication_creates_parent_directories { let publication = Publication::Nested; to equals_a_fresh_scan_after_commit { equal((true, true)) } }
-            when publication_replaces_an_old_pair { let publication = Publication::Replacement; to equals_a_fresh_scan_after_commit { equal((true, true)) } }
-            when a_remnant_is_left_beside_the_artifact { let publication = Publication::Remnant; to equals_a_fresh_scan_after_commit { equal((true, true)) } }
-        }
         expect(foreign_publication()) as admission_after_a_foreign_publication {
-            to charges_the_bytes_the_other_process_published { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 100, RECORD_LEN as u64 + 110))) }
+            to charges_the_bytes_the_other_process_published { equal(Err(exceeded("logical file bytes", RECORD_LEN as u64 + 177, RECORD_LEN as u64 + 178))) }
         }
         expect(after_reclaim(reclaim, limit)) as the_next_admission_after_a_reclaim_before_admission {
             let reclaim = Reclaim::NothingFound;
@@ -1015,6 +980,160 @@ mod filesystem {
                 let site_root = ManagedAbove::Kept;
                 to refuses_installation_and_writes_nothing { equal((Err(StaticStorageError::UnsupportedRoot), true)) }
                 when the_publisher_has_no_binding { let default = true; to refuses_publication_and_writes_nothing { equal((Err(StaticStorageError::BindingRequired), true)) } }
+            }
+        }
+    }
+}
+
+/// What an operation of a publication gave its ledger.
+#[derive(Clone, Copy, Debug)]
+enum Recorded {
+    /// `Ok`, with this effect.
+    Changed(Effect),
+    /// `Err`.
+    Failed,
+}
+
+/// The inventory `base` with the changes of a ledger that recorded
+/// `operations` in order.
+fn applied(operations: &[Recorded], base: Usage) -> Option<Usage> {
+    let ledger = Ledger::new();
+    for operation in operations {
+        let result = match *operation {
+            Recorded::Changed(effect) => Ok(effect),
+            Recorded::Failed => Err(io::Error::other("the operation failed")),
+        };
+        let _ = ledger.record(result, |effect| *effect);
+    }
+    ledger.applied_to(base)
+}
+
+lets_expect! {
+    expect(applied(&operations, base)) as the_ledger_of_a_publication {
+        let base = Usage { bytes: 10, entries: 3 };
+        let operations = Vec::<Recorded>::new();
+        to keeps_the_inventory { equal(Some(Usage { bytes: 10, entries: 3 })) }
+        when an_entry_is_made { let operations = vec![Recorded::Changed(Effect::made(5))]; to adds_the_entry_and_its_bytes { equal(Some(Usage { bytes: 15, entries: 4 })) } }
+        when bytes_are_written { let operations = vec![Recorded::Changed(Effect::written(4))]; to adds_the_bytes { equal(Some(Usage { bytes: 14, entries: 3 })) } }
+        when an_entry_is_made_and_another_is_removed { let operations = vec![Recorded::Changed(Effect::made(5)), Recorded::Changed(Effect::removed(7))]; to applies_both { equal(Some(Usage { bytes: 8, entries: 3 })) } }
+        when an_operation_fails { let operations = vec![Recorded::Failed]; to knows_no_inventory { equal(None) } }
+        when an_operation_fails_after_a_change { let operations = vec![Recorded::Changed(Effect::made(5)), Recorded::Failed]; to knows_no_inventory { equal(None) } }
+        when a_change_follows_a_failed_operation { let operations = vec![Recorded::Failed, Recorded::Changed(Effect::made(5))]; to knows_no_inventory { equal(None) } }
+        when the_changes_pass_the_range_of_a_u64 { let operations = vec![Recorded::Changed(Effect::written(u64::MAX)), Recorded::Changed(Effect::written(1))]; to knows_no_inventory { equal(None) } }
+        when the_inventory_with_the_changes_passes_the_range_of_a_u64 { let operations = vec![Recorded::Changed(Effect::written(u64::MAX))]; to knows_no_inventory { equal(None) } }
+        when more_bytes_are_removed_than_the_inventory_holds { let operations = vec![Recorded::Changed(Effect::removed(11))]; to knows_no_inventory { equal(None) } }
+        when more_entries_are_removed_than_the_inventory_holds { let operations = vec![Recorded::Changed(Effect::removed(0)); 4]; to knows_no_inventory { equal(None) } }
+        when the_entries_that_the_changes_add_pass_the_range_of_a_u64 { let operations = vec![Recorded::Changed(Effect { added: Usage { bytes: 0, entries: u64::MAX }, ..Effect::NONE }), Recorded::Changed(Effect::made(0))]; to knows_no_inventory { equal(None) } }
+        when the_bytes_that_the_changes_remove_pass_the_range_of_a_u64 { let operations = vec![Recorded::Changed(Effect::removed(u64::MAX)), Recorded::Changed(Effect::removed(1))]; to knows_no_inventory { equal(None) } }
+        when the_entries_that_the_changes_remove_pass_the_range_of_a_u64 { let operations = vec![Recorded::Changed(Effect { removed: Usage { bytes: 0, entries: u64::MAX }, ..Effect::NONE }), Recorded::Changed(Effect::removed(0))]; to knows_no_inventory { equal(None) } }
+        when the_entries_of_the_inventory_with_the_changes_pass_the_range_of_a_u64 { let operations = vec![Recorded::Changed(Effect { added: Usage { bytes: 0, entries: u64::MAX }, ..Effect::NONE })]; to knows_no_inventory { equal(None) } }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod accounting {
+    use super::*;
+    use crate::checkpoint::{Key, Observed, watch};
+
+    /// What the ledger of a publication knows when its admission takes it.
+    #[derive(Clone, Copy, Debug)]
+    enum Changes {
+        /// No changes.
+        Empty,
+        /// Changes whose bytes take an inventory past the range of a u64.
+        PastTheRange,
+        /// Nothing: an operation failed.
+        Unknown,
+    }
+
+    /// A ledger that knows what `changes` says.
+    fn ledger_of(changes: Changes) -> Ledger {
+        let ledger = Ledger::new();
+        let result = match changes {
+            Changes::Empty => return ledger,
+            Changes::PastTheRange => Ok(Effect::written(u64::MAX)),
+            Changes::Unknown => Err(io::Error::other("the operation failed")),
+        };
+        let _ = ledger.record(result, |effect| *effect);
+        ledger
+    }
+
+    /// What the storage keeps when a publication reads the generation of
+    /// the control record.
+    #[derive(Clone, Copy, Debug)]
+    enum Kept {
+        /// The inventory of its installation at that generation.
+        TheInventory,
+        /// No inventory.
+        Nothing,
+    }
+
+    /// A policy without limits is installed into a fresh site root, and its
+    /// storage keeps what `kept` says. The admission of a publication of
+    /// `page.html` of 7 and 2 bytes over a ledger that knows what `changes`
+    /// says, and the inventories of the site root that it takes.
+    fn admission(kept: Kept, changes: Changes) -> (Result<(), StaticStorageError>, u64) {
+        let root = temp_site_root("static_storage_admission_inventories");
+        let storage = install(&root, StaticStorageLimits::new()).unwrap();
+        if let Kept::Nothing = kept {
+            storage.remember(None);
+        }
+        let guard = coordinate(&root, Some(&storage)).unwrap();
+        let file = below("page.html");
+        let probe = guard.site_root().probe(&file).unwrap();
+        let ledger = ledger_of(changes);
+        let inventories = watch(Observed::InventoryTaken, Key::address(storage.root().dir()));
+        let admitted = guard.admit(&probe, &file, 7, 2, &ledger);
+        (admitted, inventories.passes())
+    }
+
+    /// A policy without limits is installed into a fresh site root, whose
+    /// control record then carries the publication generation `start`. A
+    /// publication of `page.html` is admitted over a ledger that knows what
+    /// `changes` says and settles: the generation of the control record
+    /// afterwards, and whether the storage keeps an inventory at it.
+    fn settled(start: u64, changes: Changes) -> (u64, bool) {
+        let root = temp_site_root("static_storage_settle");
+        let storage = install(&root, StaticStorageLimits::new()).unwrap();
+        let mut control = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.join(CONTROL))
+            .unwrap();
+        write_generation(&mut control, start).unwrap();
+        let guard = coordinate(&root, Some(&storage)).unwrap();
+        let file = below("page.html");
+        let probe = guard.site_root().probe(&file).unwrap();
+        let ledger = ledger_of(changes);
+        guard.admit(&probe, &file, 7, 2, &ledger).unwrap();
+        guard.settle(&ledger);
+        let record = generation(&root).unwrap();
+        (record, storage.cached(record).is_some())
+    }
+
+    lets_expect! {
+        expect(admission(kept, changes)) as the_inventories_of_an_admission {
+            let kept = Kept::TheInventory;
+            when the_ledger_knows_its_changes { let changes = Changes::Empty; to takes_none { equal((Ok(()), 0)) } }
+            when the_changes_take_the_inventory_past_the_range_of_a_u64 { let changes = Changes::PastTheRange; to takes_one { equal((Ok(()), 1)) } }
+            when an_operation_failed { let changes = Changes::Unknown; to takes_one { equal((Ok(()), 1)) } }
+            when the_storage_keeps_no_inventory {
+                let kept = Kept::Nothing;
+                when the_ledger_knows_its_changes { let changes = Changes::Empty; to takes_one { equal((Ok(()), 1)) } }
+                when the_changes_take_the_inventory_past_the_range_of_a_u64 { let changes = Changes::PastTheRange; to takes_two { equal((Ok(()), 2)) } }
+                when an_operation_failed { let changes = Changes::Unknown; to takes_two { equal((Ok(()), 2)) } }
+            }
+        }
+        expect(settled(start, changes)) as the_end_of_an_admitted_publication {
+            let start = 0;
+            when the_ledger_knows_its_changes { let changes = Changes::Empty; to keeps_the_inventory_two_generations_on { equal((2, true)) } }
+            when the_changes_take_the_inventory_past_the_range_of_a_u64 { let changes = Changes::PastTheRange; to keeps_no_inventory_two_generations_on { equal((2, false)) } }
+            when an_operation_failed { let changes = Changes::Unknown; to keeps_no_inventory_two_generations_on { equal((2, false)) } }
+            when the_generation_can_move_only_once_more {
+                let start = u64::MAX - 1;
+                when the_ledger_knows_its_changes { let changes = Changes::Empty; to keeps_no_inventory_at_the_last_generation { equal((u64::MAX, false)) } }
+                when the_changes_take_the_inventory_past_the_range_of_a_u64 { let changes = Changes::PastTheRange; to keeps_no_inventory_at_the_last_generation { equal((u64::MAX, false)) } }
+                when an_operation_failed { let changes = Changes::Unknown; to keeps_no_inventory_at_the_last_generation { equal((u64::MAX, false)) } }
             }
         }
     }

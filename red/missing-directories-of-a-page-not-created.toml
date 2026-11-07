@@ -17,5 +17,5 @@ fails = [
 
 [[edit]]
 file = "src/fs_boundary.rs"
-find = "            match dir.create_dir(name) {\n                Ok(()) => {}\n                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}\n                Err(error) => return Err(error),\n            }\n"
-replace = ""
+find = "            match make(&dir, Path::new(name)) {\n                Ok(()) => {}\n                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}\n                Err(error) => return Err(error),\n            }\n"
+replace = "            let _ = &make;\n"

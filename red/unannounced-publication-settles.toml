@@ -1,0 +1,18 @@
+about = "a publication under a policy that ends at the lookup of its names, at the step of its admission or at a refusal by its limits without moving the publication generation still moves it at its end"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_admission_fails::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_admission_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_lookup_of_the_names_fails::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_lookup_of_the_names_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_lookup_of_the_names_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_under_a_policy::when_it_follows_a_publication_that_failed_at_the_lookup_of_its_names::to_takes_none_after_one_that_did_not_move_the_generation",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_under_a_policy::when_it_follows_a_publication_refused_by_the_limits::to_takes_none_after_one_that_did_not_move_the_generation",
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_under_a_policy::when_it_follows_a_refusal_by_the_limits_that_took_an_inventory::to_takes_the_inventory_that_the_refusal_took",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "        if !self.announced.get() {\n            return;\n        }\n        let usage"
+replace = "        let usage"

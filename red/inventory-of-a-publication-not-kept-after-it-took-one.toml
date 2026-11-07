@@ -1,0 +1,11 @@
+about = "a publication that takes an inventory of the site root does not leave it in the storage of its policy, so a publication after one refused by the limits that took an inventory takes the inventory again"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_inventories_of_a_publication_under_a_policy::when_it_follows_a_refusal_by_the_limits_that_took_an_inventory::to_takes_the_inventory_that_the_refusal_took",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "                storage.remember(Some(Cached { generation, usage }));\n"
+replace = ""

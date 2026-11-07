@@ -1,0 +1,13 @@
+about = "a ledger records a failed operation as no change, so it keeps an inventory although it does not know what that operation changed"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_a_change_follows_a_failed_operation::to_knows_no_inventory",
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_an_operation_fails::to_knows_no_inventory",
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_an_operation_fails_after_a_change::to_knows_no_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Err(_) => None,\n        };\n        self.0.set(changes);\n"
+replace = "            Err(_) => self.0.get(),\n        };\n        self.0.set(changes);\n"

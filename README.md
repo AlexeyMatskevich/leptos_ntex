@@ -623,12 +623,11 @@ while both old and new files exist. This bounds logical file lengths and named
 entries, not physical disk blocks, unlinked files still open by readers, or
 arbitrary memory allocations made by application rendering. Cached reads do not
 scan storage. Managed publications take an exclusive root lock and wait for one
-another; the site inventory is scanned once per process and then kept exact
-from the directories a publication touches, and a publication generation in the
-control record tells cooperating processes when their cached inventory is
-stale. Installing a policy does not wait for the root control file while
-another holder has it and reports `Busy` instead. The render permit remains
-held until blocking I/O actually ends, even after request cancellation.
+another, and a publication generation in the control record tells cooperating
+processes when their cached inventory is stale. Installing a policy does not
+wait for the root control file while another holder has it and reports `Busy`
+instead. The render permit remains held until blocking I/O actually ends, even
+after request cancellation.
 Unlimited publishers use the same root control file, without the inventory
 scan, and refuse writing into a managed root unless they bind its policy.
 

@@ -1,0 +1,44 @@
+about = "a directory that a publication makes is left out of its ledger, so the storage of its policy keeps an inventory of the site root without that entry"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::to_keeps_the_inventory_of_the_first_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_file",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_an_earlier_pair_is_stored::to_keeps_the_inventory_of_the_replacement",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_making_the_directory_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_staging_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_admission_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_admission_fails::when_it_panics::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_lookup_of_the_names_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_lookup_of_the_names_fails::when_it_panics::when_an_earlier_pair_is_stored::to_keeps_the_inventory",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_removal_of_a_staged_file_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_removal_of_a_staged_file_fails::when_it_panics::when_an_earlier_pair_is_stored::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_removal_of_a_staged_file_fails::when_it_panics::when_no_staged_file_is_left::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_removal_of_a_staged_file_fails::when_no_staged_file_is_left::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_html_fails::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_html_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_html_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_metadata_record_fails::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_metadata_record_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_rename_of_the_metadata_record_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_step_after_staging_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_after_making_the_metadata_directory_fails::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_after_making_the_metadata_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_after_removing_the_staged_files",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_after_making_the_metadata_directory_fails::when_it_panics::when_the_metadata_directory_exists::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_after_making_the_metadata_directory_fails::when_the_metadata_directory_exists::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_directory_fails::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_directory_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_of_the_publication",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_metadata_directory_fails::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_metadata_directory_fails::when_a_publisher_that_ended_left_a_staged_file::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory::when_the_sync_of_the_metadata_directory_fails::when_an_earlier_pair_is_stored::to_keeps_the_inventory_with_the_new_record",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_directories_of_the_page_exist::to_keeps_the_inventory_with_the_directories_it_found",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_page_is_a_symlink::to_keeps_the_inventory_without_the_symlink",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_pair_of_another_page_is_beside_it::to_keeps_the_inventory_with_the_lock_files_it_found",
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_two_directories_of_the_page_are_missing::to_keeps_the_inventory_with_the_directories_it_made",
+]
+
+[[edit]]
+file = "src/static_routes/publication.rs"
+find = "            made => self.ledger.record(made, |()| Effect::made(0)),\n"
+replace = "            made => self.ledger.record(made, |()| Effect::NONE),\n"

@@ -426,6 +426,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cannot remove .leptos-<digest>.tmp beside <page file>, a temporary file
   that an earlier publication of the page left: <error>`, and publications
   of the page fail while the file stays.
+- Count, in the inventory of the site root that a `StaticRoutePolicy` checks
+  its storage limits against, the metadata record that the first publication
+  of a page in the site root writes through a metadata directory
+  `.leptos-static-metadata` that is a symlink to an empty directory beside
+  it. 0.8.0 kept, after such a publication, an inventory without that record.
 - Upgrade a server-function WebSocket when
   `LeptosServerFnConfig::ws_channel_buffer` is larger than the largest buffer
   that a `futures` channel accepts, `(usize::MAX >> 2) - 1`: such a value is

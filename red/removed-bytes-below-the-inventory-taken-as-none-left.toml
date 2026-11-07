@@ -1,0 +1,11 @@
+about = "a ledger that removes more bytes than the inventory holds gives an inventory of no bytes in place of none"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_more_bytes_are_removed_than_the_inventory_holds::to_knows_no_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "                .checked_sub(changes.removed.bytes)?,\n"
+replace = "                .saturating_sub(changes.removed.bytes),\n"

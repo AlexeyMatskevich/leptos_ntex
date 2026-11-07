@@ -1,0 +1,11 @@
+about = "an operation of a publication that fails is recorded in its ledger as no change, so the storage of its policy keeps an inventory of the site root after the publication although the ledger does not know what that operation changed"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::steps::expect_cached_storage_inventory_over_the_names_of_a_page::when_the_record_is_a_directory_with_an_entry::to_fails_and_drops_the_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Err(_) => None,\n        };\n        self.0.set(changes);\n"
+replace = "            Err(_) => self.0.get(),\n        };\n        self.0.set(changes);\n"

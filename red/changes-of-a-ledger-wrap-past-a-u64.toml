@@ -1,0 +1,12 @@
+about = "a ledger adds the bytes of its changes with wrapping arithmetic, so changes whose bytes pass the range of a u64 give a small inventory in place of none"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_the_changes_pass_the_range_of_a_u64::to_knows_no_inventory",
+    "static_routes::storage::specs::expect_the_ledger_of_a_publication::when_the_bytes_that_the_changes_remove_pass_the_range_of_a_u64::to_knows_no_inventory",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "                bytes: a.bytes.checked_add(b.bytes)?,\n"
+replace = "                bytes: a.bytes.wrapping_add(b.bytes),\n"
