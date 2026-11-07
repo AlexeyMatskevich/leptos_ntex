@@ -1,0 +1,17 @@
+about = "a path through more symlinks than the resolution follows is refused as one that leads out of the site root, so absolute symlinks in a cycle are refused files rather than a failure of the storage"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_located_entry::when_the_entry_is_one_of_absolute_symlinks_in_a_cycle::to_fails",
+    "fs_boundary::specs::expect_the_located_entry::when_the_directory_is_an_absolute_symlink_to_itself::to_fails",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_through_an_absolute_symlink_to_itself::to_answers_500",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                return Err(crate::platform::too_many_links());
+"""
+replace = """
+                return Err(escape());
+"""

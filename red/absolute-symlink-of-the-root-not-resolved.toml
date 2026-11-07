@@ -1,4 +1,4 @@
-about = "the locate of a file does not resolve a path that the capability refuses through the ambient filesystem, so an absolute symlink to a file or directory inside the root finds nothing"
+about = "the locate of a file does not resolve through the directory of the site root a path that the capability refuses, so an absolute symlink to a file or directory inside the root finds nothing"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [

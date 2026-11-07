@@ -428,6 +428,192 @@ mod unix {
         }
     }
 
+    /// What the symlink `alias` of the directory made at the path of the
+    /// site root names, when [`Through`] makes one there.
+    #[derive(Clone, Copy, Debug)]
+    enum Relinked {
+        /// The directory `a` under the path of the site root, as the symlink
+        /// of the first directory does.
+        TheSame,
+        /// The directory `b` under the path of the site root.
+        AnotherDirectory,
+        /// Nothing: the directory has no `alias`.
+        Nothing,
+        /// The directory `outside` beside the site root.
+        OutOfTheRoot,
+    }
+
+    /// What becomes of the site root between the moment the fixture holds
+    /// the [`SiteRoot`](crate::fs_boundary::SiteRoot) of its path, as a
+    /// route that read a file holds it, and the publication.
+    #[derive(Clone, Copy, Debug)]
+    enum Through {
+        /// The directory stays.
+        Nothing,
+        /// The directory is renamed to another path, and a directory with
+        /// the directories `a` and `b` and the `alias` that [`Relinked`]
+        /// says is made at the path.
+        Replaced(Relinked),
+        /// The directory is renamed to another path, and nothing is at the
+        /// path.
+        MovedAway,
+        /// The directory is removed.
+        Removed,
+        /// The path is a symlink to the directory, which is re-pointed to a
+        /// directory with the directories `a` and `b` and the `alias` that
+        /// [`Relinked`] says.
+        Repointed(Relinked),
+    }
+
+    /// Where the publication of `/alias/page` put `page.html`.
+    #[derive(Debug, PartialEq)]
+    struct Written {
+        published: Result<(), Option<io::ErrorKind>>,
+        /// In `a` of the directory that was at the path of the site root
+        /// when the fixture took the root.
+        in_the_target: bool,
+        /// In `b` of that directory, in `a` or `b` of the directory at the
+        /// path after the change, or in `outside`.
+        elsewhere: bool,
+    }
+
+    /// Makes in `dir` the directories `a` and `b` and `alias`, a symlink to
+    /// what `relinked` says, unless it is `None`; `site` is the path of the
+    /// site root, and `outside` the directory beside it.
+    fn plant_alias(dir: &Path, site: &Path, outside: &Path, relinked: Option<Relinked>) {
+        fs::create_dir(dir.join("a")).expect("a directory of the site");
+        fs::create_dir(dir.join("b")).expect("a directory of the site");
+        let target = match relinked {
+            None | Some(Relinked::Nothing) => return,
+            Some(Relinked::TheSame) => site.join("a"),
+            Some(Relinked::AnotherDirectory) => site.join("b"),
+            Some(Relinked::OutOfTheRoot) => outside.to_path_buf(),
+        };
+        std::os::unix::fs::symlink(target, dir.join("alias")).expect("the symlink of the site");
+    }
+
+    /// The publication of `/alias/page` by `publisher` into the site root
+    /// whose `alias` is a symlink to the absolute path of `a` under the path
+    /// of the root, after the path became what `through` says.
+    async fn publication_through_a_link(publisher: Publisher, through: Through) -> Written {
+        let parent = temp_site_root("static_publication_link");
+        let outside = parent.join("outside");
+        fs::create_dir(&outside).expect("the directory beside the site root");
+        let since = match through {
+            Through::Repointed(_) => Since::Repointed,
+            _ => Since::Nothing,
+        };
+        let (site, first) = site_root(&parent, since);
+        plant_alias(&first, &site, &outside, Some(Relinked::TheSame));
+        let held = crate::fs_boundary::SiteRoot::resolve(&site).expect("the site root resolves");
+        let policy = match publisher {
+            Publisher::WithoutAPolicy => None,
+            Publisher::UnderThePolicy => Some(
+                StaticRoutePolicy::open(&site, StaticStorageLimits::new(), StaticWorkLimits::new())
+                    .await
+                    .expect("the policy installs"),
+            ),
+        };
+        let mut first = first;
+        let mut after = None;
+        match through {
+            Through::Nothing => {}
+            Through::Replaced(relinked) => {
+                let moved = parent.join("moved");
+                fs::rename(&site, &moved).expect("the site root moves");
+                fs::create_dir(&site).expect("a directory at the path");
+                plant_alias(&site, &site, &outside, Some(relinked));
+                first = moved;
+                after = Some(site.clone());
+            }
+            Through::MovedAway => {
+                let moved = parent.join("moved");
+                fs::rename(&site, &moved).expect("the site root moves");
+                first = moved;
+            }
+            Through::Removed => fs::remove_dir_all(&site).expect("the site root is removed"),
+            Through::Repointed(relinked) => {
+                let second = parent.join("second");
+                fs::create_dir(&second).expect("the second directory");
+                plant_alias(&second, &site, &outside, Some(relinked));
+                fs::remove_file(&site).expect("the root symlink is removed");
+                std::os::unix::fs::symlink(&second, &site).expect("the root symlink");
+                after = Some(second);
+            }
+        }
+        let published = write_static_route_managed(
+            &options(&site),
+            None,
+            "/alias/page".into(),
+            "PAGE".into(),
+            policy,
+            None,
+        )
+        .await
+        .map_err(io_kind);
+        drop(held);
+        let mut elsewhere = vec![first.join("b/page.html"), outside.join("page.html")];
+        if let Some(after) = after {
+            elsewhere.push(after.join("a/page.html"));
+            elsewhere.push(after.join("b/page.html"));
+        }
+        Written {
+            published,
+            in_the_target: first.join("a/page.html").is_file(),
+            elsewhere: elsewhere.iter().any(|path| path.is_file()),
+        }
+    }
+
+    fn into_the_target() -> Written {
+        Written {
+            published: Ok(()),
+            in_the_target: true,
+            elsewhere: false,
+        }
+    }
+
+    fn removed() -> Written {
+        Written {
+            published: Err(Some(io::ErrorKind::NotFound)),
+            in_the_target: false,
+            elsewhere: false,
+        }
+    }
+
+    lets_expect! {
+        expect(run_ntex(publication_through_a_link(publisher, through))) as a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root {
+            let through = Through::Nothing;
+            when the_publisher_has_no_policy {
+                let publisher = Publisher::WithoutAPolicy;
+                to publishes_into_the_target { equal(into_the_target()) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let through = Through::Replaced(Relinked::TheSame); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let through = Through::Replaced(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let through = Through::Replaced(Relinked::Nothing); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let through = Through::Replaced(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_moved_away { let through = Through::MovedAway; to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_removed { let through = Through::Removed; to fails_and_publishes_nothing { equal(removed()) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let through = Through::Repointed(Relinked::TheSame); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let through = Through::Repointed(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let through = Through::Repointed(Relinked::Nothing); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let through = Through::Repointed(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(into_the_target()) } }
+            }
+            when the_publisher_is_under_the_policy {
+                let publisher = Publisher::UnderThePolicy;
+                to publishes_into_the_target { equal(into_the_target()) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let through = Through::Replaced(Relinked::TheSame); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let through = Through::Replaced(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let through = Through::Replaced(Relinked::Nothing); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let through = Through::Replaced(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_moved_away { let through = Through::MovedAway; to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_directory_is_removed { let through = Through::Removed; to fails_and_publishes_nothing { equal(removed()) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let through = Through::Repointed(Relinked::TheSame); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let through = Through::Repointed(Relinked::AnotherDirectory); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let through = Through::Repointed(Relinked::Nothing); to publishes_into_the_kept_target { equal(into_the_target()) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let through = Through::Repointed(Relinked::OutOfTheRoot); to publishes_into_the_kept_target { equal(into_the_target()) } }
+            }
+        }
+    }
+
     /// What `c` in the site root is, the directory of the page `/c/page`.
     #[derive(Clone, Copy, Debug)]
     enum Component {
@@ -445,6 +631,11 @@ mod unix {
         /// A symlink to the absolute path of a directory outside the site
         /// root.
         AbsoluteLinkOutOfTheRoot,
+        /// A symlink to the path of the site root.
+        AbsoluteLinkToTheRoot,
+        /// The symlink `../site/folder`, which leaves the site root and comes
+        /// back to the directory `folder` of the site root.
+        RelativeLinkOutOfTheRootAndBack,
     }
 
     /// Where the page is below `c`.
@@ -497,6 +688,14 @@ mod unix {
                 std::os::unix::fs::symlink(&outside, &c).expect("the symlink of the page");
                 outside.clone()
             }
+            Component::AbsoluteLinkToTheRoot => {
+                std::os::unix::fs::symlink(&site, &c).expect("the symlink of the page");
+                site.clone()
+            }
+            Component::RelativeLinkOutOfTheRootAndBack => {
+                std::os::unix::fs::symlink("../site/folder", &c).expect("the symlink of the page");
+                site.join("folder")
+            }
         };
         let (route, file) = match below {
             Below::InIt => ("/c/page", target.join("page.html")),
@@ -544,7 +743,6 @@ mod unix {
             outside: Ok(0),
         }
     }
-
     lets_expect! {
         expect(run_ntex(placement(publisher, component, below))) as the_directory_of_a_published_page {
             let below = Below::InIt;
@@ -580,6 +778,16 @@ mod unix {
                     to refuses_as_denied_and_writes_nothing_outside { equal(denied()) }
                     when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied()) } }
                 }
+                when it_is_an_absolute_symlink_to_the_root {
+                    let component = Component::AbsoluteLinkToTheRoot;
+                    to publishes_into_the_root { equal(at_the_target()) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to makes_that_directory_in_the_root_and_publishes_into_it { equal(at_the_target()) } }
+                }
+                when it_is_a_relative_symlink_out_of_the_root_and_back {
+                    let component = Component::RelativeLinkOutOfTheRootAndBack;
+                    to refuses_as_denied_and_writes_nothing { equal(denied()) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing { equal(denied()) } }
+                }
             }
             when the_publisher_is_under_the_policy {
                 let publisher = Publisher::UnderThePolicy;
@@ -612,6 +820,16 @@ mod unix {
                     let component = Component::AbsoluteLinkOutOfTheRoot;
                     to refuses_as_denied_and_writes_nothing_outside { equal(denied()) }
                     when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing_outside { equal(denied()) } }
+                }
+                when it_is_an_absolute_symlink_to_the_root {
+                    let component = Component::AbsoluteLinkToTheRoot;
+                    to publishes_into_the_root { equal(at_the_target()) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to makes_that_directory_in_the_root_and_publishes_into_it { equal(at_the_target()) } }
+                }
+                when it_is_a_relative_symlink_out_of_the_root_and_back {
+                    let component = Component::RelativeLinkOutOfTheRootAndBack;
+                    to refuses_as_denied_and_writes_nothing { equal(denied()) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing { equal(denied()) } }
                 }
             }
         }

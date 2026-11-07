@@ -1,0 +1,20 @@
+about = "a `..` of a symlink target at the site root stays at the root, so a relative symlink that leaves the root is looked up below the root and not refused"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_located_entry::when_the_entry_is_a_symlink_out_of_the_root::to_is_refused",
+    "fs_boundary::specs::expect_the_located_entry::when_the_entry_is_a_symlink_out_of_the_root_and_back::to_is_refused",
+    "fs_boundary::specs::expect_the_located_entry::when_the_directory_is_a_symlink_out_of_the_root_and_back::to_is_refused",
+    "fs_boundary::specs::expect_a_path_through_a_symlink_below_the_kept_site_root::when_it_is_located::when_the_symlink_leaves_the_root_and_comes_back::to_is_refused",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                if !resolved.pop() {
+                    return Err(escape());
+                }
+"""
+replace = """
+                resolved.pop();
+"""

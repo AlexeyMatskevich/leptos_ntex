@@ -1,0 +1,20 @@
+about = "the canonical path of the site root is not one of its spellings, so a symlink below the root whose absolute target names the root by its canonical path is refused when the root was configured by another path"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_symlink_that_spells_the_path_of_the_kept_site_root::when_the_root_is_configured_by_a_symlink_to_it::to_finds_the_file_of_the_target_by_the_canonical_path",
+    "fs_boundary::specs::expect_a_symlink_that_spells_the_path_of_the_kept_site_root::when_the_root_is_configured_by_a_relative_path::to_finds_the_file_of_the_target_by_the_canonical_path",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+        let mut spellings = vec![canonical.clone()];
+        let configured = std::path::absolute(root)?;
+        if configured != canonical {
+"""
+replace = """
+        let mut spellings = Vec::new();
+        let configured = std::path::absolute(root)?;
+        {
+"""

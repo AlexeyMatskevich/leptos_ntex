@@ -1,5 +1,8 @@
 //! What [`SiteRoot::locate`] finds and [`Located::open`] opens, by what
-//! the path names; which root [`SiteRoot::resolve`] returns, by the path
+//! the path names; what the operations of a site root reach through a
+//! symlink below it, by what becomes of the path of the root after it is
+//! opened and by the path of the root that an absolute target names it by;
+//! which root [`SiteRoot::resolve`] returns, by the path
 //! that it is given and by what becomes of the path while another call
 //! for it runs; and which directory the readers of the site root read:
 //! the answer of a reader after a first answer of the same or another
@@ -60,6 +63,32 @@ enum Entry {
     /// `locked/file`, where `locked` is a directory without search
     /// permission.
     InADirectoryWithoutSearchPermission,
+    /// `link`, a symlink to the absolute path of `nothing` under the path
+    /// of the site root, which is not there.
+    AbsoluteSymlinkToNothing,
+    /// `link`, a symlink to the path of the site root.
+    AbsoluteSymlinkToTheRoot,
+    /// `link`, a symlink to `../site/file`, which leaves the site root and
+    /// comes back to `file`.
+    SymlinkOutOfTheRootAndBack,
+    /// `alias/file`, where `alias` is a symlink to `../site/folder`, which
+    /// leaves the site root and comes back to `folder`.
+    BehindADirectorySymlinkOutOfTheRootAndBack,
+    /// `up/file`, where `up` is a symlink to `alias/../sibling` and
+    /// `alias` a symlink to the absolute path of `deep/inner` under the path
+    /// of the site root; `deep/sibling/file` holds "INSIDE" and
+    /// `sibling/file` "LEXICAL".
+    BehindASymlinkUpFromTheTargetOfAnAbsoluteOne,
+    /// `link`, a symlink to `link`.
+    SymlinkToItself,
+    /// `link`, a symlink to `other`, a symlink to `link`.
+    SymlinksInACycle,
+    /// `link`, a symlink to the absolute path of `other` under the path of
+    /// the site root, which is a symlink to the absolute path of `link`.
+    AbsoluteSymlinksInACycle,
+    /// `alias/file`, where `alias` is a symlink to the absolute path of
+    /// `alias` under the path of the site root.
+    BehindAnAbsoluteDirectorySymlinkToItself,
 }
 
 /// The class of an [`OpenFault`].
@@ -85,6 +114,11 @@ fn class(fault: OpenFault) -> Fault {
         OpenFault::Refused(_) => Fault::Refused,
         OpenFault::Failed(_) => Fault::Failed,
     }
+}
+
+/// The content `content` that an operation reads.
+fn found(content: &str) -> Result<String, Fault> {
+    Ok(content.to_owned())
 }
 
 /// The content of the file at the [`Located::path`] of the file that
@@ -162,6 +196,50 @@ fn located(entry: Entry) -> Result<String, Fault> {
             fs::set_permissions(site.join("locked"), fs::Permissions::from_mode(0o0)).unwrap();
             "locked/file"
         }
+        Entry::AbsoluteSymlinkToNothing => {
+            symlink(site.join("nothing"), site.join("link")).unwrap();
+            "link"
+        }
+        Entry::AbsoluteSymlinkToTheRoot => {
+            symlink(&site, site.join("link")).unwrap();
+            "link"
+        }
+        Entry::SymlinkOutOfTheRootAndBack => {
+            symlink("../site/file", site.join("link")).unwrap();
+            "link"
+        }
+        Entry::BehindADirectorySymlinkOutOfTheRootAndBack => {
+            symlink("../site/folder", site.join("alias")).unwrap();
+            "alias/file"
+        }
+        Entry::BehindASymlinkUpFromTheTargetOfAnAbsoluteOne => {
+            fs::create_dir_all(site.join("deep/inner")).unwrap();
+            fs::create_dir_all(site.join("deep/sibling")).unwrap();
+            fs::create_dir(site.join("sibling")).unwrap();
+            fs::write(site.join("deep/sibling/file"), "INSIDE").unwrap();
+            fs::write(site.join("sibling/file"), "LEXICAL").unwrap();
+            symlink(site.join("deep/inner"), site.join("alias")).unwrap();
+            symlink("alias/../sibling", site.join("up")).unwrap();
+            "up/file"
+        }
+        Entry::SymlinkToItself => {
+            symlink("link", site.join("link")).unwrap();
+            "link"
+        }
+        Entry::SymlinksInACycle => {
+            symlink("other", site.join("link")).unwrap();
+            symlink("link", site.join("other")).unwrap();
+            "link"
+        }
+        Entry::AbsoluteSymlinksInACycle => {
+            symlink(site.join("other"), site.join("link")).unwrap();
+            symlink(site.join("link"), site.join("other")).unwrap();
+            "link"
+        }
+        Entry::BehindAnAbsoluteDirectorySymlinkToItself => {
+            symlink(site.join("alias"), site.join("alias")).unwrap();
+            "alias/file"
+        }
     };
     let relative = crate::path::AssetPath::parse(path, 0).expect("an accepted path");
     let root = SiteRoot::resolve(&site).unwrap();
@@ -216,6 +294,319 @@ fn opened(since: Since) -> Result<(), Fault> {
         Since::Removed => fs::remove_file(site.join("file")).unwrap(),
     }
     located.open().map(|_| ()).map_err(class)
+}
+
+/// The operation of the kept site root that is given a path through the
+/// symlink of a row, and what is read of its result.
+#[derive(Clone, Copy, Debug)]
+enum Operation {
+    /// [`SiteRoot::locate`], and the content of the file that
+    /// [`Located::open`] opens.
+    Locate,
+    /// [`SiteRoot::sibling`] `br` of the file that [`SiteRoot::locate`]
+    /// finds, and the content of the file that [`Located::open`] opens.
+    Sibling,
+    /// [`SiteRoot::probe`], and the content of `file` in [`Probe::deepest`].
+    Probe,
+    /// [`SiteRoot::ancestry`] of the [`SiteRoot::probe`], and the content
+    /// of `file` in the last directory that it gives, or in the root.
+    Ancestry,
+    /// [`SiteRoot::destination`], with a `make` that makes a directory, and
+    /// the content of `file` in the directory that it gives.
+    Destination,
+}
+
+impl Operation {
+    /// Whether the operation is one of the publication of a static page,
+    /// which is given the path `<link>/page.html` rather than the path
+    /// through the link that a reader is given.
+    fn publishes(self) -> bool {
+        matches!(self, Self::Probe | Self::Ancestry | Self::Destination)
+    }
+}
+
+/// The symlink of the directory at the path of the site root when the
+/// root is opened: its name, and the path below the root that an
+/// operation is given through it.
+#[derive(Clone, Copy, Debug)]
+enum Link {
+    /// `alias`, a symlink to the absolute path of the directory `a` under
+    /// the path of the site root; the path `alias/file`.
+    AbsoluteToADirectory,
+    /// `link`, a symlink to the absolute path of `a/file` under the path of
+    /// the site root; the path `link`.
+    AbsoluteToAFile,
+    /// `alias`, a symlink to `../site/a`, which leaves the site root and
+    /// comes back to the directory `a`; the path `alias/file`.
+    OutOfTheRootAndBack,
+}
+
+/// What the symlink of a directory names, by the name of the directory.
+#[derive(Clone, Copy, Debug)]
+enum Names {
+    /// `a`, or `a/file` for [`Link::AbsoluteToAFile`].
+    A,
+    /// `b`, or `b/file`.
+    B,
+    /// The directory `outside` beside the site root, or `outside/file`.
+    Outside,
+}
+
+/// What the symlink of the directory made at the path of the site root
+/// names, when [`Change`] makes one there.
+#[derive(Clone, Copy, Debug)]
+enum NewLink {
+    /// What the symlink of the directory that the root was opened at names.
+    TheSame,
+    /// The other directory, `b`.
+    AnotherDirectory,
+    /// Nothing: the directory has no symlink of that name.
+    Nothing,
+    /// The directory `outside` beside the site root.
+    OutOfTheRoot,
+}
+
+/// What becomes of the path `site` of the site root after the root is
+/// opened.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    /// The directory stays.
+    Nothing,
+    /// The directory is renamed to another path, and a directory with the
+    /// directories `a` and `b` and the symlink that [`NewLink`] says is made
+    /// at the path.
+    Replaced(NewLink),
+    /// The directory is renamed to another path, and nothing is at the path.
+    MovedAway,
+    /// The directory is removed with its files.
+    Removed,
+    /// The path is a symlink to the directory, which is re-pointed to a
+    /// directory with the directories `a` and `b` and the symlink that
+    /// [`NewLink`] says.
+    Repointed(NewLink),
+}
+
+/// Makes in `dir` the directories `a` and `b`, each with the files `file`
+/// and `file.br` whose contents are `prefix` and the name of the
+/// directory in capitals, then `-BR` for `file.br`, and the symlink of
+/// `link` to what `names` says, unless it is `None`. `configured` is the
+/// path of the site root, and `parent` the directory that holds it.
+fn plant_link(
+    dir: &Path,
+    configured: &Path,
+    parent: &Path,
+    link: Link,
+    names: Option<Names>,
+    prefix: &str,
+) {
+    for name in ["a", "b"] {
+        let capital = name.to_uppercase();
+        fs::create_dir(dir.join(name)).expect("a directory of the site");
+        fs::write(dir.join(name).join("file"), format!("{prefix}{capital}"))
+            .expect("a file of the site");
+        fs::write(
+            dir.join(name).join("file.br"),
+            format!("{prefix}{capital}-BR"),
+        )
+        .expect("a file of the site");
+    }
+    let Some(names) = names else { return };
+    let name = match names {
+        Names::A => "a",
+        Names::B => "b",
+        Names::Outside => "outside",
+    };
+    let (entry, target) = match link {
+        Link::AbsoluteToADirectory => (
+            "alias",
+            match names {
+                Names::Outside => parent.join(name),
+                _ => configured.join(name),
+            },
+        ),
+        Link::AbsoluteToAFile => (
+            "link",
+            match names {
+                Names::Outside => parent.join(name).join("file"),
+                _ => configured.join(name).join("file"),
+            },
+        ),
+        Link::OutOfTheRootAndBack => (
+            "alias",
+            match names {
+                Names::Outside => PathBuf::from("../outside"),
+                _ => Path::new("../site").join(name),
+            },
+        ),
+    };
+    std::os::unix::fs::symlink(target, dir.join(entry)).expect("the symlink of the site");
+}
+
+/// What `operation` of the site root at `site` reads through the symlink of
+/// `link`, which names the directory `a` when the root is opened, after the
+/// path of the root becomes what `change` says: the content that the row
+/// of [`Operation`] reads, or the class of the fault of the operation or of
+/// the read.
+fn through_a_link(operation: Operation, link: Link, change: Change) -> Result<String, Fault> {
+    use std::{io::Read, os::unix::fs::symlink};
+    let parent = temp_site_root("link_below_the_site_root");
+    let site = parent.join("site");
+    fs::create_dir(parent.join("outside")).expect("the directory beside the site root");
+    fs::write(parent.join("outside/file"), "OUTSIDE").expect("a file beside the site root");
+    fs::write(parent.join("outside/file.br"), "OUTSIDE-BR").expect("a file beside the site root");
+    let first = match change {
+        Change::Repointed(_) => {
+            let first = parent.join("first");
+            fs::create_dir(&first).expect("the first directory");
+            symlink(&first, &site).expect("the root symlink");
+            first
+        }
+        _ => {
+            fs::create_dir(&site).expect("the site root");
+            site.clone()
+        }
+    };
+    plant_link(&first, &site, &parent, link, Some(Names::A), "");
+    let root = SiteRoot::resolve(&site).expect("the site root resolves");
+    let names = |new: NewLink| match new {
+        NewLink::TheSame => Some(Names::A),
+        NewLink::AnotherDirectory => Some(Names::B),
+        NewLink::Nothing => None,
+        NewLink::OutOfTheRoot => Some(Names::Outside),
+    };
+    match change {
+        Change::Nothing => {}
+        Change::Replaced(new) => {
+            fs::rename(&site, parent.join("moved")).expect("the site root moves");
+            fs::create_dir(&site).expect("a directory at the path");
+            plant_link(&site, &site, &parent, link, names(new), "NEW-");
+        }
+        Change::MovedAway => fs::rename(&site, parent.join("moved")).expect("the site root moves"),
+        Change::Removed => fs::remove_dir_all(&site).expect("the site root is removed"),
+        Change::Repointed(new) => {
+            let second = parent.join("second");
+            fs::create_dir(&second).expect("the second directory");
+            plant_link(&second, &site, &parent, link, names(new), "NEW-");
+            fs::remove_file(&site).expect("the root symlink is removed");
+            symlink(&second, &site).expect("the root symlink");
+        }
+    }
+    let path = match (operation.publishes(), link) {
+        (true, _) => "alias/page.html",
+        (false, Link::AbsoluteToAFile) => "link",
+        (false, _) => "alias/file",
+    };
+    let asset = crate::path::AssetPath::parse(path, 0).expect("an accepted path");
+    let relative = asset.relative();
+    let fault = |error: io::Error| class(OpenFault::of(error));
+    let content = |dir: &Dir| dir.read_to_string("file").map_err(fault);
+    let read = |located: Located| {
+        let mut content = String::new();
+        located
+            .open()
+            .map_err(class)?
+            .file
+            .read_to_string(&mut content)
+            .map_err(fault)?;
+        Ok(content)
+    };
+    match operation {
+        Operation::Locate => read(root.locate(relative).map_err(class)?),
+        Operation::Sibling => {
+            let located = root.locate(relative).map_err(class)?;
+            read(root.sibling(&located, "br").map_err(class)?)
+        }
+        Operation::Probe => content(&root.probe(relative).map_err(fault)?.deepest),
+        Operation::Ancestry => {
+            let probe = root.probe(relative).map_err(fault)?;
+            let ancestry = root.ancestry(&probe).map_err(fault)?;
+            content(ancestry.last().unwrap_or(root.dir()))
+        }
+        Operation::Destination => {
+            let (dir, _) = root
+                .destination(relative, |dir, name| dir.create_dir(name))
+                .map_err(fault)?;
+            content(&dir)
+        }
+    }
+}
+
+/// How the site root `site` is configured: the path that
+/// [`SiteRoot::resolve`] is given for it.
+#[derive(Clone, Copy, Debug)]
+enum Configured {
+    /// The path of the directory.
+    ItsPath,
+    /// `configured`, a symlink to the directory.
+    ASymlinkToIt,
+    /// The path of the directory relative to the current directory of the
+    /// process.
+    ARelativePath,
+}
+
+/// The path of the site root by which the target of `alias`, a symlink to
+/// the directory `a` of the site root, names it.
+#[derive(Clone, Copy, Debug)]
+enum Spelled {
+    /// The canonical path of the directory.
+    Canonically,
+    /// The configured path, under the current directory of the process
+    /// when it is relative.
+    AsConfigured,
+    /// `other`, a symlink to the directory that no call of
+    /// [`SiteRoot::resolve`] is given.
+    ThroughAnotherSymlink,
+    /// `second`, a symlink to the directory that a second call of
+    /// [`SiteRoot::resolve`] is given, after the call for the configured
+    /// path.
+    AsASecondConfiguredPath,
+}
+
+/// What [`SiteRoot::locate`] of `alias/file` finds in the site root that
+/// [`SiteRoot::resolve`] returns for the path that `configured` says,
+/// where `alias` is a symlink to `a` under the path of the root that
+/// `spelled` says, and `a/file` holds "A": the content of the file that
+/// [`Located::open`] opens, or the class of the fault.
+fn spelled_link(configured: Configured, spelled: Spelled) -> Result<String, Fault> {
+    use std::{io::Read, os::unix::fs::symlink};
+    let parent = temp_site_root("spelled_site_root");
+    let site = parent.join("site");
+    fs::create_dir_all(site.join("a")).expect("the directory of the site");
+    fs::write(site.join("a/file"), "A").expect("a file of the site");
+    for name in ["configured", "other", "second"] {
+        symlink(&site, parent.join(name)).expect("a symlink to the site root");
+    }
+    let cwd = std::env::current_dir().expect("the current directory");
+    let path = match configured {
+        Configured::ItsPath => site.clone(),
+        Configured::ASymlinkToIt => parent.join("configured"),
+        Configured::ARelativePath => {
+            let mut relative = PathBuf::new();
+            for _ in cwd.components().skip(1) {
+                relative.push("..");
+            }
+            relative.join(site.strip_prefix("/").expect("an absolute temporary path"))
+        }
+    };
+    let spelling = match spelled {
+        Spelled::Canonically => site.canonicalize().expect("the canonical path"),
+        Spelled::AsConfigured => cwd.join(&path),
+        Spelled::ThroughAnotherSymlink => parent.join("other"),
+        Spelled::AsASecondConfiguredPath => parent.join("second"),
+    };
+    symlink(spelling.join("a"), site.join("alias")).expect("the symlink of the site");
+    let root = SiteRoot::resolve(&path).expect("the site root resolves");
+    let _second = SiteRoot::resolve(&parent.join("second")).expect("the site root resolves");
+    let asset = crate::path::AssetPath::parse("alias/file", 0).expect("an accepted path");
+    let located = root.locate(asset.relative()).map_err(class)?;
+    let mut content = String::new();
+    located
+        .open()
+        .map_err(class)?
+        .file
+        .read_to_string(&mut content)
+        .expect("the located file reads");
+    Ok(content)
 }
 
 /// Which path the second call of [`SiteRoot::resolve`] is given, while the
@@ -320,6 +711,9 @@ enum Reader {
     /// `file_and_error_handler`, for `/pin.txt` and then `/link.txt`, an
     /// absolute symlink to `real.txt` under the path of the site root.
     FallbackAbsoluteSymlink,
+    /// `file_and_error_handler`, for `/pin.txt` and then `/loop.txt`, an
+    /// absolute symlink to `loop.txt` under the path of the site root.
+    FallbackAbsoluteSymlinkToItself,
     /// `site_pkg_dir_service` of the directory `pkg`, for `/pkg/pin.js` and
     /// then `/pkg/app.js`.
     PackageFile,
@@ -337,6 +731,9 @@ enum Reader {
     /// [`Reader::StaticHit`], with the pages stored with their metadata
     /// and without a publication lock.
     StaticPairWithoutTheLock,
+    /// [`Reader::StaticHit`], with the page of `/about` stored as an
+    /// absolute symlink to `about.html` under the path of the site root.
+    StaticAbsoluteSymlinkToItself,
 }
 
 impl Reader {
@@ -344,13 +741,15 @@ impl Reader {
     /// path of the site root holds when the row has one there.
     fn first(self) -> &'static str {
         match self {
-            Self::FallbackFile | Self::FallbackSibling | Self::FallbackAbsoluteSymlink => {
-                "/pin.txt"
-            }
+            Self::FallbackFile
+            | Self::FallbackSibling
+            | Self::FallbackAbsoluteSymlink
+            | Self::FallbackAbsoluteSymlinkToItself => "/pin.txt",
             Self::PackageFile | Self::PackageSibling => "/pkg/pin.js",
-            Self::StaticHit | Self::StaticPairUnderTheLock | Self::StaticPairWithoutTheLock => {
-                "/pin"
-            }
+            Self::StaticHit
+            | Self::StaticPairUnderTheLock
+            | Self::StaticPairWithoutTheLock
+            | Self::StaticAbsoluteSymlinkToItself => "/pin",
         }
     }
 
@@ -360,11 +759,13 @@ impl Reader {
             Self::FallbackFile => ("/hello.txt", None),
             Self::FallbackSibling => ("/sibling.txt", Some("br")),
             Self::FallbackAbsoluteSymlink => ("/link.txt", None),
+            Self::FallbackAbsoluteSymlinkToItself => ("/loop.txt", None),
             Self::PackageFile => ("/pkg/app.js", None),
             Self::PackageSibling => ("/pkg/sibling.js", Some("br")),
-            Self::StaticHit | Self::StaticPairUnderTheLock | Self::StaticPairWithoutTheLock => {
-                ("/about", None)
-            }
+            Self::StaticHit
+            | Self::StaticPairUnderTheLock
+            | Self::StaticPairWithoutTheLock
+            | Self::StaticAbsoluteSymlinkToItself => ("/about", None),
         };
         let request = test::TestRequest::with_uri(uri);
         match encoding {
@@ -378,9 +779,11 @@ impl Reader {
         match self {
             Self::StaticPairUnderTheLock => Storage::PairsUnderTheLock,
             Self::StaticPairWithoutTheLock => Storage::PairsWithoutTheLock,
+            Self::StaticAbsoluteSymlinkToItself => Storage::LinkToItself,
             Self::FallbackFile
             | Self::FallbackSibling
             | Self::FallbackAbsoluteSymlink
+            | Self::FallbackAbsoluteSymlinkToItself
             | Self::PackageFile
             | Self::PackageSibling
             | Self::StaticHit => Storage::Legacy,
@@ -408,6 +811,9 @@ enum Storage {
     PairsUnderTheLock,
     /// HTML files with their metadata, without a publication lock.
     PairsWithoutTheLock,
+    /// HTML files without metadata, of which `about.html` is an absolute
+    /// symlink to `about.html` under the path of the site root.
+    LinkToItself,
 }
 
 /// What becomes of the path of the site root between the two answers.
@@ -429,6 +835,20 @@ enum Between {
     /// The path is a symlink to the directory, which is re-pointed to a new
     /// directory with the file of the second request.
     Repointed,
+    /// The directory is renamed to another path, and a new directory is
+    /// made at the path whose `link.txt` names what [`Elsewhere`] says.
+    Relinked(Elsewhere),
+}
+
+/// What `link.txt` of the directory made at the path of the site root
+/// names instead of `real.txt` under that path.
+#[derive(Clone, Copy, Debug)]
+enum Elsewhere {
+    /// `other.txt` under the path of the site root, which the directory
+    /// that was at the path at the first answer holds as "OTHER".
+    AnotherFile,
+    /// `outside.txt` beside the site root, which holds "AFTER".
+    OutOfTheRoot,
 }
 
 /// Which directory holds the file of the second request when the site root
@@ -454,9 +874,10 @@ enum Body {
 /// Writes the files of the readers into the directory `site`, which it
 /// creates: the files of the first requests, unless `pins` is false, and
 /// the files of the second requests with the content `content`, unless it
-/// is `None`. The static pages are stored as `storage` says, and `link.txt`
+/// is `None`. The static pages are stored as `storage` says, `link.txt`
 /// is a symlink to `real.txt` under `configured`, the path of the site
-/// root.
+/// root, `loop.txt` a symlink to `loop.txt` under it, and `other.txt`
+/// holds "OTHER".
 fn plant(site: &Path, configured: &Path, pins: bool, content: Option<&str>, storage: Storage) {
     fs::create_dir_all(site.join("pkg")).expect("the directories of the site");
     let mut stored = Vec::new();
@@ -472,12 +893,20 @@ fn plant(site: &Path, configured: &Path, pins: bool, content: Option<&str>, stor
         fs::write(site.join("real.txt"), content).expect("a file of the site");
         std::os::unix::fs::symlink(configured.join("real.txt"), site.join("link.txt"))
             .expect("a symlink of the site");
+        std::os::unix::fs::symlink(configured.join("loop.txt"), site.join("loop.txt"))
+            .expect("a symlink of the site");
+        fs::write(site.join("other.txt"), "OTHER").expect("a file of the site");
         fs::write(site.join("pkg/app.js"), content).expect("a file of the site");
         fs::write(site.join("pkg/sibling.js"), "PLAIN").expect("a file of the site");
         fs::write(site.join("pkg/sibling.js.br"), content).expect("a file of the site");
         stored.push(("about.html", content));
     }
     for (name, html) in stored {
+        if let (Storage::LinkToItself, "about.html") = (storage, name) {
+            std::os::unix::fs::symlink(configured.join(name), site.join(name))
+                .expect("a symlink of the site");
+            continue;
+        }
         fs::write(site.join(name), html).expect("a page of the site");
         if let Storage::PairsUnderTheLock | Storage::PairsWithoutTheLock = storage {
             use sha2::Digest;
@@ -589,6 +1018,17 @@ async fn second_answer(first: First, second: Reader, between: Between) -> (u16, 
             plant(&parent.join("second"), &site, false, Some("AFTER"), storage);
             fs::remove_file(&site).expect("the root symlink is removed");
             std::os::unix::fs::symlink(parent.join("second"), &site).expect("the root symlink");
+        }
+        Between::Relinked(elsewhere) => {
+            fs::rename(&site, &moved).expect("the site root moves");
+            plant(&site, &site, false, None, storage);
+            fs::write(parent.join("outside.txt"), "AFTER").expect("a file beside the site root");
+            let target = match elsewhere {
+                Elsewhere::AnotherFile => site.join("other.txt"),
+                Elsewhere::OutOfTheRoot => parent.join("outside.txt"),
+            };
+            std::os::unix::fs::symlink(target, site.join("link.txt"))
+                .expect("a symlink of the site");
         }
     }
     let request = second.second().to_request();
@@ -831,7 +1271,15 @@ lets_expect! {
             }
             when the_directory_is_replaced_by_one_without_the_symlink {
                 let between = Between::Replaced(Holds::TheFirst);
-                to answers_404 { equal((404, Body::Other)) }
+                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_whose_symlink_names_another_file {
+                let between = Between::Relinked(Elsewhere::AnotherFile);
+                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
+            }
+            when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root {
+                let between = Between::Relinked(Elsewhere::OutOfTheRoot);
+                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
             }
             when the_directory_without_the_symlink_is_replaced_by_one_with_it {
                 let between = Between::Replaced(Holds::TheNew);
@@ -839,7 +1287,7 @@ lets_expect! {
             }
             when the_directory_is_moved_away {
                 let between = Between::MovedAway;
-                to answers_404 { equal((404, Body::Other)) }
+                to serves_the_target_in_the_moved_directory { equal((200, Body::Before)) }
             }
             when the_directory_is_removed {
                 let between = Between::Removed;
@@ -851,8 +1299,18 @@ lets_expect! {
             }
             when the_root_symlink_is_repointed {
                 let between = Between::Repointed;
-                to answers_404 { equal((404, Body::Other)) }
+                to serves_the_target_in_the_first_directory { equal((200, Body::Before)) }
             }
+        }
+
+        when the_file_fallback_reads_through_an_absolute_symlink_to_itself {
+            let reader = Reader::FallbackAbsoluteSymlinkToItself;
+            to answers_500 { equal((500, Body::Other)) }
+        }
+
+        when a_static_route_reads_its_page_through_an_absolute_symlink_to_itself {
+            let reader = Reader::StaticAbsoluteSymlinkToItself;
+            to answers_500 { equal((500, Body::Other)) }
         }
 
         when the_package_service_reads_a_precompressed_sibling {
@@ -979,6 +1437,225 @@ lets_expect! {
         when the_directory_is_an_absolute_symlink_to_a_directory_of_the_root { let entry = Entry::BehindAnAbsoluteDirectorySymlink; to finds_the_file_of_the_target { equal(Ok("INSIDE".to_owned())) } }
         when the_directory_is_a_symlink_out_of_the_root { let entry = Entry::BehindADirectorySymlinkOutOfTheRoot; to is_refused { equal(Err(Fault::Refused)) } }
         when the_directory_cannot_be_searched { let entry = Entry::InADirectoryWithoutSearchPermission; to fails { equal(Err(Fault::Failed)) } }
+        when the_entry_is_an_absolute_symlink_to_nothing { let entry = Entry::AbsoluteSymlinkToNothing; to is_absent { equal(Err(Fault::Absent)) } }
+        when the_entry_is_an_absolute_symlink_to_the_root { let entry = Entry::AbsoluteSymlinkToTheRoot; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_entry_is_a_symlink_out_of_the_root_and_back { let entry = Entry::SymlinkOutOfTheRootAndBack; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_directory_is_a_symlink_out_of_the_root_and_back { let entry = Entry::BehindADirectorySymlinkOutOfTheRootAndBack; to is_refused { equal(Err(Fault::Refused)) } }
+        when the_directory_is_a_symlink_up_from_the_target_of_an_absolute_one { let entry = Entry::BehindASymlinkUpFromTheTargetOfAnAbsoluteOne; to finds_the_file_beside_that_target { equal(Ok("INSIDE".to_owned())) } }
+        when the_entry_is_a_symlink_to_itself { let entry = Entry::SymlinkToItself; to fails { equal(Err(Fault::Failed)) } }
+        when the_entry_is_one_of_symlinks_in_a_cycle { let entry = Entry::SymlinksInACycle; to fails { equal(Err(Fault::Failed)) } }
+        when the_entry_is_one_of_absolute_symlinks_in_a_cycle { let entry = Entry::AbsoluteSymlinksInACycle; to fails { equal(Err(Fault::Failed)) } }
+        when the_directory_is_an_absolute_symlink_to_itself { let entry = Entry::BehindAnAbsoluteDirectorySymlinkToItself; to fails { equal(Err(Fault::Failed)) } }
+    }
+    expect(through_a_link(operation, link, change)) as a_path_through_a_symlink_below_the_kept_site_root {
+        let change = Change::Nothing;
+        when it_is_located {
+            let operation = Operation::Locate;
+            when the_symlink_is_an_absolute_one_to_a_directory {
+                let link = Link::AbsoluteToADirectory;
+                to finds_the_file_of_the_kept_target { equal(found("A")) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+            }
+            when the_symlink_is_an_absolute_one_to_a_file {
+                let link = Link::AbsoluteToAFile;
+                to finds_the_file_of_the_kept_target { equal(found("A")) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to finds_the_file_of_the_kept_target { equal(found("A")) } }
+            }
+            when the_symlink_leaves_the_root_and_comes_back {
+                let link = Link::OutOfTheRootAndBack;
+                to is_refused { equal(Err(Fault::Refused)) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+            }
+        }
+        when its_sibling_is_located {
+            let operation = Operation::Sibling;
+            when the_symlink_is_an_absolute_one_to_a_directory {
+                let link = Link::AbsoluteToADirectory;
+                to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+            }
+            when the_symlink_is_an_absolute_one_to_a_file {
+                let link = Link::AbsoluteToAFile;
+                to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to finds_the_sibling_in_the_kept_target { equal(found("A-BR")) } }
+            }
+            when the_symlink_leaves_the_root_and_comes_back {
+                let link = Link::OutOfTheRootAndBack;
+                to is_refused { equal(Err(Fault::Refused)) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+            }
+        }
+        when it_is_probed_for_a_publication {
+            let operation = Operation::Probe;
+            when the_symlink_is_an_absolute_one_to_a_directory {
+                let link = Link::AbsoluteToADirectory;
+                to reaches_the_kept_target { equal(found("A")) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to reaches_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to reaches_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to reaches_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to reaches_the_kept_target { equal(found("A")) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to reaches_the_kept_target { equal(found("A")) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to reaches_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to reaches_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to reaches_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to reaches_the_kept_target { equal(found("A")) } }
+            }
+            when the_symlink_leaves_the_root_and_comes_back {
+                let link = Link::OutOfTheRootAndBack;
+                to is_refused { equal(Err(Fault::Refused)) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+            }
+        }
+        when the_ancestry_of_its_probe_is_opened {
+            let operation = Operation::Ancestry;
+            when the_symlink_is_an_absolute_one_to_a_directory {
+                let link = Link::AbsoluteToADirectory;
+                to ends_at_the_kept_target { equal(found("A")) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to ends_at_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to ends_at_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to ends_at_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to ends_at_the_kept_target { equal(found("A")) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to ends_at_the_kept_target { equal(found("A")) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to ends_at_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to ends_at_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to ends_at_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to ends_at_the_kept_target { equal(found("A")) } }
+            }
+            when the_symlink_leaves_the_root_and_comes_back {
+                let link = Link::OutOfTheRootAndBack;
+                to is_refused { equal(Err(Fault::Refused)) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+            }
+        }
+        when its_destination_is_opened {
+            let operation = Operation::Destination;
+            when the_symlink_is_an_absolute_one_to_a_directory {
+                let link = Link::AbsoluteToADirectory;
+                to opens_the_kept_target { equal(found("A")) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to opens_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to opens_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to opens_the_kept_target { equal(found("A")) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to opens_the_kept_target { equal(found("A")) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to opens_the_kept_target { equal(found("A")) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to opens_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to opens_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to opens_the_kept_target { equal(found("A")) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to opens_the_kept_target { equal(found("A")) } }
+            }
+            when the_symlink_leaves_the_root_and_comes_back {
+                let link = Link::OutOfTheRootAndBack;
+                to is_refused { equal(Err(Fault::Refused)) }
+                when the_directory_is_replaced_by_one_whose_symlink_names_the_same { let change = Change::Replaced(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_names_another_directory { let change = Change::Replaced(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_without_the_symlink { let change = Change::Replaced(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_replaced_by_one_whose_symlink_leaves_the_root { let change = Change::Replaced(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_moved_away { let change = Change::MovedAway; to is_refused { equal(Err(Fault::Refused)) } }
+                when the_directory_is_removed { let change = Change::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same { let change = Change::Repointed(NewLink::TheSame); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory { let change = Change::Repointed(NewLink::AnotherDirectory); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_without_the_symlink { let change = Change::Repointed(NewLink::Nothing); to is_refused { equal(Err(Fault::Refused)) } }
+                when the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root { let change = Change::Repointed(NewLink::OutOfTheRoot); to is_refused { equal(Err(Fault::Refused)) } }
+            }
+        }
+    }
+    expect(spelled_link(configured, spelled)) as a_symlink_that_spells_the_path_of_the_kept_site_root {
+        let spelled = Spelled::Canonically;
+        when the_root_is_configured_by_its_path {
+            let configured = Configured::ItsPath;
+            to finds_the_file_of_the_target_by_the_canonical_path { equal(found("A")) }
+            when it_spells_the_configured_path { let spelled = Spelled::AsConfigured; to finds_the_file_of_the_target { equal(found("A")) } }
+            when it_spells_another_symlink_to_the_root { let spelled = Spelled::ThroughAnotherSymlink; to is_refused { equal(Err(Fault::Refused)) } }
+            when it_spells_a_path_that_a_later_resolution_was_given { let spelled = Spelled::AsASecondConfiguredPath; to finds_the_file_of_the_target { equal(found("A")) } }
+        }
+        when the_root_is_configured_by_a_symlink_to_it {
+            let configured = Configured::ASymlinkToIt;
+            to finds_the_file_of_the_target_by_the_canonical_path { equal(found("A")) }
+            when it_spells_the_configured_path { let spelled = Spelled::AsConfigured; to finds_the_file_of_the_target { equal(found("A")) } }
+            when it_spells_another_symlink_to_the_root { let spelled = Spelled::ThroughAnotherSymlink; to is_refused { equal(Err(Fault::Refused)) } }
+            when it_spells_a_path_that_a_later_resolution_was_given { let spelled = Spelled::AsASecondConfiguredPath; to finds_the_file_of_the_target { equal(found("A")) } }
+        }
+        when the_root_is_configured_by_a_relative_path {
+            let configured = Configured::ARelativePath;
+            to finds_the_file_of_the_target_by_the_canonical_path { equal(found("A")) }
+            when it_spells_the_configured_path { let spelled = Spelled::AsConfigured; to finds_the_file_of_the_target { equal(found("A")) } }
+            when it_spells_another_symlink_to_the_root { let spelled = Spelled::ThroughAnotherSymlink; to is_refused { equal(Err(Fault::Refused)) } }
+            when it_spells_a_path_that_a_later_resolution_was_given { let spelled = Spelled::AsASecondConfiguredPath; to finds_the_file_of_the_target { equal(found("A")) } }
+        }
     }
     expect(resolved_again(second)) as the_resolved_site_root {
         let second = Second::TheSamePath;

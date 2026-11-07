@@ -323,8 +323,7 @@ once and reject `..`, hidden names, separators and control characters;
 `.well-known` is allowed only as the directory in the first segment below the
 site root. The actual opens are relative to directory capabilities:
 canonicalization alone is not an authorization check across a concurrent path
-replacement. Internal symlinks remain usable when their resolved target is
-inside the root. On Unix, nonblocking opens followed by regular-file checks
+replacement. On Unix, nonblocking opens followed by regular-file checks
 prevent a FIFO from parking a blocking worker indefinitely.
 
 The adapter, not `NamedFile`, evaluates the conditional and range fields of a

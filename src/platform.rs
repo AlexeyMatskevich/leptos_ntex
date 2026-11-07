@@ -59,6 +59,11 @@ mod imp {
         (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32
     }
 
+    /// The error `ELOOP`, of too many symlinks in a path.
+    pub(crate) fn too_many_links() -> io::Error {
+        rustix::io::Errno::LOOP.into()
+    }
+
     /// The number of names of the inode: `Some` with `st_nlink`.
     pub(crate) fn link_count(metadata: &fs::Metadata) -> Option<u64> {
         Some(metadata.nlink())
@@ -180,6 +185,11 @@ mod imp {
 
     /// Leaves `options` as they are.
     pub(crate) fn unfollowed_by_path(_options: &mut fs::OpenOptions) {}
+
+    /// An error of the kind `Other`, of too many symlinks in a path.
+    pub(crate) fn too_many_links() -> io::Error {
+        io::Error::other("too many symbolic links")
+    }
 
     /// `None`.
     pub(crate) fn link_count(_metadata: &fs::Metadata) -> Option<u64> {

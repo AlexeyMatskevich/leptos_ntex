@@ -1393,7 +1393,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `file_and_error_handler` and `site_pkg_dir_service` for a file of that
   directory that no directory at the path held, and a static route rendered
   its page again, or, when a directory with the page was made at the path,
-  read the page of that directory.
+  read the page of that directory. Below the directory that they read, or
+  that a static page is published into, a symlink in the path of a file that
+  they serve, or of the directory of the page, is followed as the rustdoc of
+  `SiteRoot::below` in `src/fs_boundary.rs` gives; 0.8.0 resolved the target
+  of such a symlink through the paths then on disk, and followed it when that
+  gave a path below the canonical path of that directory.
 - Publish static pages and install a `StaticRoutePolicy` into the directory
   that the section "Static routes and deployment" of the README names for
   `site_root`; a publication under a policy requires the directory that

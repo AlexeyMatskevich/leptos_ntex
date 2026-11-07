@@ -14,12 +14,19 @@ use std::{
 };
 
 /// An opened site root: the directory capability through which the files
-/// below the root are opened, and the canonical path of the root.
+/// below the root are opened, the canonical path of the root, and the
+/// paths that named the root when it was opened or returned.
 #[derive(Debug)]
 pub(crate) struct SiteRoot {
     dir: Dir,
     canonical: PathBuf,
+    /// The spellings of the root that [`SiteRoot::resolve`] names.
+    spellings: Mutex<Vec<PathBuf>>,
 }
+
+/// The number of symlinks that [`SiteRoot::resolved`] follows for one
+/// path.
+const LINKS: usize = 40;
 
 /// The site roots that [`SiteRoot::resolve`] opened, by the path that it
 /// was given and by the canonical path of the root. An entry gives its root
@@ -49,7 +56,10 @@ impl SiteRoot {
     /// while an `Arc` of it lives. Otherwise it canonicalizes `path` and
     /// returns the root whose canonical path that is, while an `Arc` of one
     /// lives, and else opens the directory and returns it as a new root. A
-    /// failure keeps nothing. Blocking I/O.
+    /// failure keeps nothing. The spellings of a root are its canonical path
+    /// and, for each `path` that a call canonicalized to open or return the
+    /// root, the path that [`std::path::absolute`] gives for `path`.
+    /// Blocking I/O.
     pub(crate) fn resolve(path: &Path) -> io::Result<Arc<Self>> {
         if let Some(root) = ROOTS.lock().or_poisoned().kept(path) {
             return Ok(root);
@@ -76,7 +86,20 @@ impl SiteRoot {
             .get(&opened.canonical)
             .and_then(Weak::upgrade)
         {
-            Some(root) => root,
+            Some(root) => {
+                let mut spellings = root.spellings.lock().or_poisoned();
+                for spelling in opened
+                    .spellings
+                    .into_inner()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                {
+                    if !spellings.contains(&spelling) {
+                        spellings.push(spelling);
+                    }
+                }
+                drop(spellings);
+                root
+            }
             None => {
                 let root = Arc::new(opened);
                 roots
@@ -131,7 +154,16 @@ impl SiteRoot {
     fn open(root: &Path) -> io::Result<Self> {
         let canonical = root.canonicalize()?;
         let dir = Dir::open_ambient_dir(&canonical, ambient_authority())?;
-        Ok(Self { dir, canonical })
+        let mut spellings = vec![canonical.clone()];
+        let configured = std::path::absolute(root)?;
+        if configured != canonical {
+            spellings.push(configured);
+        }
+        Ok(Self {
+            dir,
+            canonical,
+            spellings: Mutex::new(spellings),
+        })
     }
 
     /// The canonical path of the root, by which the pause points of test
@@ -238,42 +270,85 @@ impl SiteRoot {
     }
 
     /// `step` at `path`, a path below the root. When it fails with an error
-    /// for which [`escapes`] holds, `path` under the canonical path of the
-    /// root is canonicalized with ambient authority and taken relative to
-    /// the canonical path of the root, as [`SiteRoot::relative`] takes it,
-    /// and `step` runs again at that path; the error of that resolution is
-    /// the error of this function.
+    /// for which [`escapes`] holds, `step` runs again at the path that
+    /// [`SiteRoot::resolved`] gives for `path`; the error of that
+    /// resolution is the error of this function.
     fn below<T>(&self, path: &Path, step: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
         match step(path) {
             Err(error) if escapes(&error) => {
-                let resolved = self.relative(&self.canonical.join(path), false)?;
+                let resolved = self.resolved(path)?;
                 step(&resolved)
             }
             result => result,
         }
     }
 
-    // Ambient resolution preserves supported absolute symlinks inside the
-    // root. It only proposes a relative candidate: the final operation always
-    // uses the capability, so namespace changes cannot grant ambient access.
-    fn relative(&self, path: &Path, missing: bool) -> io::Result<PathBuf> {
-        let (canonical, suffix) = canonicalize_existing_prefix(path, |error| {
-            missing && error.kind() == io::ErrorKind::NotFound
-        })?;
-        let mut relative = canonical
-            .strip_prefix(&self.canonical)
-            .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "file escapes site_root"))?
-            .to_path_buf();
-        for name in suffix {
-            if name == "." || name == ".." {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "missing path components must be plain names",
-                ));
+    /// The path below the root, without symlinks, that `path` names in the
+    /// directory of the root. From the root, each name of `path` is looked
+    /// up through the capability without following it, below the names
+    /// taken before it: a `.` is passed over, a `..` takes back the last
+    /// name taken, and a symlink is replaced by its target, which is read
+    /// through the capability. A relative target stands in the place of the
+    /// symlink. An absolute target that one of the spellings of the root
+    /// (see [`SiteRoot::resolve`]) is a prefix of, by components, stands for
+    /// the names after the longest such spelling, taken from the root. The
+    /// path of the root itself is `.`.
+    ///
+    /// A `..` when no name is taken, and an absolute target that no
+    /// spelling is a prefix of, give an error for which [`escapes`] holds;
+    /// more than [`LINKS`] symlinks give the error of
+    /// [`crate::platform::too_many_links`]; another error of a lookup or a
+    /// read is the error of this function. Blocking I/O.
+    fn resolved(&self, path: &Path) -> io::Result<PathBuf> {
+        let mut names = Vec::new();
+        push_names(&mut names, path);
+        let mut resolved = PathBuf::new();
+        let mut links = 0;
+        while let Some(name) = names.pop() {
+            if name == "." {
+                continue;
             }
-            relative.push(name);
+            if name == ".." {
+                if !resolved.pop() {
+                    return Err(escape());
+                }
+                continue;
+            }
+            let entry = resolved.join(&name);
+            if !self.dir.symlink_metadata(&entry)?.is_symlink() {
+                resolved = entry;
+                continue;
+            }
+            links += 1;
+            if links > LINKS {
+                return Err(crate::platform::too_many_links());
+            }
+            let target = self.dir.read_link_contents(&entry)?;
+            if target.has_root() {
+                resolved.clear();
+                push_names(&mut names, &self.spelled(&target)?);
+            } else {
+                push_names(&mut names, &target);
+            }
         }
-        Ok(relative)
+        if resolved.as_os_str().is_empty() {
+            resolved.push(".");
+        }
+        Ok(resolved)
+    }
+
+    /// The names of `target` after the longest spelling of the root that is
+    /// a prefix of it, by components; the error for which [`escapes`] holds
+    /// when no spelling is.
+    fn spelled(&self, target: &Path) -> io::Result<PathBuf> {
+        self.spellings
+            .lock()
+            .or_poisoned()
+            .iter()
+            .filter_map(|spelling| target.strip_prefix(spelling).ok())
+            .min_by_key(|names| names.components().count())
+            .map(Path::to_path_buf)
+            .ok_or_else(escape)
     }
 
     /// The regular file that `relative` names below the root.
@@ -346,6 +421,20 @@ pub(crate) struct Probe {
     /// The names of the directories of the path below
     /// [`Probe::deepest`], in order, that do not exist.
     pub(crate) missing: Vec<OsString>,
+}
+
+/// Pushes the names of `path` onto `names` in reverse, so that the first
+/// name is popped first.
+fn push_names(names: &mut Vec<OsString>, path: &Path) {
+    let start = names.len();
+    names.extend(path.iter().map(std::ffi::OsStr::to_os_string));
+    names[start..].reverse();
+}
+
+/// The error of a path that leads out of the site root, for which
+/// [`escapes`] holds.
+fn escape() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "file escapes site_root")
 }
 
 /// The names of `relative` other than the last.
@@ -794,9 +883,9 @@ mod tests {
         fs::write(site.join("folder/file"), "INSIDE").unwrap();
         fs::write(outside.join("file"), "OUTSIDE").unwrap();
         let root = SiteRoot::open(&site).unwrap();
-        // An ambient resolution proposes the relative path, the namespace is
-        // replaced, and the capability opens the proposed path.
-        let relative = root.relative(&site.join("folder/file"), false).unwrap();
+        // The resolution through the capability gives the path, the
+        // namespace is replaced, and the capability opens that path.
+        let relative = root.resolved(Path::new("folder/file")).unwrap();
         fs::rename(site.join("folder"), site.join("old-folder")).unwrap();
         std::os::unix::fs::symlink(&outside, site.join("folder")).unwrap();
         let refused = open_regular(&root.dir, &relative).is_err();

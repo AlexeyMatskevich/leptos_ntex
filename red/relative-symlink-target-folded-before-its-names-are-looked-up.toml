@@ -1,0 +1,25 @@
+about = "the `..` of a relative symlink target takes back the name before it in the target, so a `..` after a symlink to a directory leads to the directory that holds the symlink rather than to the one that holds its target"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_located_entry::when_the_directory_is_a_symlink_up_from_the_target_of_an_absolute_one::to_finds_the_file_beside_that_target",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                push_names(&mut names, &target);
+"""
+replace = """
+                push_names(
+                    &mut names,
+                    &target.iter().fold(PathBuf::new(), |mut lexical, name| {
+                        if name == ".." && lexical.file_name().is_some() {
+                            lexical.pop();
+                        } else {
+                            lexical.push(name);
+                        }
+                        lexical
+                    }),
+                );
+"""

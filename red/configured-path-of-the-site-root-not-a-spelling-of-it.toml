@@ -1,0 +1,19 @@
+about = "the path that the site root was configured by is not one of its spellings, so a symlink below the root whose absolute target names the root by that path is refused when the path is not the canonical one"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_symlink_that_spells_the_path_of_the_kept_site_root::when_the_root_is_configured_by_a_symlink_to_it::when_it_spells_the_configured_path::to_finds_the_file_of_the_target",
+    "fs_boundary::specs::expect_a_symlink_that_spells_the_path_of_the_kept_site_root::when_the_root_is_configured_by_a_relative_path::when_it_spells_the_configured_path::to_finds_the_file_of_the_target",
+    "fs_boundary::specs::expect_a_symlink_that_spells_the_path_of_the_kept_site_root::when_the_root_is_configured_by_its_path::when_it_spells_a_path_that_a_later_resolution_was_given::to_finds_the_file_of_the_target",
+    "fs_boundary::specs::expect_a_path_through_a_symlink_below_the_kept_site_root::when_it_is_located::when_the_symlink_is_an_absolute_one_to_a_directory::when_the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same::to_finds_the_file_of_the_kept_target",
+    "fs_boundary::specs::expect_the_site_root_representative::when_the_file_fallback_reads_through_an_absolute_symlink::when_the_root_symlink_is_repointed::to_serves_the_target_in_the_first_directory",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            spellings.push(configured);
+"""
+replace = """
+            drop(configured);
+"""

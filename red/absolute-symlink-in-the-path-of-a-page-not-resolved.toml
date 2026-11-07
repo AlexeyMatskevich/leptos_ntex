@@ -1,4 +1,4 @@
-about = "a step at a path below the site root does not resolve through the ambient filesystem a path that the capability refuses, so a publication whose page directory is an absolute symlink to a directory of the root fails"
+about = "a step at a path below the site root does not resolve through the directory of the site root a path that the capability refuses, so a publication whose page directory is an absolute symlink to a directory of the root fails"
 spec = "src/static_routes/publication_specs.rs"
 target = "lib"
 fails = [

@@ -1,0 +1,45 @@
+about = "a path below the site root that the capability refuses is resolved by canonicalizing it under the canonical path of the root through the paths on disk at the time, and the name that this gives is opened in the kept directory"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_has_no_policy::when_the_directory_is_moved_away::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_has_no_policy::when_the_directory_is_replaced_by_one_whose_symlink_leaves_the_root::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_has_no_policy::when_the_directory_is_replaced_by_one_whose_symlink_names_another_directory::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_has_no_policy::when_the_directory_is_replaced_by_one_without_the_symlink::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_has_no_policy::when_the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_has_no_policy::when_the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_has_no_policy::when_the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_has_no_policy::when_the_root_symlink_is_repointed_to_a_directory_without_the_symlink::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_directory_is_moved_away::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_directory_is_replaced_by_one_whose_symlink_leaves_the_root::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_directory_is_replaced_by_one_whose_symlink_names_another_directory::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_directory_is_replaced_by_one_without_the_symlink::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_root_symlink_is_repointed_to_a_directory_whose_symlink_leaves_the_root::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_another_directory::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_root_symlink_is_repointed_to_a_directory_whose_symlink_names_the_same::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_a_page_published_through_an_absolute_symlink_to_a_directory_of_the_kept_root::when_the_publisher_is_under_the_policy::when_the_root_symlink_is_repointed_to_a_directory_without_the_symlink::to_publishes_into_the_kept_target",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_a_relative_symlink_out_of_the_root_and_back::to_refuses_as_denied_and_writes_nothing",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_a_relative_symlink_out_of_the_root_and_back::when_the_page_is_in_a_missing_directory_below_it::to_refuses_as_denied_and_writes_nothing",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_an_absolute_symlink_to_the_root::to_publishes_into_the_root",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_an_absolute_symlink_to_the_root::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_in_the_root_and_publishes_into_it",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_a_relative_symlink_out_of_the_root_and_back::to_refuses_as_denied_and_writes_nothing",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_a_relative_symlink_out_of_the_root_and_back::when_the_page_is_in_a_missing_directory_below_it::to_refuses_as_denied_and_writes_nothing",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_an_absolute_symlink_to_the_root::to_publishes_into_the_root",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_an_absolute_symlink_to_the_root::when_the_page_is_in_a_missing_directory_below_it::to_makes_that_directory_in_the_root_and_publishes_into_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                let resolved = self.resolved(path)?;
+"""
+replace = """
+                let resolved = {
+                    let (canonical, _) =
+                        canonicalize_existing_prefix(&self.canonical.join(path), |_| false)?;
+                    canonical
+                        .strip_prefix(&self.canonical)
+                        .map_err(|_| escape())?
+                        .to_path_buf()
+                };
+"""
