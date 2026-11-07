@@ -1,6 +1,6 @@
 //! Cooperating-process admission for the static publication transaction.
 
-use super::policy::InstallLease;
+use super::policy::{Covered, InstallLease, StaticPolicyError};
 use crate::fs_boundary::{
     Anchor, FileLock, LockEntryError, LockError, LockMode, Probe, SiteRoot, open_lock_entry,
 };
@@ -78,10 +78,10 @@ pub enum StaticStorageError {
     PolicyMismatch,
     /// A publisher must bind the policy that is installed for its
     /// destination; a runtime that starts generating into a site root
-    /// without a policy after an installation by
+    /// without a policy while that root is the last one that a running
+    /// installation by
     /// [`StaticRoutePolicy::open`](crate::StaticRoutePolicy::open) of this
-    /// process took that root, and before the installation ends, gets this
-    /// error at that start.
+    /// process took gets this error at that start.
     BindingRequired,
     /// The persistent control record is malformed or has an unknown version.
     InvalidPolicy,
@@ -339,35 +339,51 @@ struct StorageInner {
 #[derive(Clone, Debug)]
 pub(super) struct Storage(Arc<StorageInner>);
 impl Storage {
-    /// Installs the policy `limits` into the site root at `root` under
-    /// `lease`, the installation lease of that root.
+    /// Installs the policy `limits` into the site root that
+    /// [`InstallLease::resolve`] of `lease` gives for `root`.
     pub(super) fn open(
-        lease: &InstallLease,
+        lease: &mut InstallLease,
         root: &Path,
         limits: StaticStorageLimits,
-    ) -> Result<Self, StaticStorageError> {
+    ) -> Result<Self, StaticPolicyError> {
         Self::open_on(crate::platform::MANAGED_STORAGE, lease, root, limits)
     }
     /// [`Storage::open`] when `supported` is set; otherwise
+    /// [`StaticPolicyError::Storage`] with
     /// [`StaticStorageError::UnsupportedPlatform`], returned before an entry is
     /// created. [`Storage::open`] passes [`crate::platform::MANAGED_STORAGE`].
     fn open_on(
         supported: bool,
-        _lease: &InstallLease,
-        root: &Path,
+        lease: &mut InstallLease,
+        path: &Path,
         limits: StaticStorageLimits,
-    ) -> Result<Self, StaticStorageError> {
+    ) -> Result<Self, StaticPolicyError> {
         #[cfg(test)]
         crate::checkpoint::blocking(
             crate::checkpoint::BlockingStep::PolicyStorageOpening,
-            crate::checkpoint::Key::path(root),
-        )?;
+            crate::checkpoint::Key::path(path),
+        )
+        .map_err(StaticStorageError::from)?;
         if !supported {
-            return Err(StaticStorageError::UnsupportedPlatform);
+            return Err(StaticStorageError::UnsupportedPlatform.into());
         }
-        let root = SiteRoot::resolve_or_create(root, |existing, missing| {
+        let root = lease.resolve(path, |existing, missing| {
             unmanaged_above(existing, missing, StaticStorageError::UnsupportedRoot)
         })?;
+        #[cfg(test)]
+        crate::checkpoint::blocking(
+            crate::checkpoint::BlockingStep::PolicyRootCovered,
+            crate::checkpoint::Key::path(path),
+        )
+        .map_err(StaticStorageError::from)?;
+        Ok(Self::install(&root, limits)?)
+    }
+    /// Installs the policy `limits` into the site root of `root`.
+    fn install(
+        root: &Covered<'_>,
+        limits: StaticStorageLimits,
+    ) -> Result<Self, StaticStorageError> {
+        let root = root.root().clone();
         let dir = root.dir();
         // Installation must not wait behind a publisher: a stalled lease
         // (for example a descriptor inherited by a fork) would otherwise

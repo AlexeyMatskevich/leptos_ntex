@@ -8,7 +8,7 @@ fails = [
 [[edit]]
 file = "src/static_routes/storage.rs"
 find = """        if !supported {
-            return Err(StaticStorageError::UnsupportedPlatform);
+            return Err(StaticStorageError::UnsupportedPlatform.into());
         }
 """
 replace = """        let _ = supported;

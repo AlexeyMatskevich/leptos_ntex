@@ -1,12 +1,13 @@
 //! Opt-in storage and process-local static work admission.
 
 use super::{StaticRuntime, blocking, storage, work::Report};
-use crate::fs_boundary::RootKey;
+use crate::fs_boundary::{RootKey, SiteRoot};
 use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
     collections::{HashMap, VecDeque},
-    fmt,
+    ffi::OsString,
+    fmt, io,
     path::Path,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
@@ -220,8 +221,8 @@ impl StaticRoutePolicy {
     ) -> Result<Self, StaticPolicyError> {
         let root = root.as_ref().to_path_buf();
         let storage = blocking("static policy installation", move || {
-            let lease = InstallLease::take(&root)?;
-            Ok::<_, StaticPolicyError>(storage::Storage::open(&lease, &root, storage)?)
+            let mut lease = InstallLease::take(&root)?;
+            storage::Storage::open(&mut lease, &root, storage)
         })
         .await??;
         Ok(Self(Arc::new(PolicyInner {
@@ -359,7 +360,15 @@ fn root_uses() -> MutexGuard<'static, HashMap<RootKey, RootUse>> {
 /// Ends one use of `root` that `count` selects, and the entry of the root
 /// with its last use.
 fn end_use(root: &RootKey, count: fn(&mut RootUse) -> &mut usize) {
-    let mut uses = root_uses();
+    end_use_in(&mut root_uses(), root, count);
+}
+
+/// [`end_use`] in `uses`, the map that [`root_uses`] locked.
+fn end_use_in(
+    uses: &mut HashMap<RootKey, RootUse>,
+    root: &RootKey,
+    count: fn(&mut RootUse) -> &mut usize,
+) {
     if let Some(entry) = uses.get_mut(root) {
         *count(entry) -= 1;
         if entry.unmanaged == 0 && entry.installing == 0 {
@@ -395,7 +404,8 @@ impl Drop for UnmanagedLease {
 }
 
 /// An installation of a policy into the site root of its key runs;
-/// [`storage::Storage::open`] takes it. It ends when it is dropped.
+/// [`storage::Storage::open`] takes it and gets the site root that it
+/// installs into from [`InstallLease::resolve`]. It ends when it is dropped.
 #[derive(Debug)]
 pub(super) struct InstallLease(RootKey);
 
@@ -412,6 +422,75 @@ impl InstallLease {
         }
         entry.installing += 1;
         Ok(Self(root))
+    }
+
+    /// The site root at `root` that [`SiteRoot::resolve_or_create`] gives
+    /// with `precheck`, with this lease moved by [`InstallLease::cover`] to
+    /// the key that [`RootKey::of_prefix`] gives for what `precheck` gets,
+    /// after `precheck` and before a directory is made, and then to the key
+    /// of the root that it gives. Blocking I/O.
+    pub(super) fn resolve(
+        &mut self,
+        root: &Path,
+        precheck: impl FnOnce(&Path, &[OsString]) -> Result<(), StaticStorageError>,
+    ) -> Result<Covered<'_>, StaticPolicyError> {
+        let root = SiteRoot::resolve_or_create(root, |existing, missing| {
+            precheck(existing, missing)?;
+            self.cover(RootKey::of_prefix(existing, missing))
+                .map_err(Resolving)
+        })
+        .map_err(|Resolving(error)| error)?;
+        self.cover(RootKey::of_root(&root))?;
+        Ok(Covered { root, _lease: self })
+    }
+
+    /// Moves this lease to `key`, under the lock of [`ROOT_USES`]: nothing
+    /// when the lease has that key; otherwise, while no [`UnmanagedLease`]
+    /// of `key` lives, `key` takes the installation and the key of the
+    /// lease ends it; else [`StaticPolicyError::AlreadyStarted`], with the
+    /// lease left at its key.
+    fn cover(&mut self, key: RootKey) -> Result<(), StaticPolicyError> {
+        if key == self.0 {
+            return Ok(());
+        }
+        let mut uses = root_uses();
+        let entry = uses.entry(key.clone()).or_default();
+        if entry.unmanaged != 0 {
+            return Err(StaticPolicyError::AlreadyStarted);
+        }
+        entry.installing += 1;
+        end_use_in(&mut uses, &self.0, |entry| &mut entry.installing);
+        self.0 = key;
+        Ok(())
+    }
+}
+
+/// A site root that [`InstallLease::resolve`] moved its lease to, while
+/// that lease lives.
+pub(super) struct Covered<'lease> {
+    root: Arc<SiteRoot>,
+    _lease: &'lease InstallLease,
+}
+
+impl Covered<'_> {
+    pub(super) fn root(&self) -> &Arc<SiteRoot> {
+        &self.root
+    }
+}
+
+/// The error of [`InstallLease::resolve`] inside
+/// [`SiteRoot::resolve_or_create`].
+struct Resolving(StaticPolicyError);
+
+impl From<io::Error> for Resolving {
+    fn from(error: io::Error) -> Self {
+        Self(StaticStorageError::from(error).into())
+    }
+}
+
+impl From<StaticStorageError> for Resolving {
+    fn from(error: StaticStorageError) -> Self {
+        Self(error.into())
     }
 }
 

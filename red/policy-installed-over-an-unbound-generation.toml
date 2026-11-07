@@ -19,5 +19,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/policy.rs"
-find = "        if entry.unmanaged != 0 {\n            return Err(StaticPolicyError::AlreadyStarted);\n        }\n        entry.installing += 1;\n"
-replace = "        entry.installing += 1;\n"
+find = "        if entry.unmanaged != 0 {\n            return Err(StaticPolicyError::AlreadyStarted);\n        }\n        entry.installing += 1;\n        Ok(Self(root))\n"
+replace = "        entry.installing += 1;\n        Ok(Self(root))\n"

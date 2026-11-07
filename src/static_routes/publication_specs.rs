@@ -2403,8 +2403,8 @@ mod steps {
                 _ => ("/page", "new-body".to_owned()),
             };
             if let Event::PublishedThroughAnotherStorage = event {
-                let lease = policy::InstallLease::take(&root).expect("the installation lease");
-                let theirs = storage::Storage::open(&lease, &root, limits)
+                let mut lease = policy::InstallLease::take(&root).expect("the installation lease");
+                let theirs = storage::Storage::open(&mut lease, &root, limits)
                     .expect("the second storage installs");
                 let artifact = ArtifactPath::parse(page).expect("the fixture names a page");
                 publication::publish(

@@ -324,6 +324,7 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::PairRecording
         | BlockingStep::AssetOpening
         | BlockingStep::PolicyStorageOpening
+        | BlockingStep::PolicyRootCovered
         | BlockingStep::SiteRootOpening => (),
     }
 }

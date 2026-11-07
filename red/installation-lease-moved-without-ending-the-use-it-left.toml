@@ -1,0 +1,21 @@
+about = "InstallLease::cover moves the lease without ending the installation of the key that it leaves, so a generation without a policy into the directory that the lease named is refused while the installation runs"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_a_cache_miss_starts_it::when_the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_a_cache_miss_starts_it::when_the_unheld_symlink_of_the_site_root_is_repointed::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_a_cache_miss_starts_it::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_try_generate_starts_it::when_the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_try_generate_starts_it::when_the_unheld_symlink_of_the_site_root_is_repointed::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_try_generate_starts_it::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::to_publishes_its_page_and_the_open_installs_the_policy",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = """
+        entry.installing += 1;
+        end_use_in(&mut uses, &self.0, |entry| &mut entry.installing);
+"""
+replace = """
+        entry.installing += 1;
+"""

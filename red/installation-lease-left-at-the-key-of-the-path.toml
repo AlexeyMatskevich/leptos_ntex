@@ -1,0 +1,47 @@
+about = "the installation of a policy keeps its lease at the key that RootKey::of gave for the path of its site root and writes the policy into the site root that it resolves afterwards, so a generation without a policy that started into that root, or starts into it before the policy is written, publishes and keeps its runtime from binding the policy"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_a_cache_miss_starts_it::when_the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_a_cache_miss_starts_it::when_the_unheld_symlink_of_the_site_root_is_repointed::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_a_cache_miss_starts_it::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_try_generate_starts_it::when_the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_try_generate_starts_it::when_the_unheld_symlink_of_the_site_root_is_repointed::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from::when_try_generate_starts_it::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::to_publishes_its_page_and_the_open_installs_the_policy",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_after_the_open_moved_its_lease::when_a_symlink_appears_at_the_missing_site_root::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_after_the_open_moved_its_lease::when_the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_after_the_open_moved_its_lease::when_the_unheld_symlink_of_the_site_root_is_repointed::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_after_the_open_moved_its_lease::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_before_the_open_goes_on::when_a_symlink_appears_at_the_missing_site_root::to_refuses_the_open",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_before_the_open_goes_on::when_the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released::to_refuses_the_open",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_before_the_open_goes_on::when_the_unheld_symlink_of_the_site_root_is_repointed::to_refuses_the_open",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_a_cache_miss_starts_the_generation::when_the_generation_starts_before_the_open_goes_on::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::to_refuses_the_open",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_after_the_open_moved_its_lease::when_a_symlink_appears_at_the_missing_site_root::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_after_the_open_moved_its_lease::when_the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_after_the_open_moved_its_lease::when_the_unheld_symlink_of_the_site_root_is_repointed::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_after_the_open_moved_its_lease::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::to_refuses_the_generation",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_before_the_open_goes_on::when_a_symlink_appears_at_the_missing_site_root::to_refuses_the_open",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_before_the_open_goes_on::when_the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released::to_refuses_the_open",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_before_the_open_goes_on::when_the_unheld_symlink_of_the_site_root_is_repointed::to_refuses_the_open",
+    "static_routes::policy::specs::installation::expect_policy_installation_into_a_site_root_changed_after_its_lease::when_try_generate_starts_the_generation::when_the_generation_starts_before_the_open_goes_on::when_the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root::to_refuses_the_open",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = """
+            precheck(existing, missing)?;
+            self.cover(RootKey::of_prefix(existing, missing))
+                .map_err(Resolving)
+"""
+replace = """
+            precheck(existing, missing)?;
+            Ok::<_, Resolving>(())
+"""
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = """
+        self.cover(RootKey::of_root(&root))?;
+"""
+replace = """
+"""

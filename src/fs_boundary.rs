@@ -377,6 +377,13 @@ impl RootKey {
     pub(crate) fn of_root(root: &SiteRoot) -> Self {
         Self(root.canonical.clone())
     }
+
+    /// The key that [`RootKey::of`] gives, without a kept root, for a path
+    /// whose [`canonicalize_existing_prefix`] gives `existing` and `missing`.
+    /// Blocking I/O.
+    pub(crate) fn of_prefix(existing: &Path, missing: &[OsString]) -> Self {
+        Self(anchor_names(existing.to_path_buf(), missing))
+    }
 }
 
 /// The canonical path of the longest prefix of `path` that
@@ -386,8 +393,14 @@ impl RootKey {
 /// canonicalized again when it resolves, so a `..` that exposes an
 /// existing directory continues from its canonical path.
 pub(crate) fn anchored(path: &Path, retry: impl Fn(&io::Error) -> bool) -> io::Result<PathBuf> {
-    let (mut namespace, suffix) = canonicalize_existing_prefix(path, retry)?;
-    for component in suffix {
+    let (namespace, suffix) = canonicalize_existing_prefix(path, retry)?;
+    Ok(anchor_names(namespace, &suffix))
+}
+
+/// `namespace` with `names` appended in order, as [`anchored`] appends the
+/// names after the canonical prefix.
+fn anchor_names(mut namespace: PathBuf, names: &[OsString]) -> PathBuf {
+    for component in names {
         if component == ".." {
             namespace.pop();
         } else if component != "." {
@@ -399,7 +412,7 @@ pub(crate) fn anchored(path: &Path, retry: impl Fn(&io::Error) -> bool) -> io::R
             namespace = canonical;
         }
     }
-    Ok(namespace)
+    namespace
 }
 
 /// A regular file below a site root, as [`SiteRoot::locate`] found it.

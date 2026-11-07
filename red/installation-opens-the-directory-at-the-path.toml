@@ -30,12 +30,12 @@ replace = """
 """
 
 [[edit]]
-file = "src/static_routes/storage.rs"
+file = "src/static_routes/policy.rs"
 find = """
         let root = SiteRoot::resolve_or_create(root, |existing, missing| {
-            unmanaged_above(existing, missing, StaticStorageError::UnsupportedRoot)
+            precheck(existing, missing)?;
 """
 replace = """
         let root = SiteRoot::resolve_or_create_unkept(root, |existing, missing| {
-            unmanaged_above(existing, missing, StaticStorageError::UnsupportedRoot)
+            precheck(existing, missing)?;
 """

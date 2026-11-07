@@ -386,9 +386,9 @@ fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
     let root = crate::tests::temp_site_root("static_policy_opening");
     let path = root.to_path_buf();
     if let Installation::FindsAnotherPolicy = installation {
-        let lease = InstallLease::take(&path).expect("the first policy takes its lease");
+        let mut lease = InstallLease::take(&path).expect("the first policy takes its lease");
         storage::Storage::open(
-            &lease,
+            &mut lease,
             &path,
             StaticStorageLimits::new().with_namespace_entries(1000),
         )
@@ -1473,10 +1473,32 @@ mod installation {
                 (opened, generation.generate(&options).await)
             }
         };
+        outcome(
+            opened,
+            generated,
+            &renders,
+            installs_into,
+            unbound.as_ref(),
+            &options,
+        )
+        .await
+    }
+
+    /// The [`Outcome`] of an open and a generation that gave `opened` and
+    /// `generated` with `renders` of its page, where the open installs into
+    /// `installs_into` and `unbound` holds the routes of the generation.
+    async fn outcome(
+        opened: Result<StaticRoutePolicy, String>,
+        generated: Result<usize, String>,
+        renders: &AtomicUsize,
+        installs_into: &Path,
+        unbound: Option<&Unbound>,
+        options: &leptos::config::LeptosOptions,
+    ) -> Outcome {
         let renders = renders.swap(0, Ordering::SeqCst);
         let installed = std::fs::read(installs_into.join(".leptos-static-policy.lock"))
             .is_ok_and(|record| !record.is_empty());
-        let bound = match (&opened, &unbound) {
+        let bound = match (&opened, unbound) {
             (Ok(policy), Some(unbound)) => Some(
                 policy
                     .configure_routes(&unbound.routes)
@@ -1484,8 +1506,8 @@ mod installation {
             ),
             _ => None,
         };
-        let again = match &unbound {
-            Some(unbound) => Some(unbound.miss(&options).await),
+        let again = match unbound {
+            Some(unbound) => Some(unbound.miss(options).await),
             None => None,
         };
         Outcome {
@@ -1496,6 +1518,320 @@ mod installation {
             bound,
             again,
         }
+    }
+
+    /// What changes the site root at the path of an open after the open
+    /// took its installation lease, before the open writes the policy.
+    #[derive(Clone, Copy, Debug)]
+    enum Substitution {
+        /// The symlink of the site root, whose root no live
+        /// [`SiteRoot`](crate::fs_boundary::SiteRoot) holds, is re-pointed
+        /// to another directory as the open of the storage starts.
+        UnheldSymlinkRepointed,
+        /// The symlink of the site root does not exist when the lease is
+        /// taken, and appears to a directory as the open of the storage
+        /// starts.
+        SymlinkAppears,
+        /// The symlink of the site root was re-pointed to another directory
+        /// while a live [`SiteRoot`](crate::fs_boundary::SiteRoot) held the
+        /// site root below its first target, and the last `Arc` of that root
+        /// is dropped as the open of the storage starts.
+        HeldRootReleased,
+        /// The symlink of the site root, whose root no live
+        /// [`SiteRoot`](crate::fs_boundary::SiteRoot) holds, is re-pointed
+        /// to another directory after the open looked up the existing
+        /// directories of the path and before it opens the directory.
+        UnheldSymlinkRepointedAsTheRootOpens,
+    }
+
+    /// Where the symlink that a [`Substitution`] changes is on the path of
+    /// the site root.
+    #[derive(Clone, Copy, Debug)]
+    enum Place {
+        /// The symlink is the site root.
+        TheSiteRoot,
+        /// The symlink is the parent of the site root, and the last name of
+        /// the path does not exist below its targets, except below the first
+        /// target of [`Substitution::HeldRootReleased`], whose root is held
+        /// there.
+        AboveTheSiteRoot,
+    }
+
+    /// The paths of a [`Substitution`] at a [`Place`] in a temporary
+    /// directory, and the change, which [`Swap::substitute`] makes.
+    #[derive(Clone)]
+    struct Swap {
+        substitution: Substitution,
+        /// The path of the site root and of the open.
+        site: std::path::PathBuf,
+        /// The symlink on the path of the site root.
+        link: std::path::PathBuf,
+        /// The directory that the symlink points to after the change.
+        second: std::path::PathBuf,
+        /// The directory at `site` after the change.
+        target: std::path::PathBuf,
+        /// A path whose key after the change is the key that the lease
+        /// takes, if any.
+        left: Option<std::path::PathBuf>,
+        held: Arc<std::sync::Mutex<Option<Arc<crate::fs_boundary::SiteRoot>>>>,
+        _parent: crate::tests::TempSiteRoot,
+    }
+
+    impl Swap {
+        fn new(substitution: Substitution, place: Place) -> Self {
+            let parent = crate::tests::temp_site_root("static_policy_substitution");
+            let (first, second) = (parent.join("first"), parent.join("second"));
+            std::fs::create_dir(&first).unwrap();
+            std::fs::create_dir(&second).unwrap();
+            let (link, below) = match place {
+                Place::TheSiteRoot => (parent.join("site"), None),
+                Place::AboveTheSiteRoot => (parent.join("link"), Some("site")),
+            };
+            let below = |directory: &Path| match below {
+                Some(name) => directory.join(name),
+                None => directory.to_path_buf(),
+            };
+            let site = below(&link);
+            let mut held = None;
+            let left = match substitution {
+                Substitution::UnheldSymlinkRepointed
+                | Substitution::UnheldSymlinkRepointedAsTheRootOpens => {
+                    std::os::unix::fs::symlink(&first, &link).unwrap();
+                    Some(below(&first))
+                }
+                Substitution::SymlinkAppears => None,
+                Substitution::HeldRootReleased => {
+                    std::os::unix::fs::symlink(&first, &link).unwrap();
+                    std::fs::create_dir_all(below(&first)).unwrap();
+                    held = Some(crate::fs_boundary::SiteRoot::resolve(&site).unwrap());
+                    std::fs::remove_file(&link).unwrap();
+                    std::os::unix::fs::symlink(&second, &link).unwrap();
+                    Some(below(&first))
+                }
+            };
+            Self {
+                substitution,
+                site,
+                link,
+                target: below(&second),
+                second,
+                left,
+                held: Arc::new(std::sync::Mutex::new(held)),
+                _parent: parent,
+            }
+        }
+
+        /// The step of the open at which [`Swap::substitute`] runs.
+        fn step(&self) -> BlockingStep {
+            match self.substitution {
+                Substitution::UnheldSymlinkRepointedAsTheRootOpens => BlockingStep::SiteRootOpening,
+                Substitution::UnheldSymlinkRepointed
+                | Substitution::SymlinkAppears
+                | Substitution::HeldRootReleased => BlockingStep::PolicyStorageOpening,
+            }
+        }
+
+        fn substitute(&self) {
+            match self.substitution {
+                Substitution::UnheldSymlinkRepointed
+                | Substitution::UnheldSymlinkRepointedAsTheRootOpens => {
+                    std::fs::remove_file(&self.link).unwrap();
+                    std::os::unix::fs::symlink(&self.second, &self.link).unwrap();
+                }
+                Substitution::SymlinkAppears => {
+                    std::os::unix::fs::symlink(&self.second, &self.link).unwrap();
+                }
+                Substitution::HeldRootReleased => drop(self.held.lock().unwrap().take()),
+            }
+        }
+
+        /// Arms [`Swap::substitute`] at [`Swap::step`] of the open.
+        fn armed(&self) -> crate::checkpoint::Armed {
+            let swap = self.clone();
+            arm_blocking(
+                self.step(),
+                Key::path(&self.site),
+                BlockingAction::Run(Box::new(move || {
+                    swap.substitute();
+                    Ok(())
+                })),
+            )
+        }
+    }
+
+    /// When a generation without a policy starts into the site root at the
+    /// path of an open whose site root a [`Substitution`] changes.
+    #[derive(Clone, Copy, Debug)]
+    enum Conflict {
+        /// After the change, at the step of the open where it is made, and
+        /// the generation ends before the open goes on.
+        BeforeTheOpenGoesOn,
+        /// After the change, at the step of the open where it is made, and
+        /// the render of the generation returns before the open goes on; its
+        /// page is published after the open returned.
+        BeforeTheOpenGoesOnWithItsPageAfter,
+        /// As the open opens the site root, after it looked up the existing
+        /// directories of the path and made the missing ones, and the
+        /// generation ends before the open goes on.
+        AsTheOpenOpensTheSiteRoot,
+        /// After the open moved its lease to the site root that it resolved
+        /// and before it locks the control file of that root.
+        AfterTheLeaseMoved,
+    }
+
+    /// An open whose site root a [`Substitution`] at a [`Place`] changes,
+    /// and a generation without a policy into the site root at the path of
+    /// the open, which starts at a [`Conflict`]: their [`Outcome`], and
+    /// whether the directory at the path of the site root exists when the
+    /// open returns.
+    async fn substituted(
+        starter: Starter,
+        substitution: Substitution,
+        place: Place,
+        conflict: Conflict,
+    ) -> (Outcome, bool) {
+        let swap = Swap::new(substitution, place);
+        let options = options(&swap.site);
+        let renders = Arc::new(AtomicUsize::new(0));
+        let mut unbound = Unbound::new(starter, renders.clone());
+        let generation = &mut unbound;
+        let (mut held, pass) = gate();
+        let opening = async {
+            let opened = open(&swap.site).await;
+            (opened, swap.target.is_dir())
+        };
+        let ((opened, present), generated) = match conflict {
+            Conflict::BeforeTheOpenGoesOn => {
+                let _armed = arm_blocking(
+                    swap.step(),
+                    Key::path(&swap.site),
+                    BlockingAction::Hold(pass),
+                );
+                let generating = async {
+                    held.reached("the open reaches the step of the change")
+                        .await;
+                    swap.substitute();
+                    let generated = generation.generate(&options).await;
+                    held.open();
+                    generated
+                };
+                futures::join!(opening, generating)
+            }
+            Conflict::BeforeTheOpenGoesOnWithItsPageAfter => {
+                let _armed = arm_blocking(
+                    swap.step(),
+                    Key::path(&swap.site),
+                    BlockingAction::Hold(pass),
+                );
+                let (mut rendered, render_pass) = gate();
+                let _rendered = arm_async(
+                    AsyncStep::RenderReturned,
+                    Key::path(&swap.site),
+                    AsyncAction::Hold(render_pass),
+                );
+                let (returned, open_returned) = futures::channel::oneshot::channel();
+                let opening = async {
+                    let opened = opening.await;
+                    let _ = returned.send(());
+                    opened
+                };
+                let generating = async {
+                    held.reached("the open reaches the step of the change")
+                        .await;
+                    swap.substitute();
+                    let releasing = async {
+                        rendered
+                            .reached("the render of the generation returns")
+                            .await;
+                        held.open();
+                        let _ = open_returned.await;
+                        rendered.open();
+                    };
+                    futures::join!(generation.generate(&options), releasing).0
+                };
+                futures::join!(opening, generating)
+            }
+            Conflict::AsTheOpenOpensTheSiteRoot => {
+                if let BlockingStep::SiteRootOpening = swap.step() {
+                    // `checkpoint::blocking` runs one armed action at each
+                    // pass of a step for a key, so a hold armed beside the
+                    // change would stop the generation at its own
+                    // `SiteRoot::resolve`; the change and the start at that
+                    // step are the row `BeforeTheOpenGoesOn`.
+                    panic!("{substitution:?} changes the site root as the open opens it")
+                }
+                let _substituted = swap.armed();
+                let _armed = arm_blocking(
+                    BlockingStep::SiteRootOpening,
+                    Key::path(&swap.site),
+                    BlockingAction::Hold(pass),
+                );
+                let generating = async {
+                    held.reached("the open opens the site root").await;
+                    let generated = generation.generate(&options).await;
+                    held.open();
+                    generated
+                };
+                futures::join!(opening, generating)
+            }
+            Conflict::AfterTheLeaseMoved => {
+                let _substituted = swap.armed();
+                let _armed = arm_blocking(
+                    BlockingStep::PolicyRootCovered,
+                    Key::path(&swap.site),
+                    BlockingAction::Hold(pass),
+                );
+                let generating = async {
+                    held.reached("the open moves its lease").await;
+                    let generated = generation.generate(&options).await;
+                    held.open();
+                    generated
+                };
+                futures::join!(opening, generating)
+            }
+        };
+        let outcome = outcome(
+            opened,
+            generated,
+            &renders,
+            &swap.target,
+            Some(&unbound),
+            &options,
+        )
+        .await;
+        (outcome, present)
+    }
+
+    /// An open whose site root a [`Substitution`] at a [`Place`] changes,
+    /// and a generation without a policy into a path whose key after the
+    /// change is the key that its lease took, which starts after the open
+    /// moved its lease and before it locks the control file: the outcome of
+    /// each.
+    async fn left_behind(
+        starter: Starter,
+        substitution: Substitution,
+        place: Place,
+    ) -> (Result<(), String>, Result<usize, String>) {
+        let swap = Swap::new(substitution, place);
+        let Some(left) = swap.left.clone() else {
+            panic!("{substitution:?} has no directory at the path of the site root to leave")
+        };
+        let mut unbound = Unbound::new(starter, Arc::default());
+        let (mut held, pass) = gate();
+        let _substituted = swap.armed();
+        let _armed = arm_blocking(
+            BlockingStep::PolicyRootCovered,
+            Key::path(&swap.site),
+            BlockingAction::Hold(pass),
+        );
+        let generating = async {
+            held.reached("the open moves its lease").await;
+            let generated = unbound.generate(&options(&left)).await;
+            held.open();
+            generated
+        };
+        let (opened, generated) = futures::join!(open(&swap.site), generating);
+        (opened.map(drop), generated)
     }
 
     /// An open whose installation panics as it starts, then a generation
@@ -1529,6 +1865,22 @@ mod installation {
     fn open_refused() -> Outcome {
         Outcome {
             opened: Err(STARTED.to_owned()),
+            installed: false,
+            generated: Ok(1),
+            renders: 1,
+            bound: None,
+            again: Some(Ok(1)),
+        }
+    }
+
+    const NOT_FOUND: &str = "No such file or directory (os error 2)";
+
+    /// The open fails as it opens the site root, whose path names no
+    /// directory, and the generation publishes without a policy, then and
+    /// on the next cache miss.
+    fn open_failed_at_the_missing_site_root() -> Outcome {
+        Outcome {
+            opened: Err(NOT_FOUND.to_owned()),
             installed: false,
             generated: Ok(1),
             renders: 1,
@@ -1668,6 +2020,158 @@ mod installation {
                     to refuses_the_publication { equal(publication_refused()) }
                 }
             }
+        }
+    }
+
+    lets_expect! {
+        expect(crate::tests::run_ntex(substituted(starter, substitution, place, conflict))) as policy_installation_into_a_site_root_changed_after_its_lease {
+        let place = Place::TheSiteRoot;
+        when a_cache_miss_starts_the_generation {
+            let starter = Starter::CacheMiss;
+            when the_generation_starts_before_the_open_goes_on {
+                let conflict = Conflict::BeforeTheOpenGoesOn;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+            }
+            when the_generation_starts_before_the_open_goes_on_and_its_page_after_the_open {
+                let conflict = Conflict::BeforeTheOpenGoesOnWithItsPageAfter;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to fails_the_open_as_its_path_names_no_directory { equal((open_failed_at_the_missing_site_root(), false)) } } }
+            }
+            when the_generation_starts_as_the_open_opens_the_site_root {
+                let conflict = Conflict::AsTheOpenOpensTheSiteRoot;
+                // The change of `UnheldSymlinkRepointedAsTheRootOpens` runs at this
+                // step (`Swap::step`); its start there is the row
+                // `the_generation_starts_before_the_open_goes_on`.
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+            }
+            when the_generation_starts_after_the_open_moved_its_lease {
+                let conflict = Conflict::AfterTheLeaseMoved;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                // With the symlink above the site root, the change of
+                // `UnheldSymlinkRepointedAsTheRootOpens` leaves the path naming no
+                // directory, so `Storage::open_on` returns the error of
+                // `InstallLease::resolve` and the open never reaches
+                // `BlockingStep::PolicyRootCovered`.
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_generation { equal((generation_refused(), true)) } }
+            }
+        }
+        when a_cache_miss_on_the_shared_runtime_starts_the_generation {
+            let starter = Starter::SharedCacheMiss;
+            when the_generation_starts_before_the_open_goes_on {
+                let conflict = Conflict::BeforeTheOpenGoesOn;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+            }
+            when the_generation_starts_before_the_open_goes_on_and_its_page_after_the_open {
+                let conflict = Conflict::BeforeTheOpenGoesOnWithItsPageAfter;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to fails_the_open_as_its_path_names_no_directory { equal((open_failed_at_the_missing_site_root(), false)) } } }
+            }
+            when the_generation_starts_as_the_open_opens_the_site_root {
+                let conflict = Conflict::AsTheOpenOpensTheSiteRoot;
+                // The change of `UnheldSymlinkRepointedAsTheRootOpens` runs at this
+                // step (`Swap::step`); its start there is the row
+                // `the_generation_starts_before_the_open_goes_on`.
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+            }
+            when the_generation_starts_after_the_open_moved_its_lease {
+                let conflict = Conflict::AfterTheLeaseMoved;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                // With the symlink above the site root, the change of
+                // `UnheldSymlinkRepointedAsTheRootOpens` leaves the path naming no
+                // directory, so `Storage::open_on` returns the error of
+                // `InstallLease::resolve` and the open never reaches
+                // `BlockingStep::PolicyRootCovered`.
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_generation { equal((generation_refused(), true)) } }
+            }
+        }
+        when try_generate_starts_the_generation {
+            let starter = Starter::TryGenerate;
+            when the_generation_starts_before_the_open_goes_on {
+                let conflict = Conflict::BeforeTheOpenGoesOn;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open { equal((open_refused(), true)) } } }
+            }
+            when the_generation_starts_before_the_open_goes_on_and_its_page_after_the_open {
+                let conflict = Conflict::BeforeTheOpenGoesOnWithItsPageAfter;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_open_before_it_makes_the_site_root { equal((open_refused(), false)) } } }
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_open { equal((open_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to fails_the_open_as_its_path_names_no_directory { equal((open_failed_at_the_missing_site_root(), false)) } } }
+            }
+            when the_generation_starts_as_the_open_opens_the_site_root {
+                let conflict = Conflict::AsTheOpenOpensTheSiteRoot;
+                // The change of `UnheldSymlinkRepointedAsTheRootOpens` runs at this
+                // step (`Swap::step`); its start there is the row
+                // `the_generation_starts_before_the_open_goes_on`.
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+            }
+            when the_generation_starts_after_the_open_moved_its_lease {
+                let conflict = Conflict::AfterTheLeaseMoved;
+                when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when a_symlink_appears_at_the_missing_site_root { let substitution = Substitution::SymlinkAppears; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to refuses_the_generation { equal((generation_refused(), true)) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to refuses_the_generation { equal((generation_refused(), true)) } } }
+                // With the symlink above the site root, the change of
+                // `UnheldSymlinkRepointedAsTheRootOpens` leaves the path naming no
+                // directory, so `Storage::open_on` returns the error of
+                // `InstallLease::resolve` and the open never reaches
+                // `BlockingStep::PolicyRootCovered`.
+                when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to refuses_the_generation { equal((generation_refused(), true)) } }
+            }
+        }
+        }
+    }
+
+    lets_expect! {
+        expect(crate::tests::run_ntex(left_behind(starter, substitution, place))) as an_unbound_generation_into_the_directory_that_an_installation_moved_its_lease_from {
+        let place = Place::TheSiteRoot;
+        // A symlink that appears leaves no directory behind: the lease
+        // took the key of the missing path, and `RootKey::of` in
+        // src/fs_boundary.rs now resolves that path through the symlink.
+        // With the symlink above the site root, the change of
+        // `UnheldSymlinkRepointedAsTheRootOpens` leaves the path naming no
+        // directory, so `Storage::open_on` returns the error of
+        // `InstallLease::resolve` and the open never reaches
+        // `BlockingStep::PolicyRootCovered`, where the generation starts.
+        when a_cache_miss_starts_it {
+            let starter = Starter::CacheMiss;
+            when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } } }
+            when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } } }
+            when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } }
+        }
+        when a_cache_miss_on_the_shared_runtime_starts_it {
+            let starter = Starter::SharedCacheMiss;
+            when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } } }
+            when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } } }
+            when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } }
+        }
+        when try_generate_starts_it {
+            let starter = Starter::TryGenerate;
+            when the_unheld_symlink_of_the_site_root_is_repointed { let substitution = Substitution::UnheldSymlinkRepointed; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } } }
+            when the_last_root_held_for_the_repointed_symlink_of_the_site_root_is_released { let substitution = Substitution::HeldRootReleased; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } when the_symlink_is_the_parent_of_the_site_root { let place = Place::AboveTheSiteRoot; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } } }
+            when the_unheld_symlink_of_the_site_root_is_repointed_as_the_open_opens_the_site_root { let substitution = Substitution::UnheldSymlinkRepointedAsTheRootOpens; to publishes_its_page_and_the_open_installs_the_policy { equal((Ok(()), Ok(1))) } }
+        }
         }
     }
 

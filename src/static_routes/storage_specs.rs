@@ -7,20 +7,26 @@ use lets_expect::*;
 /// of these specifications starts generating, so the error is the error of
 /// the key of the root.
 fn lease(root: &Path) -> Result<InstallLease, StaticStorageError> {
-    InstallLease::take(root).map_err(|error| match error {
+    InstallLease::take(root).map_err(|error| storage_error(root, error))
+}
+
+/// The error of the storage in `error`, an error of the installation of a
+/// policy into the site root at `root`.
+fn storage_error(root: &Path, error: crate::StaticPolicyError) -> StaticStorageError {
+    match error {
         crate::StaticPolicyError::Storage(error) => error,
         error => panic!(
             "the installation lease of {} is refused: {error}",
             root.display()
         ),
-    })
+    }
 }
 
 /// Installs the policy `limits` into the site root at `root` under its
 /// installation lease, as `StaticRoutePolicy::open` does.
 #[cfg(all(test, unix))]
 fn install(root: &Path, limits: StaticStorageLimits) -> Result<Storage, StaticStorageError> {
-    Storage::open(&lease(root)?, root, limits)
+    Storage::open(&mut lease(root)?, root, limits).map_err(|error| storage_error(root, error))
 }
 
 #[cfg(all(test, unix))]
@@ -1199,7 +1205,10 @@ fn opened_on(supported: bool) -> (Result<(), StaticStorageError>, Vec<String>) {
     let parent = temp_site_root("static_policy_platform");
     let site = parent.join("site");
     let outcome = lease(&site)
-        .and_then(|lease| Storage::open_on(supported, &lease, &site, StaticStorageLimits::new()))
+        .and_then(|mut lease| {
+            Storage::open_on(supported, &mut lease, &site, StaticStorageLimits::new())
+                .map_err(|error| storage_error(&site, error))
+        })
         .map(drop);
     (outcome, entries_below(&parent))
 }

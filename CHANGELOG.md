@@ -873,10 +873,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runtime of this process has started generating into that site root without
   a policy (the rustdoc of `StaticRoutePolicy::open` says for how long), and
   generation that a cache miss or `StaticRouteGenerator::try_generate` starts
-  without a policy into a site root that an installation by
-  `StaticRoutePolicy::open` of this process took first fails with
+  without a policy into the site root of a running installation by
+  `StaticRoutePolicy::open` of this process fails with
   `StaticStorageError::BindingRequired` before the page renders (the rustdoc
-  of `BindingRequired` says until when). In 0.8.0
+  of `BindingRequired` says which site root that is). In 0.8.0
   `StaticRoutePolicy::open` did not check whether a runtime of the process
   had started generating into its site root without a policy, and the start
   of generation without a policy did not check for a running installation;
