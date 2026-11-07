@@ -57,7 +57,7 @@ lets_expect! {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod outcome {
     use super::*;
     use crate::LeptosRoutes;

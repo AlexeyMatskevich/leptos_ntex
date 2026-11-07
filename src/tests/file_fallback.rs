@@ -2501,7 +2501,7 @@ lets_expect! {
 
 /// What the routes of `file_and_error_handler_with_context` and
 /// `site_pkg_dir_service` answer for what the lookup of the file at the path of a request meets.
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 mod lookup {
     use super::*;
     use crate::checkpoint::{BlockingAction, BlockingStep, Key, Observed, arm_blocking, watch};
