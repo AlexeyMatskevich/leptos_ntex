@@ -170,6 +170,8 @@ struct LifeInner {
     parked: RefCell<Vec<Unowned<dyn Future<Output = ()>>>>,
     /// `Some` once the life no longer runs application code.
     stopped: Cell<Option<Stopped>>,
+    /// The functions that [`Life::report_stops`] was given.
+    reports: RefCell<Vec<Report>>,
     /// The wakers of the tasks that last polled the [`InLife`]s of the life.
     holders: RefCell<Vec<Weak<Holder>>>,
     /// The wakers of the tasks that last polled the [`InLife`]s of the
@@ -183,6 +185,9 @@ struct LifeInner {
 
 /// The waker of the task that last polled one [`InLife`].
 type Holder = RefCell<Option<Waker>>;
+
+/// A function that [`Life::report_stops`] was given.
+type Report = Box<dyn Fn(Stopped)>;
 
 /// The context value by which [`Life::here`] finds the life of the
 /// current Owner. A context value is `Send` and `Sync`, and a [`Life`] is
@@ -326,6 +331,7 @@ impl Life {
             tasks,
             parked: RefCell::default(),
             stopped: Cell::new(None),
+            reports: RefCell::default(),
             holders: RefCell::default(),
             branch_holders: RefCell::default(),
             trunk: None,
@@ -346,6 +352,7 @@ impl Life {
             tasks: trunk.0.tasks,
             parked: RefCell::default(),
             stopped: Cell::new(None),
+            reports: RefCell::default(),
             holders: RefCell::default(),
             branch_holders: RefCell::default(),
             trunk: Some(Life(trunk.0.clone())),
@@ -386,6 +393,18 @@ impl Life {
     /// The life of [`Life::here`], when it exists and is not stopped.
     pub(crate) fn current() -> Option<Life> {
         Life::here()?.life()
+    }
+
+    /// Makes `LifeInner::halt` call `report` with each cause that it is
+    /// given for this life: the cause of the stop of the life, and then
+    /// [`Stopped::Panicked`] for each panic, and [`Stopped::ScopeClosed`]
+    /// for each close of its request scope, that finds the life stopped
+    /// already, where the documentation of [`Life`] says that a panic or
+    /// that close stops a life. `report` is called in the call or the poll
+    /// in which the panic is caught or the scope closes, before an
+    /// [`InLife`] of the life destroys its value for that stop.
+    pub(crate) fn report_stops(&self, report: impl Fn(Stopped) + 'static) {
+        self.0.reports.borrow_mut().push(Box::new(report));
     }
 
     /// This life, held weakly.
@@ -532,8 +551,12 @@ impl Life {
 impl LifeInner {
     /// The one transition out of running: marks the life stopped by
     /// `cause` and wakes the tasks whose wakers `holders` keeps. `false`
-    /// when the life was stopped already.
+    /// when the life was stopped already. Either way, it first calls each
+    /// function of `reports` with `cause`.
     fn halt(&self, cause: Stopped) -> bool {
+        for report in self.reports.borrow().iter() {
+            report(cause);
+        }
         if self.stopped.get().is_some() {
             return false;
         }

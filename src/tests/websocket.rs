@@ -2302,17 +2302,91 @@ enum OutputEnd {
     /// `ntex::rt::spawn`; the client writes nothing after what [`Earlier`]
     /// names.
     TheRequestScopeClosesInATaskOfTheThread,
+    /// Once the output stream reads [`LAST`] from its input, code of the
+    /// function that the [`Closer`] names closes the `RequestScope` that
+    /// [`KEPT_SCOPE`] keeps in one of its polls, and that poll then goes as
+    /// the [`AfterTheClose`] says.
+    TheFunctionClosesTheRequestScope(Closer, AfterTheClose),
+}
+
+/// The code of `ending_websocket` that closes the `RequestScope` that
+/// [`KEPT_SCOPE`] keeps.
+#[derive(Clone, Copy, Debug)]
+enum Closer {
+    /// The output stream, in the poll in which it reads [`LAST`].
+    TheOutputStream,
+    /// A task that the function started through the `Server::spawn` of
+    /// `NtexServerFnBackend` before it returned; the output stream stays
+    /// open.
+    AServerSpawnTask,
+    /// A task that the function started through `leptos::task::spawn_local`
+    /// before it returned; the output stream stays open.
+    AnExecutorTask,
+}
+
+/// What the poll in which the [`Closer`] closed the `RequestScope` gives
+/// after the close.
+#[derive(Clone, Copy, Debug)]
+enum AfterTheClose {
+    /// `Pending`, and every later poll of that code gives `Pending` too.
+    Pending,
+    /// The message [`LAST`], and every later poll gives `Pending`; only the
+    /// output stream gives messages.
+    AMessage,
+    /// The end of the stream or of the task.
+    TheEnd,
+    /// A panic.
+    APanic,
+}
+
+/// Where the `RequestScope` that the fixture opens by hand in the root
+/// future of the System, and in which the request of the dispatch is
+/// registered, closes.
+#[derive(Clone, Copy)]
+enum ScopeCloser {
+    /// The root future.
+    TheRootFuture,
+    /// A task that the root future spawns on the thread of the System
+    /// through `ntex::rt::spawn`.
+    ATaskOfTheThread,
+    /// Code of `ending_websocket`, through [`close_the_kept_scope`].
+    TheFunction,
 }
 
 impl OutputEnd {
-    /// Whether the fixture opens a `RequestScope` for the dispatch and
-    /// closes it, rather than writing [`LAST`].
-    fn closes_the_request_scope(self) -> bool {
-        matches!(
-            self,
-            Self::TheRequestScopeClosesInTheRootFuture
-                | Self::TheRequestScopeClosesInATaskOfTheThread
-        )
+    /// Where the `RequestScope` that the fixture opens for this end closes;
+    /// `None` when the fixture opens none.
+    fn scope_closer(self) -> Option<ScopeCloser> {
+        match self {
+            Self::TheRequestScopeClosesInTheRootFuture => Some(ScopeCloser::TheRootFuture),
+            Self::TheRequestScopeClosesInATaskOfTheThread => Some(ScopeCloser::ATaskOfTheThread),
+            Self::TheFunctionClosesTheRequestScope(..) => Some(ScopeCloser::TheFunction),
+            Self::TheStreamEnds
+            | Self::TheStreamPanics
+            | Self::AServerSpawnTaskPanics
+            | Self::AnExecutorTaskPanics => None,
+        }
+    }
+}
+
+std::thread_local! {
+    /// The `RequestScope` that the fixture keeps on the thread of the System
+    /// for code of `ending_websocket` to close, as [`ScopeCloser::TheFunction`]
+    /// names.
+    static KEPT_SCOPE: std::cell::RefCell<Option<crate::RequestScope>> =
+        const { std::cell::RefCell::new(None) };
+    /// Whether [`close_the_kept_scope`] closed a `RequestScope` that
+    /// [`KEPT_SCOPE`] kept.
+    static KEPT_SCOPE_CLOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Closes the `RequestScope` that [`KEPT_SCOPE`] keeps on this thread, and
+/// then records that in [`KEPT_SCOPE_CLOSED`]; does nothing when it keeps
+/// none.
+fn close_the_kept_scope() {
+    if let Some(scope) = KEPT_SCOPE.with(|kept| kept.borrow_mut().take()) {
+        drop(scope);
+        KEPT_SCOPE_CLOSED.with(|closed| closed.set(true));
     }
 }
 
@@ -2331,46 +2405,91 @@ fn is_last(item: &Result<String, ServerFnError>) -> bool {
 async fn ending_websocket(
     input: server_fn::BoxedStream<String, ServerFnError>,
 ) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
-    use futures::{StreamExt, future::ready};
+    use futures::Stream;
+    use std::task::Poll;
 
     let end = use_context::<OutputEnd>().expect("the route provides the end of the output");
     let (fail, failed) = futures::channel::oneshot::channel::<()>();
     // Resumed rather than raised, so the panic prints nothing into the
     // output of the leaf that a failed leaf reports.
     let task = async move {
-        if failed.await.is_ok() {
+        if failed.await.is_err() {
+            return;
+        }
+        let OutputEnd::TheFunctionClosesTheRequestScope(_, after) = end else {
             std::panic::resume_unwind(Box::new("a task of the function panics"));
+        };
+        close_the_kept_scope();
+        match after {
+            AfterTheClose::Pending => std::future::pending().await,
+            AfterTheClose::AMessage => unreachable!("a task gives no message"),
+            AfterTheClose::TheEnd => {}
+            AfterTheClose::APanic => {
+                std::panic::resume_unwind(Box::new("a task of the function panics"));
+            }
         }
     };
     match end {
-        OutputEnd::AServerSpawnTaskPanics => {
+        OutputEnd::AServerSpawnTaskPanics
+        | OutputEnd::TheFunctionClosesTheRequestScope(Closer::AServerSpawnTask, _) => {
             <crate::NtexServerFnBackend as server_fn::server::Server<ServerFnError>>::spawn(task)?;
         }
-        OutputEnd::AnExecutorTaskPanics => leptos::task::spawn_local(task),
+        OutputEnd::AnExecutorTaskPanics
+        | OutputEnd::TheFunctionClosesTheRequestScope(Closer::AnExecutorTask, _) => {
+            leptos::task::spawn_local(task);
+        }
         OutputEnd::TheStreamEnds
         | OutputEnd::TheStreamPanics
         | OutputEnd::TheRequestScopeClosesInTheRootFuture
-        | OutputEnd::TheRequestScopeClosesInATaskOfTheThread => drop(task),
+        | OutputEnd::TheRequestScopeClosesInATaskOfTheThread
+        | OutputEnd::TheFunctionClosesTheRequestScope(Closer::TheOutputStream, _) => drop(task),
     }
     let mut fail = Some(fail);
-    let input: std::pin::Pin<
-        Box<dyn futures::Stream<Item = Result<String, ServerFnError>> + Send>,
-    > = input.into();
-    Ok(input
-        .take_while(move |item| ready(!(matches!(end, OutputEnd::TheStreamEnds) && is_last(item))))
-        .filter_map(move |item| {
+    let mut waits = false;
+    let mut input: std::pin::Pin<Box<dyn Stream<Item = Result<String, ServerFnError>> + Send>> =
+        input.into();
+    let output = futures::stream::poll_fn(move |cx| {
+        if waits {
+            return Poll::Pending;
+        }
+        loop {
+            let Some(item) = std::task::ready!(input.as_mut().poll_next(cx)) else {
+                return Poll::Ready(None);
+            };
             if !is_last(&item) {
-                return ready(Some(item));
+                return Poll::Ready(Some(item));
             }
-            if let OutputEnd::TheStreamPanics = end {
-                std::panic::resume_unwind(Box::new("the output stream panics"));
+            match end {
+                OutputEnd::TheStreamEnds => return Poll::Ready(None),
+                OutputEnd::TheStreamPanics => {
+                    std::panic::resume_unwind(Box::new("the output stream panics"));
+                }
+                OutputEnd::TheFunctionClosesTheRequestScope(Closer::TheOutputStream, after) => {
+                    close_the_kept_scope();
+                    return match after {
+                        AfterTheClose::Pending => {
+                            waits = true;
+                            Poll::Pending
+                        }
+                        AfterTheClose::AMessage => {
+                            waits = true;
+                            Poll::Ready(Some(item))
+                        }
+                        AfterTheClose::TheEnd => Poll::Ready(None),
+                        AfterTheClose::APanic => {
+                            std::panic::resume_unwind(Box::new("the output stream panics"));
+                        }
+                    };
+                }
+                _ => {
+                    if let Some(fail) = fail.take() {
+                        let _ = fail.send(());
+                    }
+                }
             }
-            if let Some(fail) = fail.take() {
-                let _ = fail.send(());
-            }
-            ready(None)
-        })
-        .into())
+        }
+    });
+    Ok(output.into())
 }
 
 /// What the client writes first after the handshake.
@@ -2384,16 +2503,33 @@ enum Earlier {
 
 /// Serves `ending_websocket` through `handle_server_fns_with_context` with
 /// `end` in its context, answers its handshake, writes what `earlier` names
-/// and then, for the ends that close the request scope, closes the
-/// `RequestScope` that it opened before it served the route where `end`
-/// names and, for the other ends, writes [`LAST`]; returns the frames that
-/// the server writes up to and with its Close frame.
+/// and then, for the ends whose [`ScopeCloser`] is the root future or a
+/// task of its thread, closes the `RequestScope` that it opened before it
+/// served the route there and, for the other ends, writes [`LAST`]; returns
+/// the frames that the server writes up to and with its Close frame.
 fn the_end_of_the_output(end: OutputEnd, earlier: Earlier) -> Vec<support::ws::Frame> {
+    the_close_after(end, earlier).1
+}
+
+/// [`the_end_of_the_output`] after nothing that the client writes first,
+/// with whether code of `ending_websocket` closed the `RequestScope` that
+/// [`KEPT_SCOPE`] kept.
+fn the_end_after_a_close_by_the_function(end: OutputEnd) -> (bool, Vec<support::ws::Frame>) {
+    the_close_after(end, Earlier::Nothing)
+}
+
+/// As [`the_end_of_the_output`] says, with whether code of
+/// `ending_websocket` closed the `RequestScope` that [`KEPT_SCOPE`] kept;
+/// for the ends whose [`ScopeCloser`] is the function, the fixture keeps
+/// the `RequestScope` that it opened in [`KEPT_SCOPE`] before it writes
+/// [`LAST`], and closes it once it has read the Close frame when the
+/// function did not.
+fn the_close_after(end: OutputEnd, earlier: Earlier) -> (bool, Vec<support::ws::Frame>) {
     support::runtime::run(move || async move {
         use support::wire::{self, Framing, MemoryPeer, Version};
         let scope = end
-            .closes_the_request_scope()
-            .then(crate::RequestScope::new);
+            .scope_closer()
+            .map(|closer| (closer, crate::RequestScope::new()));
         register_explicit::<EndingWebsocket>();
         let mut peer = MemoryPeer::serve(NtexApp::new().route(
             "/api/{tail}*",
@@ -2413,8 +2549,9 @@ fn the_end_of_the_output(end: OutputEnd, earlier: Earlier) -> Vec<support::ws::F
             peer.send(&a_message("one"));
             frames.extend(peer.frames(1).await);
         }
-        match (end, scope) {
-            (OutputEnd::TheRequestScopeClosesInATaskOfTheThread, Some(scope)) => {
+        match scope {
+            Some((ScopeCloser::TheRootFuture, scope)) => drop(scope),
+            Some((ScopeCloser::ATaskOfTheThread, scope)) => {
                 let (dropped, done) = futures::channel::oneshot::channel::<()>();
                 drop(ntex::rt::spawn(async move {
                     drop(scope);
@@ -2423,17 +2560,22 @@ fn the_end_of_the_output(end: OutputEnd, earlier: Earlier) -> Vec<support::ws::F
                 done.await
                     .expect("the spawned task drops the request scope");
             }
-            (_, Some(scope)) => drop(scope),
-            (_, None) => peer.send(&a_message(LAST)),
+            Some((ScopeCloser::TheFunction, scope)) => {
+                KEPT_SCOPE.with(|kept| *kept.borrow_mut() = Some(scope));
+                peer.send(&a_message(LAST));
+            }
+            None => peer.send(&a_message(LAST)),
         }
         loop {
             let frame = peer.frames(1).await.remove(0);
             let closing = frame.opcode == ntex::ws::OpCode::Close;
             frames.push(frame);
             if closing {
-                return frames;
+                break;
             }
         }
+        drop(KEPT_SCOPE.with(|kept| kept.borrow_mut().take()));
+        (KEPT_SCOPE_CLOSED.with(std::cell::Cell::take), frames)
     })
 }
 
@@ -2518,6 +2660,59 @@ lets_expect! {
                         equal(vec![echo_frame("one"), close_frame(&1001_u16.to_be_bytes())])
                     }
                 }
+            }
+        }
+    }
+}
+
+lets_expect! {
+    expect(the_end_after_a_close_by_the_function(end)) as the_close_of_a_connection_whose_function_closes_the_request_scope {
+        when in_a_poll_of_the_output_stream {
+            when that_then_waits {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::TheOutputStream, AfterTheClose::Pending);
+                to closes_with_1001 { equal((true, vec![close_frame(&1001_u16.to_be_bytes())])) }
+            }
+            when that_then_gives_a_message {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::TheOutputStream, AfterTheClose::AMessage);
+                to sends_the_message_then_closes_with_1001 {
+                    equal((true, vec![echo_frame(LAST), close_frame(&1001_u16.to_be_bytes())]))
+                }
+            }
+            when that_then_ends_the_stream {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::TheOutputStream, AfterTheClose::TheEnd);
+                to closes_with_1001 { equal((true, vec![close_frame(&1001_u16.to_be_bytes())])) }
+            }
+            when that_then_panics {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::TheOutputStream, AfterTheClose::APanic);
+                to closes_with_1011 { equal((true, vec![close_frame(&1011_u16.to_be_bytes())])) }
+            }
+        }
+        when in_a_poll_of_a_task_that_the_function_started_through_server_spawn {
+            when that_then_waits {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::AServerSpawnTask, AfterTheClose::Pending);
+                to closes_with_1001 { equal((true, vec![close_frame(&1001_u16.to_be_bytes())])) }
+            }
+            when that_then_ends_the_task {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::AServerSpawnTask, AfterTheClose::TheEnd);
+                to closes_with_1001 { equal((true, vec![close_frame(&1001_u16.to_be_bytes())])) }
+            }
+            when that_then_panics {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::AServerSpawnTask, AfterTheClose::APanic);
+                to closes_with_1011 { equal((true, vec![close_frame(&1011_u16.to_be_bytes())])) }
+            }
+        }
+        when in_a_poll_of_a_task_that_the_function_started_through_the_executor {
+            when that_then_waits {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::AnExecutorTask, AfterTheClose::Pending);
+                to closes_with_1001 { equal((true, vec![close_frame(&1001_u16.to_be_bytes())])) }
+            }
+            when that_then_ends_the_task {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::AnExecutorTask, AfterTheClose::TheEnd);
+                to closes_with_1001 { equal((true, vec![close_frame(&1001_u16.to_be_bytes())])) }
+            }
+            when that_then_panics {
+                let end = OutputEnd::TheFunctionClosesTheRequestScope(Closer::AnExecutorTask, AfterTheClose::APanic);
+                to closes_with_1011 { equal((true, vec![close_frame(&1011_u16.to_be_bytes())])) }
             }
         }
     }

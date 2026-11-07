@@ -128,10 +128,13 @@ async fn dispatch_server_fn(
     let request = entered.request();
     let req = entered.http().clone();
     let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(request.scope()));
+    let connection = super::websocket::ConnectionScope::new();
+    let stop = connection.stop();
+    life.report_stops(move |cause| stop.mark(cause));
     let built = life
         .work(async move {
             provide_context(request);
-            provide_context(super::websocket::ConnectionScope::new());
+            provide_context(connection);
             let res_options = ResponseOptions::default();
             provide_context(res_options.clone());
             additional_context();

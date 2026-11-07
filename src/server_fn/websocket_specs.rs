@@ -1357,7 +1357,7 @@ lets_expect! {
             to is_the_close { equal(Some(Stopped::ScopeClosed)) }
             when and_then_for_a_panic {
                 let marks: &[Stopped] = &[Stopped::ScopeClosed, Stopped::Panicked];
-                to stays_the_close { equal(Some(Stopped::ScopeClosed)) }
+                to becomes_the_panic { equal(Some(Stopped::Panicked)) }
             }
         }
     }

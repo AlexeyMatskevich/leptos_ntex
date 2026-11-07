@@ -496,8 +496,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Close a server-function WebSocket connection whose exchange ends at a
   failure of the function with close code `1011` and no reason. The rustdoc
   of `NtexRequest::try_into_websocket` now defines that end through a panic
-  that stops the reactive scope of the dispatch of the handlers of this
-  crate that prepared the connection, and states what a connection sends
+  in the reactive scope of the dispatch of the handlers of this crate that
+  prepared the connection, and states what a connection sends
   after each end of its exchange. `server_fn` 0.8.13 forwards the outgoing
   stream of a WebSocket server function in a task of `Server::spawn`. A
   connection whose exchange ends at the end of the outgoing stream sends a

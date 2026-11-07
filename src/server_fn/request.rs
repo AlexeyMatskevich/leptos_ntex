@@ -235,16 +235,17 @@ where
     /// frame of the client, which ends it at a refused frame; that reads no
     /// frame once the transport stops, which ends it at the stop of the
     /// transport; or whose writing step finds the outgoing stream ended,
-    /// which ends it at a failure of the function when, before that step, a
-    /// task of the `Server::spawn` of
-    /// [`NtexServerFnBackend`](crate::NtexServerFnBackend) that keeps the
-    /// reactive scope of the dispatch of the handlers of this crate that
-    /// prepared the connection has panicked or has been cancelled because a
-    /// panic stopped that scope, as the rustdoc of `NtexServerFnBackend`
-    /// states, at the close of the request scope when, before that step,
-    /// such a task has been cancelled because the close of a
-    /// [`RequestScope`](crate::RequestScope) ended that scope, and at the end
-    /// of the outgoing stream otherwise. The
+    /// which ends it at a failure of the function when, before that step,
+    /// application code panicked in a poll of a task of the `Server::spawn`
+    /// of [`NtexServerFnBackend`](crate::NtexServerFnBackend), or of a task
+    /// that [`NtexExecutor`](crate::NtexExecutor) spawned, in the reactive
+    /// scope of the dispatch of the handlers of this crate that prepared the
+    /// connection while a value that the rustdoc of `NtexExecutor` lists for
+    /// that scope held it, whether or not the close of a
+    /// [`RequestScope`](crate::RequestScope) had ended that scope; at the
+    /// close of the request scope when, before that step, no such panic
+    /// occurred and the close of a `RequestScope` ended that scope; and at
+    /// the end of the outgoing stream otherwise. The
     /// transport stops when the stream of the client ends, or when reading
     /// or writing the transport fails.
     ///

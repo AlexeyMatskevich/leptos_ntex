@@ -1,0 +1,17 @@
+about = "a mark of the stop of the scope of a dispatch leaves the cause of an earlier mark, so a panic that follows the close of the request scope leaves the stop marked with the close"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_cause_of_a_scope_stop::when_it_is_marked_for_the_close_of_the_request_scope::when_and_then_for_a_panic::to_becomes_the_panic",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = """
+        if *kept != Some(Stopped::Panicked) {
+            *kept = Some(cause);
+        }
+"""
+replace = """
+        kept.get_or_insert(cause);
+"""

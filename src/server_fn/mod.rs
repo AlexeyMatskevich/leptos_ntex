@@ -227,9 +227,9 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 /// stops waiting for the function after the exchange of messages ended, which
 /// the rustdoc of `try_into_websocket` states. Detecting a transport disconnect
 /// can be delayed while the input of the function stays full. The rustdoc of
-/// `try_into_websocket` also states how a panic that stops the reactive scope
-/// of such a dispatch, and the close of a `RequestScope` that ends that
-/// reactive scope, change the Close frame of its upgraded connection.
+/// `try_into_websocket` also states how a panic in the reactive scope of such
+/// a dispatch, and the close of a `RequestScope` that ends that reactive
+/// scope, change the Close frame of its upgraded connection.
 pub struct NtexServerFnBackend;
 
 impl<Error, InputStreamError, OutputStreamError> Server<Error, InputStreamError, OutputStreamError>
@@ -245,7 +245,6 @@ where
     fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Result<(), Error> {
         use futures::FutureExt;
         let scope = leptos::context::use_context::<websocket::ConnectionScope>();
-        let stop = scope.as_ref().map(websocket::ConnectionScope::stop);
         let future = async move {
             if let Some(scope) = scope {
                 futures::pin_mut!(future);
@@ -260,22 +259,7 @@ where
         let started = match crate::owner::Life::current() {
             Some(life) => {
                 let held = life.hold(future);
-                crate::owner::spawn(
-                    Box::pin(async move {
-                        // `held` destroys the future, with the output of a
-                        // connection that the future may hold, in the poll in
-                        // which it returns the cause of the stop. The cause is
-                        // marked in that poll, so before the task of that
-                        // connection, which runs on this thread, sees the
-                        // output ended.
-                        if let Err(cause) = held.await
-                            && let Some(stop) = stop
-                        {
-                            stop.mark(cause);
-                        }
-                    }),
-                    Some(life.place()),
-                )
+                crate::owner::spawn(Box::pin(held.map(|_| ())), Some(life.place()))
             }
             None => crate::owner::spawn(Box::pin(future), crate::owner::Life::here()),
         };

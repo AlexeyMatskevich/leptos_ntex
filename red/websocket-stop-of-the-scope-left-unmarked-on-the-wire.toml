@@ -1,4 +1,4 @@
-about = "a task of Server::spawn that ends at a stop of the reactive scope of its dispatch leaves the stop unmarked, so a connection whose output ends after a panic stopped that scope closes without a code, as at the end of an output that the function ended"
+about = "the dispatch of a server function leaves the stop of its reactive scope unmarked, so a connection whose output ends after a panic in that scope closes without a code, as at the end of an output that the function ended"
 spec = "src/tests/websocket.rs"
 target = "lib"
 fails = [
@@ -8,17 +8,16 @@ fails = [
     "tests::websocket::expect_the_close_of_a_connection_at_the_end_of_its_output::when_a_task_that_the_function_started_through_server_spawn_panics::when_after_a_message::to_sends_the_message_then_closes_with_1011",
     "tests::websocket::expect_the_close_of_a_connection_at_the_end_of_its_output::when_a_task_that_the_function_started_through_the_executor_panics::to_closes_with_1011",
     "tests::websocket::expect_the_close_of_a_connection_at_the_end_of_its_output::when_a_task_that_the_function_started_through_the_executor_panics::when_after_a_message::to_sends_the_message_then_closes_with_1011",
+    "tests::websocket::expect_the_close_of_a_connection_whose_function_closes_the_request_scope::when_in_a_poll_of_the_output_stream::when_that_then_panics::to_closes_with_1011",
+    "tests::websocket::expect_the_close_of_a_connection_whose_function_closes_the_request_scope::when_in_a_poll_of_a_task_that_the_function_started_through_server_spawn::when_that_then_panics::to_closes_with_1011",
+    "tests::websocket::expect_the_close_of_a_connection_whose_function_closes_the_request_scope::when_in_a_poll_of_a_task_that_the_function_started_through_the_executor::when_that_then_panics::to_closes_with_1011",
 ]
 
 [[edit]]
-file = "src/server_fn/mod.rs"
+file = "src/server_fn/handlers.rs"
 find = """
-                        if let Err(cause) = held.await
-                            && let Some(stop) = stop
-                        {
-                            stop.mark(cause);
-                        }
+    life.report_stops(move |cause| stop.mark(cause));
 """
 replace = """
-                        let _ = (held.await, stop);
+    drop(stop);
 """

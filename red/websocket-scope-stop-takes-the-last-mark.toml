@@ -3,14 +3,15 @@ spec = "src/server_fn/websocket_specs.rs"
 target = "lib"
 fails = [
     "server_fn::websocket::specs::expect_the_cause_of_a_scope_stop::when_it_is_marked_for_a_panic::when_and_then_for_the_close_of_the_request_scope::to_stays_the_panic",
-    "server_fn::websocket::specs::expect_the_cause_of_a_scope_stop::when_it_is_marked_for_the_close_of_the_request_scope::when_and_then_for_a_panic::to_stays_the_close",
 ]
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
 find = """
-        self.0.lock().or_poisoned().get_or_insert(cause);
+        if *kept != Some(Stopped::Panicked) {
+            *kept = Some(cause);
+        }
 """
 replace = """
-        *self.0.lock().or_poisoned() = Some(cause);
+        *kept = Some(cause);
 """

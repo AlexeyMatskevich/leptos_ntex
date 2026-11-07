@@ -78,23 +78,27 @@ impl ConnectionScope {
     }
 }
 
-/// Why a task of the `Server::spawn` of
-/// [`NtexServerFnBackend`](crate::NtexServerFnBackend) that keeps the
-/// reactive scope of a dispatch stopped with that scope: the task marks it
-/// with the cause of the stop that the [`InLife`](crate::owner::InLife)
-/// that holds its future returns. The [`ConnectionScope`] of the dispatch
-/// and the [`Connection`] that the dispatch prepared share it, and [`pump`]
-/// reads it when it finds the output of the function ended.
+/// The stops of the reactive scope of a dispatch: the dispatch marks it
+/// with each cause that the [`Life`](crate::owner::Life) of that scope
+/// reports, as [`Life::report_stops`](crate::owner::Life::report_stops)
+/// says. The [`ConnectionScope`] of the dispatch and the [`Connection`]
+/// that the dispatch prepared share it, and [`pump`] reads it when it finds
+/// the output of the function ended.
 #[derive(Clone, Default)]
 pub(crate) struct ScopeStop(Arc<Mutex<Option<Stopped>>>);
 
 impl ScopeStop {
-    /// Marks the stop with `cause`, unless it is marked already.
+    /// Marks the stop with `cause`, unless it is marked with
+    /// [`Stopped::Panicked`] already.
     pub(crate) fn mark(&self, cause: Stopped) {
-        self.0.lock().or_poisoned().get_or_insert(cause);
+        let mut kept = self.0.lock().or_poisoned();
+        if *kept != Some(Stopped::Panicked) {
+            *kept = Some(cause);
+        }
     }
 
-    /// The cause of the first mark, `None` while the stop is not marked.
+    /// [`Stopped::Panicked`] when a mark was a panic, the cause of the marks
+    /// otherwise, and `None` while the stop is not marked.
     fn cause(&self) -> Option<Stopped> {
         *self.0.lock().or_poisoned()
     }

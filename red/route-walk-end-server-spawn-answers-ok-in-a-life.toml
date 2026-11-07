@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/mod.rs"
-find = "                    Some(life.place()),\n                )\n"
-replace = "                    Some(life.place()),\n                )\n                .or(Ok(()))\n"
+find = "                crate::owner::spawn(Box::pin(held.map(|_| ())), Some(life.place()))\n"
+replace = "                crate::owner::spawn(Box::pin(held.map(|_| ())), Some(life.place())).or(Ok(()))\n"

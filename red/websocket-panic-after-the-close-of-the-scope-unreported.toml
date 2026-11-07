@@ -1,0 +1,27 @@
+about = "a life reports a cause to the functions that report_stops gave it only when that cause stops the life, so a panic in the poll in which the close of the request scope stopped the reactive scope of a dispatch leaves the stop of that scope marked with the close, and the connection closes with 1001, as at the close of the request scope"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_the_close_of_a_connection_whose_function_closes_the_request_scope::when_in_a_poll_of_the_output_stream::when_that_then_panics::to_closes_with_1011",
+    "tests::websocket::expect_the_close_of_a_connection_whose_function_closes_the_request_scope::when_in_a_poll_of_a_task_that_the_function_started_through_server_spawn::when_that_then_panics::to_closes_with_1011",
+    "tests::websocket::expect_the_close_of_a_connection_whose_function_closes_the_request_scope::when_in_a_poll_of_a_task_that_the_function_started_through_the_executor::when_that_then_panics::to_closes_with_1011",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = """
+        for report in self.reports.borrow().iter() {
+            report(cause);
+        }
+        if self.stopped.get().is_some() {
+            return false;
+        }
+"""
+replace = """
+        if self.stopped.get().is_some() {
+            return false;
+        }
+        for report in self.reports.borrow().iter() {
+            report(cause);
+        }
+"""
