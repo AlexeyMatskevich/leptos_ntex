@@ -100,7 +100,10 @@ impl Drop for ContextFixture {
 fn contextual_redirect(access: Access) -> (Option<StatusCode>, String, bool) {
     let fixture = ContextFixture::new(access);
     fixture.run(access, || redirect("/target"));
-    let parts = fixture.response.0.read().unwrap();
+    let parts = fixture
+        .response
+        .snapshot()
+        .expect("redirect leaves the options open");
     (
         parts.status,
         parts

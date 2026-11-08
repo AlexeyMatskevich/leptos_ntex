@@ -542,7 +542,8 @@ fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResp
     let answered = response.0.status() != StatusCode::OK
         || options
             .as_ref()
-            .is_some_and(|options| options.0.read().or_poisoned().status.is_some());
+            .and_then(ResponseOptions::snapshot)
+            .is_some_and(|parts| parts.status.is_some());
     if answered {
         return response;
     }
@@ -556,13 +557,13 @@ fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResp
 }
 
 /// The header fields for the `101` of a handshake: the [`switching_fields`]
-/// of the fields of `response` and of the parts of `options`, which are
-/// taken from it.
+/// of the fields of `response` and of the parts of `options`, which it
+/// commits.
 fn application_fields(
     response: &NtexServerResponse,
     options: Option<&ResponseOptions>,
 ) -> header::HeaderMap {
-    let parts = options.map(|options| std::mem::take(&mut *options.0.write().or_poisoned()));
+    let parts = options.map(ResponseOptions::commit);
     switching_fields(response.0.headers(), parts)
 }
 

@@ -1287,8 +1287,8 @@ pub struct GenerationFuture;
 /// would otherwise be served from disk indefinitely, even after the cause
 /// cleared. This is a deliberate divergence from `leptos_axum` /
 /// `leptos_actix`, whose `was_404` callbacks check only `== NOT_FOUND`.
-fn error_status(response: &ResponseOptions) -> Option<StatusCode> {
-    let status = response.0.read().or_poisoned().status;
+fn error_status(parts: &ResponseParts) -> Option<StatusCode> {
+    let status = parts.status;
     status.filter(|status| status.is_client_error() || status.is_server_error())
 }
 
@@ -1869,18 +1869,16 @@ fn remember_published(
 }
 
 /// Publishes `html` as the page of `destination` into the site root of its
-/// frame. When the publication fails with
-/// [`StaticStorageError::MetadataTooLarge`], the failure carries the page of
-/// `html` with the status of `response_options`, `200` when it sets none.
+/// frame, with `snapshot`, the parts that its render set. When the
+/// publication fails with [`StaticStorageError::MetadataTooLarge`], the
+/// failure carries the page of `html` with the status of `snapshot`, `200`
+/// when it sets none.
 async fn write_static_route_managed(
     destination: &Destination,
-    response_options: Option<ResponseOptions>,
+    snapshot: ResponseParts,
     html: String,
     render_permit: Option<Permit>,
 ) -> Result<(), Failure> {
-    let snapshot = response_options
-        .map(|options| options.0.read().or_poisoned().clone())
-        .unwrap_or_default();
     let file_path = destination.file_path();
     let (frame, artifact) = (destination.frame.clone(), destination.artifact.clone());
     blocking("static page publication", move || {

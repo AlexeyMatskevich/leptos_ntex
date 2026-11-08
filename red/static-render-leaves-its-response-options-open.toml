@@ -1,0 +1,12 @@
+about = "the write of a static render takes a copy of the parts of its ResponseOptions for its published or inline page and leaves them open"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_static_route_whose_render_is_published::to_are_open_while_the_view_renders_and_committed_once_the_generation_returns",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_static_route_whose_render_is_published::when_the_render_sets_an_error_status::to_are_open_while_the_view_renders_and_committed_once_the_generation_returns",
+]
+
+[[edit]]
+file = "src/static_routes/generation.rs"
+find = "            .enter(|| expect_context::<ResponseOptions>().commit())\n"
+replace = "            .enter(|| {\n                expect_context::<ResponseOptions>()\n                    .snapshot()\n                    .unwrap_or_default()\n            })\n"

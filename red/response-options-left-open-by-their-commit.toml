@@ -1,0 +1,39 @@
+about = "the commit of ResponseOptions takes their parts and leaves them open with empty parts, so a later write is applied to them, a snapshot returns those parts and is_committed answers false"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_are_committed::to_does_not_apply_the_status",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_are_committed::when_it_appends_a_header_field::to_does_not_apply_the_field",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_are_committed::when_it_asks_whether_they_are_committed::to_answers_yes",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_are_committed::when_it_commits_again::to_returns_empty_parts",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_are_committed::when_it_inserts_a_header_field::to_does_not_apply_the_field",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_are_committed::when_it_overwrites_the_parts::to_does_not_apply_the_replacement",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_are_committed::when_it_takes_a_snapshot::to_returns_none",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_are_committed::to_does_not_apply_the_status",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_are_committed::when_it_appends_a_header_field::to_does_not_apply_the_field",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_are_committed::when_it_asks_whether_they_are_committed::to_answers_yes",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_are_committed::when_it_commits_again::to_returns_empty_parts",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_are_committed::when_it_inserts_a_header_field::to_does_not_apply_the_field",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_are_committed::when_it_overwrites_the_parts::to_does_not_apply_the_replacement",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_are_committed::when_it_takes_a_snapshot::to_returns_none",
+    "tests::response_options::expect_an_operation_on_response_options::when_it_commits::to_returns_empty_parts_and_leaves_them_committed",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_it_commits::to_leaves_the_options_committed",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_hold_writes::when_it_commits::to_returns_the_written_parts_and_leaves_the_options_committed",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_hold_writes::when_it_commits::to_returns_the_written_parts_and_leaves_them_committed",
+    "tests::response_options::expect_the_options_that_an_entry_provides::to_are_open_while_the_page_renders_and_committed_once_it_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_a_suspense_of_the_page_resolves_after_the_head::to_are_committed_in_the_fragment_and_its_status_does_not_reach_the_answer",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_file_that_the_fallback_finds::to_are_open_in_the_callback_and_committed_once_the_file_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_file_that_the_fallback_finds::when_the_request_refuses_each_coding_of_the_file::to_are_open_in_the_callback_and_committed_once_the_406_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_server_function::to_are_open_in_the_function_and_committed_once_it_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_server_function::when_it_is_a_websocket_function::to_are_open_in_the_function_and_committed_once_the_101_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_server_function::when_it_is_a_websocket_function::when_a_handler_of_the_application_runs_its_service::to_are_open_in_the_function_and_committed_once_the_101_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_server_function::when_the_function_panics::to_are_open_in_the_function_and_committed_once_the_panic_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_static_route_whose_render_is_published::to_are_open_while_the_view_renders_and_committed_once_the_generation_returns",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_static_route_whose_render_is_published::when_the_render_sets_an_error_status::to_are_open_while_the_view_renders_and_committed_once_the_generation_returns",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_the_shell_of_the_file_fallback::to_are_open_while_the_shell_renders_and_committed_once_it_is_answered",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        match std::mem::replace(&mut *self.lock(), Pending::Committed) {\n"
+replace = "        match std::mem::take(&mut *self.lock()) {\n"

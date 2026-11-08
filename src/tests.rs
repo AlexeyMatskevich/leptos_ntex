@@ -782,6 +782,7 @@ mod panic_boundary;
 mod rendering;
 mod request_body_panics;
 mod response_fields;
+mod response_options;
 mod route_walks;
 mod server_fn_http;
 mod static_routes;

@@ -10,7 +10,6 @@ use ntex::http::{
     header::{self, HeaderValue},
 };
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
-use or_poisoned::OrPoisoned;
 use server_fn::{ServerFnTraitObj, middleware::BoxedService};
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
@@ -131,35 +130,39 @@ async fn dispatch_server_fn(
     let connection = super::websocket::ConnectionScope::new();
     let stop = connection.stop();
     life.report_stops(move |cause| stop.mark(cause));
+    let res_options = ResponseOptions::default();
+    let handshake_request = req.clone();
     let built = life
-        .work(async move {
-            provide_context(request);
-            provide_context(connection);
-            let res_options = ResponseOptions::default();
-            provide_context(res_options.clone());
-            additional_context();
-
-            let handshake_request = req.clone();
-            let output = run_chain(&mut service, req, payload).await;
-            let parts = || std::mem::take(&mut *res_options.0.write().or_poisoned());
+        .work({
+            let res_options = res_options.clone();
+            async move {
+                provide_context(request);
+                provide_context(connection);
+                provide_context(res_options);
+                additional_context();
+                run_chain(&mut service, req, payload).await
+            }
+        })
+        .await;
+    let parts = res_options.commit();
+    match built {
+        Ok(output) => {
             // This tail also answers an overflow detected while the server
             // function consumed input.
-            match Marks::of(&handshake_request, &output).tail() {
+            let reply = match Marks::of(&handshake_request, &output).tail() {
                 Tail::Detached => Reply::detached(),
                 Tail::PanicAnswer => Reply::server_fn(output, None),
                 Tail::PayloadTooLarge => {
                     let limit = server_fn_config(&handshake_request).payload_limit;
-                    Reply::refused(Refusal::PayloadTooLarge { limit }, Some(parts()))
+                    Reply::refused(Refusal::PayloadTooLarge { limit }, Some(parts))
                 }
                 Tail::Handshake(requirement) => {
-                    Reply::refused(Refusal::Handshake(requirement), Some(parts()))
+                    Reply::refused(Refusal::Handshake(requirement), Some(parts))
                 }
-                Tail::Chain => Reply::server_fn(output, Some(parts())),
-            }
-        })
-        .await;
-    match built {
-        Ok(reply) => reply.owned_by(life),
+                Tail::Chain => Reply::server_fn(output, Some(parts)),
+            };
+            reply.owned_by(life)
+        }
         Err(cause) => Reply::refused(Refusal::stopped(cause), None),
     }
 }

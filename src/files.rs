@@ -18,7 +18,6 @@ use crate::fs_boundary::{Directory, DirectoryCell, OpenFault, Resolution, RootCe
 use crate::render::{async_stream_builder, provide_contexts};
 use crate::representation::{Conditions, Representation, decide, respond};
 use crate::response::{ResponseOptions, ResponseParts};
-use or_poisoned::OrPoisoned;
 
 /// Creates a file-serving ntex scope for the
 /// `options.site_pkg_dir` directory under `options.site_root`, which it
@@ -810,19 +809,17 @@ fn serve_found(
     let scope = entered.scope();
     let res_options = ResponseOptions::default();
     let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope));
-    let served = life.enter(|| {
+    let entered = life.enter(|| {
         provide_context(req_ctx);
         provide_context(res_options.clone());
         additional_context();
-
-        let parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
-        match opened {
+    });
+    let parts = res_options.commit();
+    match entered {
+        Ok(()) => match opened {
             Ok(opened) => serve(opened, req, Some(parts)),
             Err(()) => Reply::refused(Refusal::NotAcceptable, Some(parts)),
-        }
-    });
-    match served {
-        Ok(reply) => reply,
+        },
         Err(cause) => Reply::refused(Refusal::stopped(cause), None),
     }
 }

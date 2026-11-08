@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- Make the field of `ResponseOptions` private, and commit the options once.
+  `ResponseOptions::is_committed` tells whether the adapter took their parts,
+  and `ResponseOptions::snapshot` returns a copy of the parts recorded so far,
+  `None` once the options are committed. A write to committed options is not
+  applied, and the first such write of each kind in a process is reported once;
+  the section "Commit" of the rustdoc of `ResponseOptions` gives where the
+  adapter commits the options and the kinds of writes. With 0.8.0, a write to
+  the `ResponseOptions` of a server function after its response arrived was not
+  reported.
+  Migration: read the parts recorded through `ResponseOptions` with
+  `options.snapshot()` in place of `options.0.read()`, and write them with
+  `set_status`, `insert_header`, `append_header` and `overwrite` in place of
+  `options.0.write()`.
 - Render a static page for the path that its file is named after. A static
   route parses the request path, and `StaticRouteGenerator::try_generate` each
   resolved path, once into the path that the page is rendered for and the file

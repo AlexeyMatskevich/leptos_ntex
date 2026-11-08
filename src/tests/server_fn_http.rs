@@ -644,7 +644,9 @@ fn redirect_parts(path: &'static str) -> (Option<StatusCode>, Option<String>) {
         let options = crate::ResponseOptions::default();
         provide_context(options.clone());
         crate::redirect(path);
-        let parts = options.0.read().unwrap();
+        let parts = options
+            .snapshot()
+            .expect("redirect leaves the options open");
         (
             parts.status,
             parts

@@ -1,0 +1,11 @@
+about = "a write to open ResponseOptions is reported as a write to committed options"
+spec = "tests/response_options_late_write.rs"
+target = "response_options_late_write"
+fails = [
+    "expect_two_writes_of_each_kind_to_the_options_of_a_server_function::to_report_nothing",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        if !applied {\n"
+replace = "        if applied || !applied {\n"

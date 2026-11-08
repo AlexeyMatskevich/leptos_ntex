@@ -1,0 +1,27 @@
+about = "a write to open ResponseOptions is not applied"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_an_operation_on_response_options::to_records_the_status",
+    "tests::response_options::expect_an_operation_on_response_options::when_it_appends_a_header_field::to_records_the_field",
+    "tests::response_options::expect_an_operation_on_response_options::when_it_inserts_a_header_field::to_records_the_field",
+    "tests::response_options::expect_an_operation_on_response_options::when_it_overwrites_the_parts::to_records_the_replacement",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::to_records_the_status_in_the_options",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_it_appends_a_header_field::to_records_the_field_in_the_options",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_it_inserts_a_header_field::to_records_the_field_in_the_options",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_it_overwrites_the_parts::to_records_the_replacement_in_the_options",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_hold_writes::to_replaces_the_status_in_the_options",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_hold_writes::when_it_appends_a_header_field::to_keeps_both_values_in_the_options",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_hold_writes::when_it_inserts_a_header_field::to_replaces_the_value_in_the_options",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_operation_goes_through_a_clone_taken_before::when_the_options_hold_writes::when_it_overwrites_the_parts::to_replaces_the_parts_of_the_options",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_hold_writes::to_replaces_the_status",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_hold_writes::when_it_appends_a_header_field::to_keeps_both_values_in_their_order",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_hold_writes::when_it_inserts_a_header_field::to_replaces_the_value_of_the_field",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_hold_writes::when_it_overwrites_the_parts::to_replaces_the_status_and_drops_the_fields",
+    "tests::response_options::expect_an_operation_on_response_options::when_the_options_hold_writes::when_it_overwrites_the_parts::when_the_replacement_has_no_status::to_clears_the_status_and_drops_the_fields",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "                change(parts);\n"
+replace = "                let _ = (change, parts);\n"

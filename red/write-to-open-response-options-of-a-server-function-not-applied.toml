@@ -1,0 +1,11 @@
+about = "a write to open ResponseOptions is not applied, so the status that a server function sets through them does not reach its response"
+spec = "tests/response_options_late_write.rs"
+target = "response_options_late_write"
+fails = [
+    "expect_two_writes_of_each_kind_to_the_options_of_a_server_function::to_are_answered_with_the_status_of_the_last_overwrite",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "                change(parts);\n"
+replace = "                let _ = (change, parts);\n"

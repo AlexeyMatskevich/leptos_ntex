@@ -6,7 +6,6 @@ use futures::{
 };
 use leptos::prelude::expect_context;
 use leptos_router::static_routes::RegenerationFn;
-use or_poisoned::OrPoisoned;
 
 use super::work::{Begin, Closed, Rendered, StreamEnd, TaskSeat};
 use super::{
@@ -260,15 +259,14 @@ impl Generation {
         render_permit: Option<Permit>,
     ) -> StaticResult {
         let parts = life
-            .enter(expect_context::<ResponseOptions>)
+            .enter(|| expect_context::<ResponseOptions>().commit())
             .map_err(|cause| render_stopped(destination.artifact.route(), cause))?;
         if let Some(status) = error_status(&parts) {
-            let captured = parts.0.read().or_poisoned().clone();
             return Ok(StaticOutcome::Inline(RenderedPage::new(
-                html, status, captured,
+                html, status, parts,
             )));
         }
-        write_static_route_managed(destination, Some(parts), html, render_permit)
+        write_static_route_managed(destination, parts, html, render_permit)
             .await
             .map(|()| StaticOutcome::Published)
     }

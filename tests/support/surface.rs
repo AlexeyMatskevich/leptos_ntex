@@ -105,15 +105,11 @@ surface! {
     StaticWorkLimits: No,
 }
 
-/// Moves out the public field `.0` of [`adapter::ResponseOptions`],
-/// [`adapter::NtexRequest`] and [`adapter::NtexServerResponse`], so that an
-/// integration test target, where `adapter` is another crate, compiles only
-/// while these fields are public. In the unit tests of the library `adapter`
-/// is the crate itself, and a field visible in the crate is enough.
-fn public_fields(
-    options: adapter::ResponseOptions,
-    request: adapter::NtexRequest,
-    response: adapter::NtexServerResponse,
-) {
-    let _ = (options.0, request.0, response.0);
+/// Moves out the public field `.0` of [`adapter::NtexRequest`] and
+/// [`adapter::NtexServerResponse`], so that an integration test target,
+/// where `adapter` is another crate, compiles only while these fields are
+/// public. In the unit tests of the library `adapter` is the crate itself,
+/// and a field visible in the crate is enough.
+fn public_fields(request: adapter::NtexRequest, response: adapter::NtexServerResponse) {
+    let _ = (request.0, response.0);
 }

@@ -15,5 +15,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/generation.rs"
-find = "            let captured = parts.0.read().or_poisoned().clone();\n"
-replace = "            let captured = parts.0.read().or_poisoned().clone();\n            let _ = std::fs::remove_file(destination.file_path());\n"
+find = "            return Ok(StaticOutcome::Inline(RenderedPage::new(\n"
+replace = "            let _ = std::fs::remove_file(destination.file_path());\n            return Ok(StaticOutcome::Inline(RenderedPage::new(\n"

@@ -1,0 +1,11 @@
+about = "the 101 of a WebSocket server function takes a copy of the parts of the ResponseOptions of the context and leaves them open"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_server_function::when_it_is_a_websocket_function::when_a_handler_of_the_application_runs_its_service::to_are_open_in_the_function_and_committed_once_the_101_is_answered",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "    let parts = options.map(ResponseOptions::commit);\n"
+replace = "    let parts = options.map(|options| options.snapshot().unwrap_or_default());\n"

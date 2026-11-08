@@ -1,0 +1,12 @@
+about = "the dispatch of a server function takes a copy of the parts of its ResponseOptions for its reply and leaves them open, for the answer of the function and for the answer to a panic"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_server_function::to_are_open_in_the_function_and_committed_once_it_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_a_server_function::when_the_function_panics::to_are_open_in_the_function_and_committed_once_the_panic_is_answered",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let parts = res_options.commit();\n"
+replace = "    let parts = res_options.snapshot().unwrap_or_default();\n"

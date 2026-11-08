@@ -1,0 +1,13 @@
+about = "the render of a page takes a copy of the parts of its ResponseOptions for its response and leaves them open"
+spec = "src/tests/response_options.rs"
+target = "lib"
+fails = [
+    "tests::response_options::expect_the_options_that_an_entry_provides::to_are_open_while_the_page_renders_and_committed_once_it_is_answered",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_a_suspense_of_the_page_resolves_after_the_head::to_are_committed_in_the_fragment_and_its_status_does_not_reach_the_answer",
+    "tests::response_options::expect_the_options_that_an_entry_provides::when_it_is_the_shell_of_the_file_fallback::to_are_open_while_the_shell_renders_and_committed_once_it_is_answered",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "    let mut parts = res_options.commit();\n"
+replace = "    let mut parts = res_options.snapshot().unwrap_or_default();\n"

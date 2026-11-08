@@ -23,7 +23,8 @@ pub(crate) async fn publish(
     write_at_site_root(options, response_options, path.into(), html, None, None).await
 }
 
-/// [`write_static_route_managed`] into the site root that a generation of
+/// [`write_static_route_managed`], with the [`ResponseOptions::snapshot`] of
+/// `response_options`, into the site root that a generation of
 /// `options` with `policy` publishes into: the site root of `policy`; without
 /// a policy, the root of [`Resolution::Open`] of [`SiteRoot::of`] of the site
 /// root of `options`, and for [`Resolution::Missing`] the root that
@@ -66,7 +67,11 @@ pub(super) async fn write_at_site_root(
         },
     };
     let destination = super::Destination::new(root, policy, artifact, options);
-    write_static_route_managed(&destination, response_options, html, render_permit)
+    let parts = response_options
+        .as_ref()
+        .and_then(ResponseOptions::snapshot)
+        .unwrap_or_default();
+    write_static_route_managed(&destination, parts, html, render_permit)
         .await
         .map_err(|failure| failure.error)
 }

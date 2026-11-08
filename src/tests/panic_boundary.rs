@@ -941,7 +941,7 @@ async fn own_service(
     if crate::PanicResponse::is_answer(&response) {
         return response;
     }
-    let parts = options.0.read().unwrap().clone();
+    let parts = options.snapshot().unwrap_or_default();
     if let Some(status) = parts.status {
         *response.status_mut() = status;
     }

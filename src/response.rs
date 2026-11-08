@@ -12,11 +12,10 @@ use ntex::http::{
 };
 use ntex::util::Bytes as NBytes;
 use ntex::web::HttpResponse;
-use or_poisoned::OrPoisoned;
 use server_fn::redirect::REDIRECT_HEADER;
 use std::{
     io,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use leptos::context::{provide_context, use_context};
@@ -203,33 +202,146 @@ impl ResponseParts {
 /// switches the connection, and the headers set here are inputs of the header
 /// fields of the `101`; the rustdoc of `try_into_websocket` of
 /// [`NtexRequest`](crate::NtexRequest) gives both rules.
+///
+/// # Commit
+///
+/// The options are open until the adapter takes their parts, which commits
+/// them. The handlers of this crate take them for the response of a page,
+/// of the shell of the file fallback, of a file that
+/// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
+/// finds or refuses with `406`, and of a server function, and for the
+/// published or inline page of a render of a static route; the service of a
+/// WebSocket server function takes them for its `101`.
+/// [`is_committed`](Self::is_committed) tells whether the options are
+/// committed, and [`snapshot`](Self::snapshot) returns `None` once they are.
+/// A write to committed options is not applied, and the first such write
+/// in a process of each kind, a status ([`set_status`](Self::set_status)),
+/// a header field ([`insert_header`](Self::insert_header) and
+/// [`append_header`](Self::append_header)) or an
+/// [`overwrite`](Self::overwrite), is reported once.
 #[derive(Debug, Clone, Default)]
-pub struct ResponseOptions(pub Arc<RwLock<ResponseParts>>);
+pub struct ResponseOptions(Arc<Mutex<Pending>>);
+
+/// The state of a [`ResponseOptions`]: the parts recorded so far, or
+/// committed once [`ResponseOptions::commit`] took them.
+#[derive(Debug)]
+enum Pending {
+    Open(ResponseParts),
+    Committed,
+}
+
+impl Default for Pending {
+    fn default() -> Self {
+        Self::Open(ResponseParts::default())
+    }
+}
+
+/// The kind of a write to a [`ResponseOptions`], by which a write to
+/// committed options is reported.
+#[derive(Clone, Copy)]
+enum Write {
+    Status,
+    Header,
+    Overwrite,
+}
+
+impl Write {
+    /// Reports a write of this kind to committed options, the first one of
+    /// each kind in a process.
+    fn report_late(self) {
+        static STATUS: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
+        static HEADER: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
+        static OVERWRITE: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
+        let (once, write) = match self {
+            Self::Status => (&STATUS, "a status was set through `ResponseOptions`"),
+            Self::Header => (&HEADER, "a header field was set through `ResponseOptions`"),
+            Self::Overwrite => (&OVERWRITE, "`ResponseOptions` was overwritten"),
+        };
+        once.report(crate::diag::Level::Warn, || {
+            format!(
+                "leptos_ntex_unofficial: {write} after the adapter took its parts; the adapter \
+                 does not apply it"
+            )
+        });
+    }
+}
 
 impl ResponseOptions {
-    /// Replaces the inner [`ResponseParts`] wholesale.
+    /// Replaces the inner [`ResponseParts`] wholesale; the section "Commit"
+    /// of the rustdoc of [`ResponseOptions`] gives what it does once the
+    /// options are committed.
     pub fn overwrite(&self, parts: ResponseParts) {
-        let mut writable = self.0.write().or_poisoned();
-        *writable = parts;
+        self.write(Write::Overwrite, |writable| *writable = parts);
     }
 
     /// Sets the status; the section "Status" of the rustdoc of
-    /// [`ResponseOptions`] gives the responses whose status it replaces.
+    /// [`ResponseOptions`] gives the responses whose status it replaces, and
+    /// the section "Commit" what it does once the options are committed.
     pub fn set_status(&self, status: StatusCode) {
-        let mut writable = self.0.write().or_poisoned();
-        writable.status = Some(status);
+        self.write(Write::Status, |writable| writable.status = Some(status));
     }
 
-    /// Inserts a header, overwriting any previous value with the same key.
+    /// Inserts a header, overwriting any previous value with the same key;
+    /// the section "Commit" of the rustdoc of [`ResponseOptions`] gives what
+    /// it does once the options are committed.
     pub fn insert_header(&self, key: header::HeaderName, value: header::HeaderValue) {
-        let mut writable = self.0.write().or_poisoned();
-        writable.headers.insert(key, value);
+        self.write(Write::Header, |writable| {
+            writable.headers.insert(key, value);
+        });
     }
 
-    /// Appends a header, leaving any header with the same key intact.
+    /// Appends a header, leaving any header with the same key intact; the
+    /// section "Commit" of the rustdoc of [`ResponseOptions`] gives what it
+    /// does once the options are committed.
     pub fn append_header(&self, key: header::HeaderName, value: header::HeaderValue) {
-        let mut writable = self.0.write().or_poisoned();
-        writable.headers.append(key, value);
+        self.write(Write::Header, |writable| {
+            writable.headers.append(key, value);
+        });
+    }
+
+    /// A copy of the parts recorded so far while the options are open;
+    /// `None` once they are committed.
+    pub fn snapshot(&self) -> Option<ResponseParts> {
+        match &*self.lock() {
+            Pending::Open(parts) => Some(parts.clone()),
+            Pending::Committed => None,
+        }
+    }
+
+    /// Whether the options are committed: the section "Commit" of the
+    /// rustdoc of [`ResponseOptions`] gives when the adapter commits them.
+    pub fn is_committed(&self) -> bool {
+        matches!(&*self.lock(), Pending::Committed)
+    }
+
+    /// Commits the options and returns the parts recorded while they were
+    /// open; empty parts when they were committed already.
+    pub(crate) fn commit(&self) -> ResponseParts {
+        match std::mem::replace(&mut *self.lock(), Pending::Committed) {
+            Pending::Open(parts) => parts,
+            Pending::Committed => ResponseParts::default(),
+        }
+    }
+
+    /// Applies `change` to the parts of open options; for committed options,
+    /// applies nothing and reports the write of `kind`.
+    fn write(&self, kind: Write, change: impl FnOnce(&mut ResponseParts)) {
+        let applied = match &mut *self.lock() {
+            Pending::Open(parts) => {
+                change(parts);
+                true
+            }
+            Pending::Committed => false,
+        };
+        if !applied {
+            kind.report_late();
+        }
+    }
+
+    /// The state of the options, also when a panic poisoned its lock: no
+    /// application code runs while it is held.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -260,9 +372,9 @@ impl PageBody {
 }
 
 /// Renders a page of `app_fn` into a reply whose body streams its HTML,
-/// with what the application set through `res_options` once the first chunk
-/// of the page was rendered, and with the status that `status` makes of the
-/// status set there.
+/// with the parts of `res_options`, which it commits once the first chunk
+/// of the page was rendered or the life of the page stopped, and with the
+/// status that `status` makes of the status set there.
 ///
 /// It takes the steps of `ExtendResponse::from_app` of
 /// `leptos_integration_utils` 0.8.9 in a [`Life`] of `scope`: the response
@@ -354,18 +466,19 @@ where
             // wait for the first chunk of the stream, then set the status and headers
             let first_chunk = stream.next().await.unwrap_or_default();
 
-            let body = PageBody(Box::pin(
+            PageBody(Box::pin(
                 once(async move { first_chunk })
                     .chain(stream)
                     .map(|chunk| Ok::<NBytes, io::Error>(NBytes::from(chunk))),
-            ));
-            let mut parts = std::mem::take(&mut *res_options.0.write().or_poisoned());
-            parts.status = status(parts.status);
-            (body, parts)
+            ))
         })
         .await;
+    let mut parts = res_options.commit();
     match built {
-        Ok((body, parts)) => Reply::page(body, parts).owned_by(life),
+        Ok(body) => {
+            parts.status = status(parts.status);
+            Reply::page(body, parts).owned_by(life)
+        }
         Err(cause) => Reply::refused(Refusal::stopped(cause), None),
     }
 }
@@ -667,7 +780,9 @@ mod tests {
             redirect("/target");
         });
 
-        let parts = res_options.0.read().or_poisoned();
+        let parts = res_options
+            .snapshot()
+            .expect("redirect leaves the options open");
         RedirectOutcome {
             location: parts
                 .headers

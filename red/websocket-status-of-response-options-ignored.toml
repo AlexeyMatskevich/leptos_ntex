@@ -12,7 +12,8 @@ find = """
     let answered = response.0.status() != StatusCode::OK
         || options
             .as_ref()
-            .is_some_and(|options| options.0.read().or_poisoned().status.is_some());
+            .and_then(ResponseOptions::snapshot)
+            .is_some_and(|parts| parts.status.is_some());
 """
 replace = """
     let answered = response.0.status() != StatusCode::OK;

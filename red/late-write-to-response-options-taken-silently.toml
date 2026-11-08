@@ -1,0 +1,11 @@
+about = "the commit of ResponseOptions takes their parts and leaves them open with empty parts, so a later write is applied to those empty parts without a report"
+spec = "tests/response_options_late_write.rs"
+target = "response_options_late_write"
+fails = [
+    "expect_two_writes_of_each_kind_to_the_options_of_a_server_function::when_they_go_to_the_options_after_the_response_arrived::to_report_the_first_write_of_each_kind_once",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        match std::mem::replace(&mut *self.lock(), Pending::Committed) {\n"
+replace = "        match std::mem::take(&mut *self.lock()) {\n"
