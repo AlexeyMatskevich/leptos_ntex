@@ -1,0 +1,15 @@
+about = "the inventory of a site root takes only NotFound for an entry gone from its step, so the open of a directory that a regular file replaced after its status ends the scan with NotADirectory"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_a_directory_is_gone_before_its_open::when_it_is_replaced_by_a_regular_file::to_counts_the_directory_alone",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = '''
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+'''
+replace = '''
+                io::ErrorKind::NotFound
+'''

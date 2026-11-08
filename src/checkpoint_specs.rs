@@ -325,7 +325,8 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::AssetOpening
         | BlockingStep::PolicyStorageOpening
         | BlockingStep::SiteRootOpening
-        | BlockingStep::LockEntryClassified => (),
+        | BlockingStep::LockEntryClassified
+        | BlockingStep::Inventory(_) => (),
     }
 }
 const _: fn(BlockingStep) = listed_blocking_step;

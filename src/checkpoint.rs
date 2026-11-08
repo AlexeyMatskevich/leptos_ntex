@@ -92,6 +92,24 @@ pub(crate) enum BlockingStep {
     /// of the directory capability that the entry is looked up through, or
     /// the path of the directory that names the entry.
     LockEntryClassified,
+    /// A step of the inventory of a site root on an entry that the listing
+    /// of its directory named starts; the key is the name of the entry as
+    /// that listing gives it.
+    Inventory(InventoryStep),
+}
+
+/// A step of the inventory of a site root on one entry, in the order of
+/// the scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InventoryStep {
+    /// The status of the entry is looked up by its name.
+    Status,
+    /// The entry, whose status is a directory, is opened as a directory by
+    /// its name.
+    Open,
+    /// The listing of the opened directory, whose control file the scan has
+    /// probed, is opened.
+    Listing,
 }
 
 /// What a [`BlockingStep`] does when it is passed.

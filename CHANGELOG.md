@@ -431,6 +431,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a page in the site root writes through a metadata directory
   `.leptos-static-metadata` that is a symlink to an empty directory beside
   it. 0.8.0 kept, after such a publication, an inventory without that record.
+- Go on with the inventory of the site root that a `StaticRoutePolicy` checks
+  its storage limits against past a regular file, symlink, FIFO or directory
+  that is removed after the listing of its directory named it and before the
+  scan looks up its status, and past a directory that is removed, or an empty
+  directory that is replaced by a regular file, before the scan opens it. The
+  scan ended there with `NotFound` or `NotADirectory`.
 - Upgrade a server-function WebSocket when
   `LeptosServerFnConfig::ws_channel_buffer` is larger than the largest buffer
   that a `futures` channel accepts, `(usize::MAX >> 2) - 1`: such a value is

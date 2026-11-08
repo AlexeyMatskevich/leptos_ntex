@@ -1,0 +1,21 @@
+about = "the inventory of a site root returns the error of the open of a directory that the listing of its directory named, also when the open finds no entry or no directory under that name"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_a_directory_is_gone_before_its_open::to_counts_the_directory_alone",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_a_directory_is_gone_before_its_open::when_it_holds_a_file::to_counts_the_directory_alone",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_a_directory_is_gone_before_its_open::when_it_is_replaced_by_a_regular_file::to_counts_the_directory_alone",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_a_directory_is_gone_before_its_open::when_it_is_in_another_directory::to_counts_both_directories_alone",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_a_directory_is_gone_before_its_open::when_it_is_the_first_of_two_directories_that_the_scan_reaches::to_counts_it_and_the_other_directory_with_its_file",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = '''
+            let Some(dir) = unless_gone(entry.open_dir())? else {
+                continue;
+            };
+'''
+replace = '''
+            let dir = entry.open_dir()?;
+'''

@@ -130,9 +130,13 @@ fn record(
 #[cfg(all(test, unix))]
 mod filesystem {
     use super::*;
+    use crate::checkpoint::{
+        Armed, BlockingAction, BlockingStep, InventoryStep, Key, arm_blocking,
+    };
     use cap_std::ambient_authority;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn installed() -> (StaticStorageLimits, u64, usize) {
         let root = temp_site_root("static_storage_install");
@@ -323,6 +327,146 @@ mod filesystem {
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
             }
         }
+        let dir = Dir::open_ambient_dir(&*root, ambient_authority()).unwrap();
+        inventory(&dir)
+    }
+
+    /// What a site root holds before its inventory. The names below stand
+    /// for the name of the site root followed by `-` and that letter, so
+    /// that no other specification arms a step for them.
+    #[derive(Clone, Copy)]
+    enum Holding {
+        /// A regular file `e` of 5 bytes.
+        File,
+        /// A symlink `e` to a path that does not exist.
+        Symlink,
+        /// A FIFO `e`.
+        Fifo,
+        /// An empty directory `e`.
+        EmptyDirectory,
+        /// A directory `e` that holds a regular file `f` of 4 bytes.
+        FileInADirectory,
+        /// A directory `e` that holds an empty directory `f`.
+        DirectoryInADirectory,
+        /// Regular files `p` and `q` of 4 bytes each.
+        TwoFiles,
+        /// Directories `p` and `q`, each holding a regular file of 4 bytes.
+        TwoDirectories,
+    }
+
+    /// The entries whose step the writer of a [`vanishing`] inventory waits
+    /// for.
+    #[derive(Clone, Copy)]
+    enum At {
+        /// `e`.
+        Entry,
+        /// `f`, in `e`.
+        EntryInTheDirectory,
+        /// `p` or `q`, whichever the scan reaches first.
+        FirstOfTwo,
+    }
+
+    /// What the writer of a [`vanishing`] inventory does to the entry it
+    /// waited for.
+    #[derive(Clone, Copy)]
+    enum Writer {
+        /// Removes it, with what is below it.
+        Removes,
+        /// Renames it into a directory outside the site root.
+        MovesItOut,
+        /// Removes it, with what is below it, and makes a regular file of 3
+        /// bytes under its name.
+        ReplacesItWithAFile,
+        /// Removes the directory that holds it, with what is below it.
+        RemovesItsDirectory,
+    }
+
+    /// The inventory of a site root that holds `holding`, while a writer
+    /// does what `writer` says to the entries of `at` once, when the scan
+    /// passes `step` on the first of them that it reaches.
+    fn vanishing(
+        holding: Holding,
+        at: At,
+        step: InventoryStep,
+        writer: Writer,
+    ) -> Result<Usage, StaticStorageError> {
+        let root = temp_site_root("static_storage_vanishing");
+        let outside = temp_site_root("static_storage_vanishing_outside");
+        let tag = root.file_name().unwrap().to_str().unwrap().to_owned();
+        let name = |letter: &str| format!("{tag}-{letter}");
+        let entry = root.join(name("e"));
+        match holding {
+            Holding::File => fs::write(&entry, b"FIVE!").unwrap(),
+            Holding::Symlink => symlink(outside.join("absent"), &entry).unwrap(),
+            Holding::Fifo => assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&entry)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "FIFO fixture must be created"
+            ),
+            Holding::EmptyDirectory => fs::create_dir(&entry).unwrap(),
+            Holding::FileInADirectory => {
+                fs::create_dir(&entry).unwrap();
+                fs::write(entry.join(name("f")), b"FOUR").unwrap();
+            }
+            Holding::DirectoryInADirectory => {
+                fs::create_dir(&entry).unwrap();
+                fs::create_dir(entry.join(name("f"))).unwrap();
+            }
+            Holding::TwoFiles => {
+                fs::write(root.join(name("p")), b"FOUR").unwrap();
+                fs::write(root.join(name("q")), b"FOUR").unwrap();
+            }
+            Holding::TwoDirectories => {
+                for letter in ["p", "q"] {
+                    fs::create_dir(root.join(name(letter))).unwrap();
+                    fs::write(root.join(name(letter)).join(name("x")), b"FOUR").unwrap();
+                }
+            }
+        }
+        let paths = match at {
+            At::Entry => vec![entry],
+            At::EntryInTheDirectory => vec![entry.join(name("f"))],
+            At::FirstOfTwo => vec![root.join(name("p")), root.join(name("q"))],
+        };
+        let done = Arc::new(AtomicBool::new(false));
+        let _armed: Vec<Armed> = paths
+            .into_iter()
+            .map(|path| {
+                let key = Key::path(Path::new(path.file_name().unwrap()));
+                let done = Arc::clone(&done);
+                let outside = outside.to_path_buf();
+                arm_blocking(
+                    BlockingStep::Inventory(step),
+                    key,
+                    BlockingAction::Run(Box::new(move || {
+                        if done.swap(true, Ordering::SeqCst) {
+                            return Ok(());
+                        }
+                        let remove = |path: &Path| {
+                            if fs::symlink_metadata(path)?.is_dir() {
+                                fs::remove_dir_all(path)
+                            } else {
+                                fs::remove_file(path)
+                            }
+                        };
+                        match writer {
+                            Writer::Removes => remove(&path),
+                            Writer::MovesItOut => {
+                                fs::rename(&path, outside.join(path.file_name().unwrap()))
+                            }
+                            Writer::ReplacesItWithAFile => {
+                                remove(&path)?;
+                                fs::write(&path, b"NEW")
+                            }
+                            Writer::RemovesItsDirectory => remove(path.parent().unwrap()),
+                        }
+                    })),
+                )
+            })
+            .collect();
         let dir = Dir::open_ambient_dir(&*root, ambient_authority()).unwrap();
         inventory(&dir)
     }
@@ -1288,6 +1432,78 @@ mod filesystem {
             when a_directory_cannot_be_read {
                 let contents = Contents::Unreadable;
                 to propagates_the_inventory_error { have_io_kind(io::ErrorKind::PermissionDenied) }
+            }
+        }
+        expect(vanishing(holding, at, step, writer)) as an_entry_gone_during_the_inventory {
+            let holding = Holding::File;
+            let at = At::Entry;
+            let step = InventoryStep::Status;
+            let writer = Writer::Removes;
+            when the_entry_is_gone_before_its_status {
+                to leaves_the_entry_out { equal(Ok(Usage { bytes: 0, entries: 0 })) }
+                when it_is_a_symlink {
+                    let holding = Holding::Symlink;
+                    to leaves_the_entry_out { equal(Ok(Usage { bytes: 0, entries: 0 })) }
+                }
+                when it_is_a_fifo {
+                    let holding = Holding::Fifo;
+                    to leaves_the_entry_out { equal(Ok(Usage { bytes: 0, entries: 0 })) }
+                }
+                when it_is_a_directory {
+                    let holding = Holding::EmptyDirectory;
+                    to leaves_the_entry_out { equal(Ok(Usage { bytes: 0, entries: 0 })) }
+                }
+                when it_is_moved_out_of_the_site_root {
+                    let writer = Writer::MovesItOut;
+                    to leaves_the_entry_out { equal(Ok(Usage { bytes: 0, entries: 0 })) }
+                }
+                when it_is_the_first_of_two_files_that_the_scan_reaches {
+                    let holding = Holding::TwoFiles;
+                    let at = At::FirstOfTwo;
+                    to counts_the_other_file { equal(Ok(Usage { bytes: 4, entries: 1 })) }
+                }
+                when it_is_in_a_directory {
+                    let holding = Holding::FileInADirectory;
+                    let at = At::EntryInTheDirectory;
+                    to counts_the_directory_alone { equal(Ok(Usage { bytes: 0, entries: 1 })) }
+                    when the_directory_is_removed_with_it {
+                        let writer = Writer::RemovesItsDirectory;
+                        to counts_the_directory_alone { equal(Ok(Usage { bytes: 0, entries: 1 })) }
+                    }
+                }
+            }
+            when a_directory_is_gone_before_its_open {
+                let holding = Holding::EmptyDirectory;
+                let step = InventoryStep::Open;
+                to counts_the_directory_alone { equal(Ok(Usage { bytes: 0, entries: 1 })) }
+                when it_holds_a_file {
+                    let holding = Holding::FileInADirectory;
+                    to counts_the_directory_alone { equal(Ok(Usage { bytes: 0, entries: 1 })) }
+                }
+                when it_is_replaced_by_a_regular_file {
+                    let writer = Writer::ReplacesItWithAFile;
+                    to counts_the_directory_alone { equal(Ok(Usage { bytes: 0, entries: 1 })) }
+                }
+                when it_is_in_another_directory {
+                    let holding = Holding::DirectoryInADirectory;
+                    let at = At::EntryInTheDirectory;
+                    to counts_both_directories_alone { equal(Ok(Usage { bytes: 0, entries: 2 })) }
+                }
+                when it_is_the_first_of_two_directories_that_the_scan_reaches {
+                    let holding = Holding::TwoDirectories;
+                    let at = At::FirstOfTwo;
+                    to counts_it_and_the_other_directory_with_its_file { equal(Ok(Usage { bytes: 4, entries: 3 })) }
+                }
+            }
+            when a_directory_is_gone_before_its_listing {
+                let holding = Holding::FileInADirectory;
+                let step = InventoryStep::Listing;
+                to counts_the_directory_alone { equal(Ok(Usage { bytes: 0, entries: 1 })) }
+                when it_is_the_first_of_two_directories_that_the_scan_reaches {
+                    let holding = Holding::TwoDirectories;
+                    let at = At::FirstOfTwo;
+                    to counts_it_and_the_other_directory_with_its_file { equal(Ok(Usage { bytes: 4, entries: 3 })) }
+                }
             }
         }
         expect(scope(which)) as static_storage_scope {

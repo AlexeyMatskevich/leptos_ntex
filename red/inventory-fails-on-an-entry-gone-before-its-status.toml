@@ -1,0 +1,24 @@
+about = "the inventory of a site root returns the error of the lookup of the status of an entry that the listing of its directory named, also when the lookup finds no entry under that name"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_the_entry_is_gone_before_its_status::to_leaves_the_entry_out",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_the_entry_is_gone_before_its_status::when_it_is_a_symlink::to_leaves_the_entry_out",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_the_entry_is_gone_before_its_status::when_it_is_a_fifo::to_leaves_the_entry_out",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_the_entry_is_gone_before_its_status::when_it_is_a_directory::to_leaves_the_entry_out",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_the_entry_is_gone_before_its_status::when_it_is_moved_out_of_the_site_root::to_leaves_the_entry_out",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_the_entry_is_gone_before_its_status::when_it_is_the_first_of_two_files_that_the_scan_reaches::to_counts_the_other_file",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_the_entry_is_gone_before_its_status::when_it_is_in_a_directory::to_counts_the_directory_alone",
+    "static_routes::storage::specs::filesystem::expect_an_entry_gone_during_the_inventory::when_the_entry_is_gone_before_its_status::when_it_is_in_a_directory::when_the_directory_is_removed_with_it::to_counts_the_directory_alone",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = '''
+        let Some(metadata) = unless_gone(entry.metadata())? else {
+            continue;
+        };
+'''
+replace = '''
+        let metadata = entry.metadata()?;
+'''

@@ -764,7 +764,11 @@ fn charge(usage: &mut Usage, metadata: &cap_std::fs::Metadata) -> Result<(), Sta
     }
     Ok(())
 }
-/// Every entry below `root`, refusing a managed descendant.
+/// Every entry below `root`, refusing a managed descendant. The scan looks
+/// up the status of each entry that a listing names, and opens and lists an
+/// entry whose status is a directory; when [`unless_gone`] gives `None` for
+/// one of these steps, the scan leaves the steps after it out for that entry
+/// and goes on with the next one. An entry counts once its status is found.
 pub(super) fn inventory(root: &Dir) -> Result<Usage, StaticStorageError> {
     inventory_naming(root, None).map(|(usage, _)| usage)
 }
@@ -789,7 +793,11 @@ fn inventory_naming(
             continue;
         };
         let entry = entry?;
-        let metadata = entry.metadata()?;
+        #[cfg(test)]
+        inventory_step(crate::checkpoint::InventoryStep::Status, &entry)?;
+        let Some(metadata) = unless_gone(entry.metadata())? else {
+            continue;
+        };
         charge(&mut usage, &metadata)?;
         if metadata.is_file()
             && object.is_some()
@@ -798,14 +806,51 @@ fn inventory_naming(
             names = add(names, 1)?;
         }
         if metadata.is_dir() {
-            let dir = entry.open_dir()?;
+            #[cfg(test)]
+            inventory_step(crate::checkpoint::InventoryStep::Open, &entry)?;
+            let Some(dir) = unless_gone(entry.open_dir())? else {
+                continue;
+            };
             if active_policy(Anchor::Capability(&dir))? {
                 return Err(StaticStorageError::UnsupportedRoot);
             }
-            directories.push(dir.entries()?);
+            #[cfg(test)]
+            inventory_step(crate::checkpoint::InventoryStep::Listing, &entry)?;
+            let Some(entries) = unless_gone(dir.entries())? else {
+                continue;
+            };
+            directories.push(entries);
         }
     }
     Ok((usage, names))
+}
+/// The result of `step`, a step of [`inventory_naming`] on an entry that
+/// the listing of its directory named, with `None` for an error of the kind
+/// `NotFound` or `NotADirectory`.
+fn unless_gone<T>(step: io::Result<T>) -> io::Result<Option<T>> {
+    match step {
+        Ok(value) => Ok(Some(value)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+/// Passes `step` of [`inventory_naming`] on `entry`, keyed by its name.
+#[cfg(test)]
+fn inventory_step(
+    step: crate::checkpoint::InventoryStep,
+    entry: &cap_std::fs::DirEntry,
+) -> io::Result<()> {
+    crate::checkpoint::blocking(
+        crate::checkpoint::BlockingStep::Inventory(step),
+        crate::checkpoint::Key::path(Path::new(&entry.file_name())),
+    )
 }
 #[cfg(test)]
 #[path = "storage_specs.rs"]
