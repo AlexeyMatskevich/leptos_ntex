@@ -89,21 +89,27 @@ impl Request {
         reason = "one constructor of Request delegates to another"
     )]
     pub fn try_new(req: &HttpRequest) -> Result<Self, RequestAccessError> {
-        let registry = current_registry().ok_or(RequestAccessError::MissingScope)?;
-        Self::try_new_in(ScopeId(registry.id), req)
+        Self::try_new_in(None, req).map(|(request, _)| request)
     }
 
     /// Registers a clone of a native request in `scope`, whichever scope is
-    /// current on this thread.
+    /// current on this thread, or, when `scope` is `None`, in the scope
+    /// current on this thread; with the request, the [`ScopeOfLives`] of the
+    /// scope in which it registered it.
     ///
     /// # Errors
     ///
-    /// [`RequestAccessError::Closed`] when `scope` is not open on this thread.
+    /// [`RequestAccessError::Closed`] when `scope` is not open on this
+    /// thread; [`RequestAccessError::MissingScope`] when `scope` is `None`
+    /// and no scope is open on this thread.
     pub(crate) fn try_new_in(
-        scope: ScopeId,
+        scope: Option<ScopeId>,
         req: &HttpRequest,
-    ) -> Result<Self, RequestAccessError> {
-        let registry = registry(scope.0).ok_or(RequestAccessError::Closed)?;
+    ) -> Result<(Self, ScopeOfLives), RequestAccessError> {
+        let registry = match scope {
+            Some(scope) => registry(scope.0).ok_or(RequestAccessError::Closed)?,
+            None => current_registry().ok_or(RequestAccessError::MissingScope)?,
+        };
         let id = registry.next.get();
         registry
             .next
@@ -121,7 +127,7 @@ impl Request {
                 token: Arc::downgrade(&token),
             },
         );
-        Ok(Self(token))
+        Ok((Self(token), ScopeOfLives::of(&registry)))
     }
 
     /// Reads the native request synchronously on its origin thread.
@@ -164,6 +170,7 @@ impl Request {
     }
 }
 
+#[cfg(test)]
 impl Request {
     /// The scope this request is registered in.
     pub(crate) fn scope(&self) -> ScopeId {
@@ -212,7 +219,6 @@ struct Entry {
 struct Registry {
     id: usize,
     next: Cell<usize>,
-    closed: Cell<bool>,
     entries: RefCell<HashMap<usize, Entry>>,
     wake: Arc<RetirementWake>,
     /// What [`bind_to_scope`] bound to this scope.
@@ -243,14 +249,7 @@ impl Registry {
 
 fn current_registry() -> Option<Rc<Registry>> {
     SCOPES
-        .try_with(|scopes| {
-            scopes
-                .borrow()
-                .iter()
-                .rev()
-                .filter_map(Weak::upgrade)
-                .find(|scope| !scope.closed.get())
-        })
+        .try_with(|scopes| scopes.borrow().iter().rev().find_map(Weak::upgrade))
         .ok()
         .flatten()
 }
@@ -261,7 +260,7 @@ fn registry(id: usize) -> Option<Rc<Registry>> {
                 .borrow()
                 .iter()
                 .filter_map(Weak::upgrade)
-                .find(|scope| scope.id == id && !scope.closed.get())
+                .find(|scope| scope.id == id)
         })
         .ok()
         .flatten()
@@ -283,11 +282,6 @@ pub(crate) struct ScopeOfLives {
 }
 
 impl ScopeOfLives {
-    /// The scope `id`, when it is open on this thread.
-    pub(crate) fn open(id: ScopeId) -> Option<Self> {
-        registry(id.0).map(|registry| Self::of(&registry))
-    }
-
     fn of(registry: &Registry) -> Self {
         Self {
             id: ScopeId(registry.id),
@@ -338,8 +332,8 @@ pub(crate) enum Teardown {
     /// Leaves them undestroyed until the process exits: the native requests
     /// of the scope, what a value bound to it holds that
     /// [`ScopeBound::scope_closed`] leaves, and the root Owner of each life
-    /// of the adapter that has not ended then and whose constructor named
-    /// the scope while it was open on its thread.
+    /// of the adapter that has not ended then and whose constructor was
+    /// given the scope before it closed.
     /// [`crate::owner::end_lives`] ends none of those lives then, and when
     /// the last handle of such a life drops afterwards, its cleanup leaves
     /// its root Owner instead of cleaning it up, so the adapter runs none of
@@ -371,8 +365,7 @@ pub(crate) fn executor_scope() -> Result<ScopeId, RequestAccessError> {
             scopes
                 .borrow()
                 .iter()
-                .filter_map(Weak::upgrade)
-                .find(|scope| !scope.closed.get())
+                .find_map(Weak::upgrade)
                 .map(|scope| ScopeId(scope.id))
         })
         .ok()
@@ -608,8 +601,8 @@ fn collect_lazy(registry: &Rc<Registry>) {
 ///
 /// The first step hands the lives of the adapter that belong to the scope
 /// to [`crate::owner::end_lives`] with `teardown`, while the scope is still
-/// open. Taking the next step marks the scope closed and removes it
-/// from the scopes of this thread; the steps after it tell each value bound
+/// open. Taking the next step removes the scope from the scopes of this
+/// thread; the steps after it tell each value bound
 /// to the scope with `end` and `teardown`, in the order of binding, and with
 /// [`Teardown::Destroy`] one further step for each of its native requests
 /// destroys it, while with [`Teardown::Forget`] they are left. Both lists
@@ -628,11 +621,9 @@ fn close(
         .chain(std::iter::once(()).flat_map(move |()| closed(registry, end, teardown)))
 }
 
-/// Marks the scope of `registry` closed, removes it from the scopes of this
-/// thread and returns the steps of [`close`] that follow the end of its
-/// lives.
+/// Removes the scope of `registry` from the scopes of this thread and
+/// returns the steps of [`close`] that follow the end of its lives.
 fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box<dyn FnOnce()>> {
-    registry.closed.set(true);
     let _ = SCOPES.try_with(|scopes| {
         scopes
             .borrow_mut()
@@ -810,7 +801,6 @@ fn open() -> Rc<Registry> {
     let registry = Rc::new(Registry {
         id,
         next: Cell::new(0),
-        closed: Cell::new(false),
         entries: RefCell::new(HashMap::new()),
         wake: Arc::new(RetirementWake {
             waker: AtomicWaker::new(),
@@ -832,6 +822,11 @@ impl RequestScope {
     /// The identity of this scope.
     pub(crate) fn id(&self) -> ScopeId {
         ScopeId(self.registry.id)
+    }
+
+    /// This scope as a life of the adapter that belongs to it holds it.
+    pub(crate) fn lives(&self) -> ScopeOfLives {
+        ScopeOfLives::of(&self.registry)
     }
 }
 impl Default for RequestScope {

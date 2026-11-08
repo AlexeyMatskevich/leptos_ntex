@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(request.scope()));\n"
+find = "    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(entered.scope()));\n"
 replace = "    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, None);\n"

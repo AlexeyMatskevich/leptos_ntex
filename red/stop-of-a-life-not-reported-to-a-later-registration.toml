@@ -1,0 +1,12 @@
+about = "Life::report_stops does not call the function that it is given with the cause of a stop of the life before the registration, so a function registered for a life that a panic stopped, or that its constructor ended for the close of its request scope, is not called at its registration"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_function_given_to_report_the_stops_of_a_life::when_a_panic_stopped_the_life::to_is_called_once_with_the_panic",
+    "owner::specs::expect_a_function_given_to_report_the_stops_of_a_life::when_its_constructor_was_given_a_request_scope_dropped_before::to_is_called_once_with_the_close",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        if let Some(cause) = self.0.stopped.get() {\n            report(cause);\n        }\n"
+replace = ""

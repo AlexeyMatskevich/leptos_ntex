@@ -906,7 +906,7 @@ impl StaticRouteGenerator {
         // The synthetic request is registered in the scope that owns the
         // generation, not in a scope opened after it, so closing such a scope
         // does not close the request while the generation renders.
-        let (request, url) = crate::entry::enter_synthetic(owner, &route)
+        let (request, scope, url) = crate::entry::enter_synthetic(owner, &route)
             .map_err(|refusal| StaticPolicyError::Render(refusal.to_string()))?;
         let additional_context = {
             let add_context = additional_context.clone();
@@ -917,16 +917,13 @@ impl StaticRouteGenerator {
             }
         };
 
-        let (life, stream) = Life::rendering(
+        let (life, stream, shared) = Life::rendering(
             app_fn.clone(),
             additional_context,
             async_stream_builder,
             false,
-            Some(owner),
+            Some(scope),
         );
-        let shared = life
-            .shared_context()
-            .expect("build_response creates its root Owner with a shared context");
         let html = life
             .work(async move {
                 let stream = stream.await;

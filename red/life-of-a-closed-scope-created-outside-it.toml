@@ -1,0 +1,19 @@
+about = "Life::install creates a life whose constructor is given a request scope that recorded a teardown in no request scope, so a life created after its scope closed by its drop runs its work and its render, and is cleaned up only when its handle drops"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_the_scope_closed_by_its_drop_before::to_is_ended_by_its_constructor_without_running_its_work",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_the_scope_closed_by_its_drop_before::when_it_is_over_an_owner_with_a_hook::to_is_ended_by_its_constructor_with_that_hook_run",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_the_scope_closed_by_its_drop_before::when_it_keeps_its_tasks::to_is_ended_by_its_constructor_without_running_its_work",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_the_scope_closed_by_its_drop_before::when_it_renders::to_is_ended_by_its_constructor_without_running_its_render",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            scope: scope.filter(|_| teardown != Some(Teardown::Forget)),\n"
+replace = "            scope: scope.filter(|_| teardown.is_none()),\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Some(Teardown::Destroy) => inner.close(),\n"
+replace = "            Some(Teardown::Destroy) => {\n                LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));\n            }\n"

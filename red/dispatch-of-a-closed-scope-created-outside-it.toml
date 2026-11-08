@@ -1,0 +1,17 @@
+about = "Life::install creates a life whose constructor is given a request scope that recorded a teardown in no request scope, so a server function whose middleware closes the request scope in which its request is registered runs its body"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_a_server_function_whose_middleware_closes_its_request_scope::to_answers_500_with_an_empty_body_without_running_its_body",
+    "tests::owner_lifecycle::expect_a_server_function_whose_middleware_closes_its_request_scope::when_the_system_runs_without_a_request_runtime::to_answers_500_with_an_empty_body_without_running_its_body",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            scope: scope.filter(|_| teardown != Some(Teardown::Forget)),\n"
+replace = "            scope: scope.filter(|_| teardown.is_none()),\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Some(Teardown::Destroy) => inner.close(),\n"
+replace = "            Some(Teardown::Destroy) => {\n                LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));\n            }\n"

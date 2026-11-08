@@ -12,5 +12,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "    let request = Request::try_new_in(owner, &synthetic).map_err(NotEntered::Scope)?;\n"
-replace = "    let _ = owner;\n    let request = Request::try_new(&synthetic).map_err(NotEntered::Scope)?;\n"
+find = "        Request::try_new_in(Some(owner), &synthetic).map_err(NotEntered::Scope)?;\n"
+replace = "        Request::try_new_in(None, &synthetic).map_err(NotEntered::Scope)?;\n    let _ = owner;\n"

@@ -1351,3 +1351,172 @@ lets_expect! {
         }
     }
 }
+
+/// Counts the runs of the application code that a fixture gives.
+#[derive(Clone, Default)]
+struct Runs(Arc<AtomicUsize>);
+
+/// What the future of `handle_response_inner` gave at its first poll, which
+/// an `on_cleanup` hook of a page made while a `RequestScope` opened by hand
+/// in the future that a System of `runner` polls was dropped, for a second
+/// page of the native request of that page, and how many times the `app_fn`
+/// of that second page ran. The application registers a `PanicResponse`
+/// that answers `418`; the first poll gives the status of the response and
+/// whether its body is empty, or `None` while it waits.
+fn answered_by_a_cleanup_hook_of_a_page(runner: SystemRuns) -> (Option<(u16, bool)>, usize) {
+    use ntex::http::body::{BodySize, MessageBody as _};
+    super::run_ntex_on(runner, async move {
+        let scope = crate::RequestScope::new();
+        let answered = Arc::new(Mutex::new(None));
+        let runs = Runs::default();
+        let page = {
+            let answered = answered.clone();
+            let runs = runs.clone();
+            move || {
+                let request = expect_context::<crate::Request>();
+                on_cleanup(move || {
+                    let second = {
+                        let runs = runs.clone();
+                        move || {
+                            runs.0.fetch_add(1, Ordering::SeqCst);
+                            "second"
+                        }
+                    };
+                    let mut response = handle_response_inner(
+                        || {},
+                        second,
+                        request.into_inner(),
+                        ntex::http::Payload::None,
+                        ready_body,
+                    );
+                    let mut cx = Context::from_waker(std::task::Waker::noop());
+                    let first_poll = match response.as_mut().poll(&mut cx) {
+                        Poll::Ready(response) => Some((
+                            response.status().as_u16(),
+                            matches!(
+                                response.body().size(),
+                                BodySize::None | BodySize::Empty | BodySize::Sized(0)
+                            ),
+                        )),
+                        Poll::Pending => None,
+                    };
+                    *answered.lock().unwrap() = Some(first_poll);
+                });
+                "first"
+            }
+        };
+        let kept = handle_response_inner(
+            || {},
+            page,
+            test::TestRequest::get()
+                .uri("/")
+                .state(crate::PanicResponse::new(|_| {
+                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
+                }))
+                .to_http_request(),
+            ntex::http::Payload::None,
+            ready_body,
+        )
+        .await;
+        drop(scope);
+        drop(kept);
+        let answered = answered
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the hook of the page ran when its request scope closed");
+        (answered, runs.0.load(Ordering::SeqCst))
+    })
+}
+
+thread_local! {
+    /// The `RequestScope` that the middleware of
+    /// `closed_by_its_middleware` drops.
+    static CLOSED_BY_THE_MIDDLEWARE: std::cell::RefCell<Option<crate::RequestScope>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[server(name = ClosedByItsMiddleware, prefix = "/scope_close", endpoint = "closed_by_its_middleware", server = crate::NtexServerFnBackend)]
+#[middleware(DropsTheRequestScope)]
+async fn closed_by_its_middleware() -> Result<(), ServerFnError> {
+    if let Some(Runs(runs)) = use_context::<Runs>() {
+        runs.fetch_add(1, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// A middleware whose `layer` drops the `RequestScope` that
+/// `CLOSED_BY_THE_MIDDLEWARE` keeps on its thread.
+struct DropsTheRequestScope;
+
+impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
+    for DropsTheRequestScope
+{
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse> {
+        drop(CLOSED_BY_THE_MIDDLEWARE.with(|scope| scope.borrow_mut().take()));
+        inner
+    }
+}
+
+/// The status of the response to a request of `closed_by_its_middleware`
+/// that `handle_server_fns_with_context` dispatches in a `RequestScope`
+/// opened by hand in the future that a System of `runner` polls, which the
+/// middleware of the function drops, whether its body is empty, and how
+/// many times the body of the function ran. The application registers a
+/// `PanicResponse` that answers `418`.
+fn dispatched_after_its_middleware_closed_its_scope(runner: SystemRuns) -> (u16, bool, usize) {
+    super::run_ntex_on(runner, async move {
+        CLOSED_BY_THE_MIDDLEWARE
+            .with(|scope| *scope.borrow_mut() = Some(crate::RequestScope::new()));
+        let runs = Runs::default();
+        let app = test::init_service(
+            ntex::web::App::new()
+                .state(crate::PanicResponse::new(|_| {
+                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
+                }))
+                .service(
+                    ntex::web::resource("/scope_close/closed_by_its_middleware").route(
+                        crate::handle_server_fns_with_context({
+                            let runs = runs.clone();
+                            move || provide_context(runs.clone())
+                        }),
+                    ),
+                ),
+        )
+        .await;
+        let response = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/scope_close/closed_by_its_middleware")
+                .to_request(),
+        )
+        .await;
+        let status = response.status().as_u16();
+        let body = test::read_body(response).await;
+        drop(CLOSED_BY_THE_MIDDLEWARE.with(|scope| scope.borrow_mut().take()));
+        (status, body.is_empty(), runs.0.load(Ordering::SeqCst))
+    })
+}
+
+lets_expect! {
+    expect(answered_by_a_cleanup_hook_of_a_page(runner)) as a_page_that_a_cleanup_hook_renders_while_its_request_scope_closes {
+        let runner = SystemRuns::WithARequestRuntime;
+        to answers_500_with_an_empty_body_without_running_its_app { equal((Some((500, true)), 0)) }
+        when the_system_runs_without_a_request_runtime {
+            let runner = SystemRuns::WithoutARequestRuntime;
+            to answers_500_with_an_empty_body_without_running_its_app { equal((Some((500, true)), 0)) }
+        }
+    }
+
+    expect(dispatched_after_its_middleware_closed_its_scope(runner)) as a_server_function_whose_middleware_closes_its_request_scope {
+        let runner = SystemRuns::WithARequestRuntime;
+        to answers_500_with_an_empty_body_without_running_its_body { equal((500, true, 0)) }
+        when the_system_runs_without_a_request_runtime {
+            let runner = SystemRuns::WithoutARequestRuntime;
+            to answers_500_with_an_empty_body_without_running_its_body { equal((500, true, 0)) }
+        }
+    }
+}

@@ -167,7 +167,7 @@ enum Polled {
 fn polls_of_a_body(stop: Stop) -> Vec<Polled> {
     use ntex::http::body::MessageBody as _;
     let scope = crate::RequestScope::new();
-    let life = Life::root(Tasks::Run, None, Some(scope.id()));
+    let life = Life::root(Tasks::Run, None, Some(scope.lives()));
     let application = Life(life.0.clone());
     let chunks = futures::stream::iter(1..=2).map(move |chunk| {
         if chunk == 2 && matches!(stop, Stop::InTheSecondPoll) {
@@ -259,7 +259,7 @@ impl MessageBody for Counted {
 fn sizes_of_an_attached_body(sizing: Sizing) -> (Result<Vec<BodySize>, Stopped>, usize, bool) {
     use ntex::http::body::MessageBody as _;
     let scope = crate::RequestScope::new();
-    let trunk = Life::root(Tasks::Run, None, Some(scope.id()));
+    let trunk = Life::root(Tasks::Run, None, Some(scope.lives()));
     let life = match sizing {
         Sizing::ScopeOfTheTrunkClosedBefore => trunk.branch(),
         _ => Life(trunk.0.clone()),
@@ -345,7 +345,7 @@ fn woken_by_a_stop(
     before: TrunkBefore,
 ) -> (usize, Option<Stopped>) {
     let scope = crate::RequestScope::new();
-    let trunk = Life::root(Tasks::Run, None, Some(scope.id()));
+    let trunk = Life::root(Tasks::Run, None, Some(scope.lives()));
     let life = match stop {
         StoppedBy::TheCloseOfTheScopeOfItsTrunk | StoppedBy::APanicOfATaskOfItsTrunk => {
             trunk.branch()
@@ -429,7 +429,7 @@ enum Entered {
 /// life closed, and whether it ran its work.
 fn entered_after_the_scope_closed(entered: Entered) -> (Result<(), Stopped>, bool) {
     let scope = crate::RequestScope::new();
-    let life = Life::root(Tasks::Run, None, Some(scope.id()));
+    let life = Life::root(Tasks::Run, None, Some(scope.lives()));
     let branch = life.branch();
     drop(scope);
     let mut ran = false;
@@ -562,7 +562,7 @@ fn markers_of_a_value(
     before: TrunkBefore,
 ) -> (Vec<Option<u8>>, Vec<Option<u8>>) {
     let scope = crate::RequestScope::new();
-    let trunk = Life::root(Tasks::Run, None, Some(scope.id()));
+    let trunk = Life::root(Tasks::Run, None, Some(scope.lives()));
     let nested = trunk
         .enter(|| {
             provide_context(Marker(42));
@@ -651,7 +651,7 @@ enum LifeBefore {
 /// handle of the life, which the caller holds, was dropped after that call.
 fn cleanups_of_a_life(teardown: Teardown, before: LifeBefore) -> (usize, usize) {
     let scope = crate::RequestScope::new();
-    let life = Life::root(Tasks::Run, None, Some(scope.id()));
+    let life = Life::root(Tasks::Run, None, Some(scope.lives()));
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let hook = runs.clone();
     life.enter(move || {
@@ -663,15 +663,46 @@ fn cleanups_of_a_life(teardown: Teardown, before: LifeBefore) -> (usize, usize) 
     if let LifeBefore::StoppedByAPanic = before {
         let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
     }
-    end_lives(
-        ScopeOfLives::open(scope.id()).expect("the scope is open"),
-        teardown,
-    );
+    end_lives(scope.lives(), teardown);
     let at_the_call = runs.load(std::sync::atomic::Ordering::SeqCst);
     drop(life);
     let after_the_drop = runs.load(std::sync::atomic::Ordering::SeqCst);
     drop(scope);
     (at_the_call, after_the_drop)
+}
+
+/// What happened to a life before a function is given to its
+/// [`Life::report_stops`].
+#[derive(Clone, Copy)]
+enum StopBefore {
+    /// Nothing: it runs.
+    Nothing,
+    /// A panic in application code of the life stopped it.
+    APanic,
+    /// Its constructor was given a request scope whose close had recorded
+    /// [`Teardown::Destroy`].
+    TheCloseOfItsScope,
+}
+
+/// The causes with which [`Life::report_stops`] calls the function that it
+/// is given for a life that went as `before` says, by the time it returns.
+fn reported_at_the_registration(before: StopBefore) -> Vec<Stopped> {
+    let scope = crate::RequestScope::new();
+    let lives = scope.lives();
+    let life = match before {
+        StopBefore::Nothing | StopBefore::APanic => Life::root(Tasks::Run, None, Some(lives)),
+        StopBefore::TheCloseOfItsScope => {
+            drop(scope);
+            Life::root(Tasks::Run, None, Some(lives))
+        }
+    };
+    if let StopBefore::APanic = before {
+        let _ = life.enter(|| std::panic::resume_unwind(Box::new("the application fails")));
+    }
+    let reported = Rc::new(RefCell::new(Vec::new()));
+    let report = reported.clone();
+    life.report_stops(move |cause| report.borrow_mut().push(cause));
+    reported.take()
 }
 
 /// How the destructor of [`Destructing`] ends.
@@ -1013,6 +1044,19 @@ lets_expect! {
                 let before = LifeBefore::StoppedByAPanic;
                 to never_runs { equal((0, 0)) }
             }
+        }
+    }
+
+    expect(reported_at_the_registration(before)) as a_function_given_to_report_the_stops_of_a_life {
+        let before = StopBefore::Nothing;
+        to is_not_called_while_the_life_runs { equal(Vec::<Stopped>::new()) }
+        when a_panic_stopped_the_life {
+            let before = StopBefore::APanic;
+            to is_called_once_with_the_panic { equal(vec![Stopped::Panicked]) }
+        }
+        when its_constructor_was_given_a_request_scope_dropped_before {
+            let before = StopBefore::TheCloseOfItsScope;
+            to is_called_once_with_the_close { equal(vec![Stopped::ScopeClosed]) }
         }
     }
 

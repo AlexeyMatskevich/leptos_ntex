@@ -2,7 +2,7 @@
 //! boundaries at which it stops a panic of that code, and the batches of
 //! destructor steps that it runs.
 
-use crate::request::{ScopeId, ScopeOfLives, Teardown};
+use crate::request::{ScopeOfLives, Teardown};
 use hydration_context::SharedContext;
 use leptos::IntoView;
 use leptos::reactive::graph::AnySubscriber;
@@ -114,9 +114,13 @@ impl Boundary {
 /// `on_cleanup` hooks of that Owner when the life ends, as `LifeInner::end`
 /// says. The life ends when its last handle
 /// drops, on the thread that created it, since it is not `Send`, or earlier,
-/// when the request scope that its constructor names closes, as
-/// [`end_lives`] says; its cleanup is `LifeInner::end`. A life whose request
-/// scope closed with [`Teardown::Forget`] before it ended is the exception:
+/// when the request scope that its constructor is given closes, as
+/// [`end_lives`] says; its cleanup is `LifeInner::end`. When the
+/// [`ScopeOfLives`] that its constructor is given has recorded
+/// [`Teardown::Destroy`], the constructor ends the life before it returns,
+/// as `LifeInner::close` says; when it has recorded [`Teardown::Forget`],
+/// the life belongs to no request scope. A life whose request scope closed
+/// with [`Teardown::Forget`] before it ended is the exception:
 /// [`Teardown::Forget`] says what its cleanup does with its root Owner.
 ///
 /// The tasks that [`spawn`] is given for the life go as its [`Tasks`] says.
@@ -128,9 +132,9 @@ impl Boundary {
 /// the life stops it as [`spawn`] says. After that, [`Life::enter`] does not
 /// run its work, and a poll of an [`InLife`] of the life destroys its value
 /// instead of polling it; each returns [`Stopped`]. A life that
-/// [`end_lives`] ends is stopped with [`Stopped::ScopeClosed`] when it is
-/// not stopped yet; after that, [`Life::enter`] of the life does
-/// not run its work, and it and a poll of an [`InLife`] of the life return
+/// [`end_lives`] or its constructor ends is stopped with
+/// [`Stopped::ScopeClosed`] when it is not stopped yet; after that,
+/// [`Life::enter`] of the life does not run its work, and it and a poll of an [`InLife`] of the life return
 /// [`Stopped::ScopeClosed`]. Stopping a life wakes the tasks that last polled
 /// its [`InLife`]s, and the end of a life that is not a branch wakes the
 /// tasks that last polled the [`InLife`]s of its branches. The value of an
@@ -159,8 +163,8 @@ struct LifeInner {
     /// The key of the life in `LIVES`; for a branch, that of its trunk.
     id: u64,
     /// The request scope whose close ends the life, as [`end_lives`] says;
-    /// for a branch, that of its trunk. `None` when the constructor named
-    /// no scope, or one that was not open on this thread then.
+    /// for a branch, that of its trunk. `None` when the constructor was
+    /// given no scope, or one that had recorded [`Teardown::Forget`].
     scope: Option<ScopeOfLives>,
     /// The root Owner, `Some` until `end`; `None` for a branch.
     owner: RefCell<Option<Owner>>,
@@ -256,8 +260,9 @@ impl Drop for Running {
 /// One count of `ENDING`, held on the thread of a life with [`Tasks::Park`]
 /// by [`Life::end`], while it destroys the tasks that the life keeps and
 /// drops its handle, and by `LifeInner::end`, while it destroys those tasks
-/// and cleans up the root Owner of the life; and by [`end_lives`], while it
-/// ends the lives of a request scope.
+/// and cleans up the root Owner of the life; by [`end_lives`], while it
+/// ends the lives of a request scope; and by `LifeInner::close`, while it
+/// ends a life.
 struct Ending;
 
 impl Ending {
@@ -275,7 +280,8 @@ impl Drop for Ending {
 
 impl Life {
     /// The life of a render, over the root Owner that `build_response`
-    /// creates, which the close of `scope` ends as [`end_lives`] says.
+    /// creates, in `scope`, as the documentation of [`Life`] says; with it,
+    /// the future of the render and the shared context of that Owner.
     /// `build_response` of `leptos_integration_utils` 0.8.8 and 0.8.9 runs
     /// `additional_context` and `app_fn` in the first poll of the future that
     /// it returns, not when it is called; the caller polls that future in
@@ -285,21 +291,28 @@ impl Life {
         additional_context: impl FnOnce() + Send + 'static,
         stream_builder: StreamBuilder<IV>,
         supports_ooo: bool,
-        scope: Option<ScopeId>,
-    ) -> (Life, PinnedFuture<PinnedStream<String>>) {
+        scope: Option<ScopeOfLives>,
+    ) -> (
+        Life,
+        PinnedFuture<PinnedStream<String>>,
+        Arc<dyn SharedContext + Send + Sync>,
+    ) {
         let (owner, stream) = {
             let _restore = RestoreOwner::capture();
             build_response(app_fn, additional_context, stream_builder, supports_ooo)
         };
-        (Life::install(owner, Tasks::Run, scope), stream)
+        let shared = owner
+            .shared_context()
+            .expect("build_response gives its root Owner a shared context");
+        (Life::install(owner, Tasks::Run, scope), stream, shared)
     }
 
-    /// A life over a new root Owner with the shared context `shared`, which
-    /// the close of `scope` ends as [`end_lives`] says.
+    /// A life over a new root Owner with the shared context `shared`, in
+    /// `scope`, as the documentation of [`Life`] says.
     pub(crate) fn root(
         tasks: Tasks,
         shared: Option<Arc<dyn SharedContext + Send + Sync>>,
-        scope: Option<ScopeId>,
+        scope: Option<ScopeOfLives>,
     ) -> Life {
         let owner = {
             let _restore = RestoreOwner::capture();
@@ -309,24 +322,26 @@ impl Life {
     }
 
     /// A life over `owner`, which the caller created and no other life
-    /// holds, and which the close of `scope` ends as [`end_lives`] says.
-    /// `owner` keeps its parent and its shared context.
-    pub(crate) fn over(owner: Owner, scope: Option<ScopeId>) -> Life {
+    /// holds, in `scope`, as the documentation of [`Life`] says. `owner`
+    /// keeps its parent and its shared context.
+    pub(crate) fn over(owner: Owner, scope: Option<ScopeOfLives>) -> Life {
         Life::install(owner, Tasks::Run, scope)
     }
 
-    /// Registers a life over `owner` in `LIVES` and provides its key on
-    /// `owner`.
-    fn install(owner: Owner, tasks: Tasks, scope: Option<ScopeId>) -> Life {
+    /// A life over `owner`, in `scope`, as the documentation of [`Life`]
+    /// says, that provides its key on `owner`; a life that this does not
+    /// end is registered in `LIVES`.
+    fn install(owner: Owner, tasks: Tasks, scope: Option<ScopeOfLives>) -> Life {
         let id = NEXT_LIFE.fetch_add(1, Ordering::Relaxed);
         {
             let _restore = RestoreOwner::capture();
             owner.set();
             leptos::context::provide_context(LifeId(id));
         }
+        let teardown = scope.as_ref().and_then(ScopeOfLives::teardown);
         let inner = Rc::new(LifeInner {
             id,
-            scope: scope.and_then(ScopeOfLives::open),
+            scope: scope.filter(|_| teardown != Some(Teardown::Forget)),
             owner: RefCell::new(Some(owner)),
             tasks,
             parked: RefCell::default(),
@@ -336,7 +351,12 @@ impl Life {
             branch_holders: RefCell::default(),
             trunk: None,
         });
-        LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));
+        match teardown {
+            None | Some(Teardown::Forget) => {
+                LIVES.with(|lives| lives.borrow_mut().insert(id, Rc::downgrade(&inner)));
+            }
+            Some(Teardown::Destroy) => inner.close(),
+        }
         Life(inner)
     }
 
@@ -395,15 +415,20 @@ impl Life {
         Life::here()?.life()
     }
 
-    /// Makes `LifeInner::halt` call `report` with each cause that it is
-    /// given for this life: the cause of the stop of the life, and then
-    /// [`Stopped::Panicked`] for each panic, and [`Stopped::ScopeClosed`]
-    /// for each close of its request scope, that finds the life stopped
-    /// already, where the documentation of [`Life`] says that a panic or
-    /// that close stops a life. `report` is called in the call or the poll
-    /// in which the panic is caught or the scope closes, before an
-    /// [`InLife`] of the life destroys its value for that stop.
+    /// Calls `report` with the cause of the stop of this life now, when it
+    /// is stopped, and makes `LifeInner::halt` call it with each cause that
+    /// it is given for this life afterwards: the cause of the stop of the
+    /// life, and then [`Stopped::Panicked`] for each panic, and
+    /// [`Stopped::ScopeClosed`] for each close of its request scope, that
+    /// finds the life stopped already, where the documentation of [`Life`]
+    /// says that a panic or that close stops a life. `LifeInner::halt` calls
+    /// it in the call or the poll in which the panic is caught or the scope
+    /// closes, before an [`InLife`] of the life destroys its value for that
+    /// stop.
     pub(crate) fn report_stops(&self, report: impl Fn(Stopped) + 'static) {
+        if let Some(cause) = self.0.stopped.get() {
+            report(cause);
+        }
         self.0.reports.borrow_mut().push(Box::new(report));
     }
 
@@ -477,11 +502,6 @@ impl Life {
         let parked = std::mem::take(&mut *self.0.parked.borrow_mut());
         drop(parked);
         drop(self);
-    }
-
-    /// The shared context of the root Owner.
-    pub(crate) fn shared_context(&self) -> Option<Arc<dyn SharedContext + Send + Sync>> {
-        self.owner()?.shared_context()
     }
 
     /// `future`, held in this life with the root Owner of the life as its
@@ -617,6 +637,16 @@ impl LifeInner {
         owner.set();
         contained([|| owner.unset_with_forced_cleanup()]);
     }
+
+    /// The end of the life by the close of its request scope with
+    /// [`Teardown::Destroy`]: stops it with [`Stopped::ScopeClosed`] when it
+    /// is not stopped yet, then runs its cleanup, whatever still holds it,
+    /// while it holds an [`Ending`].
+    fn close(&self) {
+        let _ending = Ending::enter();
+        self.halt(Stopped::ScopeClosed);
+        self.end();
+    }
 }
 
 /// Takes the wakers that `holders` keeps and wakes their tasks.
@@ -630,8 +660,8 @@ fn wake(holders: &RefCell<Vec<Weak<Holder>>>) {
 }
 
 /// Records that `scope`, a request scope that closes, closed with
-/// `teardown`, and ends the lives of this thread whose constructor named
-/// that scope while it was open, as `teardown` says:
+/// `teardown`, and ends the lives of this thread whose constructor was given
+/// that scope before this call, as `teardown` says:
 ///
 /// - With [`Teardown::Destroy`], from the last created to the first, each
 ///   life that is not stopped is stopped with [`Stopped::ScopeClosed`], and
@@ -658,8 +688,7 @@ pub(crate) fn end_lives(scope: ScopeOfLives, teardown: Teardown) {
         .unwrap_or_default();
     let _ending = Ending::enter();
     for life in lives {
-        life.halt(Stopped::ScopeClosed);
-        life.end();
+        life.close();
     }
 }
 

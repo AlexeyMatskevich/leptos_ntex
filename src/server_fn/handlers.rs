@@ -127,7 +127,7 @@ async fn dispatch_server_fn(
     let mut service = dispatched(server_fn);
     let request = entered.request();
     let req = entered.http().clone();
-    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(request.scope()));
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(entered.scope()));
     let connection = super::websocket::ConnectionScope::new();
     let stop = connection.stop();
     life.report_stops(move |cause| stop.mark(cause));

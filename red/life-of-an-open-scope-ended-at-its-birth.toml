@@ -1,0 +1,19 @@
+about = "Life::install ends a life whose constructor is given a request scope that recorded no teardown, as for a scope that recorded Teardown::Destroy, so the life runs none of its work"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::to_runs_its_work_and_is_cleaned_up_at_its_drop",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_it_is_over_an_owner_with_a_hook::to_runs_its_work_and_is_cleaned_up_at_its_drop",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_it_keeps_its_tasks::to_runs_its_work_and_is_cleaned_up_at_its_drop",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_it_renders::to_runs_its_render_and_is_cleaned_up_at_its_drop",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            None | Some(Teardown::Forget) => {\n"
+replace = "            Some(Teardown::Forget) => {\n"
+
+[[edit]]
+file = "src/owner.rs"
+find = "            Some(Teardown::Destroy) => inner.close(),\n"
+replace = "            None | Some(Teardown::Destroy) => inner.close(),\n"

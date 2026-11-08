@@ -43,7 +43,7 @@ pub(crate) use reply::{
 use crate::files::{Coding, FileRefusal};
 use crate::owner::{Life, OwnerContextFuture, Tasks};
 use crate::path::RoutePath;
-use crate::request::{Request, RequestAccessError, ScopeId};
+use crate::request::{Request, RequestAccessError, ScopeId, ScopeOfLives};
 use crate::server_fn::NtexExecutor;
 use crate::server_fn::websocket::Requirement;
 use futures::future::LocalBoxFuture;
@@ -459,6 +459,7 @@ impl Admission {
 pub(crate) struct Entered {
     http: HttpRequest,
     request: Request,
+    scope: ScopeOfLives,
 }
 
 impl Entered {
@@ -470,6 +471,12 @@ impl Entered {
     /// The request registered for application code.
     pub(crate) fn request(&self) -> Request {
         self.request.clone()
+    }
+
+    /// The request scope in which [`enter`] registered the request, as a
+    /// life of the adapter that belongs to it holds it.
+    pub(crate) fn scope(&self) -> ScopeOfLives {
+        self.scope.clone()
     }
 
     /// The URL that the Leptos router of a page of the request reads, by
@@ -499,10 +506,11 @@ impl Entered {
 pub(crate) fn enter(req: &HttpRequest) -> Result<Entered, Refusal> {
     process();
     crate::request::ensure_scope();
-    match Request::try_new(req) {
-        Ok(request) => Ok(Entered {
+    match Request::try_new_in(None, req) {
+        Ok((request, scope)) => Ok(Entered {
             http: req.clone(),
             request,
+            scope,
         }),
         Err(error) => {
             report_missing_scope(&error);
@@ -567,9 +575,10 @@ impl std::fmt::Display for NotEntered {
 /// The request that a static render of `route` observes, which
 /// [`static_render_request`](crate::synthetic::static_render_request)
 /// builds, registered in `owner`, the request scope that owns the render,
-/// whichever scope is current on this thread; with it, the URL that the
-/// Leptos router reads for it, [`PageUrl::new`](crate::render::PageUrl::new)
-/// of `route` and the query of that request.
+/// whichever scope is current on this thread; with it, that scope as a life
+/// of the adapter that belongs to it holds it, and the URL that the Leptos
+/// router reads for it, [`PageUrl::new`](crate::render::PageUrl::new) of
+/// `route` and the query of that request.
 ///
 /// # Errors
 ///
@@ -582,11 +591,12 @@ impl std::fmt::Display for NotEntered {
 pub(crate) fn enter_synthetic(
     owner: ScopeId,
     route: &RoutePath,
-) -> Result<(Request, crate::render::PageUrl), NotEntered> {
+) -> Result<(Request, ScopeOfLives, crate::render::PageUrl), NotEntered> {
     let synthetic = crate::synthetic::static_render_request(route).map_err(NotEntered::Target)?;
     let url = crate::render::PageUrl::new(route, synthetic.query_string());
-    let request = Request::try_new_in(owner, &synthetic).map_err(NotEntered::Scope)?;
-    Ok((request, url))
+    let (request, scope) =
+        Request::try_new_in(Some(owner), &synthetic).map_err(NotEntered::Scope)?;
+    Ok((request, scope, url))
 }
 
 /// The methods of a request that a route of the adapter takes.

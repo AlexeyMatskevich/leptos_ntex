@@ -1,0 +1,14 @@
+about = "Life::install keeps the request scope that the constructor is given when that scope recorded Teardown::Forget, so the cleanup of the life leaves its root Owner at the drop of its last handle and runs none of its on_cleanup hooks"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_the_scope_closed_leaving_its_values_before::to_runs_its_work_and_is_cleaned_up_at_its_drop",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_the_scope_closed_leaving_its_values_before::when_it_is_over_an_owner_with_a_hook::to_runs_its_work_and_is_cleaned_up_at_its_drop",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_the_scope_closed_leaving_its_values_before::when_it_keeps_its_tasks::to_runs_its_work_and_is_cleaned_up_at_its_drop",
+    "request::scope_specs::expect_a_life_created_in_a_request_scope::when_the_scope_closed_leaving_its_values_before::when_it_renders::to_runs_its_render_and_is_cleaned_up_at_its_drop",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "            scope: scope.filter(|_| teardown != Some(Teardown::Forget)),\n"
+replace = "            scope,\n"

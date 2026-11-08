@@ -19,5 +19,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        life.halt(Stopped::ScopeClosed);\n        life.end();\n"
-replace = "        if life.halt(Stopped::ScopeClosed) {\n            life.end();\n        }\n"
+find = "        self.halt(Stopped::ScopeClosed);\n        self.end();\n"
+replace = "        if self.halt(Stopped::ScopeClosed) {\n            self.end();\n        }\n"

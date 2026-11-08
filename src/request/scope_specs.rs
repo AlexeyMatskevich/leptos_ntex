@@ -568,10 +568,10 @@ fn live(sent: std::sync::mpsc::Sender<Event>, lives: u8, holder: Holder) -> Run 
         native
             .extensions_mut()
             .insert(AnnouncesItsDrop(sent.clone()));
-        let request = Request::try_new_in(scope, &native).unwrap();
+        let (request, lives) = Request::try_new_in(Some(scope), &native).unwrap();
         std::mem::forget(request.clone());
         let hook = sent.clone();
-        let held = Life::root(Tasks::Run, None, Some(scope));
+        let held = Life::root(Tasks::Run, None, Some(lives));
         let (polled, first_poll) = futures::channel::oneshot::channel::<()>();
         held.enter(move || {
             if let Holder::HandleDroppedAsTheScopeCloses = holder {
@@ -859,6 +859,319 @@ async fn yield_once() {
     .await
 }
 
+/// The constructor of a life of the adapter that a specification calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Born {
+    /// `Life::rendering`, whose render is polled once in `Life::work`.
+    Rendering,
+    /// `Life::root` with `Tasks::Run`.
+    Root,
+    /// `Life::root` with `Tasks::Park`.
+    RootThatKeepsItsTasks,
+    /// `Life::over` an Owner on which an `on_cleanup` hook is registered.
+    Over,
+}
+
+/// What the first work of a life gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    /// It was ready with its output.
+    Done,
+    /// It waits.
+    Waits,
+    /// It returned the cause without running.
+    Refused(crate::owner::Stopped),
+}
+
+/// What became of a life that one of [`Born`] created, as [`newborn`] sees
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Newborn {
+    /// The call of `Life::enter` of its work, or, for [`Born::Rendering`],
+    /// the first poll of `Life::work` of its render.
+    work: Work,
+    /// How many times the application code given to it ran: the work, or
+    /// the `app_fn` of the render.
+    ran: usize,
+    /// How many `on_cleanup` hooks of its root Owner ran by the return of
+    /// its constructor, and in all once its handle was dropped. The work and
+    /// the `app_fn` register one each; for [`Born::Over`], one more is
+    /// registered on the Owner before the constructor.
+    cleanups: (usize, usize),
+}
+
+/// The stream of a render that is ready at once and empty.
+fn rendered_at_once(
+    _: (),
+    _: leptos_integration_utils::BoxedFnOnce<leptos_integration_utils::PinnedStream<String>>,
+    _: bool,
+) -> leptos_integration_utils::PinnedFuture<leptos_integration_utils::PinnedStream<String>> {
+    Box::pin(async {
+        Box::pin(futures::stream::empty()) as leptos_integration_utils::PinnedStream<String>
+    })
+}
+
+/// Creates a life with `born` in `scope`, runs its first work, drops its
+/// handle, and says what became of it.
+fn newborn(scope: ScopeOfLives, born: Born) -> Newborn {
+    use crate::owner::{Life, Tasks};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let ran = Arc::new(AtomicUsize::new(0));
+    let cleanups = Arc::new(AtomicUsize::new(0));
+    let work = {
+        let ran = ran.clone();
+        let cleanups = cleanups.clone();
+        move || {
+            ran.fetch_add(1, SeqCst);
+            leptos::prelude::on_cleanup(move || {
+                cleanups.fetch_add(1, SeqCst);
+            });
+        }
+    };
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let (life, by_return, work) = match born {
+        Born::Rendering => {
+            let (life, render, _) =
+                Life::rendering(work, || {}, rendered_at_once, false, Some(scope));
+            let by_return = cleanups.load(SeqCst);
+            let mut render = life.work(render);
+            let work = match Pin::new(&mut render).poll(&mut cx) {
+                Poll::Ready(Ok(_)) => Work::Done,
+                Poll::Ready(Err(cause)) => Work::Refused(cause),
+                Poll::Pending => Work::Waits,
+            };
+            drop(render);
+            (life, by_return, work)
+        }
+        Born::Root | Born::RootThatKeepsItsTasks | Born::Over => {
+            let life = match born {
+                Born::Root => Life::root(Tasks::Run, None, Some(scope)),
+                Born::RootThatKeepsItsTasks => Life::root(Tasks::Park, None, Some(scope)),
+                _ => {
+                    let owner = leptos::reactive::owner::Owner::new_root(None);
+                    let hook = cleanups.clone();
+                    owner.with(|| {
+                        leptos::prelude::on_cleanup(move || {
+                            hook.fetch_add(1, SeqCst);
+                        });
+                    });
+                    Life::over(owner, Some(scope))
+                }
+            };
+            let by_return = cleanups.load(SeqCst);
+            let work = match life.enter(work) {
+                Ok(()) => Work::Done,
+                Err(cause) => Work::Refused(cause),
+            };
+            (life, by_return, work)
+        }
+    };
+    drop(life);
+    Newborn {
+        work,
+        ran: ran.load(SeqCst),
+        cleanups: (by_return, cleanups.load(SeqCst)),
+    }
+}
+
+/// What became of a life that `born` created in a request scope opened by
+/// hand on this thread that, before the constructor was called, stayed open
+/// for `None` and closed with the teardown of `Some`: by its drop for
+/// [`Teardown::Destroy`], and by [`close`] with [`Teardown::Forget`] for
+/// that teardown.
+fn created_in(closed: Option<Teardown>, born: Born) -> Newborn {
+    let scope = RequestScope::new();
+    let lives = scope.lives();
+    let open = match closed {
+        None => Some(scope),
+        Some(Teardown::Destroy) => {
+            drop(scope);
+            None
+        }
+        Some(Teardown::Forget) => {
+            crate::owner::contained(close(&scope.registry, ScopeEnd::Returned, Teardown::Forget));
+            std::mem::forget(scope);
+            None
+        }
+    };
+    let newborn = newborn(lives, born);
+    drop(open);
+    newborn
+}
+
+/// Where application code of a life of a closing scope runs while the
+/// close ends that life.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reentry {
+    /// An `on_cleanup` hook of its root Owner.
+    Hook,
+    /// The destructor of a context value of its root Owner.
+    ContextValue,
+    /// The destructor of a value that a task that the life keeps, with
+    /// `Tasks::Park`, holds.
+    KeptTask,
+    /// The destructor of the value of a `Life::work` of the life that a
+    /// task that the life keeps holds.
+    ValueOfAKeptTask,
+}
+
+/// A life created where [`Reentry`] says with [`Born`], with what became of
+/// it, or the error of the registration of its request.
+type Reborn = (Reentry, Born, Result<Newborn, RequestAccessError>);
+
+/// Registers a request in `scope` and creates a life with `born` in the
+/// scope of that registration, as a handler of the adapter does, and sends
+/// what became of it.
+struct CreatesALife {
+    scope: ScopeId,
+    at: Reentry,
+    born: Born,
+    sent: std::sync::mpsc::Sender<Reborn>,
+}
+
+impl CreatesALife {
+    fn create(&self) {
+        let native = ntex::web::test::TestRequest::get().to_http_request();
+        let created = Request::try_new_in(Some(self.scope), &native)
+            .map(|(_request, lives)| newborn(lives, self.born));
+        let _ = self.sent.send((self.at, self.born, created));
+    }
+}
+
+/// Does what [`CreatesALife`] does when it is destroyed.
+struct CreatesALifeAsItDrops(CreatesALife);
+
+impl Drop for CreatesALifeAsItDrops {
+    fn drop(&mut self) {
+        self.0.create();
+    }
+}
+
+/// The constructors of the lives that [`created_while_closing`] creates at
+/// each [`Reentry`].
+const BORN_WHILE_CLOSING: [Born; 3] = [Born::Rendering, Born::Root, Born::Over];
+
+/// Creates in the scope of `executor_scope` on this thread, for each
+/// [`Reentry`] and each of [`BORN_WHILE_CLOSING`], a life of the adapter
+/// whose request is registered there and whose handle is never dropped, and
+/// in it the application code that [`Reentry`] names, which does what
+/// [`CreatesALife`] does with that pair.
+fn reentering(sent: std::sync::mpsc::Sender<Reborn>) -> Run {
+    use crate::owner::{Life, Tasks};
+    let scope = executor_scope().unwrap();
+    for at in [
+        Reentry::Hook,
+        Reentry::ContextValue,
+        Reentry::KeptTask,
+        Reentry::ValueOfAKeptTask,
+    ] {
+        for born in BORN_WHILE_CLOSING {
+            let native = ntex::web::test::TestRequest::get().to_http_request();
+            let (_request, lives) = Request::try_new_in(Some(scope), &native).unwrap();
+            let creates = CreatesALife {
+                scope,
+                at,
+                born,
+                sent: sent.clone(),
+            };
+            let life = match at {
+                Reentry::Hook => {
+                    let life = Life::root(Tasks::Run, None, Some(lives));
+                    life.enter(move || leptos::prelude::on_cleanup(move || creates.create()))
+                        .unwrap();
+                    life
+                }
+                Reentry::ContextValue => {
+                    let life = Life::root(Tasks::Run, None, Some(lives));
+                    let value = CreatesALifeAsItDrops(creates);
+                    life.enter(move || leptos::prelude::provide_context(Arc::new(value)))
+                        .unwrap();
+                    life
+                }
+                Reentry::KeptTask => {
+                    let life = Life::root(Tasks::Park, None, Some(lives));
+                    let value = CreatesALifeAsItDrops(creates);
+                    crate::owner::spawn(
+                        Box::pin(async move {
+                            drop(value);
+                        }),
+                        Some(life.place()),
+                    )
+                    .unwrap();
+                    life
+                }
+                Reentry::ValueOfAKeptTask => {
+                    let life = Life::root(Tasks::Park, None, Some(lives));
+                    let value = CreatesALifeAsItDrops(creates);
+                    let held = life.work(async move {
+                        drop(value);
+                    });
+                    crate::owner::spawn(
+                        Box::pin(async move {
+                            let _ = held.await;
+                        }),
+                        Some(life.place()),
+                    )
+                    .unwrap();
+                    life
+                }
+            };
+            std::mem::forget(life);
+        }
+    }
+    ready()
+}
+
+/// The lives that application code of the lives of the scope that `closing`
+/// closes creates in that scope while the close ends them, as
+/// [`reentering`] sets them up, in the order of [`Reentry`] and [`Born`].
+fn created_while_closing(closing: Closing) -> Vec<Reborn> {
+    let (sent, received) = std::sync::mpsc::channel();
+    closes(closing, Box::new(move || reentering(sent)));
+    let mut created = Vec::new();
+    while created.len() < 4 * BORN_WHILE_CLOSING.len() {
+        match received.recv_timeout(DEADLINE) {
+            Ok(reborn) => created.push(reborn),
+            Err(_) => break,
+        }
+    }
+    created.sort_by_key(|(at, born, _)| (*at, *born));
+    created
+}
+
+/// What [`newborn`] sees of a life that its constructor ended for the
+/// close of its scope: its work refused, nothing of it run.
+const ENDED: Newborn = Newborn {
+    work: Work::Refused(crate::owner::Stopped::ScopeClosed),
+    ran: 0,
+    cleanups: (0, 0),
+};
+
+/// What [`newborn`] sees of a life of [`Born::Over`] that its constructor
+/// ended for the close of its scope: its work refused, the hook registered
+/// on its Owner before the constructor run by its return.
+const OVER_ENDED: Newborn = Newborn {
+    work: Work::Refused(crate::owner::Stopped::ScopeClosed),
+    ran: 0,
+    cleanups: (1, 1),
+};
+
+/// [`created_while_closing`] when each of its lives is ended at its birth.
+const EACH_ENDED: [Reborn; 12] = [
+    (Reentry::Hook, Born::Rendering, Ok(ENDED)),
+    (Reentry::Hook, Born::Root, Ok(ENDED)),
+    (Reentry::Hook, Born::Over, Ok(OVER_ENDED)),
+    (Reentry::ContextValue, Born::Rendering, Ok(ENDED)),
+    (Reentry::ContextValue, Born::Root, Ok(ENDED)),
+    (Reentry::ContextValue, Born::Over, Ok(OVER_ENDED)),
+    (Reentry::KeptTask, Born::Rendering, Ok(ENDED)),
+    (Reentry::KeptTask, Born::Root, Ok(ENDED)),
+    (Reentry::KeptTask, Born::Over, Ok(OVER_ENDED)),
+    (Reentry::ValueOfAKeptTask, Born::Rendering, Ok(ENDED)),
+    (Reentry::ValueOfAKeptTask, Born::Root, Ok(ENDED)),
+    (Reentry::ValueOfAKeptTask, Born::Over, Ok(OVER_ENDED)),
+];
+
 /// Binds a value to a scope that has closed.
 fn bound_to_a_closed_scope() -> Result<(), RequestAccessError> {
     let scope = RequestScope::new();
@@ -1142,6 +1455,91 @@ lets_expect! {
         when the_adapter_does_not_find_the_scope_again {
             let next = Next::Nothing;
             to is_kept_by_the_scope { equal(1) }
+        }
+    }
+
+    expect(created_in(closed, born)) as a_life_created_in_a_request_scope {
+        let closed = None;
+        let born = Born::Root;
+        to runs_its_work_and_is_cleaned_up_at_its_drop { equal(Newborn { work: Work::Done, ran: 1, cleanups: (0, 1) }) }
+        when it_keeps_its_tasks {
+            let born = Born::RootThatKeepsItsTasks;
+            to runs_its_work_and_is_cleaned_up_at_its_drop { equal(Newborn { work: Work::Done, ran: 1, cleanups: (0, 1) }) }
+        }
+        when it_renders {
+            let born = Born::Rendering;
+            to runs_its_render_and_is_cleaned_up_at_its_drop { equal(Newborn { work: Work::Done, ran: 1, cleanups: (0, 1) }) }
+        }
+        when it_is_over_an_owner_with_a_hook {
+            let born = Born::Over;
+            to runs_its_work_and_is_cleaned_up_at_its_drop { equal(Newborn { work: Work::Done, ran: 1, cleanups: (0, 2) }) }
+        }
+
+        when the_scope_closed_by_its_drop_before {
+            let closed = Some(Teardown::Destroy);
+            to is_ended_by_its_constructor_without_running_its_work { equal(ENDED) }
+            when it_keeps_its_tasks {
+                let born = Born::RootThatKeepsItsTasks;
+                to is_ended_by_its_constructor_without_running_its_work { equal(ENDED) }
+            }
+            when it_renders {
+                let born = Born::Rendering;
+                to is_ended_by_its_constructor_without_running_its_render { equal(ENDED) }
+            }
+            when it_is_over_an_owner_with_a_hook {
+                let born = Born::Over;
+                to is_ended_by_its_constructor_with_that_hook_run { equal(OVER_ENDED) }
+            }
+        }
+
+        when the_scope_closed_leaving_its_values_before {
+            let closed = Some(Teardown::Forget);
+            to runs_its_work_and_is_cleaned_up_at_its_drop { equal(Newborn { work: Work::Done, ran: 1, cleanups: (0, 1) }) }
+            when it_keeps_its_tasks {
+                let born = Born::RootThatKeepsItsTasks;
+                to runs_its_work_and_is_cleaned_up_at_its_drop { equal(Newborn { work: Work::Done, ran: 1, cleanups: (0, 1) }) }
+            }
+            when it_renders {
+                let born = Born::Rendering;
+                to runs_its_render_and_is_cleaned_up_at_its_drop { equal(Newborn { work: Work::Done, ran: 1, cleanups: (0, 1) }) }
+            }
+            when it_is_over_an_owner_with_a_hook {
+                let born = Born::Over;
+                to runs_its_work_and_is_cleaned_up_at_its_drop { equal(Newborn { work: Work::Done, ran: 1, cleanups: (0, 2) }) }
+            }
+        }
+    }
+
+    expect(created_while_closing(closing)) as a_life_created_in_a_scope_by_a_life_that_its_close_ends {
+        let closing = Closing::Dropped;
+        to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+        when the_scope_is_dropped_while_its_thread_unwinds {
+            let closing = Closing::DroppedWhileUnwinding;
+            to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+        }
+        when it_is_the_scope_of_a_request_runtime_whose_system_returns {
+            let closing = Closing::RuntimeReturns;
+            to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+        }
+        when it_is_the_scope_of_a_request_runtime_whose_root_future_panics {
+            let closing = Closing::RuntimePanics;
+            to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+        }
+        when it_is_a_scope_opened_by_hand_on_a_system_without_request_runtime {
+            let closing = Closing::DroppedOnASystem;
+            to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+        }
+        when it_is_the_scope_the_adapter_opens_on_a_worker {
+            let closing = Closing::WorkerStopped;
+            to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+            when the_system_of_the_worker_is_stopped {
+                let closing = Closing::WorkerOfAStoppedSystem;
+                to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+            }
+            when a_task_of_the_worker_panics {
+                let closing = Closing::WorkerWhoseTaskPanics;
+                to is_ended_by_its_constructor { equal(EACH_ENDED.to_vec()) }
+            }
         }
     }
 

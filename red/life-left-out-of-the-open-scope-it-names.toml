@@ -48,5 +48,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "            scope: scope.and_then(ScopeOfLives::open),\n"
+find = "            scope: scope.filter(|_| teardown != Some(Teardown::Forget)),\n"
 replace = "            scope: {\n                let _ = scope;\n                None\n            },\n"

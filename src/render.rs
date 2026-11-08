@@ -281,7 +281,7 @@ where
     let (meta_context, meta_output) = ServerMetaContext::new();
 
     let req_ctx = entered.request();
-    let scope = req_ctx.scope();
+    let scope = entered.scope();
     let cx = {
         let meta_context = meta_context.clone();
         let res_options = res_options.clone();

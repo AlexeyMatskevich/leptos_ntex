@@ -1,0 +1,11 @@
+about = "Life::report_stops calls the function that it is given with Stopped::Panicked at its registration also for a life that is not stopped"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_a_function_given_to_report_the_stops_of_a_life::to_is_not_called_while_the_life_runs",
+]
+
+[[edit]]
+file = "src/owner.rs"
+find = "        if let Some(cause) = self.0.stopped.get() {\n"
+replace = "        if let Some(cause) = self.0.stopped.get().or(Some(Stopped::Panicked)) {\n"

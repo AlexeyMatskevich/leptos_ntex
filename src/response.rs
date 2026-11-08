@@ -281,21 +281,18 @@ pub(crate) async fn render_page<IV>(
     stream_builder: StreamBuilder<IV>,
     supports_ooo: bool,
     status: fn(Option<StatusCode>) -> Option<StatusCode>,
-    scope: crate::request::ScopeId,
+    scope: crate::request::ScopeOfLives,
 ) -> Reply
 where
     IV: IntoView + 'static,
 {
-    let (life, stream) = Life::rendering(
+    let (life, stream, sc) = Life::rendering(
         app_fn,
         additional_context,
         stream_builder,
         supports_ooo,
         Some(scope),
     );
-    let sc = life
-        .shared_context()
-        .expect("build_response gives the root Owner a shared context");
     let built = life
         .work(async move {
             let prefetches = PrefetchLazyFn::default();

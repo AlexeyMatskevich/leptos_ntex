@@ -1456,7 +1456,7 @@ enum BeforeTheFinish {
 /// answers `418`.
 fn status_of_a_finished_reply(before: BeforeTheFinish) -> u16 {
     let scope = crate::RequestScope::new();
-    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope.id()));
+    let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope.lives()));
     match before {
         BeforeTheFinish::TheLifeRuns => {}
         BeforeTheFinish::APanicStopsTheLife => {

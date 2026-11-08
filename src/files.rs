@@ -772,7 +772,7 @@ fn serve_found(
     };
     let req = entered.http();
     let req_ctx = entered.request();
-    let scope = req_ctx.scope();
+    let scope = entered.scope();
     let res_options = ResponseOptions::default();
     let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope));
     let served = life.enter(|| {
@@ -808,7 +808,7 @@ where
         Err(refusal) => return Reply::refused(refusal, None),
     };
     let req_ctx = entered.request();
-    let scope = req_ctx.scope();
+    let scope = entered.scope();
     let url = match entered.url() {
         Ok(url) => url,
         Err(refusal) => return Reply::refused(refusal, None),

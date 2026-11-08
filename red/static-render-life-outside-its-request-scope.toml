@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "            false,\n            Some(owner),\n"
+find = "            false,\n            Some(scope),\n"
 replace = "            false,\n            None,\n"
