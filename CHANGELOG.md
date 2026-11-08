@@ -961,6 +961,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On Unix, when the static generation of an existing page with one name is
+  keyed, take whether the directory of the page folds ASCII case from a
+  lookup of the page under the opposite ASCII case where that lookup shows
+  it, rather than from a listing of the directory. 0.8.0 listed that
+  directory twice to key the generation. The rustdoc of `ascii_case_rule` in `src/static_routes.rs`
+  gives where the rule is observed.
 - Limit the metadata record of a static page to 1 MiB (1048576 bytes): a
   read of a stored page takes a longer metadata record as damaged, and the
   publication of a page whose metadata record would be longer fails with the

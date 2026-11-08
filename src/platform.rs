@@ -80,7 +80,7 @@ mod imp {
     }
 
     /// The object of a file: its device and its inode.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub(crate) struct Object {
         device: u64,
         inode: u64,
@@ -193,6 +193,13 @@ mod imp {
             let metadata = dir.symlink_metadata(name).ok()?;
             let identity = capability_identity(&metadata);
             let (_, inode) = identity;
+            #[cfg(test)]
+            if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+                crate::checkpoint::observed(
+                    crate::checkpoint::Observed::DirectoryListed,
+                    crate::checkpoint::Key::Object(object),
+                );
+            }
             let mut candidates = dir
                 .entries()
                 .ok()?
@@ -274,7 +281,7 @@ mod imp {
 
     /// The object of a file, of which this target has no value: see
     /// [`object`] and [`capability_object`].
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub(crate) enum Object {}
 
     /// `None`.

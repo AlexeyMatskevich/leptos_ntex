@@ -348,7 +348,9 @@ const fn listed_observed(point: Observed) {
         | Observed::ControlProbedByPath
         | Observed::FileUnserved
         | Observed::DirectoryUnsynced
-        | Observed::InventoryTaken => (),
+        | Observed::InventoryTaken
+        | Observed::DirectoryListed
+        | Observed::CaseRuleNameRead => (),
     }
 }
 const _: fn(Observed) = listed_observed;

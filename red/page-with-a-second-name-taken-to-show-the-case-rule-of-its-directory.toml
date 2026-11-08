@@ -1,0 +1,19 @@
+about = "an entry with a second name is taken to show the case rule of its directory, so the key of the work of a page with a second name takes the rule from the page without a listing of its directory"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_has_a_second_name::to_lists_the_directory_for_its_case_rule_and_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_has_a_second_name::when_the_directory_holds_three_other_entries::to_lists_the_directory_for_its_case_rule_and_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_has_a_second_name::when_the_page_is_in_a_subdirectory::to_lists_the_directory_for_its_case_rule_and_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_has_a_second_name::when_the_page_is_in_a_subdirectory::when_the_directory_holds_three_other_entries::to_lists_the_directory_for_its_case_rule_and_for_the_stored_spelling",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+    if !original.single {
+        return CaseRule::Unknown;
+    }
+'''
+replace = '''
+'''

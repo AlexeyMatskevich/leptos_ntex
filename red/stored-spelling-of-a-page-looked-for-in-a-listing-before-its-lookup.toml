@@ -1,0 +1,61 @@
+about = "the key of the work of a page lists the deepest existing directory of the page for the stored spelling of its last name before it looks that name up there, also when a directory of the page is missing, so the key of a missing page lists that directory a second time"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+os = "linux"
+fails = [
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::to_lists_the_empty_directory_once_for_its_case_rule",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::when_the_directory_holds_three_other_entries::to_reads_one_name_of_the_directory_for_its_case_rule",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::when_the_page_is_in_a_subdirectory::to_lists_the_empty_directory_once_for_its_case_rule",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::when_the_page_is_in_a_subdirectory::when_the_directory_holds_three_other_entries::to_reads_one_name_of_the_directory_for_its_case_rule",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::when_the_directory_of_the_page_is_missing::to_lists_the_empty_directory_once_for_its_case_rule",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_missing::when_the_directory_of_the_page_is_missing::when_the_directory_holds_three_other_entries::to_reads_one_name_of_the_directory_for_its_case_rule",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_page_is_requested_by_its_ascii_case_alias::to_reads_the_directory_as_its_native_names_say",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_page_is_requested_by_its_ascii_case_alias::when_the_directory_holds_three_other_entries::to_reads_the_directory_as_its_native_names_say",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+        let stored = probe
+            .missing
+            .is_empty()
+            .then(|| {
+'''
+replace = '''
+        let stored = Some(())
+            .map(|()| {
+'''
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            let metadata = dir.symlink_metadata(name).ok()?;
+            let identity = capability_identity(&metadata);
+            let (_, inode) = identity;
+            #[cfg(test)]
+            if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+                crate::checkpoint::observed(
+                    crate::checkpoint::Observed::DirectoryListed,
+                    crate::checkpoint::Key::Object(object),
+                );
+            }
+            let mut candidates = dir
+                .entries()
+                .ok()?
+                .flatten()
+'''
+replace = '''
+            #[cfg(test)]
+            if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+                crate::checkpoint::observed(
+                    crate::checkpoint::Observed::DirectoryListed,
+                    crate::checkpoint::Key::Object(object),
+                );
+            }
+            let listed = dir.entries().ok()?;
+            let metadata = dir.symlink_metadata(name).ok()?;
+            let identity = capability_identity(&metadata);
+            let (_, inode) = identity;
+            let mut candidates = listed
+                .flatten()
+'''

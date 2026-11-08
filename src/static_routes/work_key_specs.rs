@@ -303,6 +303,140 @@ fn keep_the_requested_names_below_the_root(
     }
 }
 
+/// Where the page file lies below the site root.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// In the site root.
+    Root,
+    /// In the existing directory `sub` of the site root.
+    Subdirectory,
+    /// In the directory `sub` of the site root, which does not exist.
+    BelowMissing,
+}
+
+/// What the entry `Stored.html` of the directory of the page is.
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Regular,
+    Directory,
+    /// A symlink to a missing `target.html`.
+    Symlink,
+    /// A regular file with the second name `Other.html`.
+    Hardlinked,
+    Missing,
+}
+
+/// The other entries of the directory of the page.
+#[derive(Clone, Copy, Debug)]
+enum Others {
+    None,
+    /// The regular files `w1.html`, `w2.html` and `w3.html`.
+    Three,
+}
+
+/// The spelling of the last name of the page file that the key is taken
+/// for.
+#[derive(Clone, Copy, Debug)]
+enum Request {
+    /// `Stored.html`.
+    Stored,
+    /// `stored.html`.
+    AsciiAlias,
+}
+
+/// What one [`StaticWorkKey::of`] read of the directory of the page, or of
+/// the site root for [`Place::BelowMissing`].
+#[derive(Debug)]
+struct Reads {
+    /// The passes of [`Observed::DirectoryListed`] for the directory.
+    listings: u64,
+    /// The passes of [`Observed::CaseRuleNameRead`] for the directory.
+    rule_names: u64,
+    /// For [`Request::AsciiAlias`], whether the alias names `Stored.html`.
+    names: Option<NativeNames>,
+}
+
+fn reads(place: Place, kind: Kind, others: Others, request: Request) -> Reads {
+    let site = site(false);
+    let dir = match place {
+        Place::Root | Place::BelowMissing => site.dir.clone(),
+        Place::Subdirectory => {
+            let sub = site.dir.join("sub");
+            fs::create_dir(&sub).unwrap();
+            sub
+        }
+    };
+    let entry = dir.join("Stored.html");
+    let mut expected = std::collections::BTreeSet::new();
+    match kind {
+        Kind::Regular => fs::write(&entry, "stored").unwrap(),
+        Kind::Directory => fs::create_dir(&entry).unwrap(),
+        Kind::Symlink => symlink("target.html", &entry).unwrap(),
+        Kind::Hardlinked => {
+            fs::write(&entry, "stored").unwrap();
+            fs::hard_link(&entry, dir.join("Other.html")).unwrap();
+            expected.insert("Other.html");
+        }
+        Kind::Missing => {}
+    }
+    if !matches!(kind, Kind::Missing) {
+        expected.insert("Stored.html");
+    }
+    if matches!(others, Others::Three) {
+        for name in ["w1.html", "w2.html", "w3.html"] {
+            fs::write(dir.join(name), name).unwrap();
+            expected.insert(name);
+        }
+    }
+    let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
+    let listed = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        listed,
+        expected.into_iter().map(str::to_owned).collect(),
+        "the directory of the fixture holds the entries of its row"
+    );
+    let requested = match request {
+        Request::Stored => "Stored.html",
+        Request::AsciiAlias => "stored.html",
+    };
+    let names =
+        matches!(request, Request::AsciiAlias).then(|| same_entry(&dir, "Stored.html", requested));
+    let page = match place {
+        Place::Root => PathBuf::from(requested),
+        Place::Subdirectory | Place::BelowMissing => Path::new("sub").join(requested),
+    };
+    let object = crate::platform::object(&fs::metadata(&dir).unwrap()).unwrap();
+    let listings = crate::checkpoint::watch(Observed::DirectoryListed, Key::Object(object));
+    let rule_names = crate::checkpoint::watch(Observed::CaseRuleNameRead, Key::Object(object));
+    key(&root, page);
+    Reads {
+        listings: listings.passes(),
+        rule_names: rule_names.passes(),
+        names,
+    }
+}
+
+/// One listing of the directory, with no name read for its case rule where
+/// the alias names `Stored.html`, and one name where it names a missing
+/// entry.
+fn read_as_the_native_names_say(actual: &Reads) -> AssertionResult {
+    let expected = match actual.names {
+        Some(NativeNames::Equivalent) => (1, 0),
+        Some(NativeNames::Distinct) => (1, 1),
+        None => panic!("the fixture measures the names of an alias request"),
+    };
+    if (actual.listings, actual.rule_names) == expected {
+        Ok(())
+    } else {
+        Err(AssertionError::new(vec![format!(
+            "expected {expected:?} listings and case rule names; actual {actual:?}"
+        )]))
+    }
+}
+
 lets_expect! {
     expect(observe(entry, spelling, seeded)) as static_work_entry_key {
         let entry = Entry::Regular;
@@ -378,5 +512,169 @@ lets_expect! {
     }
     expect(observe_non_directory_parent()) as static_work_entry_key_lookup_error {
         to keeps_the_requested_names_below_the_site_root { keep_the_requested_names_below_the_root }
+    }
+    expect(reads(place, kind, others, request)) as the_directory_reads_of_a_static_work_key {
+        let place = Place::Root;
+        let kind = Kind::Regular;
+        let others = Others::None;
+        let request = Request::Stored;
+
+        to lists_the_directory_only_for_the_stored_spelling {
+            have(listings) equal(1),
+            have(rule_names) equal(0)
+        }
+        when the_directory_holds_three_other_entries {
+            let others = Others::Three;
+            to lists_the_directory_only_for_the_stored_spelling {
+                have(listings) equal(1),
+                have(rule_names) equal(0)
+            }
+        }
+        when the_page_is_in_a_subdirectory {
+            let place = Place::Subdirectory;
+            to lists_the_directory_only_for_the_stored_spelling {
+                have(listings) equal(1),
+                have(rule_names) equal(0)
+            }
+            when the_directory_holds_three_other_entries {
+                let others = Others::Three;
+                to lists_the_directory_only_for_the_stored_spelling {
+                    have(listings) equal(1),
+                    have(rule_names) equal(0)
+                }
+            }
+        }
+        when the_page_is_requested_by_its_ascii_case_alias {
+            let request = Request::AsciiAlias;
+            to reads_the_directory_as_its_native_names_say { read_as_the_native_names_say }
+            when the_directory_holds_three_other_entries {
+                let others = Others::Three;
+                to reads_the_directory_as_its_native_names_say { read_as_the_native_names_say }
+            }
+        }
+        when the_entry_is_a_directory {
+            let kind = Kind::Directory;
+            to lists_the_directory_only_for_the_stored_spelling {
+                have(listings) equal(1),
+                have(rule_names) equal(0)
+            }
+            when the_directory_holds_three_other_entries {
+                let others = Others::Three;
+                to lists_the_directory_only_for_the_stored_spelling {
+                    have(listings) equal(1),
+                    have(rule_names) equal(0)
+                }
+            }
+            when the_page_is_in_a_subdirectory {
+                let place = Place::Subdirectory;
+                to lists_the_directory_only_for_the_stored_spelling {
+                    have(listings) equal(1),
+                    have(rule_names) equal(0)
+                }
+                when the_directory_holds_three_other_entries {
+                    let others = Others::Three;
+                    to lists_the_directory_only_for_the_stored_spelling {
+                        have(listings) equal(1),
+                        have(rule_names) equal(0)
+                    }
+                }
+            }
+        }
+        when the_entry_is_a_symlink {
+            let kind = Kind::Symlink;
+            to lists_the_directory_only_for_the_stored_spelling {
+                have(listings) equal(1),
+                have(rule_names) equal(0)
+            }
+            when the_directory_holds_three_other_entries {
+                let others = Others::Three;
+                to lists_the_directory_only_for_the_stored_spelling {
+                    have(listings) equal(1),
+                    have(rule_names) equal(0)
+                }
+            }
+            when the_page_is_in_a_subdirectory {
+                let place = Place::Subdirectory;
+                to lists_the_directory_only_for_the_stored_spelling {
+                    have(listings) equal(1),
+                    have(rule_names) equal(0)
+                }
+                when the_directory_holds_three_other_entries {
+                    let others = Others::Three;
+                    to lists_the_directory_only_for_the_stored_spelling {
+                        have(listings) equal(1),
+                        have(rule_names) equal(0)
+                    }
+                }
+            }
+        }
+        when the_entry_has_a_second_name {
+            let kind = Kind::Hardlinked;
+            to lists_the_directory_for_its_case_rule_and_for_the_stored_spelling {
+                have(listings) equal(2),
+                have(rule_names) equal(2)
+            }
+            when the_directory_holds_three_other_entries {
+                let others = Others::Three;
+                to lists_the_directory_for_its_case_rule_and_for_the_stored_spelling {
+                    have(listings) equal(2)
+                }
+            }
+            when the_page_is_in_a_subdirectory {
+                let place = Place::Subdirectory;
+                to lists_the_directory_for_its_case_rule_and_for_the_stored_spelling {
+                    have(listings) equal(2),
+                    have(rule_names) equal(2)
+                }
+                when the_directory_holds_three_other_entries {
+                    let others = Others::Three;
+                    to lists_the_directory_for_its_case_rule_and_for_the_stored_spelling {
+                        have(listings) equal(2)
+                    }
+                }
+            }
+        }
+        when the_entry_is_missing {
+            let kind = Kind::Missing;
+            to lists_the_empty_directory_once_for_its_case_rule {
+                have(listings) equal(1),
+                have(rule_names) equal(0)
+            }
+            when the_directory_holds_three_other_entries {
+                let others = Others::Three;
+                to reads_one_name_of_the_directory_for_its_case_rule {
+                    have(listings) equal(1),
+                    have(rule_names) equal(1)
+                }
+            }
+            when the_page_is_in_a_subdirectory {
+                let place = Place::Subdirectory;
+                to lists_the_empty_directory_once_for_its_case_rule {
+                    have(listings) equal(1),
+                    have(rule_names) equal(0)
+                }
+                when the_directory_holds_three_other_entries {
+                    let others = Others::Three;
+                    to reads_one_name_of_the_directory_for_its_case_rule {
+                        have(listings) equal(1),
+                        have(rule_names) equal(1)
+                    }
+                }
+            }
+            when the_directory_of_the_page_is_missing {
+                let place = Place::BelowMissing;
+                to lists_the_empty_directory_once_for_its_case_rule {
+                    have(listings) equal(1),
+                    have(rule_names) equal(0)
+                }
+                when the_directory_holds_three_other_entries {
+                    let others = Others::Three;
+                    to reads_one_name_of_the_directory_for_its_case_rule {
+                        have(listings) equal(1),
+                        have(rule_names) equal(1)
+                    }
+                }
+            }
+        }
     }
 }

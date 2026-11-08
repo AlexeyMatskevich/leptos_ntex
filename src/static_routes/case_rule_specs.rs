@@ -29,9 +29,9 @@ fn observed_with_only(name: &str, through: Through) -> CaseRule {
         Through::TheCapability => {
             let dir =
                 cap_std::fs::Dir::open_ambient_dir(&*root, cap_std::ambient_authority()).unwrap();
-            observe_case_rule(&Listing::Held(&dir))
+            observe_case_rule(&Listing::Held(&dir), None)
         }
-        Through::ThePath => observe_case_rule(&Listing::Path(&root)),
+        Through::ThePath => observe_case_rule(&Listing::Path(&root), None),
     }
 }
 

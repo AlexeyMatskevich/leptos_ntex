@@ -1,0 +1,26 @@
+about = "the key of the work of a page takes the case rule of the directory of the page from a listing of the directory also when the page names an existing entry of it with one name, so the key lists that directory for the rule and again for the stored spelling of the page"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_directory_holds_three_other_entries::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_page_is_in_a_subdirectory::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_page_is_in_a_subdirectory::when_the_directory_holds_three_other_entries::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_a_directory::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_a_directory::when_the_directory_holds_three_other_entries::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_a_directory::when_the_page_is_in_a_subdirectory::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_a_directory::when_the_page_is_in_a_subdirectory::when_the_directory_holds_three_other_entries::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_a_symlink::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_a_symlink::when_the_directory_holds_three_other_entries::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_a_symlink::when_the_page_is_in_a_subdirectory::to_lists_the_directory_only_for_the_stored_spelling",
+    "static_routes::work_key_specs::expect_the_directory_reads_of_a_static_work_key::when_the_entry_is_a_symlink::when_the_page_is_in_a_subdirectory::when_the_directory_holds_three_other_entries::to_lists_the_directory_only_for_the_stored_spelling",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+            probe.missing.is_empty().then_some(name),
+'''
+replace = '''
+            None,
+'''

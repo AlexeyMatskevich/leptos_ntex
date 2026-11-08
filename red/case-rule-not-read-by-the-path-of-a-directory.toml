@@ -8,11 +8,8 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = '''
-            Self::Path(dir) => fs::read_dir(dir)?
-                .flatten()
+                Box::new(fs::read_dir(dir)?.flatten().map(|entry| entry.file_name()))
 '''
 replace = '''
-            Self::Path(dir) => fs::read_dir(dir)?
-                .take(0)
-                .flatten()
+                Box::new(fs::read_dir(dir)?.take(0).flatten().map(|entry| entry.file_name()))
 '''

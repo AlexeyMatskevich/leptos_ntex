@@ -33,6 +33,9 @@ pub(crate) enum Key {
     Path(PathBuf),
     /// The address of a value, as [`Key::address`] takes it.
     Address(usize),
+    /// The object of a file, as [`crate::platform::object`] and
+    /// [`crate::platform::capability_object`] read it.
+    Object(crate::platform::Object),
 }
 
 impl Key {
@@ -174,6 +177,13 @@ pub(crate) enum Observed {
     /// An inventory of the entries below a site root starts; the key is the
     /// [`Key::address`] of the directory of the site root.
     InventoryTaken,
+    /// A listing of a directory, for its case rule or for the stored
+    /// spelling of an entry of it, starts; the key is the [`Key::Object`] of
+    /// the directory.
+    DirectoryListed,
+    /// The listing of a directory for its case rule hands out the name of
+    /// an entry; the key is the [`Key::Object`] of the directory.
+    CaseRuleNameRead,
 }
 
 /// Passes `step` for `key`: runs the first action armed there, if any.

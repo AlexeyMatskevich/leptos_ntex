@@ -347,7 +347,11 @@ impl StaticWorkKey {
             .rev()
             .map(|(_, dir)| dir)
             .chain([directory.dir()]);
-        let rule = ascii_case_rule(inside, directory.canonical());
+        let rule = ascii_case_rule(
+            probe.missing.is_empty().then_some(name),
+            inside,
+            directory.canonical(),
+        );
         let stored = probe
             .missing
             .is_empty()
@@ -449,8 +453,11 @@ fn is_single_entry(metadata: &fs::Metadata) -> bool {
 /// directory above `root`, the canonical path of the root, by its path. A
 /// directory on another device than the directory before it ends the walk
 /// with [`CaseRule::Unknown`]: a mounted root follows the rule of its own
-/// volume, not of the directory that holds its name.
+/// volume, not of the directory that holds its name. When the metadata of
+/// the first directory of `inside` reads, the entry `entry`, when it is
+/// given, is observed there before the listing of the directory.
 fn ascii_case_rule<'a>(
+    mut entry: Option<&std::ffi::OsStr>,
     inside: impl Iterator<Item = &'a cap_std::fs::Dir>,
     root: &Path,
 ) -> CaseRule {
@@ -465,13 +472,14 @@ fn ascii_case_rule<'a>(
         true
     };
     for dir in inside {
+        let entry = entry.take();
         let Ok(metadata) = dir.dir_metadata() else {
             continue;
         };
         if !on(crate::platform::capability_device(&metadata)) {
             return CaseRule::Unknown;
         }
-        match observe_case_rule(&Listing::Held(dir)) {
+        match observe_case_rule(&Listing::Held(dir), entry) {
             CaseRule::Unknown => {}
             rule => return rule,
         }
@@ -483,7 +491,7 @@ fn ascii_case_rule<'a>(
                 if !on(crate::platform::device(&metadata)) {
                     return CaseRule::Unknown;
                 }
-                match observe_case_rule(&Listing::Path(&dir)) {
+                match observe_case_rule(&Listing::Path(&dir), None) {
                     CaseRule::Unknown => {}
                     rule => return rule,
                 }
@@ -502,7 +510,7 @@ enum Listing<'a> {
     Path(&'a Path),
 }
 
-/// What [`observe_case_rule`] reads of one entry of a directory.
+/// What [`case_witness`] reads of one entry of a directory.
 struct Status {
     identity: crate::platform::EntryIdentity,
     /// Whether the entry is a directory or a file with one name.
@@ -511,18 +519,35 @@ struct Status {
 
 impl Listing<'_> {
     /// The names of the entries of the directory.
-    fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
-        Ok(match self {
-            Self::Held(dir) => dir
-                .entries()?
-                .flatten()
-                .map(|entry| entry.file_name())
-                .collect(),
-            Self::Path(dir) => fs::read_dir(dir)?
-                .flatten()
-                .map(|entry| entry.file_name())
-                .collect(),
-        })
+    fn names(&self) -> io::Result<Box<dyn Iterator<Item = std::ffi::OsString>>> {
+        #[cfg(test)]
+        let object = self.object();
+        #[cfg(test)]
+        if let Some(object) = object {
+            crate::checkpoint::observed(Observed::DirectoryListed, Key::Object(object));
+        }
+        let names: Box<dyn Iterator<Item = std::ffi::OsString>> = match self {
+            Self::Held(dir) => Box::new(dir.entries()?.flatten().map(|entry| entry.file_name())),
+            Self::Path(dir) => {
+                Box::new(fs::read_dir(dir)?.flatten().map(|entry| entry.file_name()))
+            }
+        };
+        #[cfg(test)]
+        let names = Box::new(names.inspect(move |_| {
+            if let Some(object) = object {
+                crate::checkpoint::observed(Observed::CaseRuleNameRead, Key::Object(object));
+            }
+        }));
+        Ok(names)
+    }
+
+    /// The object of the directory.
+    #[cfg(test)]
+    fn object(&self) -> Option<crate::platform::Object> {
+        match self {
+            Self::Held(dir) => crate::platform::capability_object(&dir.dir_metadata().ok()?),
+            Self::Path(dir) => crate::platform::object(&fs::symlink_metadata(dir).ok()?),
+        }
     }
 
     /// The [`Status`] of the entry `name`, without following a symlink.
@@ -547,42 +572,62 @@ impl Listing<'_> {
     }
 }
 
-fn observe_case_rule(dir: &Listing<'_>) -> CaseRule {
+/// The [`CaseRule`] that [`case_witness`] gives of `entry`, when it is given
+/// and that rule is not [`CaseRule::Unknown`]; otherwise the first rule other
+/// than `Unknown` that `case_witness` gives of a name of the listing of
+/// `dir`, which is read up to that name, and `Unknown` when there is none.
+fn observe_case_rule(dir: &Listing<'_>, entry: Option<&std::ffi::OsStr>) -> CaseRule {
+    if let Some(rule) = entry
+        .map(|entry| case_witness(dir, entry))
+        .filter(|rule| *rule != CaseRule::Unknown)
+    {
+        return rule;
+    }
     let Ok(names) = dir.names() else {
         return CaseRule::Unknown;
     };
-    for name in names {
-        if is_transient_publication_name(&name) {
-            continue;
-        }
-        let Some(swapped) = swap_ascii_case(&name) else {
-            continue;
-        };
-        let Ok(original) = dir.status(&name) else {
-            continue;
-        };
-        if !original.single {
-            continue;
-        }
-        let swapped = dir.status(&swapped);
-        // The entry must outlive both lookups: a removal in between would
-        // make a missing swapped name look like a case-distinct namespace.
-        let Ok(retained) = dir.status(&name) else {
-            continue;
-        };
-        if retained.identity != original.identity {
-            continue;
-        }
-        match swapped {
-            Ok(alias) if alias.identity == original.identity => {
-                return CaseRule::Folds;
-            }
-            Ok(_) => return CaseRule::Distinct,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return CaseRule::Distinct,
-            Err(_) => continue,
-        }
+    names
+        .map(|name| case_witness(dir, &name))
+        .find(|rule| *rule != CaseRule::Unknown)
+        .unwrap_or(CaseRule::Unknown)
+}
+
+/// The [`CaseRule`] that the entry `name` of `dir` shows:
+/// [`CaseRule::Folds`] when the lookup of `name` under the opposite ASCII
+/// case finds the entry, and [`CaseRule::Distinct`] when it finds another
+/// entry or none. [`CaseRule::Unknown`] when `name` is a staging name or has
+/// no ASCII letter, when the entry is neither a directory nor a file with one
+/// name, when a lookup of `name` fails or finds another entry after that
+/// lookup than before it, and when that lookup fails with another error than
+/// [`io::ErrorKind::NotFound`].
+fn case_witness(dir: &Listing<'_>, name: &std::ffi::OsStr) -> CaseRule {
+    if is_transient_publication_name(name) {
+        return CaseRule::Unknown;
     }
-    CaseRule::Unknown
+    let Some(swapped) = swap_ascii_case(name) else {
+        return CaseRule::Unknown;
+    };
+    let Ok(original) = dir.status(name) else {
+        return CaseRule::Unknown;
+    };
+    if !original.single {
+        return CaseRule::Unknown;
+    }
+    let swapped = dir.status(&swapped);
+    // The entry must outlive both lookups: a removal in between would
+    // make a missing swapped name look like a case-distinct namespace.
+    let Ok(retained) = dir.status(name) else {
+        return CaseRule::Unknown;
+    };
+    if retained.identity != original.identity {
+        return CaseRule::Unknown;
+    }
+    match swapped {
+        Ok(alias) if alias.identity == original.identity => CaseRule::Folds,
+        Ok(_) => CaseRule::Distinct,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => CaseRule::Distinct,
+        Err(_) => CaseRule::Unknown,
+    }
 }
 
 impl StaticRuntime {
