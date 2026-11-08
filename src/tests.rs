@@ -773,6 +773,7 @@ pub(crate) fn temp_site_root(name: &str) -> TempSiteRoot {
 
 mod answer_destruction;
 mod connection_lifetime;
+mod environment;
 mod executor;
 mod file_fallback;
 mod method_ownership;

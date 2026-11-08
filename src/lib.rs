@@ -6,6 +6,7 @@
 pub mod config;
 mod diag;
 mod entry;
+mod environment;
 pub mod extract;
 pub mod files;
 mod fs_boundary;

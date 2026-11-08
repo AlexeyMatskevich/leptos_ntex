@@ -1127,10 +1127,11 @@ fn misses_without_a_scope(used_up: UsedUp) -> Unowned {
                 let answer = runtime
                     .render(
                         Demand::Request,
+                        leptos_router::Method::Get,
                         options(&site),
                         ArtifactPath::from(PAGE),
                         move || app_fn(),
-                        || {},
+                        crate::environment::AppContext::new(|| {}),
                         regenerate.clone(),
                     )
                     .await;
@@ -1230,10 +1231,11 @@ fn render_request(scopes: Scopes, render: Render) -> RenderRequest {
                 runtime
                     .render(
                         Demand::Request,
+                        leptos_router::Method::Get,
                         options(&site),
                         ArtifactPath::from(PAGE),
                         move || app_fn(),
-                        || {},
+                        crate::environment::AppContext::new(|| {}),
                         regenerate,
                     )
                     .await
@@ -1607,6 +1609,7 @@ fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<String>) 
         let mut render = Box::pin(StaticRouteGenerator::render_route(
             RoutePath::canonical(PAGE).unwrap(),
             scope.id(),
+            leptos_router::Method::Get,
             || {
                 view! {
                     <Suspense fallback=|| "loading">
@@ -1614,12 +1617,12 @@ fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<String>) 
                     </Suspense>
                 }
             },
-            move || {
+            crate::environment::AppContext::new(move || {
                 let counted = counted.clone();
                 on_cleanup(move || {
                     counted.fetch_add(1, Ordering::SeqCst);
                 });
-            },
+            }),
         ));
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(

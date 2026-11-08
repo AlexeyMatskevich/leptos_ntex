@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "        SsrMode::InOrder => in_order_route(additional_context_and_method, app_fn, method),\n"
+find = "        SsrMode::InOrder => in_order_route(additional_context, app_fn, method, provided),\n"
 replace = ""

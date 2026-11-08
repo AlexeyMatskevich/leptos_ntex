@@ -5,17 +5,18 @@
 //! generator and the file-fallback handler.
 
 use futures::{StreamExt, stream::once};
-use leptos::{IntoView, context::provide_context, hydration::IslandsRouterNavigation};
+use leptos::IntoView;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_meta::ServerMetaContext;
-use leptos_router::{Method, SsrMode, components::provide_server_redirect, location::RequestUrl};
+use leptos_router::{Method, SsrMode};
+use ntex::http::StatusCode;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
 use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply};
+use crate::environment::{AppContext, Environment, PageMethod, RouteMethod};
 use crate::path::{PathRefusal, RoutePath};
-use crate::request::Request;
-use crate::response::{ResponseOptions, redirect};
+use crate::response::ResponseOptions;
 
 /// The URL that the Leptos router of a page reads: `http://leptos`, then a
 /// [`RoutePath`], then `?` and a query when the query is not empty.
@@ -53,26 +54,6 @@ impl PageUrl {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-/// Provides the contexts of a render of the request `req`, whose URL, as
-/// the Leptos router reads it, is `url`.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the adapter provides the URL of a page here"
-)]
-pub(crate) fn provide_contexts(
-    url: &PageUrl,
-    req: Request,
-    meta_context: &ServerMetaContext,
-    res_options: &ResponseOptions,
-) {
-    provide_context(RequestUrl::new(url.as_str()));
-    provide_context(meta_context.clone());
-    provide_context(res_options.clone());
-    provide_context(req);
-    provide_server_redirect(redirect);
-    leptos::nonce::provide_nonce();
 }
 
 pub(crate) fn async_stream_builder<IV>(
@@ -134,11 +115,13 @@ where
 }
 
 /// The route of a page for `method`: its handler renders `app_fn` with
-/// `additional_context` through `stream_builder`.
+/// `additional_context` through `stream_builder`, with the method that
+/// `provided` gives for `method`.
 #[allow(clippy::type_complexity)]
 fn handle_response<IV, Err>(
     method: Method,
-    additional_context: impl Fn() + 'static + Clone + Send,
+    provided: RouteMethod,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     stream_builder: fn(
         IV,
@@ -153,7 +136,15 @@ where
     let handler = move |admission: Admission, ()| {
         let add_context = additional_context.clone();
         let app_fn = app_fn.clone();
-        page(add_context, app_fn, admission.enter(), stream_builder)
+        page(
+            admission.enter(),
+            app_fn,
+            add_context,
+            stream_builder,
+            provided.of(method),
+            ResponseOptions::default(),
+            std::convert::identity,
+        )
     };
     crate::entry::route::<Err, _, _, _>(Methods::of(method), move || handler)
 }
@@ -217,7 +208,7 @@ where
 /// dropping it on another thread panics. In particular, do **not**
 /// `tokio::spawn` it or move it onto a foreign runtime's thread pool, despite
 /// the `Send` type that the `leptos_axum::handle_response_inner` shape invites.
-/// The managed [`Request`] context can be moved independently; that does not
+/// The managed [`Request`](crate::Request) context can be moved independently; that does not
 /// make this future's captured native request transferable.
 #[allow(clippy::type_complexity)]
 pub fn handle_response_inner<IV>(
@@ -241,28 +232,36 @@ where
         body,
         move |req, ()| {
             page(
-                additional_context,
-                app_fn,
                 crate::entry::enter(&req),
+                app_fn,
+                AppContext::new(additional_context),
                 stream_builder,
+                PageMethod::UNROUTED,
+                ResponseOptions::default(),
+                std::convert::identity,
             )
         },
     )))
 }
 
 /// The reply of the page that `app_fn` renders for the request that
-/// `entered` admitted, or the reply of the refusal of its admission or of
-/// its URL by `Entered::url`.
+/// `entered` admitted, in the [`Environment::Page`] of that request with
+/// `method` and `res_options`, with the status that `status` makes of the
+/// status set there; or the reply of the refusal of its admission or of its
+/// URL by `Entered::url`.
 #[allow(clippy::type_complexity)]
-async fn page<IV>(
-    additional_context: impl FnOnce() + 'static + Send,
-    app_fn: impl FnOnce() -> IV + Send + 'static,
+pub(crate) async fn page<IV>(
     entered: Result<Entered, Refusal>,
+    app_fn: impl FnOnce() -> IV + Send + 'static,
+    additional_context: AppContext<impl FnOnce() + 'static + Send>,
     stream_builder: fn(
         IV,
         BoxedFnOnce<PinnedStream<String>>,
         bool,
     ) -> PinnedFuture<PinnedStream<String>>,
+    method: PageMethod,
+    res_options: ResponseOptions,
+    status: fn(Option<StatusCode>) -> Option<StatusCode>,
 ) -> Reply
 where
     IV: IntoView + 'static,
@@ -275,33 +274,28 @@ where
         Ok(url) => url,
         Err(refusal) => return Reply::refused(refusal, None),
     };
-    let is_island_router_navigation =
+    let islands_navigation =
         cfg!(feature = "islands-router") && entered.http().headers().contains_key("Islands-Router");
-    let res_options = ResponseOptions::default();
     let (meta_context, meta_output) = ServerMetaContext::new();
 
-    let req_ctx = entered.request();
     let scope = entered.scope();
-    let cx = {
-        let meta_context = meta_context.clone();
-        let res_options = res_options.clone();
-        move || {
-            provide_contexts(&url, req_ctx, &meta_context, &res_options);
-            additional_context();
-            if is_island_router_navigation {
-                provide_context(IslandsRouterNavigation);
-            }
-        }
+    let environment = Environment::Page {
+        url,
+        request: entered.request(),
+        meta: meta_context,
+        options: res_options.clone(),
+        method,
+        islands_navigation,
     };
 
     crate::response::render_page(
         app_fn,
         meta_output,
-        cx,
+        move || environment.provide(additional_context),
         res_options,
         stream_builder,
-        !is_island_router_navigation,
-        std::convert::identity,
+        !islands_navigation,
+        status,
         scope,
     )
     .await
@@ -317,7 +311,7 @@ where
 ///
 /// ## Provided Context Types
 /// - [`ResponseOptions`]
-/// - [`Request`]
+/// - [`Request`](crate::Request)
 /// - [`ServerMetaContext`]
 ///
 /// # Panics
@@ -407,7 +401,13 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    stream_route(additional_context, app_fn, method).into_route()
+    stream_route(
+        AppContext::new(additional_context),
+        app_fn,
+        method,
+        RouteMethod::BUILDER,
+    )
+    .into_route()
 }
 
 /// The route of [`render_app_to_stream_with_context`].
@@ -421,15 +421,16 @@ where
     )
 )]
 pub(crate) fn stream_route<IV, Err>(
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
+    provided: RouteMethod,
 ) -> Bound<Err>
 where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    stream_route_replacing_blocks(additional_context, app_fn, method, false)
+    stream_route_replacing_blocks(additional_context, app_fn, method, false, provided)
 }
 
 /// Variant of [`render_app_to_stream_with_context`] that additionally
@@ -458,7 +459,14 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    stream_route_replacing_blocks(additional_context, app_fn, method, replace_blocks).into_route()
+    stream_route_replacing_blocks(
+        AppContext::new(additional_context),
+        app_fn,
+        method,
+        replace_blocks,
+        RouteMethod::BUILDER,
+    )
+    .into_route()
 }
 
 /// The route of [`render_app_to_stream_with_context_and_replace_blocks`].
@@ -472,10 +480,11 @@ where
     )
 )]
 pub(crate) fn stream_route_replacing_blocks<IV, Err>(
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
     replace_blocks: bool,
+    provided: RouteMethod,
 ) -> Bound<Err>
 where
     Err: ErrorRenderer,
@@ -492,6 +501,7 @@ where
     _ = replace_blocks;
     handle_response(
         method,
+        provided,
         additional_context,
         app_fn,
         out_of_order_stream_builder,
@@ -540,7 +550,13 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    in_order_route(additional_context, app_fn, method).into_route()
+    in_order_route(
+        AppContext::new(additional_context),
+        app_fn,
+        method,
+        RouteMethod::BUILDER,
+    )
+    .into_route()
 }
 
 /// The route of [`render_app_to_stream_in_order_with_context`].
@@ -554,15 +570,22 @@ where
     )
 )]
 pub(crate) fn in_order_route<IV, Err>(
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
+    provided: RouteMethod,
 ) -> Bound<Err>
 where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    handle_response(method, additional_context, app_fn, in_order_stream_builder)
+    handle_response(
+        method,
+        provided,
+        additional_context,
+        app_fn,
+        in_order_stream_builder,
+    )
 }
 
 /// The stream of a page rendered in order.
@@ -600,7 +623,13 @@ where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    async_route(additional_context, app_fn, method).into_route()
+    async_route(
+        AppContext::new(additional_context),
+        app_fn,
+        method,
+        RouteMethod::BUILDER,
+    )
+    .into_route()
 }
 
 /// The route of [`render_app_async_with_context`].
@@ -614,15 +643,22 @@ where
     )
 )]
 pub(crate) fn async_route<IV, Err>(
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
+    provided: RouteMethod,
 ) -> Bound<Err>
 where
     Err: ErrorRenderer,
     IV: IntoView + 'static,
 {
-    handle_response(method, additional_context, app_fn, async_stream_builder)
+    handle_response(
+        method,
+        provided,
+        additional_context,
+        app_fn,
+        async_stream_builder,
+    )
 }
 
 #[cfg(test)]

@@ -319,8 +319,35 @@ enum FirstPoll {
     ContextPanic,
 }
 
+/// The entry point of the adapter that the caller polls.
+#[derive(Clone, Copy)]
+enum CallerEntry {
+    /// `handle_response_inner`, whose stream builder is pending.
+    HandleResponseInner,
+    /// The route that `LeptosRoutes` registers for a listing of
+    /// `SsrMode::OutOfOrder` at `/page`, for a `GET` request to `/page`.
+    ListedRoute,
+    /// The shell of `file_and_error_handler_with_context` for a `GET`
+    /// request to `/missing`.
+    Shell,
+    /// `file_and_error_handler_with_context` for a `GET` request to
+    /// `/file.txt`, a file under its site root.
+    FoundFile,
+    /// The route that `LeptosRoutes` registers at the path of
+    /// [`caller_scope_probe`], for its request.
+    ServerFn,
+}
+
+#[server(name = CallerScopeProbe, prefix = "/caller_scope", endpoint = "probe", server = crate::NtexServerFnBackend)]
+async fn caller_scope_probe() -> Result<(), ServerFnError> {
+    Ok(())
+}
+
 type ContextObservation = (Option<u8>, Option<u8>, Option<u8>, bool, bool, bool, usize);
-fn caller_context(caller_present: bool, end: FirstPoll) -> ContextObservation {
+fn caller_context(entry: CallerEntry, caller_present: bool, end: FirstPoll) -> ContextObservation {
+    if !matches!(entry, CallerEntry::HandleResponseInner) {
+        return run_ntex(served_caller_context(entry, caller_present));
+    }
     let panics = usize::from(matches!(end, FirstPoll::AppPanic | FirstPoll::ContextPanic));
     run_ntex_expecting_panics(panics, async move {
         let observe = || {
@@ -379,8 +406,114 @@ fn caller_context(caller_present: bool, end: FirstPoll) -> ContextObservation {
     })
 }
 
+/// [`caller_context`] of the entry of a service, which the caller polls
+/// until the context callback has run, or until it answers or panics.
+async fn served_caller_context(entry: CallerEntry, caller_present: bool) -> ContextObservation {
+    use crate::LeptosRoutes;
+    let ran = Arc::new(AtomicBool::new(false));
+    let cleaned = Arc::new(AtomicUsize::new(0));
+    let callback = {
+        let ran = ran.clone();
+        let cleaned = cleaned.clone();
+        move || {
+            provide_context(CallerMarker(9));
+            let cleaned = cleaned.clone();
+            on_cleanup(move || {
+                cleaned.fetch_add(1, Ordering::SeqCst);
+            });
+            ran.store(true, Ordering::SeqCst);
+        }
+    };
+    let root = super::support::root::TempRoot::new("caller_scope");
+    std::fs::write(root.path().join("file.txt"), "file").unwrap();
+    let options = LeptosOptions::builder()
+        .output_name("caller_scope")
+        .site_root(root.path().to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build();
+    let listing = crate::NtexRouteListing::new(
+        "/page".to_owned(),
+        leptos_router::SsrMode::OutOfOrder,
+        [leptos_router::Method::Get],
+        vec![],
+    );
+    let app = test::init_service(
+        ntex::web::App::new()
+            .state(options)
+            .leptos_routes_with_context(vec![listing], callback.clone(), || "page")
+            .route(
+                "/{tail}*",
+                crate::file_and_error_handler_with_context::<_, ntex::web::DefaultError>(
+                    callback,
+                    |_| "shell",
+                ),
+            ),
+    )
+    .await;
+    let request = match entry {
+        CallerEntry::ListedRoute => test::TestRequest::get().uri("/page"),
+        CallerEntry::Shell => test::TestRequest::get().uri("/missing"),
+        CallerEntry::FoundFile => test::TestRequest::get().uri("/file.txt"),
+        _ => test::TestRequest::post().uri("/caller_scope/probe"),
+    }
+    .to_request();
+    let caller = caller_present.then(|| {
+        let owner = Owner::new();
+        owner.with(|| provide_context(CallerMarker(7)));
+        owner
+    });
+    let under = |work: &mut dyn FnMut()| match &caller {
+        Some(owner) => owner.with(work),
+        None => work(),
+    };
+    let marker = || use_context::<CallerMarker>().map(|marker| marker.0);
+    let mut before = None;
+    under(&mut || before = marker());
+    let mut call = Some(Box::pin(test::call_service(&app, request)));
+    let mut answer = None;
+    let mut after_poll = (None, false, false);
+    futures::future::poll_fn(|cx| {
+        let mut polled = Poll::Pending;
+        under(&mut || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                call.as_mut()
+                    .expect("the call is kept until it is dropped")
+                    .as_mut()
+                    .poll(cx)
+            }));
+            let panicked = result.is_err();
+            let ready = !matches!(result, Ok(Poll::Pending));
+            if ready || ran.load(Ordering::SeqCst) {
+                after_poll = (marker(), Owner::current().is_some(), panicked);
+                answer = result.ok();
+                polled = Poll::Ready(());
+            }
+        });
+        polled
+    })
+    .await;
+    let mut after_drop = None;
+    let mut owner_after_drop = false;
+    under(&mut || {
+        drop(answer.take());
+        drop(call.take());
+        after_drop = marker();
+        owner_after_drop = Owner::current().is_some();
+    });
+    (
+        before,
+        after_poll.0,
+        after_drop,
+        after_poll.1,
+        owner_after_drop,
+        after_poll.2,
+        cleaned.load(Ordering::SeqCst),
+    )
+}
+
 lets_expect! {
-    expect(caller_context(caller_present, end)) as caller_scope_restoration {
+    expect(caller_context(entry, caller_present, end)) as caller_scope_restoration {
+        let entry = CallerEntry::HandleResponseInner;
         let caller_present = true;
         let end = FirstPoll::Pending;
         to preserves_the_caller_during_cancellation { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
@@ -401,6 +534,38 @@ lets_expect! {
             }
             when additional_context_panics {
                 let end = FirstPoll::ContextPanic;
+                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+            }
+        }
+        when the_entry_is_a_route_of_leptos_routes {
+            let entry = CallerEntry::ListedRoute;
+            to preserves_the_caller_while_serving_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            when there_is_no_caller_owner {
+                let caller_present = false;
+                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+            }
+        }
+        when the_entry_is_the_shell_of_the_file_fallback {
+            let entry = CallerEntry::Shell;
+            to preserves_the_caller_while_serving_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            when there_is_no_caller_owner {
+                let caller_present = false;
+                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+            }
+        }
+        when the_entry_serves_a_found_file {
+            let entry = CallerEntry::FoundFile;
+            to preserves_the_caller_while_serving_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            when there_is_no_caller_owner {
+                let caller_present = false;
+                to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
+            }
+        }
+        when the_entry_dispatches_a_server_function {
+            let entry = CallerEntry::ServerFn;
+            to preserves_the_caller_while_serving_the_request { equal((Some(7), Some(7), Some(7), true, true, false, 1_usize)) }
+            when there_is_no_caller_owner {
+                let caller_present = false;
                 to leaves_no_request_owner_current { equal((None, None, None, false, false, false, 1_usize)) }
             }
         }

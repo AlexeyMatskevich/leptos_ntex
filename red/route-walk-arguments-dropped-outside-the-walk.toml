@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "    crate::routes::walk_gate::exclusive(move || {\n        let mut unreturned = Unreturned {\n            app_fn: Some(app_fn),\n            additional_context: Some(additional_context),\n"
-replace = "    crate::routes::walk_gate::exclusive(|| {\n        let mut unreturned = Unreturned {\n            app_fn: Some(app_fn.clone()),\n            additional_context: Some(additional_context.clone()),\n"
+find = "    crate::routes::walk_gate::exclusive(move || {\n        let mut unreturned = Unreturned {\n            app_fn: Some(app_fn),\n            additional_context: Some(AppContext::new(additional_context)),\n"
+replace = "    crate::routes::walk_gate::exclusive(|| {\n        let mut unreturned = Unreturned {\n            app_fn: Some(app_fn.clone()),\n            additional_context: Some(AppContext::new(additional_context.clone())),\n"

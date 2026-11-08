@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/render.rs"
-find = "    async_route(additional_context, app_fn, method).into_route()\n"
-replace = "    async_route(additional_context, app_fn, Method::Get).into_route()\n"
+find = "    async_route(\n        AppContext::new(additional_context),\n        app_fn,\n        method,\n"
+replace = "    async_route(\n        AppContext::new(additional_context),\n        app_fn,\n        Method::Get,\n"

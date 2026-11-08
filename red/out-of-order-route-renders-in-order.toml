@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "        SsrMode::OutOfOrder => stream_route(additional_context_and_method, app_fn, method),\n"
-replace = "        SsrMode::OutOfOrder => in_order_route(additional_context_and_method, app_fn, method),\n"
+find = "        SsrMode::OutOfOrder => stream_route(additional_context, app_fn, method, provided),\n"
+replace = "        SsrMode::OutOfOrder => in_order_route(additional_context, app_fn, method, provided),\n"

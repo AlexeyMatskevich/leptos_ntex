@@ -1,0 +1,12 @@
+about = "render::page renders every page in an Environment::Page without a navigation of the islands router, whatever the header Islands-Router of its request"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_the_shell_of_the_file_fallback::to_give_the_shell_the_navigation_of_the_islands_router",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "    let islands_navigation =\n        cfg!(feature = \"islands-router\") && entered.http().headers().contains_key(\"Islands-Router\");\n"
+replace = "    let islands_navigation = false;\n"

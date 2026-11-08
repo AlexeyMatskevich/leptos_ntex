@@ -1,0 +1,12 @@
+about = "the dispatch of a server function runs the additional_context callback of the application before the life of the function"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_caller_scope_restoration::when_the_entry_dispatches_a_server_function::to_preserves_the_caller_while_serving_the_request",
+    "tests::owner_lifecycle::expect_caller_scope_restoration::when_the_entry_dispatches_a_server_function::when_there_is_no_caller_owner::to_leaves_no_request_owner_current",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let built = life\n        .work({\n            let res_options = res_options.clone();\n            async move {\n                Environment::ServerFn {\n                    request,\n                    options: res_options,\n                    connection,\n                }\n                .provide(additional_context);\n                run_chain("
+replace = "    Environment::ServerFn {\n        request,\n        options: res_options.clone(),\n        connection,\n    }\n    .provide(additional_context);\n    let built = life\n        .work({\n            async move {\n                run_chain("

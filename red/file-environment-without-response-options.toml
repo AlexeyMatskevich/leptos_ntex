@@ -1,0 +1,12 @@
+about = "Environment::File provides no ResponseOptions to the callback of a file that the file fallback serves or refuses with 406"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_serves_a_file::when_the_file_is_found::to_give_the_callback_the_request_and_its_options",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_serves_a_file::when_the_file_has_no_acceptable_representation::to_give_the_callback_the_request_and_its_options",
+]
+
+[[edit]]
+file = "src/environment.rs"
+find = "                provide_context(request);\n                provide_context(options);\n"
+replace = "                provide_context(request);\n"

@@ -680,10 +680,11 @@ async fn cancelled_render(waiter_only: bool) -> (bool, bool) {
     };
     let mut pending = Box::pin(runtime.render(
         Demand::Request,
+        leptos_router::Method::Get,
         options(&root),
         "/pending".into(),
         app_fn,
-        context,
+        crate::environment::AppContext::new(context),
         Vec::new(),
     ));
     match futures::future::select(pending.as_mut(), started_rx).await {
@@ -822,10 +823,11 @@ async fn live() -> Live {
     runtime
         .render(
             Demand::Request,
+            leptos_router::Method::Get,
             options(&root),
             "/pages/live".into(),
             app_fn,
-            || {},
+            crate::environment::AppContext::new(|| {}),
             routes[0].regenerate.clone(),
         )
         .await
@@ -875,10 +877,11 @@ async fn pending_regeneration() -> (bool, usize, bool) {
     .await;
     let mut new_waiter = Box::pin(live.runtime.render(
         Demand::Request,
+        leptos_router::Method::Get,
         options(&live.root),
         "/pages/live".into(),
         || "unexpected",
-        || {},
+        crate::environment::AppContext::new(|| {}),
         Vec::new(),
     ));
     let refused = futures::future::poll_fn(|cx| {
@@ -1186,10 +1189,11 @@ async fn rejected_refresh_factory() -> (bool, usize, usize, bool) {
         live.runtime
             .render(
                 Demand::Request,
+                leptos_router::Method::Get,
                 options(&live.root),
                 "/pages/live".into(),
                 rejected_factory,
-                || {},
+                crate::environment::AppContext::new(|| {}),
                 Vec::new()
             )
             .await
@@ -1266,10 +1270,11 @@ async fn cancelled_miss() -> usize {
     };
     let mut miss = Some(Box::pin(live.runtime.render(
         Demand::Request,
+        leptos_router::Method::Get,
         options(&live.root),
         "/pages/live".into(),
         cancelled_app,
-        || {},
+        crate::environment::AppContext::new(|| {}),
         Vec::new(),
     )));
     // The future is dropped in the poll that shows it admitted, before the
@@ -1360,10 +1365,11 @@ async fn unresolved_root_child(joiner: RootSpelling) {
         .runtime
         .render(
             Demand::Request,
+            leptos_router::Method::Get,
             options(&root),
             route.as_str().into(),
             || "joiner",
-            || {},
+            crate::environment::AppContext::new(|| {}),
             Vec::new(),
         )
         .await
@@ -1495,10 +1501,11 @@ impl GatedPage {
             runtime
                 .render(
                     Demand::Request,
+                    leptos_router::Method::Get,
                     options(&site_root),
                     route.as_str().into(),
                     move || app_fn(),
-                    || {},
+                    crate::environment::AppContext::new(|| {}),
                     Vec::new(),
                 )
                 .await

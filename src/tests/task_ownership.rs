@@ -514,15 +514,25 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                     .site_root(root.path().to_string_lossy().into_owned())
                     .site_pkg_dir("")
                     .build();
+                // The callback runs the context of the row in the resolution
+                // of the static paths alone: after the walk, and without a
+                // request.
+                let walked = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let (_, generator) = crate::generate_route_list_with_exclusions_and_ssg_and_context(
                     static_app,
                     None,
-                    move || {
-                        if use_context::<crate::ResponseOptions>().is_none() {
-                            context.context();
+                    {
+                        let walked = walked.clone();
+                        move || {
+                            if walked.load(Ordering::SeqCst)
+                                && use_context::<crate::Request>().is_none()
+                            {
+                                context.context();
+                            }
                         }
                     },
                 );
+                walked.store(true, Ordering::SeqCst);
                 generator
                     .try_generate(&options)
                     .await

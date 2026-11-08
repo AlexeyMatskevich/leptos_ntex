@@ -2,12 +2,13 @@
 //! [`App`] and [`&mut ServiceConfig`], plus the [`register_leptos_routes`]
 //! convenience wrapper.
 
-use leptos::{IntoView, context::provide_context};
+use leptos::IntoView;
 use leptos_router::{Method, SsrMode};
 use ntex::web::{App, ErrorRenderer, ServiceConfig};
 use std::collections::HashSet;
 
 use crate::entry::{Bound, Unlisted};
+use crate::environment::{AppContext, RouteMethod};
 use crate::render::{
     async_route, in_order_route, stream_route, stream_route_replacing_blocks,
     unsupported_ssr_mode_route,
@@ -151,6 +152,7 @@ fn mount<IV, Err>(
     IV: IntoView + 'static,
 {
     registration(move || {
+        let additional_context = AppContext::new(additional_context);
         let excluded = paths
             .iter()
             .filter(|p| p.exclude)
@@ -192,7 +194,7 @@ fn mount<IV, Err>(
 fn listing_route<IV, Err>(
     listing: &NtexRouteListing,
     method: Method,
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
 ) -> Bound<Err>
 where
@@ -200,26 +202,23 @@ where
     IV: IntoView + 'static,
 {
     let mode = listing.mode();
-    let additional_context_and_method = move || {
-        provide_context(method);
-        additional_context();
-    };
+    let provided = RouteMethod::LISTING;
     if matches!(mode, SsrMode::Static(_)) {
         return handle_static_route(
             method,
-            additional_context_and_method,
+            additional_context,
             app_fn,
             listing.regenerate.clone(),
             listing.runtime.clone(),
         );
     }
     match mode {
-        SsrMode::OutOfOrder => stream_route(additional_context_and_method, app_fn, method),
+        SsrMode::OutOfOrder => stream_route(additional_context, app_fn, method, provided),
         SsrMode::PartiallyBlocked => {
-            stream_route_replacing_blocks(additional_context_and_method, app_fn, method, true)
+            stream_route_replacing_blocks(additional_context, app_fn, method, true, provided)
         }
-        SsrMode::InOrder => in_order_route(additional_context_and_method, app_fn, method),
-        SsrMode::Async => async_route(additional_context_and_method, app_fn, method),
+        SsrMode::InOrder => in_order_route(additional_context, app_fn, method, provided),
+        SsrMode::Async => async_route(additional_context, app_fn, method, provided),
         // Static modes are handled above. This catch-all
         // also returns a typed 500 if a future dependency
         // adds a mode this integration cannot render.

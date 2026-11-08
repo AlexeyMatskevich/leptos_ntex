@@ -1,0 +1,28 @@
+about = "RouteMethod::of gives the page of a route of RouteMethod::LISTING no method"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_callback_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_page_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_leptos_routes_for_post::to_give_the_callback_the_contexts_of_a_page_with_post",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_route_of_leptos_routes_for_post::to_give_the_page_the_contexts_of_a_page_with_post",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_partially_blocked_route_of_leptos_routes_for_get::to_give_the_callback_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_partially_blocked_route_of_leptos_routes_for_get::to_give_the_page_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_an_in_order_route_of_leptos_routes_for_get::to_give_the_callback_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_an_in_order_route_of_leptos_routes_for_get::to_give_the_page_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_an_async_route_of_leptos_routes_for_get::to_give_the_callback_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_an_async_route_of_leptos_routes_for_get::to_give_the_page_the_contexts_of_a_page_with_get",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_callback_no_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_of_a_navigation_of_the_islands_router::when_it_is_a_route_of_leptos_routes_for_get::to_give_the_page_the_navigation_of_the_islands_router",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::to_give_the_callback_of_the_render_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::to_give_the_page_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::when_it_regenerates_the_page_that_it_started::to_give_the_callback_of_the_regeneration_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_the_static_generation_at_startup::when_it_regenerates_the_page_that_it_started::to_give_the_regenerated_page_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::to_give_the_callback_the_contexts_of_a_static_page_with_get",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_renders_a_page::when_it_is_a_static_route_without_a_stored_page::to_give_the_page_the_contexts_of_a_static_page_with_get",
+]
+
+[[edit]]
+file = "src/environment.rs"
+find = "            Family::Listing => PageMethod(Some(method)),\n"
+replace = "            Family::Listing => PageMethod(None),\n"

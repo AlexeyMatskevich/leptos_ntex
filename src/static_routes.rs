@@ -50,11 +50,12 @@ use std::{
 };
 
 use crate::entry::{Refusal, Reply};
+use crate::environment::{AppContext, Environment, RouteMethod};
 use crate::fs_boundary::Opened;
 use crate::fs_boundary::RootKey;
 use crate::owner::{Life, Stopped};
 use crate::path::{ArtifactPath, RoutePath};
-use crate::render::{async_stream_builder, provide_contexts};
+use crate::render::async_stream_builder;
 use crate::representation::{RecordTag, Representation};
 use crate::response::{ResponseOptions, ResponseParts};
 
@@ -648,13 +649,18 @@ impl StaticRuntime {
     /// [`Resolution::Missing`]: crate::fs_boundary::Resolution::Missing
     /// [`Place::make`]: crate::fs_boundary::Place::make
     /// [`Place::unstorable`]: crate::fs_boundary::Place::unstorable
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a call passes each part of the work that it joins or starts"
+    )]
     async fn render<IV: IntoView + 'static>(
         self: &Arc<Self>,
         demand: Demand,
+        method: leptos_router::Method,
         options: LeptosOptions,
         artifact: ArtifactPath,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
-        additional_context: impl Fn() + Clone + Send + 'static,
+        additional_context: AppContext<impl Fn() + Clone + Send + 'static>,
         regenerate: Vec<RegenerationFn>,
     ) -> StaticResult {
         let path: Arc<str> = artifact.route().as_str().into();
@@ -719,6 +725,7 @@ impl StaticRuntime {
                 Box::pin(StaticRouteGenerator::render_route(
                     route.clone(),
                     owner,
+                    method,
                     app_fn.clone(),
                     additional_context.clone(),
                 ))
@@ -953,12 +960,15 @@ impl std::error::Error for StaticGenerationError {
 
 impl StaticRouteGenerator {
     /// Renders `route` for the generation that the request scope `owner`
-    /// owns; the synthetic request of the render is registered in `owner`.
+    /// owns, in the [`Environment::Page`] of its synthetic request with the
+    /// method that [`RouteMethod::LISTING`] gives for `method`; the
+    /// synthetic request of the render is registered in `owner`.
     pub(crate) async fn render_route<IV: IntoView + 'static>(
         route: RoutePath,
         owner: crate::request::ScopeId,
+        method: leptos_router::Method,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
-        additional_context: impl Fn() + Clone + Send + 'static,
+        additional_context: AppContext<impl Fn() + Clone + Send + 'static>,
     ) -> RenderedRoute {
         let (meta_context, meta_output) = ServerMetaContext::new();
         // The synthetic request is registered in the scope that owns the
@@ -966,14 +976,15 @@ impl StaticRouteGenerator {
         // does not close the request while the generation renders.
         let (request, scope, url) = crate::entry::enter_synthetic(owner, &route)
             .map_err(|refusal| StaticPolicyError::Render(refusal.to_string()))?;
-        let additional_context = {
-            let add_context = additional_context.clone();
-            move || {
-                let res_options = ResponseOptions::default();
-                provide_contexts(&url, request.clone(), &meta_context, &res_options);
-                add_context();
-            }
+        let environment = Environment::Page {
+            url,
+            request,
+            meta: meta_context,
+            options: ResponseOptions::default(),
+            method: RouteMethod::LISTING.of(method),
+            islands_navigation: false,
         };
+        let additional_context = move || environment.provide(additional_context);
 
         let (life, stream, shared) = Life::rendering(
             app_fn.clone(),
@@ -1009,13 +1020,18 @@ impl StaticRouteGenerator {
     where
         IV: IntoView + 'static,
     {
-        Self::with_runtime(routes, app_fn, additional_context, StaticRuntime::shared())
+        Self::with_runtime(
+            routes,
+            app_fn,
+            AppContext::new(additional_context),
+            StaticRuntime::shared(),
+        )
     }
 
     pub(crate) fn with_runtime<IV: IntoView + 'static>(
         routes: &RouteList,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
-        additional_context: impl Fn() + Clone + Send + 'static,
+        additional_context: AppContext<impl Fn() + Clone + Send + 'static>,
         runtime: Arc<StaticRuntime>,
     ) -> Self {
         // The Owner of the calls of `try_generate` into the application
@@ -1043,7 +1059,10 @@ impl StaticRouteGenerator {
                         let life = Life::over(owner, None);
                         // The life is new, so it runs the callback. When the
                         // callback panics, no route resolves its paths.
-                        let context = life.enter(additional_context.clone());
+                        let context = life.enter({
+                            let additional_context = additional_context.clone();
+                            move || Environment::Discovery.provide(additional_context)
+                        });
                         let mut initial = Vec::new();
                         let mut report = StaticGenerationReport::default();
                         let mut failures = Vec::new();
@@ -1107,6 +1126,7 @@ impl StaticRouteGenerator {
                                         // Its generation starts in the branch.
                                         let render = route_life.work(runtime.render(
                                             Demand::Startup,
+                                            leptos_router::Method::Get,
                                             options.clone(),
                                             artifact,
                                             app_fn.clone(),
@@ -1937,7 +1957,7 @@ impl From<Incomplete> for StaticPolicyError {
 
 pub(crate) fn handle_static_route<IV, Err>(
     method: leptos_router::Method,
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     regenerate: Vec<RegenerationFn>,
     runtime: Arc<StaticRuntime>,
@@ -1992,6 +2012,7 @@ where
                     let rendered = runtime
                         .render(
                             Demand::Request,
+                            method,
                             options,
                             artifact,
                             app_fn,
@@ -2237,10 +2258,11 @@ mod tests {
         };
         let mut first = Box::pin(runtime.render(
             Demand::Request,
+            leptos_router::Method::Get,
             options.clone(),
             "/pending".into(),
             app_fn.clone(),
-            context.clone(),
+            crate::environment::AppContext::new(context.clone()),
             Vec::new(),
         ));
         match futures::future::select(first.as_mut(), started_rx).await {
@@ -2249,10 +2271,11 @@ mod tests {
         }
         let mut second = Box::pin(runtime.render(
             Demand::Request,
+            leptos_router::Method::Get,
             options,
             "/pending".into(),
             app_fn,
-            context,
+            crate::environment::AppContext::new(context),
             Vec::new(),
         ));
         if survivor {
@@ -3673,10 +3696,11 @@ mod waiter_registration_contract {
         };
         let mut first = Box::pin(runtime.render(
             Demand::Request,
+            leptos_router::Method::Get,
             options.clone(),
             "/waiter".into(),
             app.clone(),
-            context.clone(),
+            crate::environment::AppContext::new(context.clone()),
             Vec::new(),
         ));
         match futures::future::select(first.as_mut(), started).await {
@@ -3694,10 +3718,11 @@ mod waiter_registration_contract {
             second_runtime
                 .render(
                     Demand::Request,
+                    leptos_router::Method::Get,
                     options,
                     "/waiter".into(),
                     app,
-                    context,
+                    crate::environment::AppContext::new(context),
                     Vec::new(),
                 )
                 .await
@@ -3805,10 +3830,11 @@ mod waiter_registration_contract {
                 entered.await.expect("subscription must reach EOF poll");
                 let mut future = Box::pin(second_runtime.render(
                     Demand::Request,
+                    leptos_router::Method::Get,
                     second_options,
                     "/eof".into(),
                     second_app,
-                    || {},
+                    crate::environment::AppContext::new(|| {}),
                     second_regenerate,
                 ));
                 let mut resume = ResumeOnDrop(Some(resume));
@@ -3827,10 +3853,11 @@ mod waiter_registration_contract {
             runtime
                 .render(
                     Demand::Request,
+                    leptos_router::Method::Get,
                     options,
                     "/eof".into(),
                     app,
-                    || {},
+                    crate::environment::AppContext::new(|| {}),
                     regenerate
                 )
                 .await
@@ -3901,10 +3928,11 @@ mod waiter_registration_contract {
         };
         let mut first = Box::pin(runtime.render(
             Demand::Request,
+            leptos_router::Method::Get,
             options.clone(),
             "/capture".into(),
             app,
-            context,
+            crate::environment::AppContext::new(context),
             Vec::new(),
         ));
         match futures::future::select(first.as_mut(), started).await {
@@ -3925,10 +3953,11 @@ mod waiter_registration_contract {
             };
             std::panic::AssertUnwindSafe(second_runtime.render(
                 Demand::Request,
+                leptos_router::Method::Get,
                 options,
                 "/capture".into(),
                 app,
-                || {},
+                crate::environment::AppContext::new(|| {}),
                 Vec::new(),
             ))
             .catch_unwind()
@@ -4049,10 +4078,11 @@ mod waiter_registration_contract {
         };
         let mut first = Box::pin(runtime.render(
             Demand::Request,
+            leptos_router::Method::Get,
             options.clone(),
             "/abandoned".into(),
             first_app,
-            first_context,
+            crate::environment::AppContext::new(first_context),
             Vec::new(),
         ));
         match futures::future::select(first.as_mut(), started).await {
@@ -4076,10 +4106,11 @@ mod waiter_registration_contract {
                 };
                 let mut future = Box::pin(second_runtime.render(
                     Demand::Request,
+                    leptos_router::Method::Get,
                     options,
                     "/abandoned".into(),
                     app,
-                    || {},
+                    crate::environment::AppContext::new(|| {}),
                     Vec::new(),
                 ));
                 // The destructor resumes once this caller is answered or has

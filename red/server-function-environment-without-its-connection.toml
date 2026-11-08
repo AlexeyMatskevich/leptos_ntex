@@ -1,0 +1,12 @@
+about = "Environment::ServerFn provides no ConnectionScope to the callback of the dispatch of a server function"
+spec = "src/tests/environment.rs"
+target = "lib"
+fails = [
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_dispatches_a_server_function::when_it_is_the_route_at_the_path_of_the_request::to_give_the_callback_the_request_its_options_and_its_connection",
+    "tests::environment::expect_the_contexts_that_application_code_sees::when_the_entry_dispatches_a_server_function::when_it_is_the_route_at_the_registered_path_of_the_function::to_give_the_callback_the_request_its_options_and_its_connection",
+]
+
+[[edit]]
+file = "src/environment.rs"
+find = "                provide_context(connection);\n"
+replace = ""

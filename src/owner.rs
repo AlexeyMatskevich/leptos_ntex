@@ -336,6 +336,10 @@ impl Life {
         {
             let _restore = RestoreOwner::capture();
             owner.set();
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "the key of a life is a context of the adapter that application code does not read"
+            )]
             leptos::context::provide_context(LifeId(id));
         }
         let teardown = scope.as_ref().and_then(ScopeOfLives::teardown);

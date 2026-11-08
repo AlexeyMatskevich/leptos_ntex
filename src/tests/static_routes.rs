@@ -2707,7 +2707,7 @@ fn startup_calls(routes: StartupRoutes, bounded: bool) -> Vec<StartupCall> {
                 calls
                     .lock()
                     .unwrap()
-                    .push(if use_context::<crate::ResponseOptions>().is_some() {
+                    .push(if use_context::<crate::Request>().is_some() {
                         StartupCall::RenderContext
                     } else {
                         StartupCall::GeneratorContext
@@ -2976,11 +2976,18 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
             let route = route.clone();
             move || generator_scope_app(route.clone())
         };
+        // The callback records the calls of `try_generate` alone: a call of
+        // the walk of the routes, before the generator exists, records
+        // nothing.
+        let created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let context = {
             let calls = calls.clone();
             let phase = phase.clone();
+            let created = created.clone();
             move || {
-                if use_context::<crate::ResponseOptions>().is_some() {
+                if !created.load(Ordering::SeqCst) {
+                    // A call of the walk.
+                } else if use_context::<crate::Request>().is_some() {
                     phase.store(Phase::Rendering as usize, Ordering::SeqCst);
                     calls
                         .lock()
@@ -3041,8 +3048,7 @@ fn generator_scope(entry: GeneratorEntry, creator: CreatorScope) -> GeneratorSco
                 None => create(),
             }
         };
-        // The walk of the routes calls the callback too, in a render of the
-        // app that is not a render of a page.
+        created.store(true, Ordering::SeqCst);
         calls.lock().unwrap().clear();
         phase.store(Phase::ResolvingPaths as usize, Ordering::SeqCst);
         generator

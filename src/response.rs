@@ -383,7 +383,7 @@ impl PageBody {
 /// 0.8.8 and 0.8.9 cleans it up after the last item of the body stream.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the pages of both routes that render one pass each part of it"
+    reason = "render::page passes each part of the page that it renders"
 )]
 pub(crate) async fn render_page<IV>(
     app_fn: impl FnOnce() -> IV + Send + 'static,
@@ -408,6 +408,10 @@ where
     let built = life
         .work(async move {
             let prefetches = PrefetchLazyFn::default();
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "the lazy routes of the page register their prefetches in this context, which the page reads below"
+            )]
             provide_context(prefetches.clone());
 
             let stream = stream.await.ready_chunks(32).map(|n| n.join(""));

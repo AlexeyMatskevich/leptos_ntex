@@ -4,7 +4,6 @@
 //! and the routes that `LeptosRoutes` registers for the path of each
 //! function, and the settlement of the form redirect of a server function.
 
-use leptos::context::provide_context;
 use ntex::http::{
     Payload, Uri,
     header::{self, HeaderValue},
@@ -14,6 +13,7 @@ use server_fn::{ServerFnTraitObj, middleware::BoxedService};
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::entry::{Admission, Bound, Methods, Refusal, Reply};
+use crate::environment::{AppContext, Environment};
 use crate::response::ResponseOptions;
 use crate::server_fn::registry::{dispatched, lookup_server_fn, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
@@ -117,7 +117,7 @@ async fn dispatch_server_fn(
     server_fn: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
     admission: Admission,
     payload: Payload,
-    additional_context: impl FnOnce() + 'static + Send,
+    additional_context: AppContext<impl FnOnce() + 'static + Send>,
 ) -> Reply {
     let entered = match admission.enter() {
         Ok(entered) => entered,
@@ -136,10 +136,12 @@ async fn dispatch_server_fn(
         .work({
             let res_options = res_options.clone();
             async move {
-                provide_context(request);
-                provide_context(connection);
-                provide_context(res_options);
-                additional_context();
+                Environment::ServerFn {
+                    request,
+                    options: res_options,
+                    connection,
+                }
+                .provide(additional_context);
                 run_chain(&mut service, req, payload).await
             }
         })
@@ -292,7 +294,7 @@ async fn serve_server_fn(
     admission: Admission,
     payload: Payload,
     key: ServerFnKey,
-    additional_context: impl FnOnce() + 'static + Send,
+    additional_context: AppContext<impl FnOnce() + 'static + Send>,
 ) -> Reply {
     let req = admission.http();
     let limit = server_fn_config(req).payload_limit;
@@ -325,7 +327,7 @@ async fn serve_server_fn(
 /// `additional_context`.
 pub(crate) fn server_fn_route<Err>(
     key: ServerFnKey,
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
 ) -> Bound<Err>
 where
     Err: ErrorRenderer,
@@ -467,7 +469,11 @@ pub fn handle_server_fns_with_context<Err>(
 where
     Err: ErrorRenderer,
 {
-    server_fn_route(ServerFnKey::RequestPath, additional_context).into_route()
+    server_fn_route(
+        ServerFnKey::RequestPath,
+        AppContext::new(additional_context),
+    )
+    .into_route()
 }
 
 #[cfg(test)]

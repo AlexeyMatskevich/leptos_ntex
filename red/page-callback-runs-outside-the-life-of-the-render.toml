@@ -1,0 +1,14 @@
+about = "render::page runs the additional_context callback of the application before the life of its render"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_caller_scope_restoration::when_the_entry_is_a_route_of_leptos_routes::to_preserves_the_caller_while_serving_the_request",
+    "tests::owner_lifecycle::expect_caller_scope_restoration::when_the_entry_is_a_route_of_leptos_routes::when_there_is_no_caller_owner::to_leaves_no_request_owner_current",
+    "tests::owner_lifecycle::expect_caller_scope_restoration::when_the_entry_is_the_shell_of_the_file_fallback::to_preserves_the_caller_while_serving_the_request",
+    "tests::owner_lifecycle::expect_caller_scope_restoration::when_the_entry_is_the_shell_of_the_file_fallback::when_there_is_no_caller_owner::to_leaves_no_request_owner_current",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "        move || environment.provide(additional_context),\n"
+replace = "        {\n            environment.provide(additional_context);\n            || {}\n        },\n"

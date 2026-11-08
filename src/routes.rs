@@ -5,15 +5,14 @@
 //! [`register_leptos_routes`](crate::register_leptos_routes), the
 //! `generate_route_list*` family, and [`try_init_executor`].
 
-use leptos::{IntoView, context::provide_context};
-use leptos_meta::ServerMetaContext;
+use leptos::IntoView;
 use leptos_router::{
-    ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode, location::RequestUrl,
+    ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode,
     static_routes::RegenerationFn,
 };
 use std::sync::Arc;
 
-use crate::response::ResponseOptions;
+use crate::environment::{AppContext, Environment};
 use crate::static_routes::StaticRouteGenerator;
 
 pub(crate) mod walk_gate;
@@ -464,7 +463,7 @@ where
     crate::routes::walk_gate::exclusive(move || {
         let mut unreturned = Unreturned {
             app_fn: Some(app_fn),
-            additional_context: Some(additional_context),
+            additional_context: Some(AppContext::new(additional_context)),
             generator: None,
         };
         let app_fn = unreturned
@@ -478,16 +477,8 @@ where
         // One generated list and its generator share a runtime of their own, so
         // that listings composed by hand elsewhere in the process stay independent.
         let runtime = Arc::new(crate::static_routes::StaticRuntime::default());
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "the walk of the routes renders no request, so its URL is empty"
-        )]
         let (routes, generator) = crate::entry::traverse(|| {
-            let (mock_meta, _) = ServerMetaContext::new();
-            provide_context(RequestUrl::new(""));
-            provide_context(ResponseOptions::default());
-            provide_context(mock_meta);
-            additional_context();
+            Environment::Discovery.provide(additional_context.by_ref());
             let routes = RouteList::generate(app_fn).unwrap_or_default();
             // The generator is created under the root Owner of the walk.
             let generator = StaticRouteGenerator::with_runtime(

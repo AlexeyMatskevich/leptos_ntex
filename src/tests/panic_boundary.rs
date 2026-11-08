@@ -1206,7 +1206,7 @@ fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
             "/s",
             crate::static_routes::handle_static_route(
                 Method::Get,
-                context,
+                crate::environment::AppContext::new(context),
                 {
                     let probe = probe.clone();
                     move || view! { <StaticPageApp probe=probe.clone() /> }

@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "            additional_context();\n"
-replace = ""
+find = "                .provide(additional_context);\n"
+replace = "                .provide(AppContext::new(move || drop(additional_context)));\n"

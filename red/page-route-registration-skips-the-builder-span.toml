@@ -12,5 +12,5 @@ replace = "pub(crate) fn handle_response<IV, Err>(\n"
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "        SsrMode::Async => async_route(additional_context_and_method, app_fn, method),\n"
-replace = "        SsrMode::Async => crate::render::handle_response(\n            method,\n            additional_context_and_method,\n            app_fn,\n            crate::render::async_stream_builder,\n        ),\n"
+find = "        SsrMode::Async => async_route(additional_context, app_fn, method, provided),\n"
+replace = "        SsrMode::Async => crate::render::handle_response(\n            method,\n            provided,\n            additional_context,\n            app_fn,\n            crate::render::async_stream_builder,\n        ),\n"

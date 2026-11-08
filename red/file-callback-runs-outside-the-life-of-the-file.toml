@@ -1,0 +1,12 @@
+about = "the file fallback runs the additional_context callback of the application for a file it serves outside the life of the file"
+spec = "src/tests/owner_lifecycle.rs"
+target = "lib"
+fails = [
+    "tests::owner_lifecycle::expect_caller_scope_restoration::when_the_entry_serves_a_found_file::to_preserves_the_caller_while_serving_the_request",
+    "tests::owner_lifecycle::expect_caller_scope_restoration::when_the_entry_serves_a_found_file::when_there_is_no_caller_owner::to_leaves_no_request_owner_current",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    let entered = life.enter(|| {\n        Environment::File {\n"
+replace = "    let entered = life.enter(|| ()).map(|()| {\n        Environment::File {\n"

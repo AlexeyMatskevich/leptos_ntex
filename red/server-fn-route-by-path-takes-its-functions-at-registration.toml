@@ -13,8 +13,8 @@ replace = "    crate::entry::route(Methods::Any, move || {\n        let built = 
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    key: ServerFnKey,\n    additional_context: impl FnOnce() + 'static + Send,\n) -> Reply {\n"
-replace = "    key: ServerFnKey,\n    built: Vec<(ntex::http::Method, ServerFnTraitObj<NtexRequest, NtexServerResponse>)>,\n    additional_context: impl FnOnce() + 'static + Send,\n) -> Reply {\n"
+find = "    key: ServerFnKey,\n    additional_context: AppContext<impl FnOnce() + 'static + Send>,\n) -> Reply {\n"
+replace = "    key: ServerFnKey,\n    built: Vec<(ntex::http::Method, ServerFnTraitObj<NtexRequest, NtexServerResponse>)>,\n    additional_context: AppContext<impl FnOnce() + 'static + Send>,\n) -> Reply {\n"
 
 [[edit]]
 file = "src/server_fn/handlers.rs"

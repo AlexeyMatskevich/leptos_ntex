@@ -2,8 +2,7 @@
 //! [`file_and_error_handler`] fallback route, and `serve`, through which
 //! they and the static routes serve a stored file.
 
-use leptos::{IntoView, config::LeptosOptions, context::provide_context};
-use leptos_meta::ServerMetaContext;
+use leptos::{IntoView, config::LeptosOptions};
 use ntex::http::{
     Method, StatusCode,
     header::{self, ContentEncoding},
@@ -14,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::entry::{Admission, Refusal, Reply};
+use crate::environment::{AppContext, Environment, PageMethod};
 use crate::fs_boundary::{Directory, DirectoryCell, OpenFault, Resolution, RootCell, SiteRoot};
-use crate::render::{async_stream_builder, provide_contexts};
+use crate::render::async_stream_builder;
 use crate::representation::{Conditions, Representation, decide, respond};
 use crate::response::{ResponseOptions, ResponseParts};
 
@@ -666,7 +666,7 @@ pub(crate) fn serve(
 /// Variant of [`file_and_error_handler`] that injects additional values
 /// into the reactive context for a file response, a negotiation refusal, or
 /// the rendered shell, to a request of `GET` or `HEAD`. The
-/// callback runs once after context setup;
+/// callback runs once;
 /// the sections "Status" and "Header fields" of the rustdoc of
 /// [`ResponseOptions`] give which status and which header fields set there
 /// each of these responses takes.
@@ -728,6 +728,7 @@ where
     // The site root, which the first request that resolves it keeps for the
     // requests after it.
     let canon_root: Arc<RootCell> = Arc::default();
+    let additional_context = AppContext::new(additional_context);
     let handler = move |admission: Admission, ()| {
         answer(
             admission,
@@ -748,7 +749,7 @@ where
 async fn answer<IV>(
     admission: Admission,
     canon_root: Arc<RootCell>,
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
 ) -> Reply
 where
@@ -798,7 +799,7 @@ where
 fn serve_found(
     admission: Admission,
     opened: Result<Representation, ()>,
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
 ) -> Reply {
     let entered = match admission.enter() {
         Ok(entered) => entered,
@@ -810,9 +811,11 @@ fn serve_found(
     let res_options = ResponseOptions::default();
     let life = crate::owner::Life::root(crate::owner::Tasks::Run, None, Some(scope));
     let entered = life.enter(|| {
-        provide_context(req_ctx);
-        provide_context(res_options.clone());
-        additional_context();
+        Environment::File {
+            request: req_ctx,
+            options: res_options.clone(),
+        }
+        .provide(additional_context);
     });
     let parts = res_options.commit();
     match entered {
@@ -829,51 +832,28 @@ fn serve_found(
 async fn render_shell<IV>(
     admission: Admission,
     options: LeptosOptions,
-    additional_context: impl Fn() + 'static + Clone + Send,
+    additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
 ) -> Reply
 where
     IV: IntoView + 'static,
 {
-    let entered = match admission.enter() {
-        Ok(entered) => entered,
-        Err(refusal) => return Reply::refused(refusal, None),
-    };
-    let req_ctx = entered.request();
-    let scope = entered.scope();
-    let url = match entered.url() {
-        Ok(url) => url,
-        Err(refusal) => return Reply::refused(refusal, None),
-    };
     let res_options = ResponseOptions::default();
     res_options.set_status(StatusCode::NOT_FOUND);
-    let (meta_context, meta_output) = ServerMetaContext::new();
-
-    let cx = {
-        let meta_context = meta_context.clone();
-        let res_options = res_options.clone();
-        move || {
-            provide_contexts(&url, req_ctx, &meta_context, &res_options);
-            additional_context();
-        }
-    };
-
-    let app_fn = move || shell(options);
 
     // The shell answers a path without a file: a status that the
     // application left unset or set to `200` is `404`.
-    crate::response::render_page(
-        app_fn,
-        meta_output,
-        cx,
-        res_options,
+    crate::render::page(
+        admission.enter(),
+        move || shell(options),
+        additional_context,
         async_stream_builder,
-        true,
+        PageMethod::UNROUTED,
+        res_options,
         |status| match status {
             None | Some(StatusCode::OK) => Some(StatusCode::NOT_FOUND),
             Some(status) => Some(status),
         },
-        scope,
     )
     .await
 }

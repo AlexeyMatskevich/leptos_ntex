@@ -971,6 +971,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exclusively released it. The message of `StaticStorageError::Busy` names the
   control file of the site root that a policy is being installed in; 0.8.0
   named a busy publication.
+- Provide application code in three places with the contexts that 0.8.0 did
+  not provide there. With the generator that
+  `generate_route_list_with_exclusions_and_ssg_and_context` returns, 0.8.0
+  provided no `leptos_router::Method` to the pages of `try_generate`, and no
+  `RequestUrl`, `ResponseOptions` and `ServerMetaContext` to the
+  `additional_context` of `try_generate` and the `prerender_params` of its
+  static routes, which it ran before its renders; with the `islands-router`
+  feature, it provided no `IslandsRouterNavigation` to the shell of
+  `file_and_error_handler_with_context` for a `GET` request with the header
+  `Islands-Router`. The adapter now provides `Method::Get` to these pages; to
+  that callback and those parameters, the contexts that the walk of the routes
+  of that function provides to its callback; and `IslandsRouterNavigation` to
+  that shell.
 
 ### Changed
 
