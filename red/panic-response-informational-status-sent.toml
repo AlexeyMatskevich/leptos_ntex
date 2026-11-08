@@ -18,5 +18,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "                let response = if reply::informational(response.status(), &INFORMATIONAL) {\n"
-replace = "                let response = if false && reply::informational(response.status(), &INFORMATIONAL) {\n"
+find = "                    .filter(|response| !reply::informational(response.status(), &INFORMATIONAL));\n"
+replace = "                    .filter(|response| true || !reply::informational(response.status(), &INFORMATIONAL));\n"

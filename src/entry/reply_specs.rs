@@ -305,7 +305,7 @@ const SAMPLES: [(&str, FieldClass); 5] = [
 /// The pairs of a field of [`SAMPLES`] and an authorship whose field joins
 /// a response, as the section "Header fields" of the rustdoc of
 /// `ResponseOptions` states them.
-const JOINING: [(&str, Authorship); 15] = [
+const JOINING: [(&str, Authorship); 14] = [
     ("etag", Authorship::Application),
     ("content-location", Authorship::Application),
     ("content-language", Authorship::Application),
@@ -318,7 +318,6 @@ const JOINING: [(&str, Authorship); 15] = [
     ("content-location", Authorship::Revalidated),
     ("cache-control", Authorship::Revalidated),
     ("x-application", Authorship::Revalidated),
-    ("cache-control", Authorship::Refused),
     ("x-application", Authorship::Refused),
     ("x-application", Authorship::Switching),
 ];
@@ -435,10 +434,10 @@ lets_expect! {
         }
         when the_adapter_refused {
             let authorship = Authorship::Refused;
-            to keep_the_status_and_join_the_freshness_and_application_fields {
+            to keep_the_status_and_join_the_application_fields {
                 equal(Applied {
                     status: 400,
-                    fields: vec!["cache-control", "x-application"],
+                    fields: vec!["x-application"],
                 })
             }
         }
@@ -732,56 +731,127 @@ async fn answer_of(kind: RefusalKind) -> Answer {
     }
 }
 
+/// What the application registers as its `PanicResponse`.
+#[derive(Clone, Copy, Debug)]
+enum Registered {
+    /// No `PanicResponse`.
+    Nothing,
+    /// A function that answers with the status and no body.
+    Status(u16),
+    /// A function that answers with the status, the `Cache-Control` and no
+    /// body.
+    StatusWithCacheControl(u16, &'static str),
+    /// A function that panics, through `resume_unwind`.
+    Panicking,
+}
+
 /// The status of the response of [`RefusalKind::ApplicationPanic`] to a
-/// request whose application registers, as its `PanicResponse`, a function
-/// that answers with the status `registered` and no body, or registers none
-/// without `registered`, and whether `PanicResponse::is_answer` takes that
-/// response for the answer to a panic.
-fn answer_to_a_panic(registered: Option<u16>) -> (u16, bool) {
+/// request whose application registers `registered`, whether
+/// `PanicResponse::is_answer` takes that response for the answer to a
+/// panic, and the lines of its `Cache-Control`.
+fn answer_to_a_panic(registered: Registered) -> (u16, bool, Vec<String>) {
     let mut request = ntex::web::test::TestRequest::default();
-    if let Some(status) = registered {
-        request = request.state(crate::PanicResponse::new(move |_| {
-            HttpResponse::build(StatusCode::from_u16(status).unwrap()).finish()
-        }));
+    let status = |status| StatusCode::from_u16(status).unwrap();
+    match registered {
+        Registered::Nothing => {}
+        Registered::Status(code) => {
+            request = request.state(crate::PanicResponse::new(move |_| {
+                HttpResponse::build(status(code)).finish()
+            }));
+        }
+        Registered::StatusWithCacheControl(code, cache_control) => {
+            request = request.state(crate::PanicResponse::new(move |_| {
+                HttpResponse::build(status(code))
+                    .header(header::CACHE_CONTROL, cache_control)
+                    .finish()
+            }));
+        }
+        Registered::Panicking => {
+            // `resume_unwind` does not invoke the panic hook.
+            request = request.state(crate::PanicResponse::new(|_| {
+                std::panic::resume_unwind(Box::new("the panic response panics"))
+            }));
+        }
     }
     let response = RefusalKind::ApplicationPanic
         .sample()
         .response(&request.to_http_request());
+    let cache_control = response
+        .headers()
+        .get_all(header::CACHE_CONTROL)
+        .map(|value| value.to_str().unwrap_or_default().to_owned())
+        .collect();
     (
         response.status().as_u16(),
         crate::PanicResponse::is_answer(&response),
+        cache_control,
     )
 }
 
-/// An [`Answer`] with `status`, no reason phrase, no header fields and no
-/// body.
-fn bare(status: u16) -> Answer {
+/// The lines of a `Cache-Control` of one line, `line`.
+fn one_line(line: &str) -> Vec<String> {
+    vec![line.to_owned()]
+}
+
+/// `pairs` as owned header fields.
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+/// An [`Answer`] with `status`, no reason phrase, the header field
+/// `cache-control: no-store` alone and no body.
+fn refused(status: u16) -> Answer {
     Answer {
         status,
         reason: None,
-        fields: Vec::new(),
+        fields: owned(&[("cache-control", "no-store")]),
         body: String::new(),
     }
 }
 
 lets_expect! {
     expect(answer_to_a_panic(registered)) as the_answer_to_a_panic_of_application_code {
-        let registered = None;
-        to is_a_500_taken_for_the_answer_to_a_panic { equal((500, true)) }
+        let registered = Registered::Nothing;
+        to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
+            equal((500, true, one_line("no-store")))
+        }
         when the_application_registers_a_panic_response {
-            let registered = Some(418);
-            to is_that_response_taken_for_the_answer_to_a_panic { equal((418, true)) }
+            let registered = Registered::Status(418);
+            to is_that_response_taken_for_the_answer_to_a_panic_as_it_was_built {
+                equal((418, true, Vec::new()))
+            }
+            when that_response_has_its_own_cache_control {
+                let registered = Registered::StatusWithCacheControl(418, "public, max-age=60");
+                to is_that_response_taken_for_the_answer_to_a_panic_as_it_was_built {
+                    equal((418, true, one_line("public, max-age=60")))
+                }
+            }
             when that_response_has_the_status_100 {
-                let registered = Some(100);
-                to is_a_500_taken_for_the_answer_to_a_panic { equal((500, true)) }
+                let registered = Registered::Status(100);
+                to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
+                    equal((500, true, one_line("no-store")))
+                }
             }
             when that_response_has_the_status_101 {
-                let registered = Some(101);
-                to is_a_500_taken_for_the_answer_to_a_panic { equal((500, true)) }
+                let registered = Registered::Status(101);
+                to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
+                    equal((500, true, one_line("no-store")))
+                }
             }
             when that_response_has_the_status_103 {
-                let registered = Some(103);
-                to is_a_500_taken_for_the_answer_to_a_panic { equal((500, true)) }
+                let registered = Registered::Status(103);
+                to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
+                    equal((500, true, one_line("no-store")))
+                }
+            }
+            when its_function_panics {
+                let registered = Registered::Panicking;
+                to is_a_500_taken_for_the_answer_to_a_panic_with_no_store {
+                    equal((500, true, one_line("no-store")))
+                }
             }
         }
     }
@@ -793,64 +863,64 @@ lets_expect! {
     expect(crate::tests::run_ntex(answer_of(kind))) as the_response_of_a_refusal {
         when the_options_are_missing {
             let kind = RefusalKind::MissingOptions;
-            to is_an_empty_500 { equal(bare(500)) }
+            to is_an_empty_500 { equal(refused(500)) }
         }
         when the_request_scope_is_missing {
             let kind = RefusalKind::MissingScope;
-            to is_an_empty_500 { equal(bare(500)) }
+            to is_an_empty_500 { equal(refused(500)) }
         }
         when the_application_panicked_without_a_panic_response {
             let kind = RefusalKind::ApplicationPanic;
-            to is_an_empty_500 { equal(bare(500)) }
+            to is_an_empty_500 { equal(refused(500)) }
         }
         when the_rendering_mode_is_unsupported {
             let kind = RefusalKind::UnsupportedSsrMode;
             to is_a_500_that_says_so {
                 equal(Answer {
                     body: "This rendering mode is not supported.".to_owned(),
-                    ..bare(500)
+                    ..refused(500)
                 })
             }
         }
         when the_status_of_the_application_is_informational {
             let kind = RefusalKind::InformationalStatus;
-            to is_an_empty_500 { equal(bare(500)) }
+            to is_an_empty_500 { equal(refused(500)) }
         }
         when nothing_is_at_the_path {
             let kind = RefusalKind::NotFound;
-            to is_an_empty_404 { equal(bare(404)) }
+            to is_an_empty_404 { equal(refused(404)) }
         }
         when each_stored_coding_is_refused {
             let kind = RefusalKind::NotAcceptable;
-            to is_an_empty_406 { equal(bare(406)) }
+            to is_an_empty_406 { equal(refused(406)) }
         }
         when the_lookup_of_a_file_failed {
             let kind = RefusalKind::LookupFailed;
-            to is_an_empty_500 { equal(bare(500)) }
+            to is_an_empty_500 { equal(refused(500)) }
         }
         when a_precondition_of_the_request_fails_for_a_file {
             let kind = RefusalKind::PreconditionFailed;
-            to is_an_empty_412 { equal(bare(412)) }
+            to is_an_empty_412 { equal(refused(412)) }
         }
         when no_range_of_the_request_is_in_a_file {
             let kind = RefusalKind::RangeNotSatisfiable;
             to is_a_416_that_states_the_size_of_the_file {
                 equal(Answer {
-                    fields: vec![("content-range".to_owned(), "bytes */6".to_owned())],
-                    ..bare(416)
+                    fields: owned(&[("cache-control", "no-store"), ("content-range", "bytes */6")]),
+                    ..refused(416)
                 })
             }
         }
         when a_file_cannot_be_read {
             let kind = RefusalKind::Unreadable;
-            to is_an_empty_500 { equal(bare(500)) }
+            to is_an_empty_500 { equal(refused(500)) }
         }
         when no_server_function_is_at_the_path {
             let kind = RefusalKind::UnknownServerFn;
             to is_a_400_that_names_the_path_and_the_likely_causes {
                 equal(Answer {
                     body: "Could not find a server function at the route /api/f. \n\nIt's likely that either\n1. The API prefix you specify in the `#[server]` macro doesn't match the prefix at which your server function handler is mounted, or\n2. You are on a platform that doesn't support automatic server function registration and you need to call register_explicit() on the server function type, somewhere in your `main` function.".to_owned(),
-                    ..bare(400)
+                    ..refused(400)
                 })
             }
         }
@@ -858,9 +928,18 @@ lets_expect! {
             let kind = RefusalKind::MethodNotAllowed;
             to is_a_405_that_allows_their_methods {
                 equal(Answer {
-                    fields: vec![("allow".to_owned(), "GET, POST".to_owned())],
+                    fields: owned(&[("allow", "GET, POST"), ("cache-control", "no-store")]),
                     body: "Server function at route /api/f does not accept method PUT.".to_owned(),
-                    ..bare(405)
+                    ..refused(405)
+                })
+            }
+        }
+        when the_method_is_not_one_that_the_adapter_answers_at_the_path {
+            let kind = RefusalKind::UnlistedMethod;
+            to is_an_empty_405_that_allows_those_methods {
+                equal(Answer {
+                    fields: owned(&[("allow", "GET, HEAD"), ("cache-control", "no-store")]),
+                    ..refused(405)
                 })
             }
         }
@@ -868,9 +947,9 @@ lets_expect! {
             let kind = RefusalKind::PayloadTooLarge;
             to is_a_413_that_states_the_limit {
                 equal(Answer {
-                    fields: vec![("content-type".to_owned(), "text/plain; charset=utf-8".to_owned())],
+                    fields: owned(&[("cache-control", "no-store"), ("content-type", "text/plain; charset=utf-8")]),
                     body: "payload exceeds limit of 64 bytes".to_owned(),
-                    ..bare(413)
+                    ..refused(413)
                 })
             }
         }
@@ -879,46 +958,48 @@ lets_expect! {
             to is_the_refusal_of_that_requirement {
                 equal(Answer {
                     reason: Some("Unsupported version"),
-                    fields: vec![("sec-websocket-version".to_owned(), "13".to_owned())],
-                    ..bare(400)
+                    fields: owned(&[("cache-control", "no-store"), ("sec-websocket-version", "13")]),
+                    ..refused(400)
                 })
             }
         }
         when a_limit_of_static_generation_refused {
             let kind = RefusalKind::Capacity;
-            to is_an_empty_503 { equal(bare(503)) }
+            to is_an_empty_503 { equal(refused(503)) }
         }
         when static_generation_failed {
             let kind = RefusalKind::StaticUnavailable;
-            to is_an_empty_500 { equal(bare(500)) }
+            to is_an_empty_500 { equal(refused(500)) }
         }
         when the_body_of_the_request_failed {
             let kind = RefusalKind::BodyFailed;
-            to is_an_empty_400 { equal(bare(400)) }
+            to is_an_empty_400 { equal(refused(400)) }
         }
     }
 }
 
 /// The status and the header fields, sorted by name, of the response that
 /// [`Reply::finish`] gives for the refusal `refusal` of the evaluation of a
-/// file chosen as `coding` says, after parts that set the status `202` and
-/// `x-app` as the value of `etag`, `content-location`, `content-encoding`,
-/// `cache-control` and `x-application`.
+/// file chosen as `coding` says, after parts that set the status `202`,
+/// `x-app` as the value of `etag`, `content-location`, `content-encoding`
+/// and `x-application`, `public, max-age=60` as the value of
+/// `cache-control` and a date as the value of `expires`.
 fn refused_file(refusal: FileRefusal, coding: Coding) -> (u16, Vec<(String, String)>) {
     let mut parts = ResponseParts {
         status: Some(StatusCode::ACCEPTED),
         ..Default::default()
     };
-    for name in [
-        "etag",
-        "content-location",
-        "content-encoding",
-        "cache-control",
-        "x-application",
+    for (name, value) in [
+        ("etag", "x-app"),
+        ("content-location", "x-app"),
+        ("content-encoding", "x-app"),
+        ("cache-control", "public, max-age=60"),
+        ("expires", "Thu, 01 Jan 2099 00:00:00 GMT"),
+        ("x-application", "x-app"),
     ] {
         parts.insert_header(
             HeaderName::from_static(name),
-            HeaderValue::from_static("x-app"),
+            HeaderValue::from_static(value),
         );
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
@@ -938,71 +1019,132 @@ fn refused_file(refusal: FileRefusal, coding: Coding) -> (u16, Vec<(String, Stri
     (response.status().as_u16(), fields)
 }
 
-/// `pairs` as owned header fields.
-fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-    pairs
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect()
-}
-
 lets_expect! {
     expect(refused_file(refusal, coding)) as the_refusal_of_the_evaluation_of_a_file {
         let coding = Coding::NotNegotiated;
 
         when a_precondition_fails {
             let refusal = FileRefusal::PreconditionFailed;
-            to is_a_412_with_the_freshness_and_application_fields {
-                equal((412, owned(&[("cache-control", "x-app"), ("x-application", "x-app")])))
+            to is_a_412_with_no_store_and_the_application_fields {
+                equal((412, owned(&[("cache-control", "no-store"), ("x-application", "x-app")])))
             }
             when accept_encoding_chose_the_file {
                 let coding = Coding::Identity;
                 to also_varies_by_accept_encoding {
-                    equal((412, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                    equal((412, owned(&[("cache-control", "no-store"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
                 }
             }
             when accept_encoding_chose_a_precompressed_sibling {
                 let coding = Coding::Precompressed(Precompressed::Br);
                 to varies_by_accept_encoding_without_its_content_encoding {
-                    equal((412, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                    equal((412, owned(&[("cache-control", "no-store"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
                 }
             }
         }
         when no_range_is_in_the_file {
             let refusal = FileRefusal::RangeNotSatisfiable { size: 6 };
-            to is_a_416_with_its_range_and_the_freshness_and_application_fields {
-                equal((416, owned(&[("cache-control", "x-app"), ("content-range", "bytes */6"), ("x-application", "x-app")])))
+            to is_a_416_with_its_range_no_store_and_the_application_fields {
+                equal((416, owned(&[("cache-control", "no-store"), ("content-range", "bytes */6"), ("x-application", "x-app")])))
             }
             when accept_encoding_chose_the_file {
                 let coding = Coding::Identity;
                 to also_varies_by_accept_encoding {
-                    equal((416, owned(&[("cache-control", "x-app"), ("content-range", "bytes */6"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                    equal((416, owned(&[("cache-control", "no-store"), ("content-range", "bytes */6"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
                 }
             }
             when accept_encoding_chose_a_precompressed_sibling {
                 let coding = Coding::Precompressed(Precompressed::Br);
                 to varies_by_accept_encoding_without_its_content_encoding {
-                    equal((416, owned(&[("cache-control", "x-app"), ("content-range", "bytes */6"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                    equal((416, owned(&[("cache-control", "no-store"), ("content-range", "bytes */6"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
                 }
             }
         }
         when the_file_cannot_be_read {
             let refusal = FileRefusal::Unreadable;
-            to is_a_500_with_the_freshness_and_application_fields {
-                equal((500, owned(&[("cache-control", "x-app"), ("x-application", "x-app")])))
+            to is_a_500_with_no_store_and_the_application_fields {
+                equal((500, owned(&[("cache-control", "no-store"), ("x-application", "x-app")])))
             }
             when accept_encoding_chose_the_file {
                 let coding = Coding::Identity;
                 to also_varies_by_accept_encoding {
-                    equal((500, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                    equal((500, owned(&[("cache-control", "no-store"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
                 }
             }
             when accept_encoding_chose_a_precompressed_sibling {
                 let coding = Coding::Precompressed(Precompressed::Br);
                 to varies_by_accept_encoding_without_its_content_encoding {
-                    equal((500, owned(&[("cache-control", "x-app"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
+                    equal((500, owned(&[("cache-control", "no-store"), ("vary", "Accept-Encoding"), ("x-application", "x-app")])))
                 }
             }
+        }
+    }
+}
+
+/// What a response carries of the fields that [`freshness_of_a_refusal`]
+/// sets.
+#[derive(Debug, PartialEq)]
+struct Freshness {
+    /// The lines of its `Cache-Control`.
+    cache_control: Vec<String>,
+    /// Whether it has an `Expires`.
+    expires: bool,
+    /// The lines of its `x-application`.
+    application: Vec<String>,
+}
+
+/// The [`Freshness`] of the response that [`Reply::finish`] gives for the
+/// [`RefusalKind::sample`] of `kind` after parts that set
+/// `public, max-age=60` as the value of `cache-control`, a date as the value
+/// of `expires` and `x-app` as the value of `x-application`.
+fn freshness_of_a_refusal(kind: RefusalKind) -> Freshness {
+    let mut parts = ResponseParts::default();
+    for (name, value) in [
+        ("cache-control", "public, max-age=60"),
+        ("expires", "Thu, 01 Jan 2099 00:00:00 GMT"),
+        ("x-application", "x-app"),
+    ] {
+        parts.insert_header(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let response = Reply::refused(kind.sample(), Some(parts)).finish(&request, no_body(&request));
+    let lines = |name: &str| {
+        response
+            .headers()
+            .get_all(name)
+            .map(|value| value.to_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    Freshness {
+        cache_control: lines("cache-control"),
+        expires: response.headers().contains_key("expires"),
+        application: lines("x-application"),
+    }
+}
+
+/// The variants of [`RefusalKind::ALL`] whose [`freshness_of_a_refusal`] is
+/// another than `no-store` alone as `Cache-Control`, no `Expires` and the
+/// `x-application` of the parts, each with it.
+fn refusals_unlike_no_store() -> Vec<(RefusalKind, Freshness)> {
+    let expected = Freshness {
+        cache_control: one_line("no-store"),
+        expires: false,
+        application: one_line("x-app"),
+    };
+    RefusalKind::ALL
+        .iter()
+        .copied()
+        .map(|kind| (kind, freshness_of_a_refusal(kind)))
+        .filter(|(_, found)| *found != expected)
+        .collect()
+}
+
+lets_expect! {
+    expect(refusals_unlike_no_store()) as the_replies_of_the_refusals_after_the_freshness_fields_of_the_application {
+        to carry_no_store_in_their_place_and_the_application_field {
+            equal(Vec::<(RefusalKind, Freshness)>::new())
         }
     }
 }
@@ -1304,10 +1446,11 @@ fn finished_refusal(kind: RefusalKind) -> (u16, Handed) {
     (response.status().as_u16(), handed(response.body()))
 }
 
-/// What [`Reply::finish`] makes, for a page that the application wrote, of
-/// parts that set the status `status` and `etag`, `content-language`,
-/// `cache-control` and `x-application`.
-fn finished_with_fields(status: u16) -> Applied {
+/// The status and the header fields, sorted by name, of the response that
+/// [`Reply::finish`] makes, for a page that the application wrote, of parts
+/// that set the status `status` and `x-app` as the value of `etag`,
+/// `content-language`, `cache-control` and `x-application`.
+fn finished_with_fields(status: u16) -> (u16, Vec<(String, String)>) {
     let names = ["etag", "content-language", "cache-control", "x-application"];
     let mut parts = ResponseParts {
         status: Some(StatusCode::from_u16(status).unwrap()),
@@ -1322,13 +1465,18 @@ fn finished_with_fields(status: u16) -> Applied {
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let page = PageBody::of(futures::stream::empty());
     let response = Reply::page(page, parts).finish(&request, no_body(&request));
-    Applied {
-        status: response.status().as_u16(),
-        fields: names
-            .into_iter()
-            .filter(|name| response.headers().contains_key(*name))
-            .collect(),
-    }
+    let mut fields = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                value.to_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    fields.sort();
+    (response.status().as_u16(), fields)
 }
 
 lets_expect! {
@@ -1387,7 +1535,7 @@ lets_expect! {
         when the_application_set_an_informational_status {
             let status = 103;
             to join_the_500_in_its_place_as_they_join_a_refusal {
-                equal(Applied { status: 500, fields: vec!["cache-control", "x-application"] })
+                equal((500, owned(&[("cache-control", "no-store"), ("x-application", "x-app")])))
             }
         }
     }

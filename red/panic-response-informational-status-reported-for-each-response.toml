@@ -15,5 +15,5 @@ fails = [
 
 [[edit]]
 file = "src/entry.rs"
-find = "                let response = if reply::informational(response.status(), &INFORMATIONAL) {\n"
-replace = "                let _ = &INFORMATIONAL;\n                let response = if reply::informational(\n                    response.status(),\n                    Box::leak(Box::new(crate::diag::ReportOnce::new())),\n                ) {\n"
+find = "                    .filter(|response| !reply::informational(response.status(), &INFORMATIONAL));\n"
+replace = "                    .filter(|response| {\n                        let _ = &INFORMATIONAL;\n                        !reply::informational(\n                            response.status(),\n                            Box::leak(Box::new(crate::diag::ReportOnce::new())),\n                        )\n                    });\n"

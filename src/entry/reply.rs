@@ -101,7 +101,6 @@ fn applies(name: &HeaderName, class: FieldClass, authorship: Authorship) -> bool
         | (FieldClass::Freshness, Authorship::Application)
         | (FieldClass::Freshness, Authorship::Stored)
         | (FieldClass::Freshness, Authorship::Revalidated)
-        | (FieldClass::Freshness, Authorship::Refused)
         | (FieldClass::Application, Authorship::Application)
         | (FieldClass::Application, Authorship::Stored)
         | (FieldClass::Application, Authorship::Revalidated)
@@ -111,7 +110,8 @@ fn applies(name: &HeaderName, class: FieldClass, authorship: Authorship) -> bool
         (FieldClass::Content, Authorship::Stored)
         | (FieldClass::Content, Authorship::Revalidated)
         | (FieldClass::Content, Authorship::Refused)
-        | (FieldClass::Selection, Authorship::Refused) => false,
+        | (FieldClass::Selection, Authorship::Refused)
+        | (FieldClass::Freshness, Authorship::Refused) => false,
         (FieldClass::Content, Authorship::Switching)
         | (FieldClass::Selection, Authorship::Switching)
         | (FieldClass::Freshness, Authorship::Switching) => false,

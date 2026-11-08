@@ -235,8 +235,16 @@ struct Refusal {
     lines: Vec<(String, String)>,
 }
 
+/// The refusal of a handshake that misses `requirement`: the response of
+/// its [`Refusal::Handshake`](crate::entry::Refusal::Handshake).
 fn refusal_of(requirement: Requirement) -> Refusal {
-    let response = requirement.refusal();
+    let request = TestRequest::default().to_http_request();
+    let response = crate::entry::Refusal::Handshake(requirement).response(&request);
+    refusal_in(&response)
+}
+
+/// The status, the reason phrase and the header lines of `response`.
+fn refusal_in(response: &HttpResponse) -> Refusal {
     let mut lines: Vec<(String, String)> = response
         .headers()
         .iter()
@@ -250,13 +258,34 @@ fn refusal_of(requirement: Requirement) -> Refusal {
     }
 }
 
-/// A `400` refusal with `reason` and no header lines.
+/// A `400` refusal with `reason` and the header line
+/// `cache-control: no-store` alone.
 fn bad_request(reason: &str) -> Refusal {
     Refusal {
         status: 400,
         reason: reason.to_owned(),
-        lines: vec![],
+        lines: vec![("cache-control".to_owned(), "no-store".to_owned())],
     }
+}
+
+/// What [`settle`] returns for a response `200` that carries an
+/// [`Upgrade`], to a request that carries no connection, which the commit of
+/// that upgrade cannot take, and the requirement that it leaves in the
+/// extensions of that request.
+fn settled_without_a_connection() -> (Refusal, Option<Requirement>) {
+    let request = TestRequest::default().to_http_request();
+    let (connection, _channels) =
+        Connection::new::<ServerFnError>(&LeptosServerFnConfig::new(), None, ScopeStop::default());
+    let response = HttpResponse::new(StatusCode::OK);
+    response.extensions_mut().insert(Upgrade {
+        protocol: None,
+        connection,
+    });
+    let settled = settle(NtexServerResponse::from(response), &request);
+    (
+        refusal_in(&settled.0),
+        request.extensions().get::<Requirement>().copied(),
+    )
 }
 
 lets_expect! {
@@ -411,7 +440,10 @@ lets_expect! {
                 equal(Refusal {
                     status: 405,
                     reason: "Method Not Allowed".to_owned(),
-                    lines: vec![("allow".to_owned(), "GET".to_owned())],
+                    lines: vec![
+                        ("allow".to_owned(), "GET".to_owned()),
+                        ("cache-control".to_owned(), "no-store".to_owned()),
+                    ],
                 })
             }
         }
@@ -437,7 +469,10 @@ lets_expect! {
                 equal(Refusal {
                     status: 400,
                     reason: "Unsupported version".to_owned(),
-                    lines: vec![("sec-websocket-version".to_owned(), "13".to_owned())],
+                    lines: vec![
+                        ("cache-control".to_owned(), "no-store".to_owned()),
+                        ("sec-websocket-version".to_owned(), "13".to_owned()),
+                    ],
                 })
             }
         }
@@ -452,6 +487,15 @@ lets_expect! {
         when the_requirement_is_a_connection_handed_over {
             let requirement = Requirement::ConnectionHandedOver;
             to answers_400_with_its_reason { equal(bad_request("Connection upgrade is not available")) }
+        }
+    }
+
+    expect(settled_without_a_connection()) as the_settlement_of_an_upgrade_whose_connection_is_not_carried {
+        to is_the_refusal_of_a_connection_handed_over_and_records_it {
+            equal((
+                bad_request("Connection upgrade is not available"),
+                Some(Requirement::ConnectionHandedOver),
+            ))
         }
     }
 }

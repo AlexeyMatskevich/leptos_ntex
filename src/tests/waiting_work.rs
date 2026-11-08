@@ -839,7 +839,8 @@ fn WaitingPages() -> impl IntoView {
 }
 
 /// What a client reads of an answer: its status, the fields of
-/// [`SET_FIELDS`] that its head has, and its body.
+/// [`SET_FIELDS`] that its head has with the value that [`set_fields`] sets,
+/// and its body.
 #[derive(Debug, PartialEq, Eq)]
 struct Answer {
     status: u16,
@@ -904,7 +905,13 @@ fn answer_to_a_failing_body(builder: Builder) -> Option<Answer> {
                 status: response.head.status,
                 set_fields: SET_FIELDS
                     .into_iter()
-                    .filter(|name| !response.head.values(name).is_empty())
+                    .filter(|name| {
+                        response
+                            .head
+                            .values(name)
+                            .iter()
+                            .any(|&value| value == b"\"set\"")
+                    })
                     .collect(),
                 body: match response.body {
                     wire::Body::Complete(body) => body,

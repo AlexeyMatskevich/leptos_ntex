@@ -1448,7 +1448,11 @@ fn rejected_response_context() {
     options.append_header(header::VARY, header::HeaderValue::from_static("Origin"));
     options.insert_header(
         header::CACHE_CONTROL,
-        header::HeaderValue::from_static("private, no-store"),
+        header::HeaderValue::from_static("public, max-age=60"),
+    );
+    options.insert_header(
+        header::EXPIRES,
+        header::HeaderValue::from_static("Thu, 01 Jan 2099 00:00:00 GMT"),
     );
     options.insert_header(
         header::LOCATION,
@@ -1566,7 +1570,7 @@ fn completed_rejection(rejection: Rejection) -> impl Fn(&ResponseSnapshot) -> As
             have_header(name, None)(response)?;
         }
         have_header("content-security-policy", Some("default-src 'self'"))(response)?;
-        have_header("cache-control", Some("private, no-store"))(response)?;
+        have_header("expires", None)(response)?;
         have_header("location", Some("/account"))(response)?;
         let values = |name| {
             response
@@ -1575,6 +1579,7 @@ fn completed_rejection(rejection: Rejection) -> impl Fn(&ResponseSnapshot) -> As
                 .map(|v| v.to_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
+        equal(vec!["no-store".to_owned()])(&values(header::CACHE_CONTROL))?;
         equal(vec![
             "session=one; HttpOnly".to_owned(),
             "csrf=two; SameSite=Lax".to_owned(),

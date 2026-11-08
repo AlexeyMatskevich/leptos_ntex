@@ -1,0 +1,18 @@
+about = "applies lets the freshness fields that the application set, Cache-Control and Expires, join a refusal of the adapter, so they replace the Cache-Control: no-store of the refusal"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_rejected_server_response_completion::to_preserves_application_headers_and_the_handshake_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_registration_is_per_path::to_preserves_application_headers_and_the_handshake_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_payload_exceeds_the_budget::to_preserves_application_headers_and_the_payload_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_payload_exceeds_the_budget::when_registration_is_per_path::to_preserves_application_headers_and_the_payload_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_missing::to_preserves_application_headers_and_the_version_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_missing::when_registration_is_per_path::to_preserves_application_headers_and_the_version_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_unsupported::to_preserves_application_headers_and_the_supported_version",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_unsupported::when_registration_is_per_path::to_preserves_application_headers_and_the_supported_version",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        | (FieldClass::Selection, Authorship::Refused)\n        | (FieldClass::Freshness, Authorship::Refused) => false,\n"
+replace = "        | (FieldClass::Selection, Authorship::Refused) => false,\n        (FieldClass::Freshness, Authorship::Refused) => true,\n"

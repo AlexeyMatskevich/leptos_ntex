@@ -33,7 +33,7 @@ use crate::{
     LeptosServerFnConfig,
     config::{server_fn_config, ws_channel_capacity},
     diag::{self, Level},
-    entry::switching_fields,
+    entry::{Refusal, switching_fields},
     owner::Stopped,
     response::ResponseOptions,
     server_fn::{NtexRequest, NtexServerResponse, request::carries_connection},
@@ -107,11 +107,11 @@ impl ScopeStop {
 /// The protocol version that a handshake must name in its
 /// `Sec-WebSocket-Version` field, the version that RFC 6455 defines. The
 /// refusal of [`Requirement::VersionSupported`] names it.
-const SUPPORTED_VERSION: &str = "13";
+pub(crate) const SUPPORTED_VERSION: &str = "13";
 
 /// What a WebSocket handshake must satisfy. [`Requirement::first_unmet`] checks
 /// the requirements in the order of [`Requirement::ALL`] with
-/// [`Requirement::holds`], and [`Requirement::refusal`] is the response that
+/// [`Requirement::holds`], and the response of [`Refusal::Handshake`]
 /// refuses a handshake that misses one, with the reason phrase of
 /// [`Requirement::reason`].
 ///
@@ -215,31 +215,6 @@ impl Requirement {
             Self::Subprotocols => "Invalid Sec-WebSocket-Protocol",
             Self::ConnectionHandedOver => "Connection upgrade is not available",
         }
-    }
-
-    /// The response that refuses a handshake that misses the requirement,
-    /// with [`Requirement::reason`] as its reason phrase.
-    pub(crate) fn refusal(self) -> HttpResponse {
-        let mut response = match self {
-            Self::Get => {
-                let mut response = HttpResponse::MethodNotAllowed();
-                response.header(header::ALLOW, "GET");
-                response
-            }
-            Self::VersionSupported => {
-                let mut response = HttpResponse::BadRequest();
-                response.header(header::SEC_WEBSOCKET_VERSION, SUPPORTED_VERSION);
-                response
-            }
-            Self::Http11
-            | Self::UpgradeWebsocket
-            | Self::ConnectionUpgrade
-            | Self::VersionPresent
-            | Self::Key
-            | Self::Subprotocols
-            | Self::ConnectionHandedOver => HttpResponse::BadRequest(),
-        };
-        response.reason(self.reason()).finish()
     }
 }
 
@@ -556,8 +531,8 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
 /// `NtexRequest::try_into_websocket` gives: the [`Upgrade`] that `response`
 /// carries is committed and `response` is returned, or the upgrade is dropped
 /// and `response` is returned without it. A response that carries no upgrade is
-/// returned as it is. When the commit misses a requirement, the refusal of that
-/// requirement is returned instead.
+/// returned as it is. When the commit misses a requirement, the response of
+/// the [`Refusal::Handshake`] of that requirement is returned instead.
 fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResponse {
     let upgrade = response.0.extensions_mut().remove::<Upgrade>();
     let Some(upgrade) = upgrade else {
@@ -575,7 +550,7 @@ fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResp
         Ok(()) => response,
         Err(requirement) => {
             request.extensions_mut().insert(requirement);
-            NtexServerResponse::from(requirement.refusal())
+            NtexServerResponse::from(Refusal::Handshake(requirement).response(request))
         }
     }
 }

@@ -45,7 +45,7 @@ use crate::owner::{Life, OwnerContextFuture, Tasks};
 use crate::path::RoutePath;
 use crate::request::{Request, RequestAccessError, ScopeId, ScopeOfLives};
 use crate::server_fn::NtexExecutor;
-use crate::server_fn::websocket::Requirement;
+use crate::server_fn::websocket::{Requirement, SUPPORTED_VERSION};
 use futures::future::LocalBoxFuture;
 use hydration_context::SsrSharedContext;
 use leptos::config::LeptosOptions;
@@ -223,28 +223,35 @@ impl Refusal {
         }
     }
 
-    /// The response of this refusal to `req`: for
-    /// [`Refusal::ApplicationPanic`], the response that the documentation of
-    /// [`PanicResponse`](crate::PanicResponse) gives, which tells a status
-    /// of its response apart by [`reply::informational`], with
-    /// [`PanicAnswer`] in its extensions; for [`Refusal::Handshake`], the
-    /// refusal of [`Requirement::refusal`]; otherwise the status, header
-    /// fields and body of the arm of its variant.
+    /// The response of this refusal to `req`: the status, header fields and
+    /// body of the arm of its variant, and the header field
+    /// `Cache-Control: no-store`.
+    ///
+    /// For [`Refusal::ApplicationPanic`], the response is the one that the
+    /// documentation of [`PanicResponse`](crate::PanicResponse) gives, which
+    /// tells a status of its response apart by [`reply::informational`],
+    /// with [`PanicAnswer`] in its extensions; a response of the registered
+    /// `PanicResponse` whose status is not informational is returned as the
+    /// function built it, without `Cache-Control: no-store`. For
+    /// [`Refusal::Handshake`], the arm is `405` with `Allow: GET` for
+    /// [`Requirement::Get`], `400` with the `Sec-WebSocket-Version` that the
+    /// adapter supports for [`Requirement::VersionSupported`], and `400`
+    /// otherwise, each with [`Requirement::reason`] as its reason phrase.
     pub(crate) fn response(&self, req: &HttpRequest) -> HttpResponse {
-        match self {
+        let mut response = match self {
             Self::ApplicationPanic => {
                 static INFORMATIONAL: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
-                let response = req
+                let registered = req
                     .app_state::<crate::PanicResponse>()
                     .and_then(|answer| answer.respond(req).ok())
-                    .unwrap_or_else(|| HttpResponse::InternalServerError().finish());
-                let response = if reply::informational(response.status(), &INFORMATIONAL) {
-                    drop(response);
-                    HttpResponse::InternalServerError().finish()
-                } else {
-                    response
-                };
+                    .filter(|response| !reply::informational(response.status(), &INFORMATIONAL));
+                let built_by_the_application = registered.is_some();
+                let response =
+                    registered.unwrap_or_else(|| HttpResponse::InternalServerError().finish());
                 response.extensions_mut().insert(PanicAnswer);
+                if built_by_the_application {
+                    return response;
+                }
                 response
             }
             Self::MissingOptions
@@ -283,9 +290,35 @@ impl Refusal {
             Self::PayloadTooLarge { limit } => HttpResponse::PayloadTooLarge()
                 .content_type("text/plain; charset=utf-8")
                 .body(format!("payload exceeds limit of {limit} bytes")),
-            Self::Handshake(requirement) => requirement.refusal(),
+            Self::Handshake(requirement) => {
+                let mut response = match requirement {
+                    Requirement::Get => {
+                        let mut response = HttpResponse::MethodNotAllowed();
+                        response.header(header::ALLOW, "GET");
+                        response
+                    }
+                    Requirement::VersionSupported => {
+                        let mut response = HttpResponse::BadRequest();
+                        response.header(header::SEC_WEBSOCKET_VERSION, SUPPORTED_VERSION);
+                        response
+                    }
+                    Requirement::Http11
+                    | Requirement::UpgradeWebsocket
+                    | Requirement::ConnectionUpgrade
+                    | Requirement::VersionPresent
+                    | Requirement::Key
+                    | Requirement::Subprotocols
+                    | Requirement::ConnectionHandedOver => HttpResponse::BadRequest(),
+                };
+                response.reason(requirement.reason()).finish()
+            }
             Self::Capacity => HttpResponse::ServiceUnavailable().finish(),
-        }
+        };
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        response
     }
 }
 

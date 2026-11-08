@@ -1,0 +1,45 @@
+about = "the response of a refusal carries no Cache-Control: no-store of its own"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_a_file_cannot_be_read::to_is_an_empty_500",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_a_limit_of_static_generation_refused::to_is_an_empty_503",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_a_precondition_of_the_request_fails_for_a_file::to_is_an_empty_412",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_each_stored_coding_is_refused::to_is_an_empty_406",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_no_range_of_the_request_is_in_a_file::to_is_a_416_that_states_the_size_of_the_file",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_no_server_function_is_at_the_path::to_is_a_400_that_names_the_path_and_the_likely_causes",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_nothing_is_at_the_path::to_is_an_empty_404",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_static_generation_failed::to_is_an_empty_500",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_application_panicked_without_a_panic_response::to_is_an_empty_500",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_body_of_the_request_failed::to_is_an_empty_400",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_handshake_misses_a_requirement::to_is_the_refusal_of_that_requirement",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_lookup_of_a_file_failed::to_is_an_empty_500",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_method_is_not_one_that_the_adapter_answers_at_the_path::to_is_an_empty_405_that_allows_those_methods",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_options_are_missing::to_is_an_empty_500",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_payload_exceeds_the_limit::to_is_a_413_that_states_the_limit",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_rendering_mode_is_unsupported::to_is_a_500_that_says_so",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_request_scope_is_missing::to_is_an_empty_500",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_server_functions_at_the_path_take_other_methods::to_is_a_405_that_allows_their_methods",
+    "entry::reply::specs::expect_the_response_of_a_refusal::when_the_status_of_the_application_is_informational::to_is_an_empty_500",
+    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::to_is_a_500_taken_for_the_answer_to_a_panic_with_no_store",
+    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_its_function_panics::to_is_a_500_taken_for_the_answer_to_a_panic_with_no_store",
+    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_100::to_is_a_500_taken_for_the_answer_to_a_panic_with_no_store",
+    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_101::to_is_a_500_taken_for_the_answer_to_a_panic_with_no_store",
+    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_103::to_is_a_500_taken_for_the_answer_to_a_panic_with_no_store",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_a_precondition_fails::to_is_a_412_with_no_store_and_the_application_fields",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_a_precondition_fails::when_accept_encoding_chose_a_precompressed_sibling::to_varies_by_accept_encoding_without_its_content_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_a_precondition_fails::when_accept_encoding_chose_the_file::to_also_varies_by_accept_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_no_range_is_in_the_file::to_is_a_416_with_its_range_no_store_and_the_application_fields",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_no_range_is_in_the_file::when_accept_encoding_chose_a_precompressed_sibling::to_varies_by_accept_encoding_without_its_content_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_no_range_is_in_the_file::when_accept_encoding_chose_the_file::to_also_varies_by_accept_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_the_file_cannot_be_read::to_is_a_500_with_no_store_and_the_application_fields",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_the_file_cannot_be_read::when_accept_encoding_chose_a_precompressed_sibling::to_varies_by_accept_encoding_without_its_content_encoding",
+    "entry::reply::specs::expect_the_refusal_of_the_evaluation_of_a_file::when_the_file_cannot_be_read::when_accept_encoding_chose_the_file::to_also_varies_by_accept_encoding",
+    "entry::reply::specs::expect_the_replies_of_the_refusals_after_the_freshness_fields_of_the_application::to_carry_no_store_in_their_place_and_the_application_field",
+    "entry::reply::specs::expect_the_fields_of_the_application::when_the_application_set_an_informational_status::to_join_the_500_in_its_place_as_they_join_a_refusal",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        response.headers_mut().insert(\n            header::CACHE_CONTROL,\n            header::HeaderValue::from_static(\"no-store\"),\n        );\n"
+replace = ""

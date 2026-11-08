@@ -1,0 +1,11 @@
+about = "the outermost service of a server function builds the refusal of a handshake whose upgrade it cannot commit itself, apart from the response of Refusal::Handshake, so that refusal carries no Cache-Control: no-store"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_settlement_of_an_upgrade_whose_connection_is_not_carried::to_is_the_refusal_of_a_connection_handed_over_and_records_it",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            NtexServerResponse::from(Refusal::Handshake(requirement).response(request))\n"
+replace = "            NtexServerResponse::from(\n                HttpResponse::BadRequest()\n                    .reason(requirement.reason())\n                    .finish(),\n            )\n"

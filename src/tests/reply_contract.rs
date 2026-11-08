@@ -791,8 +791,8 @@ const COOKIES: [&str; 2] = ["one=1", "two=2"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fields {
     /// The status `202 Accepted`; `etag` and `content-x-unknown`, fields of
-    /// content; `content-language`, a field of selection; `cache-control`, a
-    /// field of freshness; `x-application` and the two [`COOKIES`], fields
+    /// content; `content-language`, a field of selection; `cache-control` and
+    /// `expires`, fields of freshness; `x-application` and the two [`COOKIES`], fields
     /// of the application.
     Classes,
     /// The fields of the transport and of the WebSocket handshake that
@@ -866,8 +866,8 @@ const FILE_SELECTION: [&str; 3] = ["content-language", "content-location", "repr
 
 /// Sets, through `options`, the status `200 OK`; [`MEDIA_TYPE`] as
 /// `Content-Type` and the fields of [`FILE_CONTENT`], fields of content; the
-/// fields of [`FILE_SELECTION`], fields of selection; `cache-control`, a
-/// field of freshness; `x-application` and the two [`COOKIES`], fields of
+/// fields of [`FILE_SELECTION`], fields of selection; `cache-control` and
+/// `expires`, fields of freshness; `x-application` and the two [`COOKIES`], fields of
 /// the application.
 fn set_file_fields(options: &crate::ResponseOptions) {
     let marker = || ntex::http::header::HeaderValue::from_static(MARKER);
@@ -877,11 +877,11 @@ fn set_file_fields(options: &crate::ResponseOptions) {
         name("content-type"),
         ntex::http::header::HeaderValue::from_static(MEDIA_TYPE),
     );
-    for field in FILE_CONTENT
-        .into_iter()
-        .chain(FILE_SELECTION)
-        .chain(["cache-control", "x-application"])
-    {
+    for field in FILE_CONTENT.into_iter().chain(FILE_SELECTION).chain([
+        "cache-control",
+        "expires",
+        "x-application",
+    ]) {
         options.insert_header(name(field), marker());
     }
     for cookie in COOKIES {
@@ -928,6 +928,7 @@ fn context() {
             options.insert_header(name("content-x-unknown"), marker());
             options.insert_header(name("content-language"), marker());
             options.insert_header(name("cache-control"), marker());
+            options.insert_header(name("expires"), marker());
             options.insert_header(name("x-application"), marker());
             for cookie in COOKIES {
                 options.append_header(
@@ -1185,9 +1186,9 @@ const NAMED_REFUSALS: [Entry; 6] = [
 /// whose handler runs [`context`], other than those for which
 /// [`refuses_a_range`] holds, and whose response to a request for
 /// [`Fields::Classes`] carries a status other than [`answer`] names, a
-/// field of content or of selection that the context set, or lacks a field
-/// of freshness or of the application that the context set; each with what
-/// was observed. When those entries, with those for which
+/// field of content, of selection or of freshness that the context set, a
+/// `cache-control` other than `no-store` alone, or lacks a field of the
+/// application that the context set; each with what was observed. When those entries, with those for which
 /// [`refuses_a_range`] holds, and [`NAMED_REFUSALS`] differ in an entry,
 /// whatever their order, the entries in which they differ, each with a
 /// message that the rustdoc is to be revised for it.
@@ -1236,10 +1237,17 @@ fn refusals_with_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, Str
                         found.push(format!("{name} of the application"));
                     }
                 }
-                for name in ["cache-control", "x-application"] {
-                    if !lines(&head, name).contains(&MARKER.to_owned()) {
-                        found.push(format!("no {name} of the application"));
-                    }
+                if lines(&head, "cache-control") != ["no-store"] {
+                    found.push(format!(
+                        "cache-control {:?}, not no-store",
+                        lines(&head, "cache-control")
+                    ));
+                }
+                if !lines(&head, "expires").is_empty() {
+                    found.push("expires of the application".to_owned());
+                }
+                if !lines(&head, "x-application").contains(&MARKER.to_owned()) {
+                    found.push("no x-application of the application".to_owned());
                 }
                 let cookies = lines(&head, "set-cookie");
                 if !COOKIES
@@ -1288,8 +1296,9 @@ fn entries_sending_protocol_fields_of_the_application(entries: &[Entry]) -> Vec<
 /// which the application sets the fields of [`Fields::File`], and whose
 /// response to a request for them carries a status other than [`answer`]
 /// names, [`MEDIA_TYPE`] as `Content-Type`, a line of a field of
-/// [`FILE_CONTENT`] or of [`FILE_SELECTION`] with the value [`MARKER`], or
-/// lacks the `cache-control`, the `x-application` or a cookie that the
+/// [`FILE_CONTENT`] or of [`FILE_SELECTION`] with the value [`MARKER`], an
+/// `expires`, a `cache-control` other than `no-store` alone, or lacks the
+/// `x-application` or a cookie that the
 /// application set; each with what was observed.
 fn refusals_with_file_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry, String)> {
     entries
@@ -1310,10 +1319,17 @@ fn refusals_with_file_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry
                         found.push(format!("{name} of the application"));
                     }
                 }
-                for name in ["cache-control", "x-application"] {
-                    if !lines(&head, name).contains(&MARKER.to_owned()) {
-                        found.push(format!("no {name} of the application"));
-                    }
+                if lines(&head, "cache-control") != ["no-store"] {
+                    found.push(format!(
+                        "cache-control {:?}, not no-store",
+                        lines(&head, "cache-control")
+                    ));
+                }
+                if !lines(&head, "expires").is_empty() {
+                    found.push("expires of the application".to_owned());
+                }
+                if !lines(&head, "x-application").contains(&MARKER.to_owned()) {
+                    found.push("no x-application of the application".to_owned());
                 }
                 let cookies = lines(&head, "set-cookie");
                 if !COOKIES
@@ -1325,6 +1341,45 @@ fn refusals_with_file_fields_of_the_application(entries: &[Entry]) -> Vec<(Entry
                 (!found.is_empty()).then(|| (entry, found.join("; ")))
             }
             Err(failure) => Some((entry, failure)),
+        })
+        .collect()
+}
+
+/// The entries among `entries` whose response to a request without the
+/// header [`SET`] carries lines of `cache-control` other than: `no-store`
+/// alone, for an entry whose author is [`Author::Adapter`]; [`MARKER`]
+/// alone, the value that [`set_file_fields`] sets, for an entry of another
+/// author for which [`sets_the_file_fields`] holds and whose handler does
+/// not run [`context`], so that its page sets the fields whatever the
+/// request names; and none, for an entry of another author otherwise; each
+/// with what was observed.
+fn cache_control_unlike_its_author(entries: &[Entry]) -> Vec<(Entry, String)> {
+    entries
+        .iter()
+        .copied()
+        .filter_map(|entry| {
+            let (call, framing) = request(entry);
+            let observed = exchanged(entry, move |mut peer| async move {
+                peer.send(&wire::request(&call, Version::Http11, framing));
+                peer.response(&call).await.head
+            });
+            match observed {
+                Ok(head) => {
+                    let expected: &[&str] = match author(entry) {
+                        Author::Adapter => &["no-store"],
+                        Author::Application | Author::File
+                            if sets_the_file_fields(entry)
+                                && context_of(entry) == Context::Skipped =>
+                        {
+                            &[MARKER]
+                        }
+                        Author::Application | Author::File => &[],
+                    };
+                    let found = lines(&head, "cache-control");
+                    (found != expected).then(|| (entry, format!("cache-control {found:?}")))
+                }
+                Err(failure) => Some((entry, failure)),
+            }
         })
         .collect()
 }
@@ -3177,13 +3232,16 @@ lets_expect! {
         to head_yields_no_body { equal(Vec::<(Entry, String)>::new()) }
     }
     expect(refusals_with_fields_of_the_application(Entry::ALL)) as the_refusals_after_the_context_of_the_application {
-        to keep_their_status_and_leave_out_its_content_and_selection_fields { equal(Vec::<(Entry, String)>::new()) }
+        to keep_their_status_and_leave_out_its_content_selection_and_freshness_fields { equal(Vec::<(Entry, String)>::new()) }
     }
     expect(entries_sending_protocol_fields_of_the_application(Entry::ALL)) as the_entries_running_the_context_of_the_application {
         to send_its_application_field_and_none_of_its_protocol_fields { equal(Vec::<(Entry, String)>::new()) }
     }
     expect(refusals_with_file_fields_of_the_application(Entry::ALL)) as the_refusals_after_the_file_fields_of_the_application {
-        to keep_their_status_and_leave_out_its_content_and_selection_fields { equal(Vec::<(Entry, String)>::new()) }
+        to keep_their_status_and_leave_out_its_content_selection_and_freshness_fields { equal(Vec::<(Entry, String)>::new()) }
+    }
+    expect(cache_control_unlike_its_author(Entry::ALL)) as the_entries_without_fields_of_the_application {
+        to send_no_store_with_a_refusal_and_no_cache_control_otherwise { equal(Vec::<(Entry, String)>::new()) }
     }
     expect(stored_fields_not_of_the_file(Entry::ALL)) as the_responses_of_a_stored_file_after_the_file_fields_of_the_application {
         to stored_fields_come_from_the_file { equal(Vec::<(Entry, Form, String)>::new()) }

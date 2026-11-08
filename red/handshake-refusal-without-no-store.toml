@@ -1,0 +1,20 @@
+about = "the response of a refusal carries no Cache-Control: no-store of its own"
+spec = "src/server_fn/websocket_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_a_connection_field_with_upgrade::to_answers_400_with_its_reason",
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_a_connection_handed_over::to_answers_400_with_its_reason",
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_a_supported_version::to_answers_400_with_the_supported_version",
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_a_version_field::to_answers_400_with_its_reason",
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_an_upgrade_field_with_websocket::to_answers_400_with_its_reason",
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_http_1_1::to_answers_400_with_its_reason",
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_the_get_method::to_answers_405_with_the_allowed_method",
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_the_key::to_answers_400_with_its_reason",
+    "server_fn::websocket::specs::expect_the_refusal_of_a_requirement::when_the_requirement_is_the_subprotocol_list::to_answers_400_with_its_reason",
+    "server_fn::websocket::specs::expect_the_settlement_of_an_upgrade_whose_connection_is_not_carried::to_is_the_refusal_of_a_connection_handed_over_and_records_it",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        response.headers_mut().insert(\n            header::CACHE_CONTROL,\n            header::HeaderValue::from_static(\"no-store\"),\n        );\n"
+replace = ""

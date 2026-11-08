@@ -1,0 +1,18 @@
+about = "the response of a refusal carries no Cache-Control: no-store of its own"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_rejected_server_response_completion::to_preserves_application_headers_and_the_handshake_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_registration_is_per_path::to_preserves_application_headers_and_the_handshake_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_payload_exceeds_the_budget::to_preserves_application_headers_and_the_payload_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_payload_exceeds_the_budget::when_registration_is_per_path::to_preserves_application_headers_and_the_payload_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_missing::to_preserves_application_headers_and_the_version_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_missing::when_registration_is_per_path::to_preserves_application_headers_and_the_version_error",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_unsupported::to_preserves_application_headers_and_the_supported_version",
+    "tests::server_fn_http::expect_rejected_server_response_completion::when_the_version_is_unsupported::when_registration_is_per_path::to_preserves_application_headers_and_the_supported_version",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        response.headers_mut().insert(\n            header::CACHE_CONTROL,\n            header::HeaderValue::from_static(\"no-store\"),\n        );\n"
+replace = ""

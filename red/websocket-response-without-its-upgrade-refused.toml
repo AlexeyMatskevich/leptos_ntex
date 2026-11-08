@@ -16,7 +16,7 @@ find = """
 replace = """
     let Some(upgrade) = upgrade else {
         if carried_connection(request).is_some() {
-            return NtexServerResponse::from(Requirement::ConnectionHandedOver.refusal());
+            return NtexServerResponse::from(Refusal::Handshake(Requirement::ConnectionHandedOver).response(request));
         }
         return response;
     };

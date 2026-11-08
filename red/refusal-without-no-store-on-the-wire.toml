@@ -1,0 +1,13 @@
+about = "the response of a refusal carries no Cache-Control: no-store of its own"
+spec = "src/tests/reply_contract.rs"
+target = "lib"
+fails = [
+    "tests::reply_contract::expect_the_refusals_after_the_context_of_the_application::to_keep_their_status_and_leave_out_its_content_selection_and_freshness_fields",
+    "tests::reply_contract::expect_the_refusals_after_the_file_fields_of_the_application::to_keep_their_status_and_leave_out_its_content_selection_and_freshness_fields",
+    "tests::reply_contract::expect_the_entries_without_fields_of_the_application::to_send_no_store_with_a_refusal_and_no_cache_control_otherwise",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "        response.headers_mut().insert(\n            header::CACHE_CONTROL,\n            header::HeaderValue::from_static(\"no-store\"),\n        );\n"
+replace = ""

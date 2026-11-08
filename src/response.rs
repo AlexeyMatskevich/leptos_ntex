@@ -171,8 +171,8 @@ impl ResponseParts {
 /// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context),
 /// the `412`, `416` and `500` that the adapter answers when the evaluation
 /// of a stored file refuses the request, and the `500` in place
-/// of an informational status leave out the content and the selection
-/// fields; the `400` for a request body that fails before the handler
+/// of an informational status leave out the content, the selection and the
+/// freshness fields; the `400` for a request body that fails before the handler
 /// answered carries none of the fields set here; and the `101` of a
 /// WebSocket server function carries only the application fields.
 ///

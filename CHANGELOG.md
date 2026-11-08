@@ -1508,6 +1508,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.leptos-static-publish.lock` of its directory or that directory has the
   mode `000`, and when the blocking task of that read panics. 0.8.0
   answered each of these requests as a cache miss.
+- Give `Cache-Control: no-store` to each refusal that the adapter builds in
+  place of the response of a page, of a server function or of a stored file,
+  and leave out of it the `Cache-Control` and `Expires` set through
+  `ResponseOptions`. 0.8.0 set no `Cache-Control` of its own on a response,
+  and sent the `Cache-Control` and `Expires` set through `ResponseOptions`
+  with the `413` and the WebSocket handshake errors of the server-function
+  handlers and with the `406` of `file_and_error_handler_with_context`. The
+  section "Header fields" of the rustdoc of `ResponseOptions` gives which of
+  these responses take the other fields set there.
 
 ### Removed
 

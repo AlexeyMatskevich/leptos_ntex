@@ -9,6 +9,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/server_fn/websocket.rs"
-find = "                response.header(header::SEC_WEBSOCKET_VERSION, SUPPORTED_VERSION);\n"
-replace = "                response.header(header::SEC_WEBSOCKET_VERSION, \"13, 8, 7\");\n"
+file = "src/entry.rs"
+find = "                        response.header(header::SEC_WEBSOCKET_VERSION, SUPPORTED_VERSION);\n"
+replace = "                        response.header(header::SEC_WEBSOCKET_VERSION, \"13, 8, 7\");\n"

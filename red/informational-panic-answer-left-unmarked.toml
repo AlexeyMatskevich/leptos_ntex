@@ -2,12 +2,12 @@ about = "the empty 500 that replaces a response of the PanicResponse of the appl
 spec = "src/entry/reply_specs.rs"
 target = "lib"
 fails = [
-    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_100::to_is_a_500_taken_for_the_answer_to_a_panic",
-    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_101::to_is_a_500_taken_for_the_answer_to_a_panic",
-    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_103::to_is_a_500_taken_for_the_answer_to_a_panic",
+    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_100::to_is_a_500_taken_for_the_answer_to_a_panic_with_no_store",
+    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_101::to_is_a_500_taken_for_the_answer_to_a_panic_with_no_store",
+    "entry::reply::specs::expect_the_answer_to_a_panic_of_application_code::when_the_application_registers_a_panic_response::when_that_response_has_the_status_103::to_is_a_500_taken_for_the_answer_to_a_panic_with_no_store",
 ]
 
 [[edit]]
 file = "src/entry.rs"
-find = "                    drop(response);\n                    HttpResponse::InternalServerError().finish()\n                } else {\n                    response\n                };\n                response.extensions_mut().insert(PanicAnswer);\n"
-replace = "                    drop(response);\n                    return HttpResponse::InternalServerError().finish();\n                } else {\n                    response\n                };\n                response.extensions_mut().insert(PanicAnswer);\n"
+find = "                    .filter(|response| !reply::informational(response.status(), &INFORMATIONAL));\n"
+replace = "                    ;\n                if registered.as_ref().is_some_and(|response| reply::informational(response.status(), &INFORMATIONAL)) {\n                    drop(registered);\n                    return HttpResponse::InternalServerError().finish();\n                }\n"
