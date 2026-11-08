@@ -10,8 +10,8 @@ use or_poisoned::OrPoisoned;
 
 use super::work::{Begin, Closed, Rendered, StreamEnd, TaskSeat};
 use super::{
-    Destination, Failure, Permit, RenderCallbacks, RenderedError, RenderedRoute, StaticOutcome,
-    StaticResult, Stored, error_status, read_stored_in, render_stopped, write_static_route_managed,
+    Destination, Permit, RenderCallbacks, RenderedPage, RenderedRoute, StaticOutcome, StaticResult,
+    Stored, error_status, read_stored_in, render_stopped, write_static_route_managed,
 };
 use crate::owner::{InLife, Life};
 use crate::response::ResponseOptions;
@@ -264,14 +264,13 @@ impl Generation {
             .map_err(|cause| render_stopped(destination.artifact.route(), cause))?;
         if let Some(status) = error_status(&parts) {
             let captured = parts.0.read().or_poisoned().clone();
-            return Ok(StaticOutcome::Inline(RenderedError::new(
+            return Ok(StaticOutcome::Inline(RenderedPage::new(
                 html, status, captured,
             )));
         }
         write_static_route_managed(destination, Some(parts), html, render_permit)
             .await
             .map(|()| StaticOutcome::Published)
-            .map_err(Failure::from)
     }
 
     /// Installs the regeneration streams of the render of `life`, each with

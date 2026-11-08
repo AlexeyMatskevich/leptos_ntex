@@ -31,5 +31,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/publication.rs"
-find = "    let published = steps(&coordination, &ledger, artifact, file_path, html, parts);\n    coordination.settle(&ledger);\n"
-replace = "    let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {\n        steps(&coordination, &ledger, artifact, file_path, html, parts)\n    }));\n    coordination.settle(&ledger);\n    let published = published.unwrap_or_else(|panic| std::panic::resume_unwind(panic));\n"
+find = "    let published = steps(&coordination, &ledger, artifact, file_path, html, &recorded);\n    coordination.settle(&ledger);\n"
+replace = "    let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {\n        steps(&coordination, &ledger, artifact, file_path, html, &recorded)\n    }));\n    coordination.settle(&ledger);\n    let published = published.unwrap_or_else(|panic| std::panic::resume_unwind(panic));\n"

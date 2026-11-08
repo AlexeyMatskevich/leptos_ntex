@@ -955,6 +955,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Limit the metadata record of a static page to 1 MiB (1048576 bytes): a
+  read of a stored page takes a longer metadata record as damaged, and the
+  publication of a page whose metadata record would be longer fails with the
+  new `StaticStorageError::MetadataTooLarge`. 0.8.0 served a stored page
+  whose metadata record was 1 MiB and 1 byte long without a render, and
+  published a page with such a record. The rustdoc of `MetadataRecord` in
+  `src/static_routes/record.rs` gives the limit.
 - Open a lock file of static pages that has another name: the
   `.leptos-static-policy.lock` of a directory, the scratch bucket lock of a
   page and the `.leptos-static-publish.lock` of the directory of a page.

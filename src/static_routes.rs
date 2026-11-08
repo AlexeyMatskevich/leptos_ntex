@@ -9,6 +9,7 @@
 mod generation;
 mod policy;
 mod publication;
+mod record;
 mod scratch;
 mod storage;
 mod work;
@@ -90,23 +91,23 @@ enum StaticOutcome {
     /// The representation was published to disk and is served from there.
     Published,
     /// An error response is returned as rendered and never published.
-    Inline(RenderedError),
+    Inline(RenderedPage),
 }
 
-/// A page whose render set an error status, `4xx` or `5xx`, through
-/// `ResponseOptions`: its HTML, that status, and the other fields that the
-/// render set. Built only where a render is found to be an error render.
-#[derive(Clone)]
-pub(crate) struct RenderedError {
+/// A rendered page that is not published: its HTML, the status of its
+/// response, and the other fields that the render set through
+/// `ResponseOptions`.
+#[derive(Clone, Debug)]
+pub(crate) struct RenderedPage {
     html: String,
     status: StatusCode,
     /// What the render set through `ResponseOptions`, without the status.
     parts: ResponseParts,
 }
 
-impl RenderedError {
-    /// The error render of `html` with `status`, the status that `parts`
-    /// held, and `parts`.
+impl RenderedPage {
+    /// The page of `html` with `status` and with `parts` without its
+    /// status.
     fn new(html: String, status: StatusCode, mut parts: ResponseParts) -> Self {
         parts.status = None;
         Self {
@@ -136,12 +137,24 @@ type RenderedRoute = Result<(Life, String), Failure>;
 #[derive(Clone, Debug)]
 pub(crate) struct Failure {
     error: StaticPolicyError,
+    /// What the failure carries besides its error.
+    carries: Carries,
+}
+
+/// What a [`Failure`] carries besides its error.
+#[derive(Clone, Debug)]
+enum Carries {
     /// The cause that stopped the generation: for a failure of
     /// [`render_stopped`], the cause of the stop of the life of the render,
     /// [`Stopped::Panicked`] or [`Stopped::ScopeClosed`], and for the failure
     /// that `Ended::error` gives for a task of the generation that panicked,
-    /// [`Stopped::Panicked`]; `None` for any other failure.
-    stopped: Option<Stopped>,
+    /// [`Stopped::Panicked`].
+    Stop(Stopped),
+    /// The page that the render gave, for the failure of its publication
+    /// with [`StaticStorageError::MetadataTooLarge`].
+    Page(Box<RenderedPage>),
+    /// Nothing, for any other failure.
+    Nothing,
 }
 
 impl Failure {
@@ -149,7 +162,7 @@ impl Failure {
     fn stopped(error: StaticPolicyError, cause: Stopped) -> Self {
         Self {
             error,
-            stopped: Some(cause),
+            carries: Carries::Stop(cause),
         }
     }
 }
@@ -158,7 +171,7 @@ impl<E: Into<StaticPolicyError>> From<E> for Failure {
     fn from(error: E) -> Self {
         Self {
             error: error.into(),
-            stopped: None,
+            carries: Carries::Nothing,
         }
     }
 }
@@ -1701,11 +1714,9 @@ fn parse_static_snapshot(
     if let Some(page) = verified::lookup(path, &html_stamp, &metadata_stamp, now) {
         return Ok((opened, Some(page)));
     }
-    let mut record = Vec::new();
-    std::io::Read::read_to_end(&mut &metadata.file, &mut record)?;
-    let tag = RecordTag::of(&record);
-    let (version, digest, status, headers): StoredResponse =
-        serde_json::from_slice(&record).map_err(|error| Unread::Damaged(error.into()))?;
+    let record = record::MetadataRecord::read(&metadata.file)?;
+    let tag = record.tag();
+    let (version, digest, status, headers) = record.decode()?;
     #[cfg(test)]
     crate::checkpoint::observed(Observed::DigestVerified, Key::path(path));
     if version != 1 || digest != body_digest(&mut opened.file)? {
@@ -1787,13 +1798,15 @@ fn remember_published(
 }
 
 /// Publishes `html` as the page of `destination` into the site root of its
-/// frame.
+/// frame. When the publication fails with
+/// [`StaticStorageError::MetadataTooLarge`], the failure carries the page of
+/// `html` with the status of `response_options`, `200` when it sets none.
 async fn write_static_route_managed(
     destination: &Destination,
     response_options: Option<ResponseOptions>,
     html: String,
     render_permit: Option<Permit>,
-) -> Result<(), StaticPolicyError> {
+) -> Result<(), Failure> {
     let snapshot = response_options
         .map(|options| options.0.read().or_poisoned().clone())
         .unwrap_or_default();
@@ -1803,7 +1816,16 @@ async fn write_static_route_managed(
         // The blocking operation owns its render permit even if its async
         // caller is canceled. Root coordination covers all staging and cleanup.
         let _render_permit = render_permit;
-        publication::publish(frame.publisher(), &artifact, &file_path, &html, &snapshot)
+        match publication::publish(frame.publisher(), &artifact, &file_path, &html, &snapshot) {
+            Err(error @ StaticStorageError::MetadataTooLarge { .. }) => {
+                let status = snapshot.status.unwrap_or(StatusCode::OK);
+                Err(Failure {
+                    error: error.into(),
+                    carries: Carries::Page(Box::new(RenderedPage::new(html, status, snapshot))),
+                })
+            }
+            published => published.map_err(Failure::from),
+        }
     })
     .await??;
     Ok(())
@@ -1913,12 +1935,16 @@ where
                     let outcome = match rendered {
                         Ok(outcome) => outcome,
                         Err(Failure {
-                            stopped: Some(cause),
+                            carries: Carries::Stop(cause),
                             ..
                         }) => return Reply::refused(Refusal::stopped(cause), None),
                         Err(Failure {
+                            carries: Carries::Page(page),
+                            ..
+                        }) => return Reply::inline(*page),
+                        Err(Failure {
                             error: err,
-                            stopped: None,
+                            carries: Carries::Nothing,
                         }) => {
                             let refusal = if err.is_admission() {
                                 Refusal::Capacity
@@ -4079,6 +4105,8 @@ mod report_specs;
 mod case_rule_specs;
 #[cfg(all(test, unix))]
 mod entry_identity_specs;
+#[cfg(test)]
+mod record_specs;
 #[cfg(all(test, unix))]
 mod stamp_specs;
 #[cfg(test)]

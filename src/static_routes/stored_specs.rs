@@ -101,6 +101,9 @@ mod outcome {
         /// [`Planted::ThePair`], with text that is not JSON written over its
         /// metadata record.
         AMetadataRecordThatDoesNotParse,
+        /// [`Planted::ThePair`], with spaces after the JSON of its metadata
+        /// record up to the length of the record in bytes.
+        AMetadataRecordPaddedTo(u64),
         /// An empty directory at the name of the HTML.
         ADirectoryAtTheHtml,
         /// [`Planted::ThePair`], with the mode of its HTML `000`.
@@ -327,6 +330,13 @@ mod outcome {
             Planted::AMetadataRecordThatDoesNotParse => {
                 pair().await;
                 fs::write(&metadata, "not a record").unwrap();
+            }
+            Planted::AMetadataRecordPaddedTo(length) => {
+                pair().await;
+                let mut record = fs::read(&metadata).unwrap();
+                record.resize(usize::try_from(length).unwrap(), b' ');
+                fs::write(&metadata, &record).unwrap();
+                assert_eq!(fs::metadata(&metadata).unwrap().len(), length);
             }
             Planted::ADirectoryAtTheHtml => fs::create_dir_all(&live).unwrap(),
             Planted::ThePairWithAnHtmlWithoutPermissions => {
@@ -588,6 +598,16 @@ mod outcome {
                 let planted = Planted::AMetadataRecordThatDoesNotParse;
                 to renders_and_publishes_the_page_over_it {
                     equal(a_published_render(&["static page /pages/live could not be served: expected ident at line 1 column 2"]))
+                }
+            }
+            when the_metadata_record_is_1_mib_long {
+                let planted = Planted::AMetadataRecordPaddedTo(1_048_576);
+                to serves_it_without_a_render { equal(the_stored_page()) }
+            }
+            when the_metadata_record_is_1_mib_and_1_byte_long {
+                let planted = Planted::AMetadataRecordPaddedTo(1_048_577);
+                to renders_and_publishes_the_page_over_it {
+                    equal(a_published_render(&["static page /pages/live could not be served: the metadata record is longer than 1048576 bytes"]))
                 }
             }
             when a_directory_is_at_the_name_of_the_html {

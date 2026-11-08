@@ -1,0 +1,26 @@
+about = "a static page whose metadata record is longer than 1 MiB is published, and a read takes such a record for the record of the page"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_encoding_of_a_metadata_record::when_its_json_is_1_mib_and_1_byte_long::to_refuses_it",
+    "static_routes::record_specs::unit::expect_a_read_of_a_metadata_record::when_the_file_holds_1_mib_and_1_byte::to_refuses_it_as_damaged",
+    "static_routes::record_specs::unit::expect_a_read_of_a_metadata_record::when_the_file_holds_3_mib::to_refuses_it_as_damaged_after_1_mib_and_1_byte",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_and_1_byte_long::to_leaves_the_site_root_as_it_was",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_and_1_byte_long::to_renders_the_page_again_for_the_second_request",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_and_1_byte_long::to_reports_each_failed_generation",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_longer_than_1_mib_and_1_byte::to_leaves_the_site_root_as_it_was",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_longer_than_1_mib_and_1_byte::when_the_render_sets_the_status_203::to_leaves_the_site_root_as_it_was",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_longer_than_1_mib_and_1_byte::when_the_render_sets_the_status_302_with_a_location::to_leaves_the_site_root_as_it_was",
+    "static_routes::record_specs::page::expect_try_generate_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_and_1_byte_long::to_lists_the_path_among_its_failures",
+    "static_routes::record_specs::page::expect_try_generate_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_and_1_byte_long::to_leaves_the_site_root_as_it_was",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        if required > MAX_METADATA_BYTES {\n"
+replace = "        if false {\n"
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        if bytes.len() as u64 > MAX_METADATA_BYTES {\n"
+replace = "        if false {\n"

@@ -8,7 +8,7 @@ use crate::owner::{Boundary, Caught, Life, Stopped, Unbound};
 use crate::response::{PageBody, ResponseParts};
 use crate::server_fn::handlers::ChainOutput;
 use crate::server_fn::request::carries_connection;
-use crate::static_routes::RenderedError;
+use crate::static_routes::RenderedPage;
 use ntex::{
     http::{
         ConnectionType, Method, Payload, ResponseHead, StatusCode, Version,
@@ -45,9 +45,9 @@ pub(crate) struct Reply {
 enum Content {
     /// A page that the application renders.
     Page(PageBody),
-    /// A page that the application rendered with an error status, which is
-    /// not published, with what the application set for it.
-    Inline(RenderedError),
+    /// A page that the application rendered and that is not published,
+    /// with what the application set for it.
+    Inline(RenderedPage),
     /// What the chain of a server function returned.
     ServerFn(ChainOutput),
     /// A stored file evaluated against the request.
@@ -304,7 +304,7 @@ impl Reply {
 
     /// The reply that sends the page that `rendered` holds, with what the
     /// application set for it.
-    pub(crate) fn inline(rendered: RenderedError) -> Self {
+    pub(crate) fn inline(rendered: RenderedPage) -> Self {
         Self::of(Content::Inline(rendered), None)
     }
 

@@ -97,7 +97,8 @@ impl StaticWorkLimits {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum StaticPolicyError {
-    /// Storage coordination, policy validation, or capacity failed.
+    /// A failure of the storage of static pages; [`StaticStorageError`]
+    /// gives which.
     Storage(StaticStorageError),
     /// A process-local resource has no remaining capacity.
     WorkCapacity {
@@ -116,8 +117,7 @@ pub enum StaticPolicyError {
 
 impl StaticPolicyError {
     /// Whether the refusal is a capacity condition that clears on its own
-    /// (HTTP 503), as opposed to a configuration or runtime fault (HTTP 500)
-    /// that no retry can resolve.
+    /// (HTTP 503).
     pub(super) fn is_admission(&self) -> bool {
         match self {
             Self::Storage(error) => error.is_capacity(),

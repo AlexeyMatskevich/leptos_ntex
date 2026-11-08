@@ -1,6 +1,7 @@
 //! The publication of a static page: the steps that put its HTML and its
 //! metadata record in place, in the order [`publish`] takes them.
 
+use super::record::MetadataRecord;
 use super::*;
 use storage::Effect;
 
@@ -174,7 +175,9 @@ impl<'a> Tracked<'a> {
 
 /// Publishes `html` with the status and the header fields of `parts` as the
 /// page `artifact` of the site root of `publisher`, whose file is
-/// `file_path`.
+/// `file_path`. The metadata record of the page is made, as
+/// [`MetadataRecord::encode`] makes it, before the site root is
+/// coordinated.
 ///
 /// The steps change the site root through [`Tracked`] directories of one
 /// ledger, which [`PublicationGuard::settle`] takes once the steps return.
@@ -187,25 +190,7 @@ pub(super) fn publish(
     html: &str,
     parts: &ResponseParts,
 ) -> Result<(), StaticStorageError> {
-    let coordination = storage::coordinate(publisher)?;
-    let ledger = storage::Ledger::new();
-    let published = steps(&coordination, &ledger, artifact, file_path, html, parts);
-    coordination.settle(&ledger);
-    published
-}
-
-/// The steps of [`publish`] under `coordination`, whose changes `ledger`
-/// records.
-fn steps(
-    coordination: &storage::PublicationGuard,
-    ledger: &storage::Ledger,
-    artifact: &ArtifactPath,
-    file_path: &Path,
-    html: &str,
-    parts: &ResponseParts,
-) -> Result<(), StaticStorageError> {
     use sha2::Digest;
-    let root = coordination.site_root();
     #[cfg(test)]
     crate::checkpoint::blocking(BlockingStep::DigestStarting, Key::path(file_path))?;
     let digest = format!("{:x}", sha2::Sha256::digest(html.as_bytes()));
@@ -220,8 +205,26 @@ fn steps(
         parts.status.map(|status| status.as_u16()),
         headers,
     );
-    let metadata_bytes = serde_json::to_vec(&metadata).map_err(io::Error::other)?;
-    let tag = RecordTag::of(&metadata_bytes);
+    let record = MetadataRecord::encode(&metadata)?;
+    let recorded = (metadata, record);
+    let coordination = storage::coordinate(publisher)?;
+    let ledger = storage::Ledger::new();
+    let published = steps(&coordination, &ledger, artifact, file_path, html, &recorded);
+    coordination.settle(&ledger);
+    published
+}
+
+/// The steps of [`publish`] under `coordination`, whose changes `ledger`
+/// records, with the metadata of the page and the record that encodes it.
+fn steps(
+    coordination: &storage::PublicationGuard,
+    ledger: &storage::Ledger,
+    artifact: &ArtifactPath,
+    file_path: &Path,
+    html: &str,
+    (metadata, record): &(StoredResponse, MetadataRecord),
+) -> Result<(), StaticStorageError> {
+    let root = coordination.site_root();
     let probe = step(Step::Names, file_path, || root.probe(artifact.file()))?;
     let reclaimed = coordination.reclaim_before_admission(
         || scratch::ScratchLock::find_staged_files(&probe, artifact.file()),
@@ -236,7 +239,7 @@ fn steps(
             &probe,
             artifact.file(),
             html.len() as u64,
-            metadata_bytes.len() as u64,
+            record.length(),
             ledger,
         )
     })?;
@@ -261,7 +264,7 @@ fn steps(
     let (staged_html, staged_metadata) = step(Step::Staging, file_path, || {
         Ok::<_, io::Error>((
             scratch.stage(scratch::Part::Html, html.as_bytes())?,
-            scratch.stage(scratch::Part::Metadata, &metadata_bytes)?,
+            scratch.stage(scratch::Part::Metadata, record.bytes())?,
         ))
     })?;
     let (_publication, made) = step(Step::LockAndMetadataDirectory, file_path, || {
@@ -298,8 +301,8 @@ fn steps(
         file_path,
         artifact.file(),
         dir,
-        &metadata,
-        &tag,
+        metadata,
+        &record.tag(),
         std::time::SystemTime::now(),
     );
     Ok(())

@@ -1,0 +1,14 @@
+about = "a GET of a static page whose render gives a metadata record longer than 1 MiB is answered with an empty 500 in place of that render"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_and_1_byte_long::to_answers_with_the_render",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_longer_than_1_mib_and_1_byte::to_answers_with_the_render",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_longer_than_1_mib_and_1_byte::when_the_render_sets_the_status_203::to_answers_with_the_render_and_its_status",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_longer_than_1_mib_and_1_byte::when_the_render_sets_the_status_302_with_a_location::to_answers_with_the_render_its_status_and_its_location",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "                        }) => return Reply::inline(*page),\n"
+replace = "                        }) => {\n                            drop(page);\n                            return Reply::refused(Refusal::StaticUnavailable, None);\n                        }\n"

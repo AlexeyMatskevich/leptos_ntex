@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/publication.rs"
-find = "    let _ = remember_published(\n        root,\n        file_path,\n        artifact.file(),\n        dir,\n        &metadata,\n        &tag,\n        std::time::SystemTime::now(),\n    );\n"
-replace = "    remember_published(\n        root,\n        file_path,\n        artifact.file(),\n        dir,\n        &metadata,\n        &tag,\n        std::time::SystemTime::now(),\n    )?;\n"
+find = "    let _ = remember_published(\n        root,\n        file_path,\n        artifact.file(),\n        dir,\n        metadata,\n        &record.tag(),\n        std::time::SystemTime::now(),\n    );\n"
+replace = "    remember_published(\n        root,\n        file_path,\n        artifact.file(),\n        dir,\n        metadata,\n        &record.tag(),\n        std::time::SystemTime::now(),\n    )?;\n"

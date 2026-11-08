@@ -334,7 +334,9 @@ unusable metadata directory, including an ordinary file at that name, cannot be
 published into and is never removed or replaced by the adapter. Valid internal
 symlinks remain usable.
 The directory form preserves the captured status and response
-headers, including an explicitly selected media type, across process restarts.
+headers, including an explicitly selected media type, across process restarts
+in a metadata record of at most 1 MiB, the limit that the rustdoc of
+`MetadataRecord` in `src/static_routes/record.rs` gives.
 The section "Header fields" of the rustdoc of `ResponseOptions` gives which of
 the captured header fields a static route sends with the file of its page, and
 the media type that it gives that file.

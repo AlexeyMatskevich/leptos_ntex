@@ -1,0 +1,11 @@
+about = "a read of a metadata record takes an error of the read of its file for a damaged record"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_a_read_of_a_metadata_record::when_the_read_fails::to_fails",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        file.take(MAX_METADATA_BYTES + 1).read_to_end(&mut bytes)?;\n"
+replace = "        file.take(MAX_METADATA_BYTES + 1)\n            .read_to_end(&mut bytes)\n            .map_err(Unread::Damaged)?;\n"

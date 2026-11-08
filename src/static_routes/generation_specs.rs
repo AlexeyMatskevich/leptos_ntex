@@ -17,7 +17,7 @@ enum Publication {
 fn result(publication: Publication) -> StaticResult {
     match publication {
         Publication::Published => Ok(StaticOutcome::Published),
-        Publication::Inline => Ok(StaticOutcome::Inline(RenderedError::new(
+        Publication::Inline => Ok(StaticOutcome::Inline(RenderedPage::new(
             String::new(),
             ntex::http::StatusCode::NOT_FOUND,
             crate::response::ResponseParts::default(),

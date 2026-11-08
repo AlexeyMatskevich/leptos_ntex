@@ -1,0 +1,11 @@
+about = "a read of a stored page refuses a metadata record of exactly 1 MiB as damaged"
+spec = "src/static_routes/stored_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::stored_specs::outcome::expect_the_stored_page_outcome::when_the_metadata_record_is_1_mib_long::to_serves_it_without_a_render",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        if bytes.len() as u64 > MAX_METADATA_BYTES {\n"
+replace = "        if bytes.len() as u64 >= MAX_METADATA_BYTES {\n"

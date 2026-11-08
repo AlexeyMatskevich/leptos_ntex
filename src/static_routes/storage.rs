@@ -58,7 +58,7 @@ impl StaticStorageLimits {
     }
 }
 
-/// Storage policy validation or publication admission failed.
+/// A failure of the storage of static pages.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum StaticStorageError {
@@ -92,10 +92,17 @@ pub enum StaticStorageError {
     Io(Arc<io::Error>),
     /// Resource accounting exceeded the range of a u64.
     Overflow,
+    /// The metadata record of a page would be longer than the most bytes
+    /// that a metadata record holds, so the page is not published.
+    MetadataTooLarge {
+        /// The most bytes that a metadata record holds.
+        limit: u64,
+        /// The length of the metadata record of the page.
+        required: u64,
+    },
 }
 impl StaticStorageError {
-    /// Whether the failure is a capacity condition that later work can clear,
-    /// rather than a configuration or filesystem fault.
+    /// Whether the failure is a capacity condition that later work can clear.
     pub(super) fn is_capacity(&self) -> bool {
         matches!(self, Self::Busy | Self::LimitExceeded { .. })
     }
@@ -127,6 +134,10 @@ impl fmt::Display for StaticStorageError {
             }
             Self::Io(error) => error.fmt(f),
             Self::Overflow => f.write_str("static storage accounting overflow"),
+            Self::MetadataTooLarge { limit, required } => write!(
+                f,
+                "static page metadata record of {required} bytes exceeds the limit of {limit} bytes"
+            ),
         }
     }
 }
@@ -154,6 +165,16 @@ impl PartialEq for StaticStorageError {
                     required: z,
                 },
             ) => (a, b, c) == (x, y, z),
+            (
+                Self::MetadataTooLarge {
+                    limit: a,
+                    required: b,
+                },
+                Self::MetadataTooLarge {
+                    limit: x,
+                    required: y,
+                },
+            ) => (a, b) == (x, y),
             (Self::Busy, Self::Busy)
             | (Self::PolicyMismatch, Self::PolicyMismatch)
             | (Self::BindingRequired, Self::BindingRequired)

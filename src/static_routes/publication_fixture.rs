@@ -66,7 +66,9 @@ pub(super) async fn write_at_site_root(
         },
     };
     let destination = super::Destination::new(root, policy, artifact, options);
-    write_static_route_managed(&destination, response_options, html, render_permit).await
+    write_static_route_managed(&destination, response_options, html, render_permit)
+        .await
+        .map_err(|failure| failure.error)
 }
 
 /// Whether `name` is a hidden entry of static publication other than its

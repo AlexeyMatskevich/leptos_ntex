@@ -1,0 +1,21 @@
+about = "a metadata record of exactly 1 MiB is refused by its encoding and by its read"
+spec = "src/static_routes/record_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::record_specs::unit::expect_the_encoding_of_a_metadata_record::when_its_json_is_1_mib_long::to_gives_the_record",
+    "static_routes::record_specs::unit::expect_a_read_of_a_metadata_record::when_the_file_holds_1_mib::to_gives_the_record_of_its_bytes",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_long::to_publishes_the_page_with_it",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_long::to_serves_the_second_request_without_a_render",
+    "static_routes::record_specs::page::expect_two_requests_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_long::to_reports_nothing",
+    "static_routes::record_specs::page::expect_try_generate_of_a_page_whose_render_gives_a_long_metadata_record::when_the_record_is_1_mib_long::to_publishes_the_page",
+]
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        if required > MAX_METADATA_BYTES {\n"
+replace = "        if required >= MAX_METADATA_BYTES {\n"
+
+[[edit]]
+file = "src/static_routes/record.rs"
+find = "        if bytes.len() as u64 > MAX_METADATA_BYTES {\n"
+replace = "        if bytes.len() as u64 >= MAX_METADATA_BYTES {\n"

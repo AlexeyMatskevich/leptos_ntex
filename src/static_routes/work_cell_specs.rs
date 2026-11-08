@@ -3,7 +3,7 @@
 //! where they are destroyed, and the policy has real permit pools.
 
 use super::*;
-use crate::static_routes::{RenderedError, StaticOutcome, StaticStorageLimits, StaticWorkLimits};
+use crate::static_routes::{RenderedPage, StaticOutcome, StaticStorageLimits, StaticWorkLimits};
 use lets_expect::*;
 use std::cell::Cell;
 
@@ -1289,7 +1289,7 @@ fn render_report(
 ) -> Vec<String> {
     let result = match result {
         RenderResult::Published => Ok(StaticOutcome::Published),
-        RenderResult::ErrorRender => Ok(StaticOutcome::Inline(RenderedError::new(
+        RenderResult::ErrorRender => Ok(StaticOutcome::Inline(RenderedPage::new(
             String::new(),
             StatusCode::NOT_FOUND,
             crate::response::ResponseParts::default(),

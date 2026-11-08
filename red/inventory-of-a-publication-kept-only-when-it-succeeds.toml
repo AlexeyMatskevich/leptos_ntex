@@ -28,5 +28,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/publication.rs"
-find = "    let published = steps(&coordination, &ledger, artifact, file_path, html, parts);\n    coordination.settle(&ledger);\n"
-replace = "    let published = steps(&coordination, &ledger, artifact, file_path, html, parts);\n    if published.is_ok() {\n        coordination.settle(&ledger);\n    }\n"
+find = "    let published = steps(&coordination, &ledger, artifact, file_path, html, &recorded);\n    coordination.settle(&ledger);\n"
+replace = "    let published = steps(&coordination, &ledger, artifact, file_path, html, &recorded);\n    if published.is_ok() {\n        coordination.settle(&ledger);\n    }\n"
