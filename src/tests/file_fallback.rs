@@ -1479,6 +1479,13 @@ mod methods {
         /// `/pkg`: the path of the package directory of that scope without
         /// a trailing `/`.
         ThePackageDirectory,
+        /// `/go.html`: the file of the page `/go`, which [`answers`]
+        /// publishes.
+        APublishedPage,
+        /// `/user/go.html`: the file of the page `/user/go`, which
+        /// [`answers`] publishes, at the template `/user/{id}` of a page for
+        /// `POST`.
+        APublishedPageAtATemplate,
     }
 
     impl Target {
@@ -1509,6 +1516,8 @@ mod methods {
                 Self::AnApplicationRoute => "/rendered",
                 Self::AFileOfThePackageDirectory => "/pkg/app.js",
                 Self::ThePackageDirectory => "/pkg",
+                Self::APublishedPage => "/go.html",
+                Self::APublishedPageAtATemplate => "/user/go.html",
             };
             vec![path]
         }
@@ -1529,14 +1538,16 @@ mod methods {
                 | Self::AFileWhoseCodingsTheRequestRefuses
                 | Self::AnApplicationRoute
                 | Self::AFileOfThePackageDirectory
-                | Self::ThePackageDirectory => Some("POST"),
+                | Self::ThePackageDirectory
+                | Self::APublishedPage => Some("POST"),
                 Self::AParameterTemplate
                 | Self::ATailTemplate
                 | Self::TwoTemplates
                 | Self::AFileAtATemplate
                 | Self::AFileAtATemplateOfGet
                 | Self::TwoTemplatesWithoutGet
-                | Self::AFileAtTwoTemplatesWithoutGet => None,
+                | Self::AFileAtTwoTemplatesWithoutGet
+                | Self::APublishedPageAtATemplate => None,
             };
             post.into_iter()
                 .chain(
@@ -1676,6 +1687,23 @@ mod methods {
             .output_name("fallback_methods")
             .site_root(parent.to_string_lossy().into_owned())
             .build();
+        let published = match target {
+            Target::APublishedPage => Some("/go"),
+            Target::APublishedPageAtATemplate => Some("/user/go"),
+            _ => None,
+        };
+        if let Some(page) = published {
+            let response = crate::ResponseOptions::default();
+            response.set_status(StatusCode::FOUND);
+            crate::static_routes::publication_fixture::publish(
+                &options,
+                Some(response),
+                page,
+                "Published Page".to_owned(),
+            )
+            .await
+            .expect("the page of the target is published");
+        }
         let paths = target.paths();
         let own = own.map(|(place, order)| {
             let pattern = match place {
@@ -2015,6 +2043,14 @@ mod methods {
             when the_path_is_that_of_a_route_that_the_application_registers_with_render_app_async {
                 let target = Target::AnApplicationRoute;
                 to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(true))) }
+            }
+            when the_path_is_the_file_of_a_published_page {
+                let target = Target::APublishedPage;
+                to is_an_empty_404_after_the_body_is_read { each_equal(answer(404, None, Some(true))) }
+                when the_file_is_at_the_template_of_a_page {
+                    let target = Target::APublishedPageAtATemplate;
+                    to is_a_405_that_allows_the_methods_of_the_page { each_equal(answer(405, Some("POST"), Some(true))) }
+                }
             }
         }
     }
@@ -2585,6 +2621,95 @@ mod lookup {
         /// The request names `app.js` with `Accept-Encoding: br, gzip`, and
         /// `app.js.br` is as the value says.
         Br(Sibling),
+        /// The request names `go.html`, the file of the published page `go`,
+        /// as the value says.
+        PublishedPage(Naming),
+        /// The request names `x/index.html`, the file of the published page
+        /// `x/`.
+        PublishedIndexPage,
+        /// The request names `go.html` of the published page `go` with
+        /// `Accept-Encoding: br, gzip`, and `go.html.gz` is a regular file.
+        PublishedPageWithAGzipSibling,
+        /// The request names `go.html` of the published page `go` with
+        /// `Accept-Encoding: identity;q=0`.
+        PublishedPageInARefusedCoding,
+        /// The request names `go.html` of the published page `go`, and the
+        /// metadata directory `.leptos-static-metadata` has no permissions.
+        PublishedPageInAMetadataDirectoryWithoutPermissions,
+        /// The request names `own.html`, and a directory is at the name
+        /// `.leptos-static-metadata/own.html`.
+        DirectoryAtTheNameOfTheRecord,
+        /// The request names `own.html`, and a symlink to the missing entry
+        /// `missing` is at the name `.leptos-static-metadata/own.html`.
+        DanglingLinkAtTheNameOfTheRecord,
+        /// The request names the file that the value says, and a regular
+        /// file is at the name `.leptos-static-metadata`.
+        FileAtTheNameOfTheMetadataDirectory(Requested),
+        /// The request names `own.html`, which has no metadata record, and
+        /// the page `go` is published.
+        HtmlWithoutARecordNextToAPage,
+        /// The request names `own.html`, which has no metadata record, and
+        /// the page `other` is published; after the lookup opened `own.html`,
+        /// at `BlockingStep::AssetChosen`, the metadata record of `other` and
+        /// then its HTML are renamed to the names of `own.html`, in the order
+        /// in which a publisher renames them.
+        PagePublishedAfterTheOpen,
+    }
+
+    /// How the request of [`Storage::PublishedPage`] names `go.html`.
+    #[derive(Clone, Copy, Debug)]
+    enum Naming {
+        /// `go.html`.
+        ItsName,
+        /// `g%6F.html`.
+        AnotherSpelling,
+        /// `alias`, a symlink to `go.html`.
+        ALink,
+        /// `here/go.html`, where `here` is a symlink to `.`.
+        ALinkedDirectory,
+    }
+
+    /// The file that the request of
+    /// [`Storage::FileAtTheNameOfTheMetadataDirectory`] names.
+    #[derive(Clone, Copy, Debug)]
+    enum Requested {
+        /// `own.html`.
+        AnHtmlFile,
+        /// `hello.txt`.
+        ATextFile,
+    }
+
+    /// The status with which the pages of [`pages_of`] are published; they
+    /// are published with `Location: /elsewhere`.
+    const PAGE_STATUS: StatusCode = StatusCode::FOUND;
+
+    /// The paths of the pages that the row of `storage` publishes below the
+    /// served directory, without their leading `/`, before its request.
+    fn pages_of(storage: Storage) -> &'static [&'static str] {
+        match storage {
+            Storage::PublishedPage(_)
+            | Storage::PublishedPageWithAGzipSibling
+            | Storage::PublishedPageInARefusedCoding
+            | Storage::PublishedPageInAMetadataDirectoryWithoutPermissions
+            | Storage::HtmlWithoutARecordNextToAPage => &["go"],
+            Storage::PublishedIndexPage => &["x/"],
+            Storage::PagePublishedAfterTheOpen => &["other"],
+            Storage::ReadableFile
+            | Storage::NoEntry
+            | Storage::BelowARegularFile
+            | Storage::OverlongName
+            | Storage::Directory
+            | Storage::NoServedDirectory
+            | Storage::InADirectoryWithoutPermissions
+            | Storage::FileWithoutPermissions
+            | Storage::ServedDirectoryInADirectoryWithoutPermissions
+            | Storage::BlockingTaskPanics
+            | Storage::RefusedCoding
+            | Storage::Br(_)
+            | Storage::DirectoryAtTheNameOfTheRecord
+            | Storage::DanglingLinkAtTheNameOfTheRecord
+            | Storage::FileAtTheNameOfTheMetadataDirectory(_) => &[],
+        }
     }
 
     /// What the answer of a route shows of its lookup: its status and
@@ -2630,9 +2755,35 @@ mod lookup {
             std::fs::write(served.join("app.js"), "plain").unwrap();
             std::fs::write(served.join("app.js.gz"), "gzip-bytes").unwrap();
         }
+        let options = LeptosOptions::builder()
+            .output_name("asset_lookup")
+            .site_root(site.to_string_lossy().into_owned())
+            .site_pkg_dir("pkg")
+            .build();
+        let prefix = match route {
+            Route::Fallback => "",
+            Route::Package => "/pkg",
+        };
+        for page in pages_of(storage) {
+            let response = crate::ResponseOptions::default();
+            response.set_status(PAGE_STATUS);
+            response.insert_header(
+                header::LOCATION,
+                header::HeaderValue::from_static("/elsewhere"),
+            );
+            crate::static_routes::publication_fixture::publish(
+                &options,
+                Some(response),
+                &format!("{prefix}/{page}"),
+                "Published Page".to_owned(),
+            )
+            .await
+            .expect("the page of the row is published");
+        }
+        let metadata = served.join(".leptos-static-metadata");
         let overlong = "n".repeat(256);
         let mut restore = Vec::new();
-        let mut _panics = None;
+        let mut _armed = None;
         let mut accept_encoding = None;
         let below = match storage {
             Storage::ReadableFile | Storage::NoServedDirectory => "hello.txt",
@@ -2655,7 +2806,7 @@ mod lookup {
                 "hello.txt"
             }
             Storage::BlockingTaskPanics => {
-                _panics = Some(arm_blocking(
+                _armed = Some(arm_blocking(
                     BlockingStep::AssetOpening,
                     Key::path(&served.canonicalize().unwrap()),
                     // `resume_unwind` does not invoke the panic hook.
@@ -2681,12 +2832,69 @@ mod lookup {
                 }
                 "app.js"
             }
+            Storage::PublishedPage(naming) => match naming {
+                Naming::ItsName => "go.html",
+                Naming::AnotherSpelling => "g%6F.html",
+                Naming::ALink => {
+                    std::os::unix::fs::symlink("go.html", served.join("alias")).unwrap();
+                    "alias"
+                }
+                Naming::ALinkedDirectory => {
+                    std::os::unix::fs::symlink(".", served.join("here")).unwrap();
+                    "here/go.html"
+                }
+            },
+            Storage::PublishedIndexPage => "x/index.html",
+            Storage::PublishedPageWithAGzipSibling => {
+                std::fs::write(served.join("go.html.gz"), "gzip-bytes").unwrap();
+                accept_encoding = Some("br, gzip");
+                "go.html"
+            }
+            Storage::PublishedPageInARefusedCoding => {
+                accept_encoding = Some("identity;q=0");
+                "go.html"
+            }
+            Storage::PublishedPageInAMetadataDirectoryWithoutPermissions => {
+                restore.push(without_permissions(&metadata));
+                "go.html"
+            }
+            Storage::DirectoryAtTheNameOfTheRecord => {
+                std::fs::write(served.join("own.html"), "own").unwrap();
+                std::fs::create_dir_all(metadata.join("own.html")).unwrap();
+                "own.html"
+            }
+            Storage::DanglingLinkAtTheNameOfTheRecord => {
+                std::fs::write(served.join("own.html"), "own").unwrap();
+                std::fs::create_dir(&metadata).unwrap();
+                std::os::unix::fs::symlink("missing", metadata.join("own.html")).unwrap();
+                "own.html"
+            }
+            Storage::FileAtTheNameOfTheMetadataDirectory(requested) => {
+                std::fs::write(served.join("own.html"), "own").unwrap();
+                std::fs::write(&metadata, "not a directory").unwrap();
+                match requested {
+                    Requested::AnHtmlFile => "own.html",
+                    Requested::ATextFile => "hello.txt",
+                }
+            }
+            Storage::HtmlWithoutARecordNextToAPage => {
+                std::fs::write(served.join("own.html"), "own").unwrap();
+                "own.html"
+            }
+            Storage::PagePublishedAfterTheOpen => {
+                std::fs::write(served.join("own.html"), "own").unwrap();
+                let (served, metadata) = (served.clone(), metadata.clone());
+                _armed = Some(arm_blocking(
+                    BlockingStep::AssetChosen,
+                    Key::path(&served.canonicalize().unwrap()),
+                    BlockingAction::Run(Box::new(move || {
+                        std::fs::rename(metadata.join("other.html"), metadata.join("own.html"))?;
+                        std::fs::rename(served.join("other.html"), served.join("own.html"))
+                    })),
+                ));
+                "own.html"
+            }
         };
-        let options = LeptosOptions::builder()
-            .output_name("asset_lookup")
-            .site_root(site.to_string_lossy().into_owned())
-            .site_pkg_dir("pkg")
-            .build();
         let renders = Arc::new(AtomicUsize::new(0));
         let runs = Arc::new(AtomicUsize::new(0));
         let context = {
@@ -2905,6 +3113,74 @@ mod lookup {
                     to is_a_reported_500 { equal(unserved("/app.js", DENIED)) }
                 }
             }
+            when the_name_is_the_file_of_a_published_page {
+                let storage = Storage::PublishedPage(Naming::ItsName);
+                to renders_the_shell { equal(shell()) }
+                when the_method_is_head {
+                    let method = "HEAD";
+                    to renders_the_shell { equal(shell()) }
+                }
+                when the_method_is_post {
+                    let method = "POST";
+                    to is_a_404_without_the_shell { equal(bare(404)) }
+                }
+                when the_name_is_in_another_spelling {
+                    let storage = Storage::PublishedPage(Naming::AnotherSpelling);
+                    to is_a_404_without_the_shell { equal(bare(404)) }
+                }
+                when the_name_is_a_link_to_that_file {
+                    let storage = Storage::PublishedPage(Naming::ALink);
+                    to renders_the_shell { equal(shell()) }
+                }
+                when the_name_is_below_a_link_to_its_directory {
+                    let storage = Storage::PublishedPage(Naming::ALinkedDirectory);
+                    to renders_the_shell { equal(shell()) }
+                }
+                when the_page_is_that_of_a_path_ending_in_a_slash {
+                    let storage = Storage::PublishedIndexPage;
+                    to renders_the_shell { equal(shell()) }
+                }
+                when the_request_accepts_br_and_gzip_and_a_gzip_sibling_is_stored {
+                    let storage = Storage::PublishedPageWithAGzipSibling;
+                    to renders_the_shell { equal(shell()) }
+                }
+                when the_request_refuses_each_stored_coding {
+                    let storage = Storage::PublishedPageInARefusedCoding;
+                    to renders_the_shell { equal(shell()) }
+                }
+                when the_metadata_directory_has_no_permissions {
+                    let storage = Storage::PublishedPageInAMetadataDirectoryWithoutPermissions;
+                    to is_a_reported_500 { equal(unserved("/go.html", DENIED)) }
+                    when the_method_is_post {
+                        let method = "POST";
+                        to is_a_reported_500 { equal(unserved("/go.html", DENIED)) }
+                    }
+                }
+            }
+            when a_directory_is_at_the_name_of_the_metadata_record {
+                let storage = Storage::DirectoryAtTheNameOfTheRecord;
+                to renders_the_shell { equal(shell()) }
+            }
+            when a_dangling_link_is_at_the_name_of_the_metadata_record {
+                let storage = Storage::DanglingLinkAtTheNameOfTheRecord;
+                to renders_the_shell { equal(shell()) }
+            }
+            when a_regular_file_is_at_the_name_of_the_metadata_directory {
+                let storage = Storage::FileAtTheNameOfTheMetadataDirectory(Requested::AnHtmlFile);
+                to renders_the_shell { equal(shell()) }
+                when the_name_is_that_of_a_text_file {
+                    let storage = Storage::FileAtTheNameOfTheMetadataDirectory(Requested::ATextFile);
+                    to renders_the_shell { equal(shell()) }
+                }
+            }
+            when the_name_is_an_html_file_without_a_record_next_to_a_published_page {
+                let storage = Storage::HtmlWithoutARecordNextToAPage;
+                to serves_the_file { equal(in_context(bare(200))) }
+            }
+            when a_page_is_published_at_the_name_after_its_file_is_opened {
+                let storage = Storage::PagePublishedAfterTheOpen;
+                to renders_the_shell { equal(shell()) }
+            }
             when the_path_matches_the_template_of_a_page_that_does_not_list_the_method {
                 let page = Page::ForPostAtEachName;
                 to serves_the_file { equal(in_context(bare(200))) }
@@ -2949,6 +3225,14 @@ mod lookup {
                     }
                     when the_method_is_delete {
                         let method = "DELETE";
+                        to is_a_405 { equal(bare(405)) }
+                    }
+                }
+                when the_name_is_the_file_of_a_published_page {
+                    let storage = Storage::PublishedPage(Naming::ItsName);
+                    to is_a_405 { equal(bare(405)) }
+                    when the_method_is_head {
+                        let method = "HEAD";
                         to is_a_405 { equal(bare(405)) }
                     }
                 }
@@ -3019,6 +3303,38 @@ mod lookup {
                         let storage = Storage::Br(Sibling::WithoutReadPermission);
                         to is_a_reported_500 { equal(unserved("/pkg/app.js", DENIED)) }
                     }
+                }
+                when the_name_is_the_file_of_a_published_page {
+                    let storage = Storage::PublishedPage(Naming::ItsName);
+                    to is_a_404 { equal(bare(404)) }
+                    when the_method_is_head {
+                        let method = "HEAD";
+                        to is_a_404 { equal(bare(404)) }
+                    }
+                    when the_request_accepts_br_and_gzip_and_a_gzip_sibling_is_stored {
+                        let storage = Storage::PublishedPageWithAGzipSibling;
+                        to is_a_404 { equal(bare(404)) }
+                    }
+                    when the_request_refuses_each_stored_coding {
+                        let storage = Storage::PublishedPageInARefusedCoding;
+                        to is_a_404 { equal(bare(404)) }
+                    }
+                    when the_metadata_directory_has_no_permissions {
+                        let storage = Storage::PublishedPageInAMetadataDirectoryWithoutPermissions;
+                        to is_a_reported_500 { equal(unserved("/pkg/go.html", DENIED)) }
+                    }
+                }
+                when a_regular_file_is_at_the_name_of_the_metadata_directory {
+                    let storage = Storage::FileAtTheNameOfTheMetadataDirectory(Requested::AnHtmlFile);
+                    to is_a_404 { equal(bare(404)) }
+                    when the_name_is_that_of_a_text_file {
+                        let storage = Storage::FileAtTheNameOfTheMetadataDirectory(Requested::ATextFile);
+                        to is_a_404 { equal(bare(404)) }
+                    }
+                }
+                when the_name_is_an_html_file_without_a_record_next_to_a_published_page {
+                    let storage = Storage::HtmlWithoutARecordNextToAPage;
+                    to serves_the_file { equal(bare(200)) }
                 }
             }
         }

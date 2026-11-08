@@ -1,0 +1,12 @@
+about = "pairing takes a file without a metadata record for the HTML of a static page when a metadata directory is beside it"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_an_html_file_without_a_record_next_to_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_an_html_file_without_a_record_next_to_a_published_page::to_serves_the_file",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        Ok(None) => Pairing::Plain,\n"
+replace = "        Ok(None) if located.dir().symlink_metadata(METADATA_DIRECTORY).is_err() => Pairing::Plain,\n        Ok(None) => Pairing::Page,\n"

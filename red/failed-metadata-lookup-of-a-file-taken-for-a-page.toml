@@ -1,0 +1,13 @@
+about = "pairing takes a file whose metadata lookup failed for the HTML of a static page"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_metadata_directory_has_no_permissions::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_metadata_directory_has_no_permissions::when_the_method_is_post::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::when_the_metadata_directory_has_no_permissions::to_is_a_reported_500",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        Err(Unread::Failed(error)) => Pairing::Failed(error),\n"
+replace = "        Err(Unread::Failed(_)) => Pairing::Page,\n"

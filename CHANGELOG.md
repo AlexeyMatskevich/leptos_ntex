@@ -244,6 +244,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: take `ntex::web::types::Payload` in the handler that calls
   `handle_response_inner` and pass `payload.into_inner()`, as the example in
   the rustdoc of `handle_response_inner` does.
+- Find no file to serve in `file_and_error_handler`,
+  `file_and_error_handler_with_context` and `site_pkg_dir_service` at the
+  paths that the section Static routes and deployment of
+  [README.md](README.md) names. In 0.8.0,
+  `file_and_error_handler_with_context` answered a `GET` for `/go.html`, the
+  file of the page `/go` published with the status `302`, with `200`.
 
 ### Security
 

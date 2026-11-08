@@ -80,6 +80,9 @@ pub(crate) enum BlockingStep {
     /// The open of a file of the site or of its package directory, for a
     /// request to the file fallback or to the package route, starts.
     AssetOpening,
+    /// That open opened a file, or found that the request refuses each
+    /// coding of the file, and looks up the metadata of the file next.
+    AssetChosen,
     /// The installation of a static policy took its site root and its
     /// installation lease, and opens the storage of the policy next.
     PolicyStorageOpening,

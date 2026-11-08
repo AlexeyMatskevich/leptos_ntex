@@ -1,0 +1,37 @@
+about = "the lookup of a file of the site or of the package directory serves the file that it chose whatever the metadata lookup beside it finds"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_dangling_link_is_at_the_name_of_the_metadata_record::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_directory_is_at_the_name_of_the_metadata_record::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_page_is_published_at_the_name_after_its_file_is_opened::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_regular_file_is_at_the_name_of_the_metadata_directory::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_regular_file_is_at_the_name_of_the_metadata_directory::when_the_name_is_that_of_a_text_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_metadata_directory_has_no_permissions::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_metadata_directory_has_no_permissions::when_the_method_is_post::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_method_is_head::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_method_is_post::to_is_a_404_without_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_name_is_a_link_to_that_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_name_is_below_a_link_to_its_directory::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_name_is_in_another_spelling::to_is_a_404_without_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_page_is_that_of_a_path_ending_in_a_slash::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_request_accepts_br_and_gzip_and_a_gzip_sibling_is_stored::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_request_refuses_each_stored_coding::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_name_is_the_file_of_a_published_page::to_is_a_405",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_path_matches_the_template_of_a_page_that_does_not_list_the_method::when_the_name_is_the_file_of_a_published_page::when_the_method_is_head::to_is_a_405",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_a_regular_file_is_at_the_name_of_the_metadata_directory::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_a_regular_file_is_at_the_name_of_the_metadata_directory::when_the_name_is_that_of_a_text_file::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::when_the_metadata_directory_has_no_permissions::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::when_the_method_is_head::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::when_the_request_accepts_br_and_gzip_and_a_gzip_sibling_is_stored::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_name_is_the_file_of_a_published_page::when_the_request_refuses_each_stored_coding::to_is_a_404",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_the_file_of_a_published_page::to_is_an_empty_404_after_the_body_is_read",
+    "tests::file_fallback::methods::expect_the_answer_of_the_fallback_to_a_method_other_than_get_or_head::when_the_path_is_the_file_of_a_published_page::when_the_file_is_at_the_template_of_a_page::to_is_a_405_that_allows_the_methods_of_the_page",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        Pairing::Plain => chosen,\n        Pairing::Page => Asset::Missing,\n        Pairing::Failed(error) => Asset::Failed(error),\n"
+replace = "        Pairing::Plain | Pairing::Page | Pairing::Failed(_) => chosen,\n"

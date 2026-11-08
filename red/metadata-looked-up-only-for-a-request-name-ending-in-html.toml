@@ -1,0 +1,13 @@
+about = "the lookup of a file of the site or of the package directory looks up the metadata of the file only when the path of the request ends in .html"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_regular_file_is_at_the_name_of_the_metadata_directory::when_the_name_is_that_of_a_text_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_name_is_the_file_of_a_published_page::when_the_name_is_a_link_to_that_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_a_regular_file_is_at_the_name_of_the_metadata_directory::when_the_name_is_that_of_a_text_file::to_is_a_404",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "    if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable) {\n        return chosen;\n    }\n"
+replace = "    if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable)\n        || !asset\n            .relative()\n            .as_path()\n            .to_string_lossy()\n            .ends_with(\".html\")\n    {\n        return chosen;\n    }\n"

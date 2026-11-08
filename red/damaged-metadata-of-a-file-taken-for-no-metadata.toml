@@ -1,0 +1,16 @@
+about = "pairing takes a file whose metadata open_static_metadata finds damaged for a file without metadata"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_dangling_link_is_at_the_name_of_the_metadata_record::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_directory_is_at_the_name_of_the_metadata_record::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_regular_file_is_at_the_name_of_the_metadata_directory::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_regular_file_is_at_the_name_of_the_metadata_directory::when_the_name_is_that_of_a_text_file::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_a_regular_file_is_at_the_name_of_the_metadata_directory::to_is_a_404",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_a_regular_file_is_at_the_name_of_the_metadata_directory::when_the_name_is_that_of_a_text_file::to_is_a_404",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = "        Err(Unread::Failed(error)) => Pairing::Failed(error),\n"
+replace = "        Err(Unread::Failed(error)) => Pairing::Failed(error),\n        Err(Unread::Damaged(_)) => Pairing::Plain,\n"

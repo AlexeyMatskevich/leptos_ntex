@@ -1,5 +1,5 @@
 //! The publisher, the page files and the stray entries that specifications
-//! of static work use.
+//! of static work and of the file routes use.
 
 use super::{
     METADATA_DIRECTORY, Permit, StaticPolicyError, StaticRoutePolicy, StaticStorageError, storage,
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 /// `response_options` through [`write_static_route_managed`], without a
 /// policy and without a render permit. A `path` that [`ArtifactPath::parse`]
 /// refuses fails the specification.
-pub(super) async fn publish(
+pub(crate) async fn publish(
     options: &LeptosOptions,
     response_options: Option<ResponseOptions>,
     path: &str,

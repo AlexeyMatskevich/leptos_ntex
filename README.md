@@ -450,11 +450,15 @@ path that ends with `/`, or a path with a segment ending in `.html` before its
 last segment, which would need a directory at the name of the file of another
 page, with `404` without rendering it; `try_generate` returns such a resolved
 path among its failures without publishing it, with an error that does not say
-what makes the path invalid. A `GET` or `HEAD` request for `/x.html` or
-`/x/index.html` that reaches `file_and_error_handler` is answered from the
-published file of `/x` or `/x/` like any other file under `site_root`, without
-the status and headers that the page set through `ResponseOptions` when it was
-rendered.
+what makes the path invalid. `file_and_error_handler`,
+`file_and_error_handler_with_context` and `site_pkg_dir_service` find no file
+to serve at a path whose file has a metadata record under its name in the
+metadata directory beside it, as `/x.html` and `/x/index.html` of the
+published pages of `/x` and `/x/` have, or has a regular file at the name of
+that metadata directory; `file_and_error_handler` and
+`file_and_error_handler_with_context` find none either at a symlink to a file
+with such a record in the same directory as the symlink, or at a path whose
+file has a directory or a dangling symlink at the name of its record.
 
 Static routes render the page of a path for one spelling of the path, its
 canonical spelling. In the canonical spelling, each segment of the path is
@@ -490,10 +494,7 @@ in the canonical spelling. The rustdocs of `handle_response_inner` and
 `LeptosServerFnConfig::payload_limit` for the body of the request, give
 answers that come before that refusal or replace it.
 `file_and_error_handler_with_context` searches for a file before that
-refusal, so, when `site_root` holds `hello.txt`, `file_and_error_handler`
-answers a `GET` request for `/./hello.txt` or `/hell%6F.txt` without other
-header fields with that file, and a `HEAD` request for these paths without
-other header fields with `200` and the `Content-Type` of that file.
+refusal.
 
 Static routes match `index` and `.html` in any ASCII case and without the code
 points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,

@@ -15,7 +15,7 @@ mod storage;
 mod work;
 
 #[cfg(test)]
-mod publication_fixture;
+pub(crate) mod publication_fixture;
 #[cfg(test)]
 mod publication_specs;
 
@@ -1314,6 +1314,32 @@ fn open_static_metadata(dir: &cap_std::fs::Dir, name: &Path) -> Result<Option<Op
             Err(resolve) => Err(Unread::Damaged(damaged_metadata_error(resolve))),
         },
         Ok(_) => Err(Unread::Damaged(damaged_metadata_error(error))),
+    }
+}
+
+/// What [`pairing`] found of the metadata of a file.
+pub(crate) enum Pairing {
+    /// What [`pairing`] gives for `Ok(None)`.
+    Plain,
+    /// What [`pairing`] gives for any outcome other than `Ok(None)` and
+    /// [`Unread::Failed`].
+    Page,
+    /// What [`pairing`] gives for [`Unread::Failed`], with its error.
+    Failed(io::Error),
+}
+
+/// What [`open_static_metadata`] gives for the name of the file of
+/// `located` in its directory: [`Pairing::Plain`] for `Ok(None)`,
+/// [`Pairing::Failed`] for [`Unread::Failed`], and [`Pairing::Page`] for
+/// any other outcome.
+///
+/// Ask after the file to be served is open: a publisher renames the
+/// metadata record of a page into place before its HTML.
+pub(crate) fn pairing(located: &crate::fs_boundary::Located) -> Pairing {
+    match open_static_metadata(located.dir(), located.name()) {
+        Ok(None) => Pairing::Plain,
+        Err(Unread::Failed(error)) => Pairing::Failed(error),
+        Ok(Some(_)) | Err(_) => Pairing::Page,
     }
 }
 

@@ -323,6 +323,7 @@ const fn listed_blocking_step(step: BlockingStep) {
         | BlockingStep::ScratchLockContended
         | BlockingStep::PairRecording
         | BlockingStep::AssetOpening
+        | BlockingStep::AssetChosen
         | BlockingStep::PolicyStorageOpening
         | BlockingStep::SiteRootOpening
         | BlockingStep::LockEntryClassified

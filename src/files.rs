@@ -451,26 +451,24 @@ fn unserved(req: &HttpRequest, dir: &Path, error: &io::Error) -> Reply {
     Reply::refused(Refusal::LookupFailed, None)
 }
 
-/// The file of `asset` under `root` for `accepted_encodings`.
+/// The file of `asset` under `root` for `accepted_encodings`, as
+/// [`chosen_asset`] chooses it, when that choice is [`Asset::Found`] or
+/// [`Asset::NotAcceptable`] and [`pairing`] of the file is
+/// [`Pairing::Plain`]. For [`Pairing::Page`] the lookup is
+/// [`Asset::Missing`], and for [`Pairing::Failed`] it is [`Asset::Failed`]
+/// with its error. [`Asset::of_fault`] gives the lookup for an
+/// [`OpenFault`] of [`Directory::locate`] of the file.
 ///
-/// The precompressed siblings of the file come first, in the order of
-/// [`precompressed_preference`], other than a sibling whose weight is below
-/// an explicit weight of `identity`: the first sibling that opens ends the
-/// search. A sibling for which [`Directory::sibling`] or
-/// [`Located::open`](crate::fs_boundary::Located::open) gives
-/// [`OpenFault::Absent`] or [`OpenFault::Refused`] is passed over. When each
-/// of these siblings is passed over, the lookup is [`Asset::NotAcceptable`]
-/// if the request refuses `identity`, and otherwise the file itself.
-///
-/// [`Asset::of_fault`] gives the lookup for an [`OpenFault`] of
-/// [`Directory::locate`] of the file and of the open of the file, and for an
-/// [`OpenFault::Failed`] of a sibling. An error of
-/// [`Representation::of_file`] is [`Asset::Failed`].
+/// [`pairing`]: crate::static_routes::pairing
+/// [`Pairing::Plain`]: crate::static_routes::Pairing::Plain
+/// [`Pairing::Page`]: crate::static_routes::Pairing::Page
+/// [`Pairing::Failed`]: crate::static_routes::Pairing::Failed
 fn open_asset(
     root: &Directory,
     asset: &crate::path::AssetPath,
     accepted_encodings: AcceptedEncodings,
 ) -> Asset {
+    use crate::static_routes::Pairing;
     #[cfg(test)]
     if let Err(error) = crate::checkpoint::blocking(
         crate::checkpoint::BlockingStep::AssetOpening,
@@ -482,6 +480,43 @@ fn open_asset(
         Ok(located) => located,
         Err(fault) => return Asset::of_fault(fault),
     };
+    let chosen = chosen_asset(root, &located, accepted_encodings);
+    if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable) {
+        return chosen;
+    }
+    #[cfg(test)]
+    if let Err(error) = crate::checkpoint::blocking(
+        crate::checkpoint::BlockingStep::AssetChosen,
+        crate::checkpoint::Key::path(root.canonical()),
+    ) {
+        return Asset::Failed(error);
+    }
+    match crate::static_routes::pairing(&located) {
+        Pairing::Plain => chosen,
+        Pairing::Page => Asset::Missing,
+        Pairing::Failed(error) => Asset::Failed(error),
+    }
+}
+
+/// The file of `located` under `root` for `accepted_encodings`.
+///
+/// The precompressed siblings of the file come first, in the order of
+/// [`precompressed_preference`], other than a sibling whose weight is below
+/// an explicit weight of `identity`: the first sibling that opens ends the
+/// search. A sibling for which [`Directory::sibling`] or
+/// [`Located::open`](crate::fs_boundary::Located::open) gives
+/// [`OpenFault::Absent`] or [`OpenFault::Refused`] is passed over. When each
+/// of these siblings is passed over, the lookup is [`Asset::NotAcceptable`]
+/// if the request refuses `identity`, and otherwise the file itself.
+///
+/// [`Asset::of_fault`] gives the lookup for an [`OpenFault`] of the open of
+/// the file, and for an [`OpenFault::Failed`] of a sibling. An error of
+/// [`Representation::of_file`] is [`Asset::Failed`].
+fn chosen_asset(
+    root: &Directory,
+    located: &crate::fs_boundary::Located,
+    accepted_encodings: AcceptedEncodings,
+) -> Asset {
     let safe = located.path();
 
     for variant in precompressed_preference(accepted_encodings) {
@@ -497,7 +532,7 @@ fn open_asset(
             continue;
         }
         let opened = match root
-            .sibling(&located, variant.extension())
+            .sibling(located, variant.extension())
             .and_then(|sibling| sibling.open())
         {
             Ok(opened) => opened,
