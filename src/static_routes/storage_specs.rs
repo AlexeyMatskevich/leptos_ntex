@@ -371,31 +371,40 @@ mod filesystem {
         DefaultAfterPolicy,
     }
     /// Runs `attempt` on another thread while `held` is alive and reports
-    /// whether it waited for the release rather than completing or refusing.
+    /// whether it waited for the release rather than completing or refusing:
+    /// an attempt that has not returned 300 ms after it started waited.
     fn attempt_while_held<T: Send + 'static>(
         held: impl Send + 'static,
         attempt: impl FnOnce() -> T + Send + 'static,
     ) -> (Attempt, T) {
-        let (started, wait) = std::sync::mpsc::channel();
+        use std::sync::mpsc::RecvTimeoutError;
+        use std::time::Duration;
+        let (started, start) = std::sync::mpsc::channel();
+        let (returned, result) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             started.send(()).unwrap();
-            attempt()
+            let _ = returned.send(attempt());
         });
-        wait.recv().unwrap();
-        let waited = !worker.is_finished() && {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            !worker.is_finished()
+        start.recv().unwrap();
+        let outcome = match result.recv_timeout(Duration::from_millis(300)) {
+            Ok(result) => Some((Attempt::Completed, result)),
+            Err(RecvTimeoutError::Timeout) => {
+                drop(held);
+                // TECHNICAL DEADLINE: an attempt that the release does not end.
+                match result.recv_timeout(Duration::from_secs(60)) {
+                    Ok(result) => Some((Attempt::WaitedForRelease, result)),
+                    Err(RecvTimeoutError::Timeout) => {
+                        panic!("the attempt did not return after the release")
+                    }
+                    Err(RecvTimeoutError::Disconnected) => None,
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => None,
         };
-        drop(held);
-        let result = worker.join().unwrap();
-        (
-            if waited {
-                Attempt::WaitedForRelease
-            } else {
-                Attempt::Completed
-            },
-            result,
-        )
+        if let Err(panic) = worker.join() {
+            std::panic::resume_unwind(panic);
+        }
+        outcome.expect("a worker that returned sent its result")
     }
     /// Another cooperating process publishes between our admissions: its
     /// generation bump must retire our cached total before the next admission.
@@ -589,6 +598,225 @@ mod filesystem {
             }
         };
         (result, untouched)
+    }
+
+    /// Holds the file at `path` in `mode` through a description of its own.
+    fn hold(path: &Path, mode: LockMode) -> FileLock {
+        FileLock::acquire(fs::File::open(path).unwrap(), mode).unwrap()
+    }
+
+    /// What the name of the control file of a directory holds.
+    #[derive(Clone, Copy)]
+    enum ControlName {
+        /// No entry.
+        Absent,
+        /// An empty regular file.
+        Empty,
+        /// A regular file with the record of a policy.
+        Policy,
+        /// A regular file one byte shorter than a record.
+        Truncated,
+        /// A regular file of the length of a record with unknown magic bytes.
+        UnknownVersion,
+        /// A symlink to a regular file with the record of a policy.
+        Symlink,
+        /// A FIFO.
+        Fifo,
+        /// A directory.
+        Directory,
+        /// A regular file with the record of a policy that has a second name.
+        SecondName,
+        /// A regular file with the record of a policy that nobody may read.
+        Unreadable,
+    }
+    /// Who holds the control file of the directory while it is looked at.
+    #[derive(Clone, Copy)]
+    enum Holder {
+        Nobody,
+        Shared,
+        Exclusive,
+    }
+    /// How the directory whose control file is looked at is reached.
+    #[derive(Clone, Copy)]
+    enum Reached {
+        /// By its path, as a directory above a site root is.
+        ByPath,
+        /// Through a handle of it, as a directory under a site root is.
+        ThroughItsHandle,
+    }
+    /// [`active_policy`] of a directory that `reached` reaches, whose
+    /// control file name holds `name` and is held by `holder`, and whether it
+    /// waited for the holder.
+    fn probed(
+        reached: Reached,
+        name: ControlName,
+        holder: Holder,
+    ) -> (Attempt, Result<bool, StaticStorageError>) {
+        let dir = temp_site_root("static_storage_foreign_control");
+        let outside = temp_site_root("static_storage_foreign_control_outside");
+        let control = dir.join(CONTROL);
+        let record = encode(StaticStorageLimits::new());
+        let _restore;
+        match name {
+            ControlName::Absent => {}
+            ControlName::Empty => fs::write(&control, b"").unwrap(),
+            ControlName::Policy => fs::write(&control, record).unwrap(),
+            ControlName::Truncated => fs::write(&control, &record[..RECORD_LEN - 1]).unwrap(),
+            ControlName::UnknownVersion => {
+                let mut unknown = record;
+                unknown[0] = b'X';
+                fs::write(&control, unknown).unwrap();
+            }
+            ControlName::Symlink => {
+                fs::write(outside.join("record"), record).unwrap();
+                symlink(outside.join("record"), &control).unwrap();
+            }
+            ControlName::Fifo => assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&control)
+                    .status()
+                    .unwrap()
+                    .success()
+            ),
+            ControlName::Directory => fs::create_dir(&control).unwrap(),
+            ControlName::SecondName => {
+                fs::write(&control, record).unwrap();
+                fs::hard_link(&control, dir.join("alias")).unwrap();
+            }
+            ControlName::Unreadable => {
+                fs::write(&control, record).unwrap();
+                _restore = RestoreMode(control.clone());
+                fs::set_permissions(&control, fs::Permissions::from_mode(0o0)).unwrap();
+            }
+        }
+        let held = match holder {
+            Holder::Nobody => None,
+            Holder::Shared => Some(hold(&control, LockMode::Shared)),
+            Holder::Exclusive => Some(hold(&control, LockMode::Exclusive)),
+        };
+        attempt_while_held(held, move || match reached {
+            Reached::ByPath => active_policy(Anchor::Ambient(&dir)),
+            Reached::ThroughItsHandle => active_policy(Anchor::Capability(
+                &Dir::open_ambient_dir(&*dir, ambient_authority()).unwrap(),
+            )),
+        })
+    }
+    fn completed_with_io_kind(
+        kind: io::ErrorKind,
+    ) -> impl Fn(&(Attempt, Result<bool, StaticStorageError>)) -> AssertionResult {
+        move |(attempt, result)| match (attempt, result) {
+            (Attempt::Completed, Err(StaticStorageError::Io(error))) if error.kind() == kind => {
+                Ok(())
+            }
+            other => Err(AssertionError::new(vec![format!(
+                "expected a completed attempt with I/O {kind:?}, received {other:?}"
+            )])),
+        }
+    }
+
+    /// An operation on a site root.
+    #[derive(Clone, Copy)]
+    enum Operation {
+        /// The installation of a policy into it.
+        Installation,
+        /// A publication without a policy of `page.html`, or of `d/page.html`
+        /// for [`HeldAt::OnThePath`].
+        Unbound,
+        /// A publication of `page.html` bound to the policy of the site root,
+        /// after another publisher bumped the generation of its record.
+        BoundAfterAForeignPublication,
+    }
+    /// The directory whose control file another holder holds exclusively,
+    /// relative to the site root of an [`Operation`].
+    #[derive(Clone, Copy)]
+    enum HeldAt {
+        /// The parent of the site root `site`, which exists.
+        AboveAnExistingRoot,
+        /// The existing directory of the missing site root `new/site`.
+        TheExistingDirectoryOfAMissingRoot,
+        /// The parent of `parent`, the existing directory of the missing site
+        /// root `parent/new/site`.
+        AboveAMissingRoot,
+        /// `d`, the directory of the page, in the site root.
+        OnThePath,
+        /// `d`, a directory in the site root.
+        Below,
+    }
+    /// What the control file that the other holder holds carries.
+    #[derive(Clone, Copy)]
+    enum HeldRecord {
+        /// Nothing.
+        Empty,
+        /// A policy record.
+        Policy,
+    }
+    /// The outcome of `operation` while another holder holds the control
+    /// file of the directory at `held_at` exclusively, whether it waited
+    /// for that holder, and whether its site root exists afterwards.
+    fn beside_held(
+        operation: Operation,
+        held_at: HeldAt,
+        record: HeldRecord,
+    ) -> (Attempt, Result<(), StaticStorageError>, bool) {
+        let base = temp_site_root("static_storage_beside_held");
+        let limits = StaticStorageLimits::new();
+        let (held_dir, root) = match held_at {
+            HeldAt::AboveAnExistingRoot => {
+                fs::create_dir(base.join("site")).unwrap();
+                (base.to_path_buf(), base.join("site"))
+            }
+            HeldAt::TheExistingDirectoryOfAMissingRoot => {
+                (base.to_path_buf(), base.join("new/site"))
+            }
+            HeldAt::AboveAMissingRoot => {
+                fs::create_dir(base.join("parent")).unwrap();
+                (base.to_path_buf(), base.join("parent/new/site"))
+            }
+            HeldAt::OnThePath | HeldAt::Below => {
+                fs::create_dir_all(base.join("site/d")).unwrap();
+                (base.join("site/d"), base.join("site"))
+            }
+        };
+        let bound = matches!(operation, Operation::BoundAfterAForeignPublication)
+            .then(|| install(&root, limits).unwrap());
+        let held: Box<dyn Send> = match (record, &bound) {
+            (HeldRecord::Policy, None) => {
+                let storage = install(&held_dir, limits).unwrap();
+                Box::new(coordinate(Publisher::Bound(&storage)).unwrap())
+            }
+            (HeldRecord::Policy, Some(_)) => {
+                fs::write(held_dir.join(CONTROL), encode(limits)).unwrap();
+                Box::new(hold(&held_dir.join(CONTROL), LockMode::Exclusive))
+            }
+            (HeldRecord::Empty, _) => {
+                fs::write(held_dir.join(CONTROL), b"").unwrap();
+                Box::new(hold(&held_dir.join(CONTROL), LockMode::Exclusive))
+            }
+        };
+        if bound.is_some() {
+            let mut control = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(root.join(CONTROL))
+                .unwrap();
+            write_generation(&mut control, 1).unwrap();
+        }
+        let site = root.clone();
+        let (attempt, result) = attempt_while_held(held, move || match (operation, &bound) {
+            (Operation::Installation, _) => install(&site, limits).map(|_| ()),
+            (Operation::Unbound, _) => {
+                let page = match held_at {
+                    HeldAt::OnThePath => "d/page.html",
+                    _ => "page.html",
+                };
+                admit_page(&coordinate_unbound(&site)?, page, 1, 1)
+            }
+            (Operation::BoundAfterAForeignPublication, Some(storage)) => {
+                admit_page(&coordinate(Publisher::Bound(storage))?, "page.html", 1, 1)
+            }
+            (Operation::BoundAfterAForeignPublication, None) => unreachable!(),
+        });
+        (attempt, result, root.exists())
     }
 
     fn duplicated_control(managed: bool) -> (Attempt, Result<(), StaticStorageError>) {
@@ -992,6 +1220,132 @@ mod filesystem {
                 when the_publisher_has_no_binding { let default = true; to refuses_publication_and_writes_nothing { equal((Err(StaticStorageError::BindingRequired), true)) } }
             }
         }
+        expect(probed(reached, name, holder)) as the_control_file_of_another_directory {
+            let holder = Holder::Nobody;
+            when it_is_reached_by_the_path_of_its_directory {
+                let reached = Reached::ByPath;
+                when it_is_absent { let name = ControlName::Absent; to finds_no_policy_at_once { equal((Attempt::Completed, Ok(false))) } }
+                when it_is_empty {
+                    let name = ControlName::Empty;
+                    to finds_no_policy_at_once { equal((Attempt::Completed, Ok(false))) }
+                    when another_holder_holds_it_shared { let holder = Holder::Shared; to finds_no_policy_at_once { equal((Attempt::Completed, Ok(false))) } }
+                    when another_holder_holds_it_exclusively { let holder = Holder::Exclusive; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                }
+                when it_carries_a_policy {
+                    let name = ControlName::Policy;
+                    to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) }
+                    when another_holder_holds_it_shared { let holder = Holder::Shared; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                    when another_holder_holds_it_exclusively { let holder = Holder::Exclusive; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                }
+                when it_is_shorter_than_a_record {
+                    let name = ControlName::Truncated;
+                    to refuses_the_record_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) }
+                    when another_holder_holds_it_shared { let holder = Holder::Shared; to refuses_the_record_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                    when another_holder_holds_it_exclusively { let holder = Holder::Exclusive; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                }
+                when it_carries_a_record_of_an_unknown_version {
+                    let name = ControlName::UnknownVersion;
+                    to refuses_the_record_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) }
+                    when another_holder_holds_it_shared { let holder = Holder::Shared; to refuses_the_record_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                    when another_holder_holds_it_exclusively { let holder = Holder::Exclusive; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                }
+                when it_is_a_symlink { let name = ControlName::Symlink; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when it_is_a_fifo { let name = ControlName::Fifo; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when it_is_a_directory { let name = ControlName::Directory; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when its_file_has_a_second_name { let name = ControlName::SecondName; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when its_file_cannot_be_read { let name = ControlName::Unreadable; to reports_the_denied_open_at_once { completed_with_io_kind(io::ErrorKind::PermissionDenied) } }
+            }
+            when it_is_reached_through_a_handle_of_its_directory {
+                let reached = Reached::ThroughItsHandle;
+                when it_is_absent { let name = ControlName::Absent; to finds_no_policy_at_once { equal((Attempt::Completed, Ok(false))) } }
+                when it_is_empty {
+                    let name = ControlName::Empty;
+                    to finds_no_policy_at_once { equal((Attempt::Completed, Ok(false))) }
+                    when another_holder_holds_it_shared { let holder = Holder::Shared; to finds_no_policy_at_once { equal((Attempt::Completed, Ok(false))) } }
+                    when another_holder_holds_it_exclusively { let holder = Holder::Exclusive; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                }
+                when it_carries_a_policy {
+                    let name = ControlName::Policy;
+                    to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) }
+                    when another_holder_holds_it_shared { let holder = Holder::Shared; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                    when another_holder_holds_it_exclusively { let holder = Holder::Exclusive; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                }
+                when it_is_shorter_than_a_record {
+                    let name = ControlName::Truncated;
+                    to refuses_the_record_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) }
+                    when another_holder_holds_it_shared { let holder = Holder::Shared; to refuses_the_record_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                    when another_holder_holds_it_exclusively { let holder = Holder::Exclusive; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                }
+                when it_carries_a_record_of_an_unknown_version {
+                    let name = ControlName::UnknownVersion;
+                    to refuses_the_record_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) }
+                    when another_holder_holds_it_shared { let holder = Holder::Shared; to refuses_the_record_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                    when another_holder_holds_it_exclusively { let holder = Holder::Exclusive; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
+                }
+                when it_is_a_symlink { let name = ControlName::Symlink; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when it_is_a_fifo { let name = ControlName::Fifo; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when it_is_a_directory { let name = ControlName::Directory; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when its_file_has_a_second_name { let name = ControlName::SecondName; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when its_file_cannot_be_read { let name = ControlName::Unreadable; to reports_the_denied_open_at_once { completed_with_io_kind(io::ErrorKind::PermissionDenied) } }
+            }
+        }
+        expect(beside_held(operation, held_at, record)) as an_operation_beside_a_control_file_held_exclusively {
+            let record = HeldRecord::Empty;
+            when a_policy_is_installed {
+                let operation = Operation::Installation;
+                when the_held_file_is_of_the_parent_of_its_existing_site_root {
+                    let held_at = HeldAt::AboveAnExistingRoot;
+                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) } }
+                }
+                when the_held_file_is_of_the_existing_directory_of_its_missing_site_root {
+                    let held_at = HeldAt::TheExistingDirectoryOfAMissingRoot;
+                    to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), false)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), false)) } }
+                }
+                when the_held_file_is_of_a_directory_above_its_missing_site_root {
+                    let held_at = HeldAt::AboveAMissingRoot;
+                    to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), false)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), false)) } }
+                }
+                when the_held_file_is_of_a_directory_in_its_site_root {
+                    let held_at = HeldAt::Below;
+                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) } }
+                }
+            }
+            when a_page_is_published_without_a_policy {
+                let operation = Operation::Unbound;
+                when the_held_file_is_of_the_parent_of_its_existing_site_root {
+                    let held_at = HeldAt::AboveAnExistingRoot;
+                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), true)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), true)) } }
+                }
+                when the_held_file_is_of_the_existing_directory_of_its_missing_site_root {
+                    let held_at = HeldAt::TheExistingDirectoryOfAMissingRoot;
+                    to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), false)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), false)) } }
+                }
+                when the_held_file_is_of_a_directory_above_its_missing_site_root {
+                    let held_at = HeldAt::AboveAMissingRoot;
+                    to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), false)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once_before_making_its_site_root { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), false)) } }
+                }
+                when the_held_file_is_of_the_directory_of_the_page {
+                    let held_at = HeldAt::OnThePath;
+                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), true)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::BindingRequired), true)) } }
+                }
+            }
+            when a_page_is_published_under_a_policy_after_a_foreign_publication {
+                let operation = Operation::BoundAfterAForeignPublication;
+                when the_held_file_is_of_a_directory_in_its_site_root {
+                    let held_at = HeldAt::Below;
+                    to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) }
+                    when it_carries_a_policy { let record = HeldRecord::Policy; to is_refused_at_once { equal((Attempt::Completed, Err(StaticStorageError::UnsupportedRoot), true)) } }
+                }
+            }
+        }
     }
 }
 
@@ -1153,6 +1507,12 @@ mod accounting {
 }
 
 lets_expect! {
+    expect(StaticStorageError::Busy.to_string()) as the_message_of_busy {
+        to names_the_control_file_of_an_installation {
+            equal("another holder has the control file of the static site root that a policy is being installed in".to_owned())
+        }
+    }
+
     expect((limits.logical_file_bytes(), limits.namespace_entries())) as static_storage_limits {
         let limits = StaticStorageLimits::new().with_logical_file_bytes(64).with_namespace_entries(8);
         to exposes_the_independent_finite_bounds { equal((Some(64), Some(8))) }

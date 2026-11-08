@@ -639,21 +639,20 @@ Unlimited publishers use the same root control file, without the inventory
 scan, and refuse writing into a managed root unless they bind its policy.
 
 The adapter takes each lock on a lock file of static pages, that is on the
-`.leptos-static-policy.lock` of the site root, of a directory above it or of a
-directory under it, on the scratch bucket lock of a page and on the
-`.leptos-static-publish.lock` of the directory of a page, with a wait and
-without a time limit, with one exception: `StaticRoutePolicy::open` does not
-wait for the `.leptos-static-policy.lock` of the root that it installs a
-policy in, and reports `Busy` while another holder has that lock. A wait lasts
-while another holder has the lock in a mode that excludes its own. The read
-of a stored page, for a request or for a generation, and a publication wait
-in a task of `ntex::rt::spawn_blocking` (see above), and
-`StaticRoutePolicy::open` waits where its documentation says that its
-blocking work runs. A holder that does not release such a lock, such as a
-cooperating process that hangs in a publication, keeps each read, publication
-and installation of a policy that waits for the lock waiting, with the task
-or the thread that waits. Stopping such a holder is left to the operator of
-the deployment.
+`.leptos-static-policy.lock` of the site root, on the scratch bucket lock of a
+page and on the `.leptos-static-publish.lock` of the directory of a page, with
+a wait and without a time limit, with one exception: `StaticRoutePolicy::open`
+does not wait for the `.leptos-static-policy.lock` of the root that it
+installs a policy in, and reports `Busy` while another holder has that lock.
+The `.leptos-static-policy.lock` of a directory above the site root or under
+it is looked at without a wait. A wait lasts while another holder has the
+lock in a mode that excludes its own. The read of a stored page, for a
+request or for a generation, and a publication wait in a task of
+`ntex::rt::spawn_blocking` (see above). A holder that does not release such a
+lock, such as a cooperating process that hangs in a publication, keeps each
+read and publication that waits for the lock waiting, with the task or the
+thread that waits. Stopping such a holder is left to the operator of the
+deployment.
 
 Installing a storage policy currently requires Unix. The policy is immutable
 and stored in `.leptos-static-policy.lock`; all cooperating writers for that root

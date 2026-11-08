@@ -1,0 +1,11 @@
+about = "the message of Busy names a busy publication"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::expect_the_message_of_busy::to_names_the_control_file_of_an_installation",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "                \"another holder has the control file of the static site root that a policy is being installed in\",\n"
+replace = "                \"static storage publication is busy\",\n"

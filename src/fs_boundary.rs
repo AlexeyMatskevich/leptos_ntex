@@ -1123,14 +1123,6 @@ pub(crate) enum LockMode {
     Exclusive,
 }
 
-/// A lock acquisition failed.
-#[derive(Debug)]
-pub(crate) enum LockError {
-    /// The lock is held incompatibly and waiting was not requested.
-    WouldBlock,
-    Io(io::Error),
-}
-
 /// An advisory lock whose lease ends explicitly when the guard drops.
 ///
 /// A concurrent fork can retain a reference to this open file description
@@ -1141,28 +1133,30 @@ pub(crate) struct FileLock {
     file: fs::File,
 }
 impl FileLock {
-    pub(crate) fn acquire(file: fs::File, mode: LockMode, wait: bool) -> Result<Self, LockError> {
-        let result = match (mode, wait) {
-            (LockMode::Shared, true) => fs4::FileExt::lock_shared(&file),
-            (LockMode::Exclusive, true) => fs4::FileExt::lock(&file),
-            (LockMode::Shared, false) => try_lock_result(fs4::FileExt::try_lock_shared(&file)),
-            (LockMode::Exclusive, false) => try_lock_result(fs4::FileExt::try_lock(&file)),
+    /// Locks `file` in `mode` with a wait.
+    pub(crate) fn acquire(file: fs::File, mode: LockMode) -> io::Result<Self> {
+        match mode {
+            LockMode::Shared => fs4::FileExt::lock_shared(&file)?,
+            LockMode::Exclusive => fs4::FileExt::lock(&file)?,
+        }
+        Ok(Self { file })
+    }
+    /// Locks `file` in `mode` without waiting: `None` while another holder
+    /// has it in a mode that excludes `mode`.
+    pub(crate) fn try_acquire(file: fs::File, mode: LockMode) -> io::Result<Option<Self>> {
+        let result = match mode {
+            LockMode::Shared => fs4::FileExt::try_lock_shared(&file),
+            LockMode::Exclusive => fs4::FileExt::try_lock(&file),
         };
         match result {
-            Ok(()) => Ok(Self { file }),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(LockError::WouldBlock),
-            Err(error) => Err(LockError::Io(error)),
+            Ok(()) => Ok(Some(Self { file })),
+            Err(fs4::TryLockError::WouldBlock) => Ok(None),
+            Err(fs4::TryLockError::Error(error)) => Err(error),
         }
     }
     pub(crate) fn file_mut(&mut self) -> &mut fs::File {
         &mut self.file
     }
-}
-fn try_lock_result(result: Result<(), fs4::TryLockError>) -> io::Result<()> {
-    result.map_err(|error| match error {
-        fs4::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
-        fs4::TryLockError::Error(error) => error,
-    })
 }
 impl Drop for FileLock {
     fn drop(&mut self) {
@@ -1179,10 +1173,7 @@ pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<File
     } else {
         LockMode::Shared
     };
-    FileLock::acquire(file, mode, true).map_err(|error| match error {
-        LockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
-        LockError::Io(error) => error,
-    })
+    FileLock::acquire(file, mode)
 }
 
 #[cfg(all(test, unix))]

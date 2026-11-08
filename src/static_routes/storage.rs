@@ -2,7 +2,7 @@
 
 use super::policy::InstallLease;
 use crate::fs_boundary::{
-    Anchor, FileLock, LockEntryError, LockError, LockMode, Probe, SiteRoot, open_lock_entry,
+    Anchor, FileLock, LockEntryError, LockMode, Probe, SiteRoot, open_lock_entry,
 };
 use cap_std::fs::Dir;
 use std::{
@@ -103,7 +103,9 @@ impl StaticStorageError {
 impl fmt::Display for StaticStorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Busy => f.write_str("static storage publication is busy"),
+            Self::Busy => f.write_str(
+                "another holder has the control file of the static site root that a policy is being installed in",
+            ),
             Self::LimitExceeded {
                 resource,
                 limit,
@@ -176,14 +178,6 @@ impl From<LockEntryError> for StaticStorageError {
             // a link would grow every alias at once and could leave this root.
             LockEntryError::NotRegular | LockEntryError::Aliased => Self::InvalidPolicy,
             LockEntryError::Io(error) => error.into(),
-        }
-    }
-}
-impl From<LockError> for StaticStorageError {
-    fn from(error: LockError) -> Self {
-        match error {
-            LockError::WouldBlock => Self::Busy,
-            LockError::Io(error) => error.into(),
         }
     }
 }
@@ -266,16 +260,14 @@ fn write_generation(file: &mut fs::File, generation: u64) -> io::Result<()> {
 fn open_control(anchor: Anchor<'_>, create: bool) -> Result<fs::File, StaticStorageError> {
     Ok(open_lock_entry(anchor, Path::new(CONTROL), create)?)
 }
-fn lock_control(
-    file: fs::File,
-    mode: LockMode,
-    wait: bool,
-) -> Result<FileLock, StaticStorageError> {
-    Ok(FileLock::acquire(file, mode, wait)?)
-}
 
-/// Whether the directory at `anchor` carries an installed policy record.
-/// Only search permission on an ambient ancestor is required.
+/// Whether the directory at `anchor` is managed by a policy. It opens the
+/// control file of the directory without creating it, which gives `false`
+/// when the file does not exist, and then tries the shared lock of the opened
+/// file without waiting for a holder: `true` when another holder's lock
+/// refuses it, otherwise the result of [`read_record`] for the file, with a
+/// record as `true`. Only search permission on an ambient ancestor is
+/// required.
 fn active_policy(anchor: Anchor<'_>) -> Result<bool, StaticStorageError> {
     #[cfg(test)]
     if let Anchor::Ambient(path) = anchor {
@@ -288,10 +280,12 @@ fn active_policy(anchor: Anchor<'_>) -> Result<bool, StaticStorageError> {
         Err(error) if error.is_not_found() => return Ok(false),
         result => result?,
     };
-    let mut control = lock_control(file, LockMode::Shared, true)?;
+    let Some(mut control) = FileLock::try_acquire(file, LockMode::Shared)? else {
+        return Ok(true);
+    };
     Ok(read_record(control.file_mut())?.is_some())
 }
-/// Whether any directory above `path` carries a policy.
+/// Whether [`active_policy`] holds for a directory above `path`.
 fn ancestor_policy(path: &Path) -> Result<bool, StaticStorageError> {
     for ancestor in path.ancestors().skip(1) {
         if active_policy(Anchor::Ambient(ancestor))? {
@@ -303,9 +297,9 @@ fn ancestor_policy(path: &Path) -> Result<bool, StaticStorageError> {
 
 /// The `precheck` for a site root that a policy is installed in or that a
 /// generation without a policy writes into:
-/// `overlap` when a directory above the root carries a policy, looked for
-/// in `existing`, when `missing` names the directories of the root that do
-/// not exist, and in each directory above `existing`. It runs before a
+/// `overlap` when [`active_policy`] holds for `existing`, when `missing`
+/// names the directories of the root that do not exist, or for a directory
+/// above `existing`. It runs before a
 /// directory of the root is made, so a refused root takes no entry inside
 /// a managed directory.
 pub(super) fn unmanaged_above(
@@ -348,11 +342,13 @@ impl Storage {
         // Installation must not wait behind a publisher: a stalled lease
         // (for example a descriptor inherited by a fork) would otherwise
         // hang startup silently. Publication itself waits, see coordinate.
-        let mut control = lock_control(
+        let Some(mut control) = FileLock::try_acquire(
             open_control(Anchor::Capability(dir), true)?,
             LockMode::Exclusive,
-            false,
-        )?;
+        )?
+        else {
+            return Err(StaticStorageError::Busy);
+        };
         let previous = read_record(control.file_mut())?;
         if previous.is_some_and(|previous| previous.limits != limits) {
             return Err(StaticStorageError::PolicyMismatch);
@@ -549,7 +545,7 @@ pub(super) fn coordinate(publisher: Publisher<'_>) -> Result<PublicationGuard, S
     } else {
         LockMode::Shared
     };
-    let mut control = lock_control(open_control(Anchor::Capability(dir), true)?, mode, true)?;
+    let mut control = FileLock::acquire(open_control(Anchor::Capability(dir), true)?, mode)?;
     let record = read_record(control.file_mut())?;
     let generation = match (storage, record) {
         (Some(storage), Some(record)) if record.limits == storage.0.limits => record.generation,

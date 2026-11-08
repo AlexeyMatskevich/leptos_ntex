@@ -939,6 +939,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name of the file of that page; renamed the metadata record of a page into
   place before it failed on a directory at the name of the page; and failed
   the publication of a page whose metadata record was an empty directory.
+- Look at the `.leptos-static-policy.lock` of a directory above the site root
+  or under it without waiting for its holder when `StaticRoutePolicy::open`
+  installs a policy and when a static page is published (README, "Static
+  routes and deployment"). 0.8.0 waited until a holder that had the file
+  exclusively released it. The message of `StaticStorageError::Busy` names the
+  control file of the site root that a policy is being installed in; 0.8.0
+  named a busy publication.
 
 ### Changed
 

@@ -1,0 +1,36 @@
+about = "a look at the control file of a directory other than the site root waits while another holder has the file exclusively"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_it_is_empty::when_another_holder_holds_it_exclusively::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_it_carries_a_policy::when_another_holder_holds_it_exclusively::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_it_is_shorter_than_a_record::when_another_holder_holds_it_exclusively::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_it_carries_a_record_of_an_unknown_version::when_another_holder_holds_it_exclusively::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_it_is_empty::when_another_holder_holds_it_exclusively::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_it_carries_a_policy::when_another_holder_holds_it_exclusively::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_it_is_shorter_than_a_record::when_another_holder_holds_it_exclusively::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_it_carries_a_record_of_an_unknown_version::when_another_holder_holds_it_exclusively::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_policy_is_installed::when_the_held_file_is_of_the_parent_of_its_existing_site_root::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_policy_is_installed::when_the_held_file_is_of_the_parent_of_its_existing_site_root::when_it_carries_a_policy::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_policy_is_installed::when_the_held_file_is_of_the_existing_directory_of_its_missing_site_root::to_is_refused_at_once_before_making_its_site_root",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_policy_is_installed::when_the_held_file_is_of_the_existing_directory_of_its_missing_site_root::when_it_carries_a_policy::to_is_refused_at_once_before_making_its_site_root",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_policy_is_installed::when_the_held_file_is_of_a_directory_above_its_missing_site_root::to_is_refused_at_once_before_making_its_site_root",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_policy_is_installed::when_the_held_file_is_of_a_directory_above_its_missing_site_root::when_it_carries_a_policy::to_is_refused_at_once_before_making_its_site_root",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_policy_is_installed::when_the_held_file_is_of_a_directory_in_its_site_root::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_policy_is_installed::when_the_held_file_is_of_a_directory_in_its_site_root::when_it_carries_a_policy::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_without_a_policy::when_the_held_file_is_of_the_parent_of_its_existing_site_root::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_without_a_policy::when_the_held_file_is_of_the_parent_of_its_existing_site_root::when_it_carries_a_policy::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_without_a_policy::when_the_held_file_is_of_the_existing_directory_of_its_missing_site_root::to_is_refused_at_once_before_making_its_site_root",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_without_a_policy::when_the_held_file_is_of_the_existing_directory_of_its_missing_site_root::when_it_carries_a_policy::to_is_refused_at_once_before_making_its_site_root",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_without_a_policy::when_the_held_file_is_of_a_directory_above_its_missing_site_root::to_is_refused_at_once_before_making_its_site_root",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_without_a_policy::when_the_held_file_is_of_a_directory_above_its_missing_site_root::when_it_carries_a_policy::to_is_refused_at_once_before_making_its_site_root",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_without_a_policy::when_the_held_file_is_of_the_directory_of_the_page::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_without_a_policy::when_the_held_file_is_of_the_directory_of_the_page::when_it_carries_a_policy::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_under_a_policy_after_a_foreign_publication::when_the_held_file_is_of_a_directory_in_its_site_root::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_beside_a_control_file_held_exclusively::when_a_page_is_published_under_a_policy_after_a_foreign_publication::when_the_held_file_is_of_a_directory_in_its_site_root::when_it_carries_a_policy::to_is_refused_at_once",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "    let Some(mut control) = FileLock::try_acquire(file, LockMode::Shared)? else {\n        return Ok(true);\n    };\n"
+replace = "    let mut control = FileLock::acquire(file, LockMode::Shared)?;\n"

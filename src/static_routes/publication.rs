@@ -160,18 +160,12 @@ impl<'a> Tracked<'a> {
         name: &Path,
         waiting: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<crate::fs_boundary::FileLock> {
-        use crate::fs_boundary::{FileLock, LockError, LockMode};
-        let lock = |wait| match FileLock::acquire(self.lock_entry(name)?, LockMode::Exclusive, wait)
-        {
-            Ok(lock) => Ok(Some(lock)),
-            Err(LockError::WouldBlock) => Ok(None),
-            Err(LockError::Io(error)) => Err(error),
-        };
-        if let Some(lock) = lock(false)? {
+        use crate::fs_boundary::{FileLock, LockMode};
+        if let Some(lock) = FileLock::try_acquire(self.lock_entry(name)?, LockMode::Exclusive)? {
             return Ok(lock);
         }
         waiting()?;
-        lock(true)?.ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
+        FileLock::acquire(self.lock_entry(name)?, LockMode::Exclusive)
     }
 }
 
