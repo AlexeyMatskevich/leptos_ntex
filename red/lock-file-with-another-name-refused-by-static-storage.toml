@@ -1,0 +1,25 @@
+about = "the verdict over an opened lock entry refuses a regular file that has more than one name"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::to_publishes_the_page",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_it_is_bound_after_a_foreign_publication::to_publishes_the_page",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_publication_lock_has_a_name_outside_the_root::to_publishes_the_page",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_publication_lock_has_a_name_outside_the_root::when_it_is_bound_after_a_foreign_publication::to_publishes_the_page",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_scratch_lock_has_a_name_outside_the_root::to_publishes_the_page",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_scratch_lock_has_a_name_outside_the_root::when_it_is_bound_after_a_foreign_publication::to_publishes_the_page",
+    "static_routes::storage::specs::filesystem::expect_hardlinked_policy_control::to_writes_the_record_through_both_names",
+    "static_routes::storage::specs::filesystem::expect_hardlinked_policy_control::when_it_carries_another_policy::to_refuses_the_mismatch",
+    "static_routes::storage::specs::filesystem::expect_hardlinked_policy_control::when_it_carries_the_same_policy::to_accepts_the_policy",
+    "static_routes::storage::specs::filesystem::expect_hardlinked_policy_control::when_the_second_name_is_in_the_root::when_it_carries_another_policy::to_refuses_the_mismatch",
+    "static_routes::storage::specs::filesystem::expect_hardlinked_policy_control::when_the_second_name_is_in_the_root::when_it_carries_the_same_policy::to_accepts_the_policy",
+    "static_routes::storage::specs::filesystem::expect_hardlinked_policy_control::when_the_second_name_is_in_the_root::when_the_limit_covers_the_record_under_both_names::to_writes_the_record_through_both_names",
+    "static_routes::storage::specs::filesystem::expect_hardlinked_policy_control::when_the_second_name_is_in_the_root::when_the_limit_falls_one_byte_short_of_the_record_under_both_names::to_refuses_the_installation_and_writes_nothing",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_by_the_path_of_its_directory::when_its_file_has_a_second_name::to_finds_a_policy_at_once",
+    "static_routes::storage::specs::filesystem::expect_the_control_file_of_another_directory::when_it_is_reached_through_a_handle_of_its_directory::when_its_file_has_a_second_name::to_finds_a_policy_at_once",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        if !metadata.is_file() || another {\n"
+replace = "        if !metadata.is_file() || another || crate::platform::link_count(&metadata).is_some_and(|links| links != 1) {\n"

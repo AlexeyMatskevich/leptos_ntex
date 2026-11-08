@@ -1,0 +1,14 @@
+about = "a lock takes every file for one that a live lock of its own thread holds and refuses it"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_it_is_exclusive::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_it_waits::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_it_waits::when_it_is_exclusive::to_locks_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "with_held(|held| held.contains(&object)).unwrap_or(false)"
+replace = "with_held(|_| true).unwrap_or(true)"

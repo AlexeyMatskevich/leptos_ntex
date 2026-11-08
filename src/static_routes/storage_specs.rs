@@ -374,7 +374,7 @@ mod filesystem {
     /// whether it waited for the release rather than completing or refusing:
     /// an attempt that has not returned 300 ms after it started waited.
     fn attempt_while_held<T: Send + 'static>(
-        held: impl Send + 'static,
+        held: impl Sized,
         attempt: impl FnOnce() -> T + Send + 'static,
     ) -> (Attempt, T) {
         use std::sync::mpsc::RecvTimeoutError;
@@ -779,7 +779,7 @@ mod filesystem {
         };
         let bound = matches!(operation, Operation::BoundAfterAForeignPublication)
             .then(|| install(&root, limits).unwrap());
-        let held: Box<dyn Send> = match (record, &bound) {
+        let held: Box<dyn std::any::Any> = match (record, &bound) {
             (HeldRecord::Policy, None) => {
                 let storage = install(&held_dir, limits).unwrap();
                 Box::new(coordinate(Publisher::Bound(&storage)).unwrap())
@@ -840,20 +840,159 @@ mod filesystem {
         (attempt, result)
     }
 
-    fn hardlinked_control() -> (Result<(), StaticStorageError>, u64, u64) {
+    /// Where the second name of the control file of a site root is.
+    #[derive(Clone, Copy)]
+    enum SecondName {
+        /// `alias` in a directory outside the site root.
+        OutsideTheRoot,
+        /// `alias` in the site root.
+        InTheRoot,
+    }
+    /// What the control file of a site root carries before a policy is
+    /// installed into the root.
+    #[derive(Clone, Copy)]
+    enum Carried {
+        /// Nothing.
+        Nothing,
+        /// The record of the policy that is installed.
+        TheSamePolicy,
+        /// The record of a policy without limits.
+        AnotherPolicy,
+    }
+    /// The result of the installation of a policy of `bytes` logical file
+    /// bytes into a site root whose control file carries `carried` and has
+    /// the second name that `second` places, and the lengths of the control
+    /// file and of that second name afterwards.
+    fn hardlinked_control(
+        second: SecondName,
+        carried: Carried,
+        bytes: u64,
+    ) -> (Result<(), StaticStorageError>, u64, u64) {
         let root = temp_site_root("static_storage_control_hardlink");
-        fs::write(root.join(CONTROL), "").unwrap();
-        fs::hard_link(root.join(CONTROL), root.join("alias")).unwrap();
-        let result = install(
-            &root,
-            StaticStorageLimits::new().with_logical_file_bytes(32),
-        )
-        .map(|_| ());
+        let outside = temp_site_root("static_storage_control_hardlink_outside");
+        let limits = StaticStorageLimits::new().with_logical_file_bytes(bytes);
+        let record = match carried {
+            Carried::Nothing => Vec::new(),
+            Carried::TheSamePolicy => encode(limits).to_vec(),
+            Carried::AnotherPolicy => encode(StaticStorageLimits::new()).to_vec(),
+        };
+        fs::write(root.join(CONTROL), record).unwrap();
+        let alias = match second {
+            SecondName::OutsideTheRoot => outside.join("alias"),
+            SecondName::InTheRoot => root.join("alias"),
+        };
+        fs::hard_link(root.join(CONTROL), &alias).unwrap();
+        let result = install(&root, limits).map(|_| ());
         (
             result,
             fs::metadata(root.join(CONTROL)).unwrap().len(),
-            fs::metadata(root.join("alias")).unwrap().len(),
+            fs::metadata(&alias).unwrap().len(),
         )
+    }
+
+    /// Two names of one regular file, of the lock files of a publication of
+    /// `d/page.html` into the site root `site`: the control file of `site`
+    /// (R), the control file of `d` (P), the scratch lock of `d/page.html`
+    /// (S) and the publication lock of `d` (L), or one of them and the name
+    /// `copy` in a directory outside the site root.
+    #[derive(Clone, Copy)]
+    enum Linked {
+        /// R and P.
+        RootControlAndDirectoryControl,
+        /// R and S.
+        RootControlAndScratchLock,
+        /// R and L.
+        RootControlAndPublicationLock,
+        /// S and L.
+        ScratchLockAndPublicationLock,
+        /// R and a name outside the site root.
+        RootControlAndOutside,
+        /// S and a name outside the site root.
+        ScratchLockAndOutside,
+        /// L and a name outside the site root.
+        PublicationLockAndOutside,
+    }
+    /// An operation on the site root `site` of [`Linked`].
+    #[derive(Clone, Copy)]
+    enum OnLinked {
+        /// The installation of a policy into it.
+        Installation,
+        /// A publication of `d/page.html` without a policy.
+        Unbound,
+        /// A publication of `d/page.html` bound to the policy of the site
+        /// root, installed before the names are linked, after another
+        /// publisher bumped the generation of its record.
+        BoundAfterAForeignPublication,
+    }
+    /// What `operation` returns for a site root whose lock files `linked`
+    /// names are one file, or `None` when it has not returned.
+    fn on_linked(operation: OnLinked, linked: Linked) -> Option<Result<(), StaticStorageError>> {
+        let root = temp_site_root("static_storage_linked");
+        let outside = temp_site_root("static_storage_linked_outside");
+        let limits = StaticStorageLimits::new();
+        fs::create_dir(root.join("d")).unwrap();
+        fs::write(root.join(CONTROL), b"").unwrap();
+        let bound = matches!(operation, OnLinked::BoundAfterAForeignPublication)
+            .then(|| install(&root, limits).unwrap());
+        let control = root.join(CONTROL);
+        let scratch = root
+            .join("d")
+            .join(crate::static_routes::lock_name(Path::new("page.html")));
+        let publication = root.join("d").join(crate::static_routes::PUBLICATION_LOCK);
+        let (first, second) = match linked {
+            Linked::RootControlAndDirectoryControl => (control, root.join("d").join(CONTROL)),
+            Linked::RootControlAndScratchLock => (control, scratch),
+            Linked::RootControlAndPublicationLock => (control, publication),
+            Linked::ScratchLockAndPublicationLock => (scratch, publication),
+            Linked::RootControlAndOutside => (control, outside.join("copy")),
+            Linked::ScratchLockAndOutside => (scratch, outside.join("copy")),
+            Linked::PublicationLockAndOutside => (publication, outside.join("copy")),
+        };
+        if !first.exists() {
+            fs::write(&first, b"").unwrap();
+        }
+        fs::hard_link(&first, &second).unwrap();
+        if bound.is_some() {
+            let mut control = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(root.join(CONTROL))
+                .unwrap();
+            write_generation(&mut control, 1).unwrap();
+        }
+        let site = root.clone();
+        crate::tests::returned_in_time(move || {
+            let artifact = crate::path::ArtifactPath::parse("/d/page").unwrap();
+            let page = site.join("d/page.html");
+            let parts = crate::response::ResponseParts::default();
+            match (operation, &bound) {
+                (OnLinked::Installation, _) => install(&site, limits).map(|_| ()),
+                (OnLinked::Unbound, _) => crate::static_routes::publication::publish(
+                    Publisher::Unbound(&unbound(&site)?),
+                    &artifact,
+                    &page,
+                    "PAGE",
+                    &parts,
+                ),
+                (OnLinked::BoundAfterAForeignPublication, Some(storage)) => {
+                    crate::static_routes::publication::publish(
+                        Publisher::Bound(storage),
+                        &artifact,
+                        &page,
+                        "PAGE",
+                        &parts,
+                    )
+                }
+                (OnLinked::BoundAfterAForeignPublication, None) => unreachable!(),
+            }
+        })
+    }
+    /// The error of a lock of a file that the locking thread holds.
+    fn held_by_this_thread() -> StaticStorageError {
+        StaticStorageError::Io(Arc::new(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "this thread already holds a lock on the file",
+        )))
     }
 
     #[derive(Clone, Copy)]
@@ -989,8 +1128,57 @@ mod filesystem {
             to releases_the_shared_lease_before_the_duplicate_closes { equal((Attempt::Completed, Err(StaticStorageError::Busy))) }
             when the_lease_is_exclusive { let managed = true; to releases_the_exclusive_lease_before_the_duplicate_closes { equal((Attempt::WaitedForRelease, Ok(()))) } }
         }
-        expect(hardlinked_control()) as hardlinked_policy_control {
-            to refuses_before_expanding_each_named_file { equal((Err(StaticStorageError::InvalidPolicy), 0, 0)) }
+        expect(hardlinked_control(second, carried, bytes)) as hardlinked_policy_control {
+            let second = SecondName::OutsideTheRoot;
+            let carried = Carried::Nothing;
+            let bytes = 100;
+            to writes_the_record_through_both_names { equal((Ok(()), 40, 40)) }
+            when it_carries_the_same_policy { let carried = Carried::TheSamePolicy; to accepts_the_policy { equal((Ok(()), 40, 40)) } }
+            when it_carries_another_policy { let carried = Carried::AnotherPolicy; to refuses_the_mismatch { equal((Err(StaticStorageError::PolicyMismatch), 40, 40)) } }
+            when the_second_name_is_in_the_root {
+                let second = SecondName::InTheRoot;
+                when the_limit_covers_the_record_under_both_names { let bytes = 80; to writes_the_record_through_both_names { equal((Ok(()), 40, 40)) } }
+                when the_limit_falls_one_byte_short_of_the_record_under_both_names { let bytes = 79; to refuses_the_installation_and_writes_nothing { equal((Err(exceeded("logical file bytes", 79, 80)), 0, 0)) } }
+                when it_carries_the_same_policy { let carried = Carried::TheSamePolicy; to accepts_the_policy { equal((Ok(()), 40, 40)) } }
+                when it_carries_another_policy { let carried = Carried::AnotherPolicy; to refuses_the_mismatch { equal((Err(StaticStorageError::PolicyMismatch), 40, 40)) } }
+            }
+        }
+        expect(on_linked(operation, linked)) as an_operation_on_a_site_root_whose_lock_files_share_a_file {
+            let operation = OnLinked::Unbound;
+            let linked = Linked::RootControlAndOutside;
+            to publishes_the_page { equal(Some(Ok(()))) }
+            when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to publishes_the_page { equal(Some(Ok(()))) } }
+            when the_scratch_lock_has_a_name_outside_the_root {
+                let linked = Linked::ScratchLockAndOutside;
+                to publishes_the_page { equal(Some(Ok(()))) }
+                when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to publishes_the_page { equal(Some(Ok(()))) } }
+            }
+            when the_publication_lock_has_a_name_outside_the_root {
+                let linked = Linked::PublicationLockAndOutside;
+                to publishes_the_page { equal(Some(Ok(()))) }
+                when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to publishes_the_page { equal(Some(Ok(()))) } }
+            }
+            when the_root_control_file_is_the_control_file_of_a_directory_below {
+                let linked = Linked::RootControlAndDirectoryControl;
+                to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) }
+                when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) } }
+                when it_is_the_installation_of_a_policy { let operation = OnLinked::Installation; to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) } }
+            }
+            when the_root_control_file_is_the_scratch_lock {
+                let linked = Linked::RootControlAndScratchLock;
+                to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) }
+                when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) } }
+            }
+            when the_root_control_file_is_the_publication_lock {
+                let linked = Linked::RootControlAndPublicationLock;
+                to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) }
+                when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) } }
+            }
+            when the_scratch_lock_is_the_publication_lock {
+                let linked = Linked::ScratchLockAndPublicationLock;
+                to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) }
+                when it_is_bound_after_a_foreign_publication { let operation = OnLinked::BoundAfterAForeignPublication; to is_refused_at_once { equal(Some(Err(held_by_this_thread()))) } }
+            }
         }
         expect(unsafe_control(entry)) as nonregular_policy_control {
             let entry = ControlEntry::Symlink;
@@ -1252,7 +1440,7 @@ mod filesystem {
                 when it_is_a_symlink { let name = ControlName::Symlink; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
                 when it_is_a_fifo { let name = ControlName::Fifo; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
                 when it_is_a_directory { let name = ControlName::Directory; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
-                when its_file_has_a_second_name { let name = ControlName::SecondName; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when its_file_has_a_second_name { let name = ControlName::SecondName; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
                 when its_file_cannot_be_read { let name = ControlName::Unreadable; to reports_the_denied_open_at_once { completed_with_io_kind(io::ErrorKind::PermissionDenied) } }
             }
             when it_is_reached_through_a_handle_of_its_directory {
@@ -1285,7 +1473,7 @@ mod filesystem {
                 when it_is_a_symlink { let name = ControlName::Symlink; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
                 when it_is_a_fifo { let name = ControlName::Fifo; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
                 when it_is_a_directory { let name = ControlName::Directory; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
-                when its_file_has_a_second_name { let name = ControlName::SecondName; to refuses_the_file_at_once { equal((Attempt::Completed, Err(StaticStorageError::InvalidPolicy))) } }
+                when its_file_has_a_second_name { let name = ControlName::SecondName; to finds_a_policy_at_once { equal((Attempt::Completed, Ok(true))) } }
                 when its_file_cannot_be_read { let name = ControlName::Unreadable; to reports_the_denied_open_at_once { completed_with_io_kind(io::ErrorKind::PermissionDenied) } }
             }
         }

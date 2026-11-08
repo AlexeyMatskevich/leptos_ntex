@@ -1,0 +1,12 @@
+about = "the locks of every thread of the process count as the locks of the locking thread"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_another_thread_holds_the_file_exclusively::to_finds_it_contended",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_another_thread_holds_the_file_exclusively::when_it_is_exclusive::to_finds_it_contended",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "    HELD.try_with(|held| f(&mut held.borrow_mut())).ok()\n"
+replace = "    static ALL: Mutex<Vec<crate::platform::Object>> = Mutex::new(Vec::new());\n    Some(f(&mut ALL.lock().unwrap()))\n"

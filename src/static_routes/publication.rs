@@ -153,8 +153,11 @@ impl<'a> Tracked<'a> {
     }
 
     /// Holds the lock entry `name`, which [`Tracked::lock_entry`] opens,
-    /// exclusively: at once when no other holder holds it, or else after
-    /// `waiting` returns `Ok`, once the other holders release it.
+    /// exclusively: with [`FileLock::try_acquire`], and when that gives
+    /// `None`, with [`FileLock::acquire`] after `waiting` returns `Ok`.
+    ///
+    /// [`FileLock::try_acquire`]: crate::fs_boundary::FileLock::try_acquire
+    /// [`FileLock::acquire`]: crate::fs_boundary::FileLock::acquire
     pub(super) fn lock(
         &self,
         name: &Path,

@@ -6,11 +6,13 @@ use cap_std::{
 };
 use or_poisoned::OrPoisoned;
 use std::{
+    cell::RefCell,
     collections::HashMap,
     ffi::OsString,
     fmt, fs,
     hash::{Hash, Hasher},
     io,
+    marker::PhantomData,
     path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
 };
@@ -943,14 +945,12 @@ pub(crate) enum Anchor<'a> {
     Ambient(&'a Path),
 }
 
-/// A lock entry could not be opened as a private regular file.
+/// A lock entry could not be opened as a regular file.
 #[derive(Debug)]
 pub(crate) enum LockEntryError {
     /// The entry is refused as not a regular file: [`open_lock_entry`]
     /// says when.
     NotRegular,
-    /// The inode has other names; a lock or record through it would alias them.
-    Aliased,
     /// Any other filesystem failure, including a missing entry.
     Io(io::Error),
 }
@@ -966,9 +966,6 @@ impl From<LockEntryError> for io::Error {
                 io::ErrorKind::InvalidData,
                 "lock entry is not a regular file",
             ),
-            LockEntryError::Aliased => {
-                io::Error::new(io::ErrorKind::InvalidData, "lock entry has another name")
-            }
             LockEntryError::Io(error) => error,
         }
     }
@@ -979,7 +976,7 @@ impl LockEntryError {
     }
 }
 
-/// Opens the private regular file `name` used as a lock or control record,
+/// Opens the regular file `name` used as a lock or control record,
 /// creating it when `create` is set. When `create` is not set, or when the
 /// creation finds the name taken, the entry is looked up by its name before
 /// it is opened: an error of the lookup is returned as
@@ -1075,9 +1072,7 @@ impl Anchor<'_> {
     ///    ([`crate::platform::object`]) and the object of the
     ///    [`NamedEntry`] are both `Some` and differ:
     ///    [`LockEntryError::NotRegular`];
-    /// 4. an opened file whose [`crate::platform::link_count`] is `Some`
-    ///    other than 1: [`LockEntryError::Aliased`];
-    /// 5. otherwise the opened file.
+    /// 4. otherwise the opened file.
     fn accept(self, name: &Path, opened: io::Result<fs::File>) -> Result<fs::File, LockEntryError> {
         let entry = self.entry(name);
         if entry.as_ref().is_ok_and(|entry| !entry.regular) {
@@ -1092,9 +1087,6 @@ impl Anchor<'_> {
             .is_some_and(|(named, opened)| named != opened);
         if !metadata.is_file() || another {
             return Err(LockEntryError::NotRegular);
-        }
-        if crate::platform::link_count(&metadata).is_some_and(|links| links != 1) {
-            return Err(LockEntryError::Aliased);
         }
         Ok(file)
     }
@@ -1123,35 +1115,85 @@ pub(crate) enum LockMode {
     Exclusive,
 }
 
+thread_local! {
+    /// The objects of the files that the live [`FileLock`]s of this thread
+    /// hold, one for each lock.
+    static HELD: RefCell<Vec<crate::platform::Object>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `f` over the objects of the files that the live [`FileLock`]s of this
+/// thread hold; `None` once the storage of the thread is gone.
+fn with_held<T>(f: impl FnOnce(&mut Vec<crate::platform::Object>) -> T) -> Option<T> {
+    HELD.try_with(|held| f(&mut held.borrow_mut())).ok()
+}
+
 /// An advisory lock whose lease ends explicitly when the guard drops.
 ///
 /// A concurrent fork can retain a reference to this open file description
 /// until exec. Closing our descriptor alone would then prolong the lease
 /// beyond its logical owner; explicit unlock ends it.
+///
+/// A `FileLock` is not `Send`: the thread that takes the lock releases it.
+/// [`FileLock::acquire`] and [`FileLock::try_acquire`] refuse a file whose
+/// [`crate::platform::object`] is `Some` and is the object of the file of a
+/// live `FileLock` of the calling thread, before they lock it, with an
+/// error of the kind [`io::ErrorKind::InvalidData`]: a lock that waited
+/// for the release of a lock of its own thread would wait without end.
 #[derive(Debug)]
 pub(crate) struct FileLock {
     file: fs::File,
+    object: Option<crate::platform::Object>,
+    thread: PhantomData<*const ()>,
 }
 impl FileLock {
-    /// Locks `file` in `mode` with a wait.
+    /// Locks `file` in `mode` with a wait, unless the calling thread
+    /// holds it: see [`FileLock`].
     pub(crate) fn acquire(file: fs::File, mode: LockMode) -> io::Result<Self> {
+        let object = Self::not_held(&file)?;
         match mode {
             LockMode::Shared => fs4::FileExt::lock_shared(&file)?,
             LockMode::Exclusive => fs4::FileExt::lock(&file)?,
         }
-        Ok(Self { file })
+        Ok(Self::held(file, object))
     }
-    /// Locks `file` in `mode` without waiting: `None` while another holder
-    /// has it in a mode that excludes `mode`.
+    /// Locks `file` in `mode` without waiting, unless the calling thread
+    /// holds it (see [`FileLock`]): `None` while another holder has it in a
+    /// mode that excludes `mode`.
     pub(crate) fn try_acquire(file: fs::File, mode: LockMode) -> io::Result<Option<Self>> {
+        let object = Self::not_held(&file)?;
         let result = match mode {
             LockMode::Shared => fs4::FileExt::try_lock_shared(&file),
             LockMode::Exclusive => fs4::FileExt::try_lock(&file),
         };
         match result {
-            Ok(()) => Ok(Some(Self { file })),
+            Ok(()) => Ok(Some(Self::held(file, object))),
             Err(fs4::TryLockError::WouldBlock) => Ok(None),
             Err(fs4::TryLockError::Error(error)) => Err(error),
+        }
+    }
+    /// The object of `file`, or the refusal of [`FileLock`] when a live
+    /// lock of this thread holds it.
+    fn not_held(file: &fs::File) -> io::Result<Option<crate::platform::Object>> {
+        let object = crate::platform::object(&file.metadata()?);
+        if let Some(object) = object
+            && with_held(|held| held.contains(&object)).unwrap_or(false)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "this thread already holds a lock on the file",
+            ));
+        }
+        Ok(object)
+    }
+    /// The lock of the locked `file`, counted among the locks of this thread.
+    fn held(file: fs::File, object: Option<crate::platform::Object>) -> Self {
+        if let Some(object) = object {
+            with_held(|held| held.push(object));
+        }
+        Self {
+            file,
+            object,
+            thread: PhantomData,
         }
     }
     pub(crate) fn file_mut(&mut self) -> &mut fs::File {
@@ -1161,11 +1203,18 @@ impl FileLock {
 impl Drop for FileLock {
     fn drop(&mut self) {
         let _ = fs4::FileExt::unlock(&self.file);
+        if let Some(object) = self.object {
+            with_held(|held| {
+                if let Some(index) = held.iter().position(|held| *held == object) {
+                    held.swap_remove(index);
+                }
+            });
+        }
     }
 }
 
-/// Opens (creating when `write` is set) and locks a lock entry, waiting for
-/// incompatible holders. Writers take the exclusive lease, readers the shared one.
+/// Opens (creating when `write` is set) and locks a lock entry with
+/// [`FileLock::acquire`]. Writers take the exclusive lease, readers the shared one.
 pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<FileLock> {
     let file = open_lock_entry(Anchor::Capability(dir), name, write)?;
     let mode = if write {

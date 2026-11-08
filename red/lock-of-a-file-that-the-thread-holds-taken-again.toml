@@ -1,0 +1,26 @@
+about = "a lock takes a file whose object a live lock of its own thread holds as it takes any other file"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_exclusively::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_exclusively::when_it_is_exclusive::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_exclusively::when_it_waits::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_exclusively::when_it_waits::when_it_is_exclusive::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_exclusively::when_the_file_is_opened_by_a_second_name::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_exclusively::when_the_file_is_opened_by_a_second_name::when_it_is_exclusive::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_exclusively::when_the_file_is_opened_by_a_second_name::when_it_waits::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_exclusively::when_the_file_is_opened_by_a_second_name::when_it_waits::when_it_is_exclusive::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_shared::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_shared::when_it_is_exclusive::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_shared::when_it_waits::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_shared::when_it_waits::when_it_is_exclusive::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_shared::when_the_file_is_opened_by_a_second_name::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_shared::when_the_file_is_opened_by_a_second_name::when_it_is_exclusive::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_shared::when_the_file_is_opened_by_a_second_name::when_it_waits::to_is_refused_at_once",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_the_file_shared::when_the_file_is_opened_by_a_second_name::when_it_waits::when_it_is_exclusive::to_is_refused_at_once",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "held.contains(&object)"
+replace = "held.contains(&object) && false"

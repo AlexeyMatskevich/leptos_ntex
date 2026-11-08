@@ -1,0 +1,19 @@
+about = "a lock takes a file whose object a live lock of its own thread holds as it takes any other file"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_control_file_of_a_directory_below::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_control_file_of_a_directory_below::when_it_is_bound_after_a_foreign_publication::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_control_file_of_a_directory_below::when_it_is_the_installation_of_a_policy::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_publication_lock::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_publication_lock::when_it_is_bound_after_a_foreign_publication::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_scratch_lock::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_root_control_file_is_the_scratch_lock::when_it_is_bound_after_a_foreign_publication::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_scratch_lock_is_the_publication_lock::to_is_refused_at_once",
+    "static_routes::storage::specs::filesystem::expect_an_operation_on_a_site_root_whose_lock_files_share_a_file::when_the_scratch_lock_is_the_publication_lock::when_it_is_bound_after_a_foreign_publication::to_is_refused_at_once",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "held.contains(&object)"
+replace = "held.contains(&object) && false"

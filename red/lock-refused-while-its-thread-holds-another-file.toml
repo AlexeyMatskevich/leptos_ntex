@@ -1,0 +1,14 @@
+about = "a lock refuses a file while a live lock of its own thread holds any file"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::when_it_is_exclusive::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::when_it_waits::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_holds_another_file_exclusively::when_it_waits::when_it_is_exclusive::to_locks_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "held.contains(&object)"
+replace = "!held.is_empty()"

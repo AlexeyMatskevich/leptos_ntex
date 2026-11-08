@@ -949,6 +949,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Open a lock file of static pages that has another name: the
+  `.leptos-static-policy.lock` of a directory, the scratch bucket lock of a
+  page and the `.leptos-static-publish.lock` of the directory of a page.
+  0.8.0 refused such a file, so `StaticRoutePolicy::open` failed with
+  `StaticStorageError::InvalidPolicy` for a site root whose
+  `.leptos-static-policy.lock` had a second name. The locks that the rustdoc
+  of `FileLock` in `src/fs_boundary.rs` names are refused at once.
 - Answer a request for a static page whose read before a render finds the
   page absent with an empty 404 without rendering when the lookup of the
   names of the path of its file that the rustdoc of `unstorable` in

@@ -62,7 +62,7 @@ fn staged_files(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<Vec<(PathBuf,
 }
 
 impl<'l> ScratchLock<'l> {
-    /// Waits for the scratch lock of the page file `name` in `dir`, one
+    /// Takes the scratch lock of the page file `name` in `dir`, one
     /// of the lock files that [`lock_name`] names, and removes the files
     /// that an earlier holder staged for the page and left.
     ///
@@ -85,8 +85,7 @@ impl<'l> ScratchLock<'l> {
         Self::awaiting(dir, name, ledger, || Ok(()))
     }
 
-    /// [`ScratchLock::acquire`] that runs `waiting` when another holder
-    /// holds the lock, before it waits for that holder.
+    /// [`ScratchLock::acquire`] that passes `waiting` to [`Tracked::lock`].
     pub(super) fn awaiting(
         dir: cap_std::fs::Dir,
         name: &Path,

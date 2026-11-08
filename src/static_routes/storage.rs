@@ -174,9 +174,7 @@ impl From<io::Error> for StaticStorageError {
 impl From<LockEntryError> for StaticStorageError {
     fn from(error: LockEntryError) -> Self {
         match error {
-            // A record must live in a private regular file: writing it through
-            // a link would grow every alias at once and could leave this root.
-            LockEntryError::NotRegular | LockEntryError::Aliased => Self::InvalidPolicy,
+            LockEntryError::NotRegular => Self::InvalidPolicy,
             LockEntryError::Io(error) => error.into(),
         }
     }
@@ -263,10 +261,10 @@ fn open_control(anchor: Anchor<'_>, create: bool) -> Result<fs::File, StaticStor
 
 /// Whether the directory at `anchor` is managed by a policy. It opens the
 /// control file of the directory without creating it, which gives `false`
-/// when the file does not exist, and then tries the shared lock of the opened
-/// file without waiting for a holder: `true` when another holder's lock
-/// refuses it, otherwise the result of [`read_record`] for the file, with a
-/// record as `true`. Only search permission on an ambient ancestor is
+/// when the file does not exist, and then takes the shared lock of the
+/// opened file with [`FileLock::try_acquire`]: `true` when that gives
+/// `None`, and with the lock the result of [`read_record`] for the file,
+/// with a record as `true`. Only search permission on an ambient ancestor is
 /// required.
 fn active_policy(anchor: Anchor<'_>) -> Result<bool, StaticStorageError> {
     #[cfg(test)]
@@ -353,9 +351,13 @@ impl Storage {
         if previous.is_some_and(|previous| previous.limits != limits) {
             return Err(StaticStorageError::PolicyMismatch);
         }
-        let mut usage = inventory(dir)?;
+        let control_object = crate::platform::object(&control.file_mut().metadata()?);
+        let (mut usage, names) = inventory_naming(dir, control_object)?;
         if previous.is_none() {
-            usage.bytes = add(usage.bytes, RECORD_LEN as u64)?;
+            let record = (RECORD_LEN as u64)
+                .checked_mul(names)
+                .ok_or(StaticStorageError::Overflow)?;
+            usage.bytes = add(usage.bytes, record)?;
         }
         check_limits(usage, limits)?;
         let generation = match previous {
@@ -518,8 +520,9 @@ pub(super) enum Publisher<'a> {
 /// Takes the root publication lease of the site root of `publisher`:
 /// exclusive for a bound publisher, whose admission accounts the whole
 /// site, shared for an unlimited one. Publication runs on the blocking
-/// pool, so incompatible holders are awaited rather than refused;
-/// concurrent renders serialize only at their publication step.
+/// pool, so the lease is taken with [`FileLock::acquire`] rather than
+/// [`FileLock::try_acquire`]; concurrent renders serialize only at their
+/// publication step.
 ///
 /// An unlimited publisher is refused with
 /// [`StaticStorageError::BindingRequired`] when a directory above its site
@@ -763,12 +766,22 @@ fn charge(usage: &mut Usage, metadata: &cap_std::fs::Metadata) -> Result<(), Sta
 }
 /// Every entry below `root`, refusing a managed descendant.
 pub(super) fn inventory(root: &Dir) -> Result<Usage, StaticStorageError> {
+    inventory_naming(root, None).map(|(usage, _)| usage)
+}
+/// [`inventory`] of `root`, and the number of the entries below it that are
+/// regular files whose [`crate::platform::capability_object`] is `object`
+/// when `object` is `Some`, or `0`.
+fn inventory_naming(
+    root: &Dir,
+    object: Option<crate::platform::Object>,
+) -> Result<(Usage, u64), StaticStorageError> {
     #[cfg(test)]
     crate::checkpoint::observed(
         crate::checkpoint::Observed::InventoryTaken,
         crate::checkpoint::Key::address(root),
     );
     let mut usage = Usage::default();
+    let mut names = 0u64;
     let mut directories = vec![root.entries()?];
     while let Some(entries) = directories.last_mut() {
         let Some(entry) = entries.next() else {
@@ -778,6 +791,12 @@ pub(super) fn inventory(root: &Dir) -> Result<Usage, StaticStorageError> {
         let entry = entry?;
         let metadata = entry.metadata()?;
         charge(&mut usage, &metadata)?;
+        if metadata.is_file()
+            && object.is_some()
+            && crate::platform::capability_object(&metadata) == object
+        {
+            names = add(names, 1)?;
+        }
         if metadata.is_dir() {
             let dir = entry.open_dir()?;
             if active_policy(Anchor::Capability(&dir))? {
@@ -786,7 +805,7 @@ pub(super) fn inventory(root: &Dir) -> Result<Usage, StaticStorageError> {
             directories.push(dir.entries()?);
         }
     }
-    Ok(usage)
+    Ok((usage, names))
 }
 #[cfg(test)]
 #[path = "storage_specs.rs"]

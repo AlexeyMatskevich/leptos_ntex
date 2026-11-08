@@ -1,0 +1,11 @@
+about = "the installation of a policy charges the record that it writes into the control file once, whatever number of names the control file has in the site root"
+spec = "src/static_routes/storage_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::storage::specs::filesystem::expect_hardlinked_policy_control::when_the_second_name_is_in_the_root::when_the_limit_falls_one_byte_short_of_the_record_under_both_names::to_refuses_the_installation_and_writes_nothing",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "                .checked_mul(names)\n"
+replace = "                .checked_mul(1)\n"

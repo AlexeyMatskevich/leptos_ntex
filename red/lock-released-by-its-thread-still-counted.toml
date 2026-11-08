@@ -1,0 +1,14 @@
+about = "a released lock keeps the object of its file among the locks of its thread"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_released_its_lock_of_the_file::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_released_its_lock_of_the_file::when_it_is_exclusive::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_released_its_lock_of_the_file::when_it_waits::to_locks_it",
+    "fs_boundary::specs::expect_the_lock_of_a_file::when_the_thread_released_its_lock_of_the_file::when_it_waits::when_it_is_exclusive::to_locks_it",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "                    held.swap_remove(index);\n"
+replace = "                    let _ = index;\n"

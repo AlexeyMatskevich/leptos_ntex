@@ -641,9 +641,11 @@ scan, and refuse writing into a managed root unless they bind its policy.
 The adapter takes each lock on a lock file of static pages, that is on the
 `.leptos-static-policy.lock` of the site root, on the scratch bucket lock of a
 page and on the `.leptos-static-publish.lock` of the directory of a page, with
-a wait and without a time limit, with one exception: `StaticRoutePolicy::open`
+a wait and without a time limit, with two exceptions: `StaticRoutePolicy::open`
 does not wait for the `.leptos-static-policy.lock` of the root that it
-installs a policy in, and reports `Busy` while another holder has that lock.
+installs a policy in, and reports `Busy` while another holder has that lock;
+and the locks that the rustdoc of `FileLock` in `src/fs_boundary.rs` names
+are refused at once.
 The `.leptos-static-policy.lock` of a directory above the site root or under
 it is looked at without a wait. A wait lasts while another holder has the
 lock in a mode that excludes its own. The read of a stored page, for a

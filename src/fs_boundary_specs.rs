@@ -10,7 +10,8 @@
 //! what [`open_lock_entry`] returns for a lock entry, by what its name holds
 //! and what becomes of the name after its lookup; and what
 //! [`Anchor::accept`] returns, by the result of the open that it is given
-//! and what the name holds after the open.
+//! and what the name holds after the open; and what [`FileLock::acquire`]
+//! and [`FileLock::try_acquire`] return, by what the locking thread holds.
 
 use super::*;
 use crate::LeptosRoutes;
@@ -1839,8 +1840,7 @@ enum Replaced {
 /// What [`open_lock_entry`] returns for `.probe.lock` of `site` through
 /// `via`, when the name holds `planted` and becomes what `replaced` says
 /// after its lookup: the text that the returned file reads, or the error,
-/// `not-regular` and `aliased` for [`LockEntryError::NotRegular`] and
-/// [`LockEntryError::Aliased`], and the kind of an
+/// `not-regular` for [`LockEntryError::NotRegular`] and the kind of an
 /// [`LockEntryError::Io`].
 fn lock_entry_outcome(
     via: Via,
@@ -1928,11 +1928,10 @@ fn make_fifo(path: &Path) {
     );
 }
 
-/// `not-regular`, `aliased`, or the kind of the error of `error`.
+/// `not-regular`, or the kind of the error of `error`.
 fn lock_entry_fault(error: LockEntryError) -> String {
     match error {
         LockEntryError::NotRegular => "not-regular".to_owned(),
-        LockEntryError::Aliased => "aliased".to_owned(),
         LockEntryError::Io(error) => format!("{:?}", error.kind()),
     }
 }
@@ -1943,8 +1942,8 @@ lets_expect! {
         let planted = Planted::Regular;
         let replaced = Replaced::Nothing;
         let create = false;
-        to opens_the_private_regular_file { equal(Ok("ENTRY".to_owned())) }
-        when creation_is_requested { let create = true; to opens_the_private_regular_file { equal(Ok("ENTRY".to_owned())) } }
+        to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) }
+        when creation_is_requested { let create = true; to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) } }
         when the_entry_is_absent {
             let planted = Planted::Absent;
             to reports_not_found { equal(Err("NotFound".to_owned())) }
@@ -1962,8 +1961,8 @@ lets_expect! {
         }
         when the_inode_has_another_name {
             let planted = Planted::HardLink;
-            to refuses_the_alias { equal(Err("aliased".to_owned())) }
-            when creation_is_requested { let create = true; to refuses_the_alias { equal(Err("aliased".to_owned())) } }
+            to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) }
+            when creation_is_requested { let create = true; to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) } }
         }
         when a_fifo_occupies_the_name {
             let planted = Planted::Fifo;
@@ -1983,8 +1982,8 @@ lets_expect! {
         }
         when the_entry_is_looked_up_by_the_path_of_its_directory {
             let via = Via::Ambient;
-            to opens_the_private_regular_file { equal(Ok("ENTRY".to_owned())) }
-            when creation_is_requested { let create = true; to opens_the_private_regular_file { equal(Ok("ENTRY".to_owned())) } }
+            to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) }
+            when creation_is_requested { let create = true; to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) } }
             when the_entry_is_absent {
                 let planted = Planted::Absent;
                 to reports_not_found { equal(Err("NotFound".to_owned())) }
@@ -2002,8 +2001,8 @@ lets_expect! {
             }
             when the_inode_has_another_name {
                 let planted = Planted::HardLink;
-                to refuses_the_alias { equal(Err("aliased".to_owned())) }
-                when creation_is_requested { let create = true; to refuses_the_alias { equal(Err("aliased".to_owned())) } }
+                to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) }
+                when creation_is_requested { let create = true; to opens_the_regular_file { equal(Ok("ENTRY".to_owned())) } }
             }
             when a_fifo_occupies_the_name {
                 let planted = Planted::Fifo;
@@ -2232,6 +2231,194 @@ lets_expect! {
                 when a_fifo_replaces_the_entry { let after = After::AFifo; to is_refused_as_not_regular { equal(Err("not-regular".to_owned())) } }
                 when the_entry_is_removed { let after = After::Removed; to reports_the_error_of_the_open { equal(Err("NotFound".to_owned())) } }
             }
+        }
+    }
+}
+
+/// What the thread that locks the regular file `lock` holds when it locks
+/// it.
+#[derive(Clone, Copy)]
+enum Held {
+    /// No lock.
+    Nothing,
+    /// A lock of `lock` in the mode, through a description of its own.
+    TheFile(LockMode),
+    /// No lock: it held `lock` exclusively and released it.
+    TheFileReleased,
+    /// The lock of the regular file `other`, exclusively.
+    AnotherFile,
+    /// No lock, while another thread holds `lock` exclusively.
+    TheFileOnAnotherThread,
+}
+
+/// The name of `lock` through which the locked description is opened.
+#[derive(Clone, Copy)]
+enum Reach {
+    /// `lock`.
+    TheSameName,
+    /// `alias`, a hard link of `lock`.
+    ASecondName,
+}
+
+/// Which of the two functions locks: [`FileLock::try_acquire`] or
+/// [`FileLock::acquire`].
+#[derive(Clone, Copy)]
+enum Wait {
+    Without,
+    With,
+}
+
+/// What a lock of `lock` gives.
+#[derive(Debug, PartialEq)]
+enum Locking {
+    /// A [`FileLock`].
+    Locked,
+    /// `None` of [`FileLock::try_acquire`].
+    Contended,
+    /// An error of that kind and text.
+    Refused(io::ErrorKind, String),
+    /// Nothing, within the deadline of [`crate::tests::returned_in_time`].
+    Unfinished,
+}
+
+/// What a lock of `lock` in `mode`, waiting as `wait` says, through a
+/// description that `reach` opens, gives on a thread that holds `held`.
+fn locking(held: Held, reach: Reach, wait: Wait, mode: LockMode) -> Locking {
+    use std::sync::mpsc::channel;
+    let dir = temp_site_root("file_lock");
+    fs::write(dir.join("lock"), "").unwrap();
+    fs::write(dir.join("other"), "").unwrap();
+    fs::hard_link(dir.join("lock"), dir.join("alias")).unwrap();
+    let open = |name: &str| fs::File::open(dir.join(name)).unwrap();
+    let (release, released) = channel::<()>();
+    let holder = matches!(held, Held::TheFileOnAnotherThread).then(|| {
+        let file = open("lock");
+        let (taken, take) = channel();
+        let holder = std::thread::spawn(move || {
+            let _lock = FileLock::acquire(file, LockMode::Exclusive).unwrap();
+            taken.send(()).unwrap();
+            let _ = released.recv();
+        });
+        take.recv().unwrap();
+        holder
+    });
+    let (own, other) = (open("lock"), open("other"));
+    let attempted = open(match reach {
+        Reach::TheSameName => "lock",
+        Reach::ASecondName => "alias",
+    });
+    let locking = crate::tests::returned_in_time(move || {
+        let _held = match held {
+            Held::TheFile(mode) => Some(FileLock::acquire(own, mode).unwrap()),
+            Held::TheFileReleased => {
+                drop(FileLock::acquire(own, LockMode::Exclusive).unwrap());
+                None
+            }
+            Held::AnotherFile => Some(FileLock::acquire(other, LockMode::Exclusive).unwrap()),
+            Held::Nothing | Held::TheFileOnAnotherThread => None,
+        };
+        let locked = match wait {
+            Wait::Without => FileLock::try_acquire(attempted, mode)
+                .map(|lock| lock.map_or(Locking::Contended, |_| Locking::Locked)),
+            Wait::With => FileLock::acquire(attempted, mode).map(|_| Locking::Locked),
+        };
+        locked.unwrap_or_else(|error| Locking::Refused(error.kind(), error.to_string()))
+    })
+    .unwrap_or(Locking::Unfinished);
+    drop(release);
+    if let Some(holder) = holder {
+        holder.join().unwrap();
+    }
+    locking
+}
+
+/// The refusal of a lock of a file that the locking thread holds.
+fn held_by_this_thread() -> Locking {
+    Locking::Refused(
+        io::ErrorKind::InvalidData,
+        "this thread already holds a lock on the file".to_owned(),
+    )
+}
+
+lets_expect! {
+    expect(locking(held, reach, wait, mode)) as the_lock_of_a_file {
+        let held = Held::Nothing;
+        let reach = Reach::ASecondName;
+        let wait = Wait::Without;
+        let mode = LockMode::Shared;
+        to locks_it { equal(Locking::Locked) }
+        when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it { equal(Locking::Locked) } }
+        when it_waits {
+            let wait = Wait::With;
+            to locks_it { equal(Locking::Locked) }
+            when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it { equal(Locking::Locked) } }
+        }
+        when the_thread_holds_the_file_shared {
+            let held = Held::TheFile(LockMode::Shared);
+            let reach = Reach::TheSameName;
+            to is_refused_at_once { equal(held_by_this_thread()) }
+            when it_is_exclusive { let mode = LockMode::Exclusive; to is_refused_at_once { equal(held_by_this_thread()) } }
+            when it_waits {
+                let wait = Wait::With;
+                to is_refused_at_once { equal(held_by_this_thread()) }
+                when it_is_exclusive { let mode = LockMode::Exclusive; to is_refused_at_once { equal(held_by_this_thread()) } }
+            }
+            when the_file_is_opened_by_a_second_name {
+                let reach = Reach::ASecondName;
+                to is_refused_at_once { equal(held_by_this_thread()) }
+                when it_is_exclusive { let mode = LockMode::Exclusive; to is_refused_at_once { equal(held_by_this_thread()) } }
+                when it_waits {
+                    let wait = Wait::With;
+                    to is_refused_at_once { equal(held_by_this_thread()) }
+                    when it_is_exclusive { let mode = LockMode::Exclusive; to is_refused_at_once { equal(held_by_this_thread()) } }
+                }
+            }
+        }
+        when the_thread_holds_the_file_exclusively {
+            let held = Held::TheFile(LockMode::Exclusive);
+            let reach = Reach::TheSameName;
+            to is_refused_at_once { equal(held_by_this_thread()) }
+            when it_is_exclusive { let mode = LockMode::Exclusive; to is_refused_at_once { equal(held_by_this_thread()) } }
+            when it_waits {
+                let wait = Wait::With;
+                to is_refused_at_once { equal(held_by_this_thread()) }
+                when it_is_exclusive { let mode = LockMode::Exclusive; to is_refused_at_once { equal(held_by_this_thread()) } }
+            }
+            when the_file_is_opened_by_a_second_name {
+                let reach = Reach::ASecondName;
+                to is_refused_at_once { equal(held_by_this_thread()) }
+                when it_is_exclusive { let mode = LockMode::Exclusive; to is_refused_at_once { equal(held_by_this_thread()) } }
+                when it_waits {
+                    let wait = Wait::With;
+                    to is_refused_at_once { equal(held_by_this_thread()) }
+                    when it_is_exclusive { let mode = LockMode::Exclusive; to is_refused_at_once { equal(held_by_this_thread()) } }
+                }
+            }
+        }
+        when the_thread_released_its_lock_of_the_file {
+            let held = Held::TheFileReleased;
+            to locks_it { equal(Locking::Locked) }
+            when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it { equal(Locking::Locked) } }
+            when it_waits {
+                let wait = Wait::With;
+                to locks_it { equal(Locking::Locked) }
+                when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it { equal(Locking::Locked) } }
+            }
+        }
+        when the_thread_holds_another_file_exclusively {
+            let held = Held::AnotherFile;
+            to locks_it { equal(Locking::Locked) }
+            when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it { equal(Locking::Locked) } }
+            when it_waits {
+                let wait = Wait::With;
+                to locks_it { equal(Locking::Locked) }
+                when it_is_exclusive { let mode = LockMode::Exclusive; to locks_it { equal(Locking::Locked) } }
+            }
+        }
+        when another_thread_holds_the_file_exclusively {
+            let held = Held::TheFileOnAnotherThread;
+            to finds_it_contended { equal(Locking::Contended) }
+            when it_is_exclusive { let mode = LockMode::Exclusive; to finds_it_contended { equal(Locking::Contended) } }
         }
     }
 }

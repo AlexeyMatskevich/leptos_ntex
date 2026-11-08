@@ -1,4 +1,4 @@
-about = "the lookup of a lock entry takes a symlink, a directory or a FIFO at the name for a regular file, and the verdict over the opened entry checks neither the type of the opened file nor its object, only its number of names"
+about = "the lookup of a lock entry takes a symlink, a directory or a FIFO at the name for a regular file, and the verdict over the opened entry checks neither the type of the opened file nor its object"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
