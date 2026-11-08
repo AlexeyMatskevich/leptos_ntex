@@ -405,8 +405,18 @@ fn stamps(pair: Pair) -> (verified::Stamp, verified::Stamp) {
         Pair::Timed(Latest::MetadataChanged) => (before(5), before(1), before(5), epoch()),
         Pair::Timed(Latest::MetadataModified) => (before(5), before(1), epoch(), before(10)),
     };
-    let mut html = stamp(Some((1, 10)), 16, html_modified, html_changed);
-    let mut metadata = stamp(Some((1, 11)), 64, metadata_modified, metadata_changed);
+    let mut html = stamp(
+        crate::platform::object_of(1, 10),
+        16,
+        html_modified,
+        html_changed,
+    );
+    let mut metadata = stamp(
+        crate::platform::object_of(1, 11),
+        64,
+        metadata_modified,
+        metadata_changed,
+    );
     match pair {
         Pair::Timed(_) => {}
         Pair::WithoutObjects => {
@@ -435,7 +445,7 @@ fn stamps(pair: Pair) -> (verified::Stamp, verified::Stamp) {
 /// `stamp` with `part` different.
 fn differing(mut stamp: verified::Stamp, part: Part) -> verified::Stamp {
     match part {
-        Part::Object => stamp.object = Some((1, 99)),
+        Part::Object => stamp.object = crate::platform::object_of(1, 99),
         Part::Length => stamp.length += 1,
         Part::Modified => stamp.modified = Some(after(0, 1)),
         Part::Changed => stamp.changed = Some(after(0, 1)),

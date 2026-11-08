@@ -1357,7 +1357,7 @@ mod verified {
     /// [`crate::platform::changed`] gives.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub(super) struct Stamp {
-        pub(super) object: Option<(u64, u64)>,
+        pub(super) object: Option<crate::platform::Object>,
         pub(super) length: u64,
         pub(super) modified: Option<SystemTime>,
         pub(super) changed: Option<SystemTime>,
@@ -1367,8 +1367,7 @@ mod verified {
         /// The stamp of the file that `metadata` describes.
         pub(super) fn of(metadata: &fs::Metadata) -> Self {
             Self {
-                object: crate::platform::device(metadata)
-                    .map(|device| (device, crate::platform::inode(metadata))),
+                object: crate::platform::object(metadata),
                 length: metadata.len(),
                 modified: metadata.modified().ok(),
                 changed: crate::platform::changed(metadata),

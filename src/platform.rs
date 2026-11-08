@@ -79,6 +79,38 @@ mod imp {
         metadata.ino()
     }
 
+    /// The object of a file: its device and its inode.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct Object {
+        device: u64,
+        inode: u64,
+    }
+
+    /// The object of the file that `metadata` describes: `Some` with
+    /// `st_dev` and `st_ino`.
+    pub(crate) fn object(metadata: &fs::Metadata) -> Option<Object> {
+        Some(Object {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    /// The object of the file that `metadata`, read through a capability,
+    /// describes: `Some` with `st_dev` and `st_ino`.
+    pub(crate) fn capability_object(metadata: &cap_std::fs::Metadata) -> Option<Object> {
+        use cap_std::fs::MetadataExt;
+        Some(Object {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    /// `Some` with the object of the device `device` and the inode `inode`.
+    #[cfg(test)]
+    pub(crate) fn object_of(device: u64, inode: u64) -> Option<Object> {
+        Some(Object { device, inode })
+    }
+
     /// The device and the inode of a directory entry.
     pub(crate) type EntryIdentity = (u64, u64);
 
@@ -238,6 +270,27 @@ mod imp {
     /// `0`.
     pub(crate) fn inode(_metadata: &fs::Metadata) -> u64 {
         0
+    }
+
+    /// The object of a file, of which this target has no value: see
+    /// [`object`] and [`capability_object`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Object {}
+
+    /// `None`.
+    pub(crate) fn object(_metadata: &fs::Metadata) -> Option<Object> {
+        None
+    }
+
+    /// `None`.
+    pub(crate) fn capability_object(_metadata: &cap_std::fs::Metadata) -> Option<Object> {
+        None
+    }
+
+    /// `None`.
+    #[cfg(test)]
+    pub(crate) fn object_of(_device: u64, _inode: u64) -> Option<Object> {
+        None
     }
 
     /// Whether a directory entry is a directory and whether it is a

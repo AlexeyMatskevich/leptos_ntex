@@ -1,0 +1,26 @@
+about = "the verdict over a lock entry returns the error of a failed open before it looks at the entry of the name, so a failed open of a name that holds a symlink, a directory or a FIFO after the open gives the error of the open"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_found_no_entry::when_a_directory_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_found_no_entry::when_a_fifo_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_found_no_entry::when_a_symlink_to_the_target_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_of_a_symlink_was_refused::when_a_directory_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_of_a_symlink_was_refused::when_a_fifo_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_the_open_of_a_symlink_was_refused::when_a_symlink_to_the_target_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_found_no_entry::when_a_directory_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_found_no_entry::when_a_fifo_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_found_no_entry::when_a_symlink_to_the_target_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_of_a_symlink_was_refused::when_a_directory_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_of_a_symlink_was_refused::when_a_fifo_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_accepted_lock_entry::when_the_open_of_a_symlink_was_refused::when_a_symlink_to_the_target_replaces_the_entry::to_is_refused_as_not_regular",
+    "fs_boundary::specs::expect_the_lock_entry::when_a_symlink_to_a_regular_file_replaces_the_entry_after_its_lookup::to_refuses_the_symlink",
+    "fs_boundary::specs::expect_the_lock_entry::when_a_symlink_to_a_regular_file_replaces_the_entry_after_its_lookup::when_creation_is_requested::to_refuses_the_symlink",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_a_symlink_to_a_regular_file_replaces_the_entry_after_its_lookup::to_refuses_the_symlink",
+    "fs_boundary::specs::expect_the_lock_entry::when_the_entry_is_looked_up_by_the_path_of_its_directory::when_a_symlink_to_a_regular_file_replaces_the_entry_after_its_lookup::when_creation_is_requested::to_refuses_the_symlink",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = "        if entry.as_ref().is_ok_and(|entry| !entry.regular) {\n            return Err(LockEntryError::NotRegular);\n        }\n        let file = opened?;\n"
+replace = "        let file = opened?;\n        if entry.as_ref().is_ok_and(|entry| !entry.regular) {\n            return Err(LockEntryError::NotRegular);\n        }\n"

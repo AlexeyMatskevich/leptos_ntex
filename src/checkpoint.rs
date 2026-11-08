@@ -87,6 +87,11 @@ pub(crate) enum BlockingStep {
     /// the path exists, or `Place::make` made the directory of its place;
     /// the directory is opened next.
     SiteRootOpening,
+    /// The lookup of a lock or control entry by its name found a regular
+    /// file, and the entry is opened next; the key is the [`Key::address`]
+    /// of the directory capability that the entry is looked up through, or
+    /// the path of the directory that names the entry.
+    LockEntryClassified,
 }
 
 /// What a [`BlockingStep`] does when it is passed.

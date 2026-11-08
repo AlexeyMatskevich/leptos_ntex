@@ -946,7 +946,8 @@ pub(crate) enum Anchor<'a> {
 /// A lock entry could not be opened as a private regular file.
 #[derive(Debug)]
 pub(crate) enum LockEntryError {
-    /// The entry is a symlink, directory, FIFO or other non-regular file.
+    /// The entry is refused as not a regular file: [`open_lock_entry`]
+    /// says when.
     NotRegular,
     /// The inode has other names; a lock or record through it would alias them.
     Aliased,
@@ -979,9 +980,14 @@ impl LockEntryError {
 }
 
 /// Opens the private regular file `name` used as a lock or control record,
-/// creating it when `create` is set. Symlinks are never followed; directories,
-/// FIFOs and hard-linked inodes are refused; the descriptor is nonblocking so
-/// that a planted special file cannot stall the opener.
+/// creating it when `create` is set. When `create` is not set, or when the
+/// creation finds the name taken, the entry is looked up by its name before
+/// it is opened: an error of the lookup is returned as
+/// [`LockEntryError::Io`], and an entry that is not a regular file as
+/// [`LockEntryError::NotRegular`]. Otherwise the function returns what
+/// [`Anchor::accept`] returns for the result of the open or of the creation.
+/// The descriptor is nonblocking so that a planted special file cannot
+/// stall the opener.
 pub(crate) fn open_lock_entry(
     anchor: Anchor<'_>,
     name: &Path,
@@ -990,10 +996,7 @@ pub(crate) fn open_lock_entry(
     if create {
         return open_or_make_lock_entry(anchor, name).map(|(file, _)| file);
     }
-    if !anchor.is_regular_entry(name)? {
-        return Err(LockEntryError::NotRegular);
-    }
-    checked_lock_file(anchor.open(name, false, false)?)
+    open_existing(anchor, name, false)
 }
 
 /// [`open_lock_entry`] that creates the entry when it is not there, and
@@ -1003,33 +1006,97 @@ pub(crate) fn open_or_make_lock_entry(
     name: &Path,
 ) -> Result<(fs::File, bool), LockEntryError> {
     match anchor.open(name, true, true) {
-        Ok(file) => return checked_lock_file(file).map(|file| (file, true)),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error.into()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            open_existing(anchor, name, true).map(|file| (file, false))
+        }
+        created => anchor.accept(name, created).map(|file| (file, true)),
     }
-    if !anchor.is_regular_entry(name)? {
-        return Err(LockEntryError::NotRegular);
-    }
-    checked_lock_file(anchor.open(name, true, false)?).map(|file| (file, false))
 }
 
-fn checked_lock_file(file: fs::File) -> Result<fs::File, LockEntryError> {
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+/// [`open_lock_entry`] of an entry that is not created.
+fn open_existing(anchor: Anchor<'_>, name: &Path, write: bool) -> Result<fs::File, LockEntryError> {
+    if !anchor.entry(name)?.regular {
         return Err(LockEntryError::NotRegular);
     }
-    if crate::platform::link_count(&metadata).is_some_and(|links| links != 1) {
-        return Err(LockEntryError::Aliased);
-    }
-    Ok(file)
+    #[cfg(test)]
+    crate::checkpoint::blocking(
+        crate::checkpoint::BlockingStep::LockEntryClassified,
+        anchor.key(),
+    )?;
+    anchor.accept(name, anchor.open(name, write, false))
+}
+
+/// What the lookup of a lock entry by its name reads, without following a
+/// symlink.
+struct NamedEntry {
+    /// Whether the entry is a regular file.
+    regular: bool,
+    /// Its object: [`crate::platform::capability_object`] through a
+    /// capability, [`crate::platform::object`] by path.
+    object: Option<crate::platform::Object>,
 }
 
 impl Anchor<'_> {
-    fn is_regular_entry(self, name: &Path) -> io::Result<bool> {
-        Ok(match self {
-            Self::Capability(dir) => dir.symlink_metadata(name)?.is_file(),
-            Self::Ambient(path) => fs::symlink_metadata(path.join(name))?.is_file(),
-        })
+    #[cfg(test)]
+    fn key(self) -> crate::checkpoint::Key {
+        match self {
+            Self::Capability(dir) => crate::checkpoint::Key::address(dir),
+            Self::Ambient(path) => crate::checkpoint::Key::path(path),
+        }
+    }
+
+    fn entry(self, name: &Path) -> io::Result<NamedEntry> {
+        let (regular, object) = match self {
+            Self::Capability(dir) => {
+                let metadata = dir.symlink_metadata(name)?;
+                (
+                    metadata.is_file(),
+                    crate::platform::capability_object(&metadata),
+                )
+            }
+            Self::Ambient(path) => {
+                let metadata = fs::symlink_metadata(path.join(name))?;
+                (metadata.is_file(), crate::platform::object(&metadata))
+            }
+        };
+        Ok(NamedEntry { regular, object })
+    }
+
+    /// What `opened`, the result of an open or of a creation of the lock
+    /// entry `name`, gives, by the [`NamedEntry`] that a lookup of `name`
+    /// reads after the open: the first of these that applies.
+    ///
+    /// 1. a [`NamedEntry`] that is not a regular file:
+    ///    [`LockEntryError::NotRegular`];
+    /// 2. an error of `opened`, then an error of the lookup, then an error
+    ///    of reading the metadata of the opened file:
+    ///    [`LockEntryError::Io`] with it;
+    /// 3. an opened file that is not a regular file, or whose object
+    ///    ([`crate::platform::object`]) and the object of the
+    ///    [`NamedEntry`] are both `Some` and differ:
+    ///    [`LockEntryError::NotRegular`];
+    /// 4. an opened file whose [`crate::platform::link_count`] is `Some`
+    ///    other than 1: [`LockEntryError::Aliased`];
+    /// 5. otherwise the opened file.
+    fn accept(self, name: &Path, opened: io::Result<fs::File>) -> Result<fs::File, LockEntryError> {
+        let entry = self.entry(name);
+        if entry.as_ref().is_ok_and(|entry| !entry.regular) {
+            return Err(LockEntryError::NotRegular);
+        }
+        let file = opened?;
+        let entry = entry?;
+        let metadata = file.metadata()?;
+        let another = entry
+            .object
+            .zip(crate::platform::object(&metadata))
+            .is_some_and(|(named, opened)| named != opened);
+        if !metadata.is_file() || another {
+            return Err(LockEntryError::NotRegular);
+        }
+        if crate::platform::link_count(&metadata).is_some_and(|links| links != 1) {
+            return Err(LockEntryError::Aliased);
+        }
+        Ok(file)
     }
 
     fn open(self, name: &Path, write: bool, create_new: bool) -> io::Result<fs::File> {
@@ -1140,71 +1207,6 @@ mod tests {
         std::os::unix::fs::symlink(&outside, site.join("folder")).unwrap();
         let refused = open_regular(&root.dir, &relative).is_err();
         (refused, fs::read_to_string(outside.join("file")).unwrap())
-    }
-
-    #[derive(Clone, Copy)]
-    enum Planted {
-        Regular,
-        Absent,
-        Symlink,
-        Directory,
-        HardLink,
-        Fifo,
-    }
-    fn lock_entry_outcome(planted: Planted, create: bool) -> Result<(), String> {
-        let site = temp_site_root("lock_entry");
-        let name = Path::new(".probe.lock");
-        let path = site.join(name);
-        match planted {
-            Planted::Regular => fs::write(&path, "").unwrap(),
-            Planted::Absent => {}
-            Planted::Symlink => {
-                fs::write(site.join("target"), "").unwrap();
-                std::os::unix::fs::symlink("target", &path).unwrap();
-            }
-            Planted::Directory => fs::create_dir(&path).unwrap(),
-            Planted::HardLink => {
-                fs::write(&path, "").unwrap();
-                fs::hard_link(&path, site.join("alias")).unwrap();
-            }
-            Planted::Fifo => assert!(
-                std::process::Command::new("mkfifo")
-                    .arg(&path)
-                    .status()
-                    .unwrap()
-                    .success(),
-                "FIFO fixture must be created"
-            ),
-        }
-        let dir = Dir::open_ambient_dir(&*site, ambient_authority()).unwrap();
-        open_lock_entry(Anchor::Capability(&dir), name, create)
-            .map(|_| ())
-            .map_err(|error| match error {
-                LockEntryError::NotRegular => "not-regular".to_owned(),
-                LockEntryError::Aliased => "aliased".to_owned(),
-                LockEntryError::Io(error) => format!("{:?}", error.kind()),
-            })
-    }
-
-    lets_expect! {
-        expect(lock_entry_outcome(planted, create)) as the_lock_entry {
-            let planted = Planted::Regular;
-            let create = false;
-            to opens_the_private_regular_file { equal(Ok(())) }
-            when the_entry_is_absent {
-                let planted = Planted::Absent;
-                to reports_not_found { equal(Err("NotFound".to_owned())) }
-                when creation_is_requested { let create = true; to creates_it { equal(Ok(())) } }
-            }
-            when a_symlink_occupies_the_name {
-                let planted = Planted::Symlink;
-                to refuses_to_follow_it { equal(Err("not-regular".to_owned())) }
-                when creation_is_requested { let create = true; to refuses_to_follow_it { equal(Err("not-regular".to_owned())) } }
-            }
-            when a_directory_occupies_the_name { let planted = Planted::Directory; to refuses_it { equal(Err("not-regular".to_owned())) } }
-            when the_inode_has_another_name { let planted = Planted::HardLink; to refuses_the_alias { equal(Err("aliased".to_owned())) } }
-            when a_fifo_occupies_the_name { let planted = Planted::Fifo; to refuses_without_waiting_for_a_writer { equal(Err("not-regular".to_owned())) } }
-        }
     }
 
     lets_expect! {

@@ -1,4 +1,4 @@
-about = "the stamp of a file has no device and inode"
+about = "platform::object gives no object of a file on Unix"
 spec = "src/static_routes/stamp_specs.rs"
 target = "lib"
 fails = [
@@ -7,6 +7,6 @@ fails = [
 ]
 
 [[edit]]
-file = "src/static_routes.rs"
-find = "                object: crate::platform::device(metadata)\n                    .map(|device| (device, crate::platform::inode(metadata))),\n"
-replace = "                object: None,\n"
+file = "src/platform.rs"
+find = "    pub(crate) fn object(metadata: &fs::Metadata) -> Option<Object> {\n        Some(Object {\n            device: metadata.dev(),\n            inode: metadata.ino(),\n        })\n    }\n"
+replace = "    pub(crate) fn object(metadata: &fs::Metadata) -> Option<Object> {\n        let _ = metadata;\n        None\n    }\n"
