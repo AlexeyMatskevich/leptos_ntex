@@ -377,7 +377,10 @@ impl PageBody {
 /// status that `status` makes of the status set there.
 ///
 /// It takes the steps of `ExtendResponse::from_app` of
-/// `leptos_integration_utils` 0.8.9 in a [`Life`] of `scope`: the response
+/// `leptos_integration_utils` 0.8.9 in a [`Life`] of `scope`. The
+/// `crossorigin` attribute of each prefetch link that it registers is
+/// `anonymous`, where `from_app` writes
+/// `use_nonce().map(|n| n.to_string()).unwrap_or_default()`. The response
 /// is built in [`Life::work`], and the reply holds a handle of the life;
 /// [`Life`] says when the Owner of the page is cleaned up. `from_app` of
 /// 0.8.8 and 0.8.9 cleans it up after the last item of the body stream.
@@ -423,7 +426,6 @@ where
             if let Some(prefetches) = prefetches.0.try_read_value().filter(|p| !p.is_empty()) {
                 use leptos::prelude::*;
 
-                let nonce = use_nonce().map(|n| n.to_string()).unwrap_or_default();
                 if let Some(manifest) =
                     use_context::<WasmSplitManifest>().and_then(|m| m.0.try_read_value())
                 {
@@ -442,13 +444,13 @@ where
                                 href=format!("{pkg_path}/{module}.wasm")
                                 as_="fetch"
                                 type_="application/wasm"
-                                crossorigin=nonce.clone()
+                                crossorigin="anonymous"
                             />
                         }
                         .to_html();
                     }
                     _ = view! {
-                        <Link rel="modulepreload" href=format!("{pkg_path}/{wasm_split_file}") crossorigin=nonce/>
+                        <Link rel="modulepreload" href=format!("{pkg_path}/{wasm_split_file}") crossorigin="anonymous"/>
                     }
                     .to_html();
                 }

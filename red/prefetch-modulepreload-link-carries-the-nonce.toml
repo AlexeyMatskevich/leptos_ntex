@@ -1,0 +1,16 @@
+about = "the modulepreload link of the script that the split manifest names writes the nonce of the page into crossorigin"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_rendered_page::when_a_lazy_route_was_requested_for_prefetch::when_the_split_manifest_lists_its_modules::to_preloads_the_split_script_as_a_module_with_anonymous_cors",
+    "tests::rendering::expect_the_rendered_page::when_a_lazy_route_was_requested_for_prefetch::when_the_split_manifest_lists_its_modules::to_writes_the_nonce_of_the_page_into_no_crossorigin_attribute",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = """
+href=format!("{pkg_path}/{wasm_split_file}") crossorigin="anonymous"/>
+"""
+replace = """
+href=format!("{pkg_path}/{wasm_split_file}") crossorigin=use_nonce().map(|n| n.to_string()).unwrap_or_default()/>
+"""

@@ -436,6 +436,10 @@ enum SplitManifest {
 
 const LAZY_ROUTE: &str = "lazy_route";
 
+/// The nonce that the application provides for the page, written nowhere
+/// else in the fixture.
+const FIXTURE_NONCE: &str = "fixture-nonce-of-the-page";
+
 fn hold_write_lock<T: 'static>(value: &ArcStoredValue<T>) {
     std::mem::forget(value.write_value());
 }
@@ -450,6 +454,7 @@ fn poison<T: 'static>(value: &ArcStoredValue<T>) {
 }
 
 fn prepare_prefetch_state(registry: PrefetchRegistry, manifest: SplitManifest) {
+    provide_context(leptos::nonce::Nonce::from_value(FIXTURE_NONCE));
     let prefetches = use_context::<leptos::PrefetchLazyFn>()
         .expect("the page pipeline provides the prefetch registry before the app runs");
     match registry {
@@ -465,7 +470,10 @@ fn prepare_prefetch_state(registry: PrefetchRegistry, manifest: SplitManifest) {
             "/pkg".to_string(),
             [(
                 LAZY_ROUTE.to_string(),
-                vec!["lazy_route_module".to_string()],
+                vec![
+                    "lazy_route_module".to_string(),
+                    "lazy_route_second_module".to_string(),
+                ],
             )]
             .into_iter()
             .collect(),
@@ -536,6 +544,22 @@ fn render_without_panic(marker: &'static str) -> impl Fn(&Result<Page, String>) 
     }
 }
 
+/// Renders the page without a panic and without `fragment` in its body.
+fn render_without_panic_or_fragment(
+    fragment: String,
+) -> impl Fn(&Result<Page, String>) -> AssertionResult {
+    move |outcome| match outcome {
+        Ok(page) if page.html.contains(&fragment) => Err(AssertionError::new(vec![format!(
+            "found {fragment:?} in body {:?}",
+            page.html
+        )])),
+        Ok(page) => render_page("Leptos over ntex")(page),
+        Err(message) => Err(AssertionError::new(vec![format!(
+            "rendering panicked: {message:?}"
+        )])),
+    }
+}
+
 lets_expect! {
     expect(prefetch_page(registry, manifest)) as the_rendered_page {
         let registry = PrefetchRegistry::Empty;
@@ -544,9 +568,24 @@ lets_expect! {
         when a_lazy_route_was_requested_for_prefetch {
             let registry = PrefetchRegistry::NamesTheLazyRoute;
             to renders_the_page { render_without_panic("Leptos over ntex") }
-            when the_split_manifest_lists_its_module {
+            when the_split_manifest_lists_its_modules {
                 let manifest = SplitManifest::ListsTheLazyRoute;
-                to preloads_the_module { render_without_panic("href=\"/pkg/lazy_route_module.wasm\"") }
+                to preloads_each_module_with_anonymous_cors {
+                    render_without_panic(
+                        "<link as=\"fetch\" crossorigin=\"anonymous\" href=\"/pkg/lazy_route_module.wasm\" rel=\"preload\" type=\"application/wasm\">"
+                    ),
+                    render_without_panic(
+                        "<link as=\"fetch\" crossorigin=\"anonymous\" href=\"/pkg/lazy_route_second_module.wasm\" rel=\"preload\" type=\"application/wasm\">"
+                    )
+                }
+                to preloads_the_split_script_as_a_module_with_anonymous_cors {
+                    render_without_panic(
+                        "<link crossorigin=\"anonymous\" href=\"/pkg/__wasm_split.js\" rel=\"modulepreload\">"
+                    )
+                }
+                to writes_the_nonce_of_the_page_into_no_crossorigin_attribute {
+                    render_without_panic_or_fragment(format!("crossorigin=\"{FIXTURE_NONCE}\""))
+                }
             }
             when the_split_manifest_cannot_be_read {
                 let manifest = SplitManifest::WriteLocked;

@@ -1,0 +1,18 @@
+about = "the preload link of each module of a lazy route writes the nonce of the page into crossorigin"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_rendered_page::when_a_lazy_route_was_requested_for_prefetch::when_the_split_manifest_lists_its_modules::to_preloads_each_module_with_anonymous_cors",
+    "tests::rendering::expect_the_rendered_page::when_a_lazy_route_was_requested_for_prefetch::when_the_split_manifest_lists_its_modules::to_writes_the_nonce_of_the_page_into_no_crossorigin_attribute",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = """
+                                type_="application/wasm"
+                                crossorigin="anonymous"
+"""
+replace = """
+                                type_="application/wasm"
+                                crossorigin=use_nonce().map(|n| n.to_string()).unwrap_or_default()
+"""

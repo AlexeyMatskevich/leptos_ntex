@@ -314,6 +314,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   poisoned by a panicking writer. 0.8.0 read both with `read_value`, which
   panicked during the render; they are now read with `try_read_value`, as in
   `ExtendResponse::from_app` of `leptos_integration_utils` 0.8.9.
+- Write `crossorigin="anonymous"` on the prefetch links that a page registers
+  for its lazy routes: the `preload` link of each module and the
+  `modulepreload` link of the script that the split manifest names. 0.8.0
+  wrote the nonce of the page from `use_nonce()` into that attribute.
 - Keep a failed write to stderr and, when panics unwind, a panicking `tracing`
   subscriber from turning the report about a missing request scope or the
   warning about a foreign executor into a panic. 0.8.0 emitted each inside a
