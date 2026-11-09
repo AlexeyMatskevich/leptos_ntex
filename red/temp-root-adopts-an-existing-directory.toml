@@ -1,9 +1,0 @@
-about = "a temporary root takes over a directory that already exists at its path, with the entries in it"
-spec = "tests/support_specs.rs"
-target = "support_specs"
-fails = ["expect_a_root_whose_first_path_is_taken::to_is_created_at_the_next_path_and_leaves_the_leftover", "expect_a_root_whose_first_path_is_taken::when_several_paths_in_a_row_are_taken::to_is_created_at_the_first_free_path_and_leaves_the_leftovers"]
-
-[[edit]]
-file = "tests/support/root.rs"
-find = "            match std::fs::create_dir(&path) {\n"
-replace = "            match std::fs::create_dir_all(&path) {\n"

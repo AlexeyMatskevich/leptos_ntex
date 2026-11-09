@@ -322,9 +322,8 @@ async fn serve_server_fn(
 }
 
 /// The route of server functions: built by [`entry::route`](crate::entry::route)
-/// for [`Methods::Any`](crate::entry::Methods::Any), it answers each request
-/// with [`serve_server_fn`] under `key`, with a clone of
-/// `additional_context`.
+/// for [`Methods::Any`] with a handler that runs [`serve_server_fn`] under
+/// `key`, with a clone of `additional_context`.
 pub(crate) fn server_fn_route<Err>(
     key: ServerFnKey,
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
@@ -368,7 +367,7 @@ where
 /// on the file fallback.
 ///
 /// ## Provided Context Types
-/// - [`ResponseOptions`](crate::ResponseOptions)
+/// - [`ResponseOptions`]
 /// - [`Request`](crate::Request)
 ///
 /// # Panics

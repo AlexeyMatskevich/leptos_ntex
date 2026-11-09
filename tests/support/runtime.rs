@@ -370,9 +370,10 @@ pub const POOL_WORKER_IDLE: Duration = Duration::from_millis(100);
 /// Builds a System named `name`, with the options that `configure` sets,
 /// whose blocking pool ends a worker that waits for work for
 /// [`POOL_WORKER_IDLE`], and whose Runner is `runner` in [`Kept`].
-///
-/// The library tests build their Systems through it, outside the files that
-/// `src/tests/system_lifetime.rs` leaves out.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the builder of a System that ci/clippy-library-tests/clippy.toml names"
+)]
 pub fn system<R: ntex::rt::Runner>(
     name: &str,
     configure: impl FnOnce(ntex::rt::Builder) -> ntex::rt::Builder,

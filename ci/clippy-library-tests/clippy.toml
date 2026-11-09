@@ -1,0 +1,9 @@
+disallowed-methods = [
+    { path = "ntex::rt::System::new", reason = "the library tests build a System with support::runtime::system in tests/support/runtime.rs" },
+    { path = "ntex::rt::System::build", reason = "the library tests build a System with support::runtime::system in tests/support/runtime.rs" },
+    { path = "ntex::rt::System::with_config", reason = "the library tests build a System with support::runtime::system in tests/support/runtime.rs" },
+]
+disallowed-macros = [
+    { path = "ntex::main", reason = "the library tests build a System with support::runtime::system in tests/support/runtime.rs" },
+    { path = "ntex::test", reason = "the library tests build a System with support::runtime::system in tests/support/runtime.rs" },
+]

@@ -12,9 +12,11 @@ cargo test --locked
 cargo test --locked --all-features
 cargo clippy --locked --all-targets --all-features -- -D warnings
 CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --all-features -- -D warnings
+CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings
 cp Cargo.lock ci/consumer/Cargo.lock
 cargo clippy --manifest-path ci/consumer/Cargo.toml --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps --document-private-items
 scripts/red --self-test
 scripts/red --changed master
 ```

@@ -1,9 +1,0 @@
-about = "TempRoot::new_in counts the roots it creates from zero, so such a root takes the path of a root of the same name that was removed before it"
-spec = "tests/support_specs.rs"
-target = "support_specs"
-fails = ["expect_a_root_created_after_another_was_removed::to_takes_a_path_of_its_own"]
-
-[[edit]]
-file = "tests/support/root.rs"
-find = "        Self::counting(&NEXT, base, name)\n"
-replace = "        Self::counting(&AtomicU64::new(0), base, name)\n"

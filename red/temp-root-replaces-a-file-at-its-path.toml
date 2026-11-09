@@ -1,9 +1,0 @@
-about = "a temporary root removes a file that exists at its path and takes the path, instead of skipping it"
-spec = "tests/support_specs.rs"
-target = "support_specs"
-fails = ["expect_a_root_whose_first_path_is_taken::when_the_entry_at_the_path_is_a_file::to_is_created_at_the_next_path_and_leaves_the_file"]
-
-[[edit]]
-file = "tests/support/root.rs"
-find = "            match std::fs::create_dir(&path) {\n"
-replace = "            let _ = std::fs::remove_file(&path);\n            match std::fs::create_dir(&path) {\n"

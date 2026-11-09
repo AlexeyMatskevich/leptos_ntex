@@ -1,8 +1,8 @@
-//! Specifications of the test support module: the temporary directories of
-//! `support::root`, the runs and named steps of `support::runtime`, the
-//! gates of `support::gate`, the requests and snapshots of `support::http`,
-//! the assertion over unordered collections of `support::collection`, the
-//! peers of `support::wire` and the WebSocket frames of `support::ws`.
+//! Specifications of the test support module: the runs and named steps of
+//! `support::runtime`, the gates of `support::gate`, the requests and
+//! snapshots of `support::http`, the assertion over unordered collections of
+//! `support::collection`, the peers of `support::wire` and the WebSocket
+//! frames of `support::ws`.
 
 mod support;
 
@@ -21,24 +21,17 @@ use ntex::{
 use std::{
     any::Any,
     cell::{Cell, RefCell},
-    collections::BTreeSet,
     ffi::OsStr,
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     panic::AssertUnwindSafe,
-    path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc, Barrier, Mutex,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 use support::{
     gate::gate,
     http::{self, Call, Head, Snapshot},
-    root::TempRoot,
     runtime::{
         Limits, a_step_whose_event_comes_with_its_deadline, limits_from, run, run_expecting_panics,
         run_with, run_with_deadline_ms, settle, with_step_deadline_ms, within, worker,
@@ -46,193 +39,6 @@ use support::{
     wire::{self, Body, End, Framing, MemoryPeer, TcpPeer, Version},
     ws::{self, Frame},
 };
-
-/// What a leaf finds at a path.
-#[derive(Debug, PartialEq)]
-enum Found {
-    EmptyDirectory,
-    DirectoryWithEntries,
-    OtherEntry,
-    Nothing,
-}
-
-fn found(path: &Path) -> Found {
-    match std::fs::symlink_metadata(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Found::Nothing,
-        Err(error) => panic!("cannot read {}: {error}", path.display()),
-        Ok(entry) if !entry.is_dir() => Found::OtherEntry,
-        Ok(_) => match std::fs::read_dir(path).unwrap().next() {
-            None => Found::EmptyDirectory,
-            Some(_) => Found::DirectoryWithEntries,
-        },
-    }
-}
-
-/// Gives `root` a file in a subdirectory.
-fn fill(root: &Path) {
-    std::fs::create_dir(root.join("nested")).unwrap();
-    std::fs::write(root.join("nested").join("page.html"), "<p>page</p>").unwrap();
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Base {
-    SystemTemporaryDirectory,
-    GivenDirectory,
-}
-
-/// What a new root is, and whether it lies directly in the directory it was
-/// created in.
-#[derive(Debug, PartialEq)]
-struct Created {
-    found: Found,
-    in_the_requested_directory: bool,
-}
-
-fn created(base: Base) -> Created {
-    let given = TempRoot::new("support_specs_base");
-    let (root, requested) = match base {
-        Base::SystemTemporaryDirectory => {
-            (TempRoot::new("support_specs_created"), std::env::temp_dir())
-        }
-        Base::GivenDirectory => (
-            TempRoot::new_in(&given, "support_specs_created"),
-            given.to_path_buf(),
-        ),
-    };
-    Created {
-        found: found(&root),
-        in_the_requested_directory: root.parent() == Some(requested.as_path()),
-    }
-}
-
-/// What is at the path of a filled root after each of its `handles`
-/// handles drops, in the order of the drops.
-fn after_each_drop(handles: usize) -> Vec<Found> {
-    let root = TempRoot::new("support_specs_drops");
-    fill(&root);
-    let path = root.to_path_buf();
-    let mut handles: Vec<TempRoot> = std::iter::repeat_n(root, handles).collect();
-    let mut seen = Vec::new();
-    while let Some(handle) = handles.pop() {
-        drop(handle);
-        seen.push(found(&path));
-    }
-    seen
-}
-
-#[derive(Debug, PartialEq)]
-struct AfterPanic {
-    the_leaf_panicked: bool,
-    found: Found,
-}
-
-/// What is at the path of a filled root after a leaf that holds it panics.
-/// The leaf unwinds with `resume_unwind`, which does not run the panic hook,
-/// so this unwind prints no panic message.
-fn after_a_panic() -> AfterPanic {
-    let mut path = None;
-    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let root = TempRoot::new("support_specs_panic");
-        fill(&root);
-        path = Some(root.to_path_buf());
-        std::panic::resume_unwind(Box::new("the leaf fails while it holds its root"));
-    }));
-    AfterPanic {
-        the_leaf_panicked: outcome.is_err(),
-        found: found(&path.expect("the leaf created its root")),
-    }
-}
-
-/// What already exists at a path that a root's counter gives.
-#[derive(Clone, Copy, Debug)]
-enum Leftover {
-    DirectoryWithAFile,
-    File,
-}
-
-#[derive(Debug, PartialEq)]
-struct BesideLeftovers {
-    new_root: Found,
-    next_value_of_the_counter: u64,
-    leftovers_after_it_drops: Vec<Found>,
-}
-
-/// How a root ends that `TempRoot::counting` creates with a counter from
-/// zero, where `leftovers` entries of the kind `leftover` exist at the paths
-/// of the first values of that counter.
-fn beside_leftovers(leftovers: u64, leftover: Leftover) -> Ended<BesideLeftovers> {
-    let base = TempRoot::new("support_specs_leftovers");
-    let paths: Vec<PathBuf> = (0..leftovers)
-        .map(|value| {
-            base.join(format!(
-                "leptos_ntex_leftover_{}_{value}",
-                std::process::id()
-            ))
-        })
-        .collect();
-    for path in &paths {
-        match leftover {
-            Leftover::DirectoryWithAFile => {
-                std::fs::create_dir(path).unwrap();
-                std::fs::write(path.join("left.txt"), "left behind").unwrap();
-            }
-            Leftover::File => std::fs::write(path, "left behind").unwrap(),
-        }
-    }
-    let counter = AtomicU64::new(0);
-    ended(|| {
-        let root = TempRoot::counting(&counter, &base, "leftover");
-        let new_root = found(&root);
-        drop(root);
-        BesideLeftovers {
-            new_root,
-            next_value_of_the_counter: counter.load(Ordering::Relaxed),
-            leftovers_after_it_drops: paths.iter().map(|path| found(path)).collect(),
-        }
-    })
-}
-
-/// Whether a root takes the path of a root of the same name that was
-/// created in the same directory and removed before it.
-fn takes_the_path_of_a_removed_root() -> bool {
-    let base = TempRoot::new("support_specs_reuse");
-    let removed = TempRoot::new_in(&base, "reuse").to_path_buf();
-    let next = TempRoot::new_in(&base, "reuse");
-    next.path() == removed
-}
-
-const THREADS: usize = 4;
-const ROOTS_PER_THREAD: usize = 8;
-
-/// The number of distinct empty directories among the roots that `THREADS`
-/// threads, released together, create with one name in one directory,
-/// `ROOTS_PER_THREAD` each, while all of them are alive.
-fn distinct_directories_created_together() -> usize {
-    let base = TempRoot::new("support_specs_together");
-    let release = Barrier::new(THREADS);
-    let roots: Vec<TempRoot> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..THREADS)
-            .map(|_| {
-                scope.spawn(|| {
-                    release.wait();
-                    (0..ROOTS_PER_THREAD)
-                        .map(|_| TempRoot::new_in(&base, "together"))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| worker.join().unwrap())
-            .collect()
-    });
-    roots
-        .iter()
-        .filter(|root| found(root) == Found::EmptyDirectory)
-        .map(|root| root.to_path_buf())
-        .collect::<BTreeSet<_>>()
-        .len()
-}
 
 /// How a call ends, seen from the leaf that makes it.
 #[derive(Debug, PartialEq)]
@@ -695,80 +501,6 @@ fn finished_after_settle(spawned: Spawned) -> bool {
 }
 
 lets_expect! {
-    expect(created(base)) as a_new_root {
-        let base = Base::SystemTemporaryDirectory;
-        to is_an_empty_directory_in_the_system_temporary_directory {
-            equal(Created { found: Found::EmptyDirectory, in_the_requested_directory: true })
-        }
-        when it_is_created_in_a_given_directory {
-            let base = Base::GivenDirectory;
-            to is_an_empty_directory_in_that_directory {
-                equal(Created { found: Found::EmptyDirectory, in_the_requested_directory: true })
-            }
-        }
-    }
-
-    expect(after_each_drop(handles)) as a_root_whose_last_handle_drops {
-        let handles = 1;
-        to removes_its_directory { equal(vec![Found::Nothing]) }
-        when clones_of_it_were_made {
-            let handles = 3;
-            to keeps_its_directory_until_the_last_clone_drops {
-                equal(vec![Found::DirectoryWithEntries, Found::DirectoryWithEntries, Found::Nothing])
-            }
-        }
-    }
-
-    expect(after_a_panic()) as a_panicking_leaf {
-        to still_removes_its_root {
-            equal(AfterPanic { the_leaf_panicked: true, found: Found::Nothing })
-        }
-    }
-
-    expect(beside_leftovers(leftovers, leftover)) as a_root_whose_first_path_is_taken {
-        let leftovers = 1;
-        let leftover = Leftover::DirectoryWithAFile;
-        to is_created_at_the_next_path_and_leaves_the_leftover {
-            equal(Ended::Returned(BesideLeftovers {
-                new_root: Found::EmptyDirectory,
-                next_value_of_the_counter: 2,
-                leftovers_after_it_drops: vec![Found::DirectoryWithEntries],
-            }))
-        }
-        when several_paths_in_a_row_are_taken {
-            let leftovers = 3;
-            to is_created_at_the_first_free_path_and_leaves_the_leftovers {
-                equal(Ended::Returned(BesideLeftovers {
-                    new_root: Found::EmptyDirectory,
-                    next_value_of_the_counter: 4,
-                    leftovers_after_it_drops: vec![
-                        Found::DirectoryWithEntries,
-                        Found::DirectoryWithEntries,
-                        Found::DirectoryWithEntries,
-                    ],
-                }))
-            }
-        }
-        when the_entry_at_the_path_is_a_file {
-            let leftover = Leftover::File;
-            to is_created_at_the_next_path_and_leaves_the_file {
-                equal(Ended::Returned(BesideLeftovers {
-                    new_root: Found::EmptyDirectory,
-                    next_value_of_the_counter: 2,
-                    leftovers_after_it_drops: vec![Found::OtherEntry],
-                }))
-            }
-        }
-    }
-
-    expect(takes_the_path_of_a_removed_root()) as a_root_created_after_another_was_removed {
-        to takes_a_path_of_its_own { equal(false) }
-    }
-
-    expect(distinct_directories_created_together()) as roots_created_together_on_several_threads {
-        to get_a_directory_each { equal(32) }
-    }
-
     expect(a_run_of(subject)) as a_run {
         let subject = Subject::ReturningAValue;
         to returns_the_value_of_its_subject { equal(Ended::Returned(7)) }

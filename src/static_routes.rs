@@ -1470,7 +1470,7 @@ type StoredResponse = (u8, String, Option<u16>, Vec<(String, Vec<u8>)>);
 /// [`Located::path`](crate::fs_boundary::Located::path) of the HTML file of
 /// the pair, and [`parse_static_snapshot`] reuses the parts and the
 /// [`RecordTag`] of an entry instead of hashing the body when
-/// [`Memo::lookup`] gives them.
+/// [`Memo::lookup`](verified::Memo::lookup) gives them.
 mod verified {
     use super::*;
     use std::{
