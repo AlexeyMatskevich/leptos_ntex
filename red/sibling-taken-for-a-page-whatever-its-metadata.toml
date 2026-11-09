@@ -1,0 +1,15 @@
+about = "the lookup of a file passes over each precompressed sibling that opened_for_response opens, as if pairing gave Pairing::Page for it"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_hard_link_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::to_serves_the_gzip_sibling",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            .and_then(|sibling| opened_for_response(&sibling))\n"
+replace = "            .and_then(|sibling| opened_for_response(&sibling).and_then(|_| Err(Unopened::Page)))\n"

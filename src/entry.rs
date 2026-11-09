@@ -163,8 +163,8 @@ pub(crate) enum Refusal {
     InformationalStatus,
     /// No file or page is at the path of the request.
     NotFound,
-    /// The request refuses each coding in which the file at its path is
-    /// stored.
+    /// The lookup of the file at the path of the request is
+    /// [`Asset::NotAcceptable`](crate::files::Asset::NotAcceptable).
     NotAcceptable,
     /// The lookup of the file at the path of the request failed, as
     /// [`Asset::Failed`](crate::files::Asset::Failed) says.

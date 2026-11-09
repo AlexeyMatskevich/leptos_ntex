@@ -3,9 +3,10 @@ spec = "src/tests/file_fallback.rs"
 target = "lib"
 fails = [
     "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_a_page_is_published_at_the_name_after_its_file_is_opened::to_renders_the_shell",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_a_page_is_published_at_the_target_of_the_gzip_sibling_after_its_open::to_serves_the_file",
 ]
 
 [[edit]]
 file = "src/files.rs"
-find = "    let chosen = chosen_asset(root, &located, accepted_encodings);\n    if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable) {\n        return chosen;\n    }\n    #[cfg(test)]\n    if let Err(error) = crate::checkpoint::blocking(\n        crate::checkpoint::BlockingStep::AssetChosen,\n        crate::checkpoint::Key::path(root.canonical()),\n    ) {\n        return Asset::Failed(error);\n    }\n    match crate::static_routes::pairing(&located) {\n"
-replace = "    let pairing = crate::static_routes::pairing(&located);\n    #[cfg(test)]\n    if let Err(error) = crate::checkpoint::blocking(\n        crate::checkpoint::BlockingStep::AssetChosen,\n        crate::checkpoint::Key::path(root.canonical()),\n    ) {\n        return Asset::Failed(error);\n    }\n    let chosen = chosen_asset(root, &located, accepted_encodings);\n    if !matches!(chosen, Asset::Found(_) | Asset::NotAcceptable) {\n        return chosen;\n    }\n    match pairing {\n"
+find = "    let opened = entry.open().map_err(Unopened::Fault)?;\n    #[cfg(test)]\n    crate::checkpoint::blocking(\n        crate::checkpoint::BlockingStep::AssetChosen,\n        crate::checkpoint::Key::path(entry.path()),\n    )\n    .map_err(Unopened::Failed)?;\n    match crate::static_routes::pairing(entry) {\n"
+replace = "    let pairing = crate::static_routes::pairing(entry);\n    #[cfg(test)]\n    crate::checkpoint::blocking(\n        crate::checkpoint::BlockingStep::AssetChosen,\n        crate::checkpoint::Key::path(entry.path()),\n    )\n    .map_err(Unopened::Failed)?;\n    let opened = entry.open().map_err(Unopened::Fault)?;\n    match pairing {\n"

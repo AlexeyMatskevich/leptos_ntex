@@ -1,0 +1,23 @@
+about = "the lookup of a file serves a precompressed sibling without looking up the metadata record of the file that the sibling opens"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_a_page_is_published_at_the_target_of_the_gzip_sibling_after_its_open::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_file_of_the_page_is_in_another_directory::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_metadata_directory_of_the_page_has_no_permissions::to_is_a_reported_500",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_request_accepts_br_and_the_br_sibling_is_a_symlink_to_that_file::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_request_refuses_identity::to_is_a_406",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_symlink_goes_through_a_symlink_to_the_directory_of_the_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_br_and_gzip::when_the_br_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_gzip_sibling",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_file_of_the_page_is_in_another_directory::to_serves_the_file",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_request_refuses_identity::to_is_a_406",
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_route_is_the_package_service::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_symlink_goes_through_a_symlink_to_the_directory_of_the_page::to_serves_the_file",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            .and_then(|sibling| opened_for_response(&sibling))\n"
+replace = "            .and_then(|sibling| sibling.open().map_err(Unopened::Fault))\n"

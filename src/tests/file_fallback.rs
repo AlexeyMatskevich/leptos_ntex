@@ -2568,6 +2568,48 @@ mod lookup {
         Directory,
         /// A regular file without read permission.
         WithoutReadPermission,
+        /// A symlink to `go.html`, the file of the published page `go`.
+        LinkToAPage,
+    }
+
+    /// What `hello.txt.gz` is next to `hello.txt` in a row of
+    /// [`Storage::GzipSibling`].
+    #[derive(Clone, Copy, Debug)]
+    enum Gz {
+        /// A symlink to `plain.txt`, a regular file.
+        LinkToARegularFile,
+        /// A hard link to `go.html`, the file of the published page `go`.
+        HardLinkToAPage,
+        /// A symlink to `go.html`, the file of the published page `go`.
+        LinkToAPage,
+        /// A symlink to `sub/go.html`, the file of the published page
+        /// `sub/go`.
+        LinkToAPageInAnotherDirectory,
+        /// A symlink to `link/go.html`, where `link` is a symlink to `sub`,
+        /// and `sub/go.html` is the file of the published page `sub/go`.
+        LinkToAPageThroughALinkedDirectory,
+        /// As [`Gz::LinkToAPageInAnotherDirectory`], and the metadata
+        /// directory `sub/.leptos-static-metadata` has no permissions.
+        LinkToAPageWhoseMetadataDirectoryHasNoPermissions,
+        /// A symlink to `own.html`, a regular file without a metadata record,
+        /// and the page `other` is published; after the lookup opened
+        /// `own.html`, at `BlockingStep::AssetChosen`, the metadata record of
+        /// `other` and then its HTML are renamed to the names of `own.html`,
+        /// in the order in which a publisher renames them.
+        LinkToAFileAtWhoseNameAPageIsPublishedAfterItsOpen,
+    }
+
+    /// The `Accept-Encoding` of the request of a row of
+    /// [`Storage::GzipSibling`].
+    #[derive(Clone, Copy, Debug)]
+    enum Accepting {
+        /// `gzip`.
+        Gzip,
+        /// `gzip, identity;q=0`.
+        GzipWithoutIdentity,
+        /// `br, gzip`, and `hello.txt.br` is a symlink to `go.html`, the file
+        /// of the published page `go`.
+        BrAndGzip,
     }
 
     /// The pages that the application of [`Route::Fallback`] registers with
@@ -2621,6 +2663,9 @@ mod lookup {
         /// The request names `app.js` with `Accept-Encoding: br, gzip`, and
         /// `app.js.br` is as the value says.
         Br(Sibling),
+        /// The request names `hello.txt` with the `Accept-Encoding` that the
+        /// second value says, and `hello.txt.gz` is as the first value says.
+        GzipSibling(Gz, Accepting),
         /// The request names `go.html`, the file of the published page `go`,
         /// as the value says.
         PublishedPage(Naming),
@@ -2694,6 +2739,15 @@ mod lookup {
             | Storage::HtmlWithoutARecordNextToAPage => &["go"],
             Storage::PublishedIndexPage => &["x/"],
             Storage::PagePublishedAfterTheOpen => &["other"],
+            Storage::Br(Sibling::LinkToAPage) => &["go"],
+            Storage::GzipSibling(gz, _) => match gz {
+                Gz::LinkToARegularFile => &[],
+                Gz::HardLinkToAPage | Gz::LinkToAPage => &["go"],
+                Gz::LinkToAPageInAnotherDirectory
+                | Gz::LinkToAPageThroughALinkedDirectory
+                | Gz::LinkToAPageWhoseMetadataDirectoryHasNoPermissions => &["sub/go"],
+                Gz::LinkToAFileAtWhoseNameAPageIsPublishedAfterItsOpen => &["other"],
+            },
             Storage::ReadableFile
             | Storage::NoEntry
             | Storage::BelowARegularFile
@@ -2705,7 +2759,7 @@ mod lookup {
             | Storage::ServedDirectoryInADirectoryWithoutPermissions
             | Storage::BlockingTaskPanics
             | Storage::RefusedCoding
-            | Storage::Br(_)
+            | Storage::Br(Sibling::Absent | Sibling::Directory | Sibling::WithoutReadPermission)
             | Storage::DirectoryAtTheNameOfTheRecord
             | Storage::DanglingLinkAtTheNameOfTheRecord
             | Storage::FileAtTheNameOfTheMetadataDirectory(_) => &[],
@@ -2829,8 +2883,62 @@ mod lookup {
                         std::fs::write(served.join("app.js.br"), "br-bytes").unwrap();
                         restore.push(without_permissions(&served.join("app.js.br")));
                     }
+                    Sibling::LinkToAPage => {
+                        std::os::unix::fs::symlink("go.html", served.join("app.js.br")).unwrap();
+                    }
                 }
                 "app.js"
+            }
+            Storage::GzipSibling(gz, accepting) => {
+                let sibling = served.join("hello.txt.gz");
+                match gz {
+                    Gz::LinkToARegularFile => {
+                        std::fs::write(served.join("plain.txt"), "gzip-bytes").unwrap();
+                        std::os::unix::fs::symlink("plain.txt", &sibling).unwrap();
+                    }
+                    Gz::HardLinkToAPage => {
+                        std::fs::hard_link(served.join("go.html"), &sibling).unwrap();
+                    }
+                    Gz::LinkToAPage => std::os::unix::fs::symlink("go.html", &sibling).unwrap(),
+                    Gz::LinkToAPageInAnotherDirectory => {
+                        std::os::unix::fs::symlink("sub/go.html", &sibling).unwrap();
+                    }
+                    Gz::LinkToAPageThroughALinkedDirectory => {
+                        std::os::unix::fs::symlink("sub", served.join("link")).unwrap();
+                        std::os::unix::fs::symlink("link/go.html", &sibling).unwrap();
+                    }
+                    Gz::LinkToAPageWhoseMetadataDirectoryHasNoPermissions => {
+                        std::os::unix::fs::symlink("sub/go.html", &sibling).unwrap();
+                        restore.push(without_permissions(
+                            &served.join("sub").join(".leptos-static-metadata"),
+                        ));
+                    }
+                    Gz::LinkToAFileAtWhoseNameAPageIsPublishedAfterItsOpen => {
+                        std::fs::write(served.join("own.html"), "own").unwrap();
+                        std::os::unix::fs::symlink("own.html", &sibling).unwrap();
+                        let (served, metadata) = (served.clone(), metadata.clone());
+                        _armed = Some(arm_blocking(
+                            BlockingStep::AssetChosen,
+                            Key::path(&served.canonicalize().unwrap().join("own.html")),
+                            BlockingAction::Run(Box::new(move || {
+                                std::fs::rename(
+                                    metadata.join("other.html"),
+                                    metadata.join("own.html"),
+                                )?;
+                                std::fs::rename(served.join("other.html"), served.join("own.html"))
+                            })),
+                        ));
+                    }
+                }
+                accept_encoding = Some(match accepting {
+                    Accepting::Gzip => "gzip",
+                    Accepting::GzipWithoutIdentity => "gzip, identity;q=0",
+                    Accepting::BrAndGzip => {
+                        std::os::unix::fs::symlink("go.html", served.join("hello.txt.br")).unwrap();
+                        "br, gzip"
+                    }
+                });
+                "hello.txt"
             }
             Storage::PublishedPage(naming) => match naming {
                 Naming::ItsName => "go.html",
@@ -2886,7 +2994,7 @@ mod lookup {
                 let (served, metadata) = (served.clone(), metadata.clone());
                 _armed = Some(arm_blocking(
                     BlockingStep::AssetChosen,
-                    Key::path(&served.canonicalize().unwrap()),
+                    Key::path(&served.canonicalize().unwrap().join("own.html")),
                     BlockingAction::Run(Box::new(move || {
                         std::fs::rename(metadata.join("other.html"), metadata.join("own.html"))?;
                         std::fs::rename(served.join("other.html"), served.join("own.html"))
@@ -3112,6 +3220,52 @@ mod lookup {
                     let storage = Storage::Br(Sibling::WithoutReadPermission);
                     to is_a_reported_500 { equal(unserved("/app.js", DENIED)) }
                 }
+                when the_br_sibling_is_a_symlink_to_the_file_of_a_published_page {
+                    let storage = Storage::Br(Sibling::LinkToAPage);
+                    to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                }
+            }
+            when the_request_accepts_gzip {
+                let storage = Storage::GzipSibling(Gz::LinkToARegularFile, Accepting::Gzip);
+                to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                when the_gzip_sibling_is_a_hard_link_to_the_file_of_a_published_page {
+                    let storage = Storage::GzipSibling(Gz::HardLinkToAPage, Accepting::Gzip);
+                    to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                }
+                when the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page {
+                    let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::Gzip);
+                    to serves_the_file { equal(in_context(bare(200))) }
+                    when the_file_of_the_page_is_in_another_directory {
+                        let storage = Storage::GzipSibling(Gz::LinkToAPageInAnotherDirectory, Accepting::Gzip);
+                        to serves_the_file { equal(in_context(bare(200))) }
+                    }
+                    when the_symlink_goes_through_a_symlink_to_the_directory_of_the_page {
+                        let storage = Storage::GzipSibling(Gz::LinkToAPageThroughALinkedDirectory, Accepting::Gzip);
+                        to serves_the_file { equal(in_context(bare(200))) }
+                    }
+                    when the_metadata_directory_of_the_page_has_no_permissions {
+                        let storage = Storage::GzipSibling(
+                            Gz::LinkToAPageWhoseMetadataDirectoryHasNoPermissions,
+                            Accepting::Gzip,
+                        );
+                        to is_a_reported_500 { equal(unserved("/hello.txt", DENIED)) }
+                    }
+                    when the_request_refuses_identity {
+                        let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::GzipWithoutIdentity);
+                        to is_a_406 { equal(in_context(bare(406))) }
+                    }
+                    when the_request_accepts_br_and_the_br_sibling_is_a_symlink_to_that_file {
+                        let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::BrAndGzip);
+                        to serves_the_file { equal(in_context(bare(200))) }
+                    }
+                }
+                when a_page_is_published_at_the_target_of_the_gzip_sibling_after_its_open {
+                    let storage = Storage::GzipSibling(
+                        Gz::LinkToAFileAtWhoseNameAPageIsPublishedAfterItsOpen,
+                        Accepting::Gzip,
+                    );
+                    to serves_the_file { equal(in_context(bare(200))) }
+                }
             }
             when the_name_is_the_file_of_a_published_page {
                 let storage = Storage::PublishedPage(Naming::ItsName);
@@ -3302,6 +3456,30 @@ mod lookup {
                     when the_br_sibling_has_no_permissions {
                         let storage = Storage::Br(Sibling::WithoutReadPermission);
                         to is_a_reported_500 { equal(unserved("/pkg/app.js", DENIED)) }
+                    }
+                    when the_br_sibling_is_a_symlink_to_the_file_of_a_published_page {
+                        let storage = Storage::Br(Sibling::LinkToAPage);
+                        to serves_the_gzip_sibling { equal(gzip()) }
+                    }
+                }
+                when the_request_accepts_gzip {
+                    let storage = Storage::GzipSibling(Gz::LinkToARegularFile, Accepting::Gzip);
+                    to serves_the_gzip_sibling { equal(gzip()) }
+                    when the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page {
+                        let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::Gzip);
+                        to serves_the_file { equal(bare(200)) }
+                        when the_file_of_the_page_is_in_another_directory {
+                            let storage = Storage::GzipSibling(Gz::LinkToAPageInAnotherDirectory, Accepting::Gzip);
+                            to serves_the_file { equal(bare(200)) }
+                        }
+                        when the_symlink_goes_through_a_symlink_to_the_directory_of_the_page {
+                            let storage = Storage::GzipSibling(Gz::LinkToAPageThroughALinkedDirectory, Accepting::Gzip);
+                            to serves_the_file { equal(bare(200)) }
+                        }
+                        when the_request_refuses_identity {
+                            let storage = Storage::GzipSibling(Gz::LinkToAPage, Accepting::GzipWithoutIdentity);
+                            to is_a_406 { equal(bare(406)) }
+                        }
                     }
                 }
                 when the_name_is_the_file_of_a_published_page {

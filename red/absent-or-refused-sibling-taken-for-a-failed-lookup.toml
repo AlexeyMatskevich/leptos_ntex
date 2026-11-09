@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "            Err(OpenFault::Absent(_) | OpenFault::Refused(_)) => continue,\n"
-replace = "            Err(OpenFault::Absent(error) | OpenFault::Refused(error)) => return Asset::Failed(error),\n"
+find = "            Err(Unopened::Fault(OpenFault::Absent(_) | OpenFault::Refused(_)) | Unopened::Page) => {\n                continue;\n            }\n"
+replace = "            Err(Unopened::Fault(OpenFault::Absent(error) | OpenFault::Refused(error))) => {\n                return Some(Asset::Failed(error));\n            }\n            Err(Unopened::Page) => continue,\n"

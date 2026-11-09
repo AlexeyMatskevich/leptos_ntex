@@ -758,7 +758,9 @@ enum Entry {
 /// and paths whose first segment is `std`, the standard library, which is
 /// not a package of [`COMPARED`] and depends on none, or a library of
 /// `roots` that is not a package of [`COMPARED`] and does not depend on
-/// one, which are not; each path is parsed by `syn`. It panics for any other path, so that the rule
+/// one, and paths `leptos_ntex_unofficial::<module>::<Type>::<name>` of a
+/// module other than `request` for which [`writes_method`] holds, which are
+/// not; each path is parsed by `syn`. It panics for any other path, so that the rule
 /// is revisited.
 fn entry(path: &str, roots: &BTreeMap<String, bool>) -> Entry {
     let parsed: syn::Path =
@@ -781,12 +783,51 @@ fn entry(path: &str, roots: &BTreeMap<String, bool>) -> Entry {
             Entry::Compared(Named::NtexWeb(format!("{owner}::{name}")))
         }
         ["std", ..] => Entry::Unrelated,
+        ["leptos_ntex_unofficial", module, owner, name]
+            if *module != "request" && writes_method(module, owner, name) =>
+        {
+            Entry::Unrelated
+        }
         [root, ..] if roots.get(*root) == Some(&false) => Entry::Unrelated,
         _ => panic!(
             "the rule reads the disallowed methods that the rustdoc of `entry` in \
              tests/ntex_handler_binding.rs names; revisit it for {path}"
         ),
     }
+}
+
+/// Whether src/<module>.rs of this package, read with `syn`, writes the
+/// function `name` in an inherent impl block of `owner` at its top level,
+/// outside test code. Such a function is written in that file and in no
+/// other, since a second inherent function of that name for `owner` does
+/// not compile. Without that file, it does not hold.
+fn writes_method(module: &str, owner: &str, name: &str) -> bool {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join(format!("{module}.rs"));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => panic!("read {}: {error}", path.display()),
+    };
+    let file = syn::parse_file(&text)
+        .unwrap_or_else(|error| panic!("syn parses {}: {error}", path.display()));
+    file.items.iter().any(|item| {
+        let Item::Impl(block) = item else {
+            return false;
+        };
+        let of_owner = matches!(
+            &*block.self_ty,
+            Type::Path(ty) if ty.qself.is_none() && ty.path.is_ident(owner)
+        );
+        !is_test(&block.attrs)
+            && block.trait_.is_none()
+            && of_owner
+            && block.items.iter().any(|item| {
+                !is_test(impl_item_attrs(item))
+                    && matches!(item, ImplItem::Fn(function) if function.sig.ident == name)
+            })
+    })
 }
 
 /// [`entry`] of `path` with the libraries that Cargo resolves.
@@ -1353,6 +1394,22 @@ lets_expect! {
         when it_names_another_module_of_this_package {
             let path = "leptos_ntex_unofficial::render::f";
             to panic
+            when it_names_a_method_that_the_file_of_that_module_writes {
+                let path = "leptos_ntex_unofficial::fs_boundary::Located::open";
+                to is_not_compared { equal(Entry::Unrelated) }
+            }
+            when it_names_a_method_that_the_file_of_that_module_does_not_write {
+                let path = "leptos_ntex_unofficial::fs_boundary::Located::close";
+                to panic
+            }
+            when it_names_a_method_that_src_request_rs_writes_through_that_module {
+                let path = "leptos_ntex_unofficial::fs_boundary::Request::new";
+                to panic
+            }
+            when it_names_a_module_without_a_file {
+                let path = "leptos_ntex_unofficial::missing::Located::open";
+                to panic
+            }
         }
         when it_names_a_library_that_depends_on_ntex {
             let path = "ntex_files::NamedFile::open";

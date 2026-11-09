@@ -984,6 +984,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that callback and those parameters, the contexts that the walk of the routes
   of that function provides to its callback; and `IslandsRouterNavigation` to
   that shell.
+- Pass over a `.br` or `.gz` sibling that is a symlink to a file with a
+  metadata record under its name in the metadata directory beside it, in
+  `file_and_error_handler`, `file_and_error_handler_with_context` and
+  `site_pkg_dir_service`, as these handlers pass over an absent sibling.
+  `file_and_error_handler_with_context` answered a `GET` for `/hello.txt`
+  with `Accept-Encoding: gzip`, where `hello.txt.gz` was a symlink to
+  `go.html`, the file of the page `/go` published with the status `302`, with
+  `200` and `Content-Encoding: gzip`.
 
 ### Changed
 

@@ -1,0 +1,11 @@
+about = "the lookup of a file passes over a precompressed sibling for which pairing gives Pairing::Failed, in place of failing with its error"
+spec = "src/tests/file_fallback.rs"
+target = "lib"
+fails = [
+    "tests::file_fallback::lookup::expect_the_asset_lookup_outcome::when_the_request_accepts_gzip::when_the_gzip_sibling_is_a_symlink_to_the_file_of_a_published_page::when_the_metadata_directory_of_the_page_has_no_permissions::to_is_a_reported_500",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "            Err(Unopened::Fault(OpenFault::Failed(error)) | Unopened::Failed(error)) => {\n                return Some(Asset::Failed(error));\n            }\n"
+replace = "            Err(Unopened::Fault(OpenFault::Failed(error))) => return Some(Asset::Failed(error)),\n            Err(Unopened::Failed(_)) => continue,\n"
