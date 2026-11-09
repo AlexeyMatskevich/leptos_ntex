@@ -310,6 +310,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Give the `/` listing that `generate_route_list*` returns for an app without
+  routes, and the listing of each path that it excludes, the runtime of the
+  generator of the same call. In 0.8.0, these listings had a runtime other than
+  that of the generator, so a storage policy bound through one of them did not
+  govern the generator, and one bound through the generator did not govern
+  them. README, "Static routes and deployment", says how a policy is bound.
 - With the `tracing` feature, run the future that answers a request to a
   route of the adapter, and the future that `handle_response_inner` returns,
   inside a span named `request`, of level `TRACE`, with the target

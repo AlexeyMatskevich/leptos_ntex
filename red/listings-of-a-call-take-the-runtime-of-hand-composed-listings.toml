@@ -1,0 +1,22 @@
+about = "the walk of the generate_route_list* functions gives each of its listings the runtime that listings composed by hand share instead of the runtime of its generator, so a policy bound through a listing of the call does not govern the generator of the call, nor does a policy bound through the generator govern a listing"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_the_app_has_a_route::to_refuses_another_handle_through_the_generator",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_the_app_has_a_route::when_the_generator_is_bound_first::to_refuses_another_handle_through_the_listing",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_the_app_has_no_routes::to_refuses_another_handle_through_the_generator",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_the_app_has_no_routes::when_the_generator_is_bound_first::to_refuses_another_handle_through_the_listing",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_every_route_is_excluded::to_refuses_another_handle_through_the_generator",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_every_route_is_excluded::when_the_generator_is_bound_first::to_refuses_another_handle_through_the_listing",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_one_of_two_routes_is_excluded::when_the_listing_is_of_the_route_that_stays::to_refuses_another_handle_through_the_generator",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_one_of_two_routes_is_excluded::when_the_listing_is_of_the_route_that_stays::when_the_generator_is_bound_first::to_refuses_another_handle_through_the_listing",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_one_of_two_routes_is_excluded::when_the_listing_is_of_the_excluded_route::to_refuses_another_handle_through_the_generator",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_one_of_two_routes_is_excluded::when_the_listing_is_of_the_excluded_route::when_the_generator_is_bound_first::to_refuses_another_handle_through_the_listing",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_a_path_that_is_no_route_is_excluded::to_refuses_another_handle_through_the_generator",
+    "static_routes::policy::specs::route_list::expect_a_policy_bound_through_one_side_of_a_route_list_call::when_a_path_that_is_no_route_is_excluded::when_the_generator_is_bound_first::to_refuses_another_handle_through_the_listing",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            .map(|listed| NtexRouteListing::of(listed, runtime.clone()))\n"
+replace = "            .map(|listed| NtexRouteListing::of(listed, crate::static_routes::StaticRuntime::shared()))\n"

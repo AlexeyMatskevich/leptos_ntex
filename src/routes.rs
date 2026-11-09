@@ -120,21 +120,30 @@ impl NtexPath for Vec<PathSegment> {
     }
 }
 
+/// A listing of a route walk before it takes the runtime of its call in
+/// [`NtexRouteListing::of`].
+struct Listed {
+    path: String,
+    mode: SsrMode,
+    methods: Vec<Method>,
+    regenerate: Vec<RegenerationFn>,
+    exclude: bool,
+}
+
 trait IntoRouteListing {
-    fn into_route_listing(self) -> Vec<NtexRouteListing>;
+    fn into_route_listing(self) -> Vec<Listed>;
 }
 
 impl IntoRouteListing for RouteListing {
-    fn into_route_listing(self) -> Vec<NtexRouteListing> {
+    fn into_route_listing(self) -> Vec<Listed> {
         listing_paths(self.path().to_vec())
             .into_iter()
-            .map(|path| NtexRouteListing {
+            .map(|path| Listed {
                 path,
                 mode: self.mode().clone(),
                 methods: self.methods().collect(),
                 regenerate: self.regenerate().into(),
                 exclude: false,
-                runtime: crate::static_routes::StaticRuntime::shared(),
             })
             .collect()
     }
@@ -154,13 +163,34 @@ impl NtexRouteListing {
         methods: impl IntoIterator<Item = Method>,
         regenerate: impl Into<Vec<RegenerationFn>>,
     ) -> Self {
+        Self::of(
+            Listed {
+                path,
+                mode,
+                methods: methods.into_iter().collect(),
+                regenerate: regenerate.into(),
+                exclude: false,
+            },
+            crate::static_routes::StaticRuntime::shared(),
+        )
+    }
+
+    /// The listing `listed` with the runtime `runtime`.
+    fn of(listed: Listed, runtime: Arc<crate::static_routes::StaticRuntime>) -> Self {
+        let Listed {
+            path,
+            mode,
+            methods,
+            regenerate,
+            exclude,
+        } = listed;
         Self {
             path,
             mode,
-            methods: methods.into_iter().collect(),
-            regenerate: regenerate.into(),
-            exclude: false,
-            runtime: crate::static_routes::StaticRuntime::shared(),
+            methods,
+            regenerate,
+            exclude,
+            runtime,
         }
     }
 
@@ -493,43 +523,41 @@ where
             .into_inner()
             .into_iter()
             .flat_map(IntoRouteListing::into_route_listing)
-            .map(|mut listing| {
-                listing.runtime = runtime.clone();
-                listing
-            })
             .collect::<Vec<_>>();
 
         // An app without routes still serves the shell at `/`. Exclusions apply to
         // that synthetic listing too, so an excluded `/` leaves the root to a
         // custom handler.
         let mut routes = if routes.is_empty() {
-            vec![NtexRouteListing::new(
-                "/".to_string(),
-                Default::default(),
-                [Method::Get],
-                vec![],
-            )]
+            vec![Listed {
+                path: "/".to_string(),
+                mode: Default::default(),
+                methods: vec![Method::Get],
+                regenerate: Vec::new(),
+                exclude: false,
+            }]
         } else {
             routes
         };
 
         if let Some(excluded_routes) = &excluded_routes {
-            routes.retain(|p| !excluded_routes.iter().any(|e| e == p.path()))
+            routes.retain(|p| !excluded_routes.contains(&p.path))
         }
 
-        let excluded = excluded_routes
-            .into_iter()
-            .flatten()
-            .map(|path| NtexRouteListing {
-                path,
-                mode: Default::default(),
-                methods: Vec::new(),
-                regenerate: Vec::new(),
-                exclude: true,
-                runtime: Arc::default(),
-            });
+        let excluded = excluded_routes.into_iter().flatten().map(|path| Listed {
+            path,
+            mode: Default::default(),
+            methods: Vec::new(),
+            regenerate: Vec::new(),
+            exclude: true,
+        });
 
-        let (walked, discarded) = W::split(routes.into_iter().chain(excluded).collect(), generator);
+        let listings = routes
+            .into_iter()
+            .chain(excluded)
+            .map(|listed| NtexRouteListing::of(listed, runtime.clone()))
+            .collect();
+        let (walked, discarded) = W::split(listings, generator);
         unreturned.generator = discarded;
         walked
     })

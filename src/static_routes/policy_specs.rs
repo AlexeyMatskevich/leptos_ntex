@@ -565,6 +565,217 @@ lets_expect! {
     }
 }
 
+#[cfg(all(test, unix))]
+mod route_list {
+    use super::*;
+    use leptos::prelude::*;
+    use leptos_router::{
+        components::{Route, Router, Routes},
+        path,
+    };
+
+    /// The routes of the app of a `generate_route_list*` call and the paths
+    /// that the call excludes.
+    #[derive(Clone, Copy, Debug)]
+    enum Shape {
+        /// The route `/page`; nothing is excluded.
+        Routes,
+        /// No router; nothing is excluded.
+        NoRoutes,
+        /// The route `/page`, which is excluded.
+        EveryRouteExcluded,
+        /// The routes `/page` and `/other`; `/other` is excluded.
+        OneRouteExcluded,
+        /// The route `/page`; `/elsewhere`, which is no route, is excluded.
+        PathOfNoRouteExcluded,
+    }
+
+    impl Shape {
+        fn app(self) -> impl Fn() -> AnyView + Clone + Send + 'static {
+            move || match self {
+                Shape::NoRoutes => view! { <h1>"no routes"</h1> }.into_any(),
+                Shape::Routes | Shape::EveryRouteExcluded | Shape::PathOfNoRouteExcluded => view! {
+                    <Router>
+                        <Routes fallback=|| ()>
+                            <Route path=path!("/page") view=|| "page"/>
+                        </Routes>
+                    </Router>
+                }
+                .into_any(),
+                Shape::OneRouteExcluded => view! {
+                    <Router>
+                        <Routes fallback=|| ()>
+                            <Route path=path!("/page") view=|| "page"/>
+                            <Route path=path!("/other") view=|| "other"/>
+                        </Routes>
+                    </Router>
+                }
+                .into_any(),
+            }
+        }
+
+        fn excluded(self) -> Option<Vec<String>> {
+            match self {
+                Shape::Routes | Shape::NoRoutes => None,
+                Shape::EveryRouteExcluded => Some(vec!["/page".to_owned()]),
+                Shape::OneRouteExcluded => Some(vec!["/other".to_owned()]),
+                Shape::PathOfNoRouteExcluded => Some(vec!["/elsewhere".to_owned()]),
+            }
+        }
+    }
+
+    /// A listing of the call, by its path and whether it is excluded.
+    #[derive(Clone, Copy, Debug)]
+    struct Listing {
+        path: &'static str,
+        excluded: bool,
+    }
+
+    /// The side of the call that a policy is bound through first.
+    #[derive(Clone, Copy, Debug)]
+    enum Order {
+        /// `configure_routes` with the listing, then `with_static_policy`
+        /// of the generator with another handle.
+        ListingFirst,
+        /// `with_static_policy` of the generator, then `configure_routes`
+        /// with the listing and another handle.
+        GeneratorFirst,
+    }
+
+    /// The outcome of a binding.
+    #[derive(Debug, PartialEq)]
+    enum Outcome {
+        Bound,
+        Conflicting,
+        Refused(String),
+    }
+
+    fn outcome<T>(result: Result<T, StaticPolicyError>) -> Outcome {
+        match result {
+            Ok(_) => Outcome::Bound,
+            Err(StaticPolicyError::ConflictingPolicy) => Outcome::Conflicting,
+            Err(error) => Outcome::Refused(error.to_string()),
+        }
+    }
+
+    /// Opens two handles of a policy for a fresh site root, walks the app of
+    /// `shape`, binds one handle through one side of the call by `order`
+    /// and the other handle through the other side: the outcome of each
+    /// binding, or what is missing.
+    fn bindings(
+        shape: Shape,
+        listing: Listing,
+        order: Order,
+    ) -> Result<(Outcome, Outcome), String> {
+        crate::tests::run_ntex(async move {
+            let root = crate::tests::temp_site_root("route_list_runtime");
+            let first = StaticRoutePolicy::open(
+                &*root,
+                StaticStorageLimits::new(),
+                StaticWorkLimits::new(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            let other = StaticRoutePolicy::open(
+                &*root,
+                StaticStorageLimits::new(),
+                StaticWorkLimits::new(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            let (routes, generator) =
+                crate::generate_route_list_with_exclusions_and_ssg(shape.app(), shape.excluded());
+            let found = routes
+                .iter()
+                .find(|route| route.path() == listing.path && route.exclude == listing.excluded)
+                .ok_or_else(|| {
+                    let listed = routes
+                        .iter()
+                        .map(|route| (route.path().to_owned(), route.exclude))
+                        .collect::<Vec<_>>();
+                    format!("no listing {listing:?} among {listed:?}")
+                })?;
+            let found = std::slice::from_ref(found);
+            Ok(match order {
+                Order::ListingFirst => (
+                    outcome(first.configure_routes(found)),
+                    outcome(generator.with_static_policy(other)),
+                ),
+                Order::GeneratorFirst => (
+                    outcome(generator.with_static_policy(first)),
+                    outcome(other.configure_routes(found)),
+                ),
+            })
+        })
+    }
+
+    const PAGE: Listing = Listing {
+        path: "/page",
+        excluded: false,
+    };
+
+    lets_expect! {
+        expect(bindings(shape, listing, order)) as a_policy_bound_through_one_side_of_a_route_list_call {
+            let order = Order::ListingFirst;
+            when the_app_has_a_route {
+                let shape = Shape::Routes;
+                let listing = PAGE;
+                to refuses_another_handle_through_the_generator { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                when the_generator_is_bound_first {
+                    let order = Order::GeneratorFirst;
+                    to refuses_another_handle_through_the_listing { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                }
+            }
+            when the_app_has_no_routes {
+                let shape = Shape::NoRoutes;
+                let listing = Listing { path: "/", excluded: false };
+                to refuses_another_handle_through_the_generator { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                when the_generator_is_bound_first {
+                    let order = Order::GeneratorFirst;
+                    to refuses_another_handle_through_the_listing { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                }
+            }
+            when every_route_is_excluded {
+                let shape = Shape::EveryRouteExcluded;
+                let listing = Listing { path: "/page", excluded: true };
+                to refuses_another_handle_through_the_generator { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                when the_generator_is_bound_first {
+                    let order = Order::GeneratorFirst;
+                    to refuses_another_handle_through_the_listing { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                }
+            }
+            when one_of_two_routes_is_excluded {
+                let shape = Shape::OneRouteExcluded;
+                when the_listing_is_of_the_route_that_stays {
+                    let listing = PAGE;
+                    to refuses_another_handle_through_the_generator { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                    when the_generator_is_bound_first {
+                        let order = Order::GeneratorFirst;
+                        to refuses_another_handle_through_the_listing { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                    }
+                }
+                when the_listing_is_of_the_excluded_route {
+                    let listing = Listing { path: "/other", excluded: true };
+                    to refuses_another_handle_through_the_generator { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                    when the_generator_is_bound_first {
+                        let order = Order::GeneratorFirst;
+                        to refuses_another_handle_through_the_listing { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                    }
+                }
+            }
+            when a_path_that_is_no_route_is_excluded {
+                let shape = Shape::PathOfNoRouteExcluded;
+                let listing = Listing { path: "/elsewhere", excluded: true };
+                to refuses_another_handle_through_the_generator { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                when the_generator_is_bound_first {
+                    let order = Order::GeneratorFirst;
+                    to refuses_another_handle_through_the_listing { equal(Ok((Outcome::Bound, Outcome::Conflicting))) }
+                }
+            }
+        }
+    }
+}
+
 fn error_chain() -> (bool, bool, bool) {
     let error = StaticPolicyError::Storage(StaticStorageError::from(std::io::Error::new(
         std::io::ErrorKind::PermissionDenied,
