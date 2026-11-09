@@ -1,0 +1,13 @@
+about = "async_route carries the span of render_app_async_with_context, opened each time it is called to build a route"
+spec = "tests/tracing_spans.rs"
+target = "tracing_spans"
+fails = [
+    "expect_the_registration_of_a_route::when_it_is_render_app_async::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_render_app_async_with_context::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_lists_an_async_page::to_opens_no_span_of_the_adapter",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "pub(crate) fn async_route<IV, Err>(\n"
+replace = "#[tracing::instrument(\n    name = \"render_app_async_with_context\",\n    level = \"trace\",\n    fields(error),\n    skip_all\n)]\npub(crate) fn async_route<IV, Err>(\n"

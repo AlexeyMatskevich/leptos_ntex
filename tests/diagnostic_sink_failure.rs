@@ -1,6 +1,8 @@
 //! The reports that each `Start` reaches go to their sinks, and the start
 //! that made a report finishes with the same outcome when a write to stderr
-//! fails or the `tracing` subscriber panics.
+//! fails or the `tracing` subscriber panics; a start that answers requests
+//! finishes with the same outcome when the subscriber panics in a call for
+//! the span of a request.
 //!
 //! Every observation runs in a fresh child process, since the reports about
 //! the process configuration are made at most once per process, and a stderr
@@ -60,6 +62,11 @@ enum Start {
     /// Generates the static paths `/docs/plain` and `/docs/index` under a
     /// request scope; the second cannot name the file of a page.
     StaticPathNeverAdmitted,
+    /// Under a System whose runner opens a request scope, registers the
+    /// route of `render_app_to_stream_with_context` for a page and answers
+    /// two requests with it.
+    #[cfg(feature = "tracing")]
+    PageRoute,
 }
 
 /// Where the child's diagnostics go.
@@ -76,6 +83,26 @@ enum Sink {
     /// A global `tracing` subscriber panics on every event.
     #[cfg(feature = "tracing")]
     PanickingSubscriber,
+    /// A global `tracing` subscriber panics in `enabled` for the metadata
+    /// of a target of the adapter.
+    #[cfg(feature = "tracing")]
+    PanickingInEnabled,
+    /// A global `tracing` subscriber panics in `new_span` for a span of a
+    /// target of the adapter.
+    #[cfg(feature = "tracing")]
+    PanickingInNewSpan,
+    /// A global `tracing` subscriber panics in `enter` of a span of a target
+    /// of the adapter.
+    #[cfg(feature = "tracing")]
+    PanickingInEnter,
+    /// A global `tracing` subscriber panics in `exit` of a span of a target
+    /// of the adapter.
+    #[cfg(feature = "tracing")]
+    PanickingInExit,
+    /// A global `tracing` subscriber panics in `try_close` of a span of a
+    /// target of the adapter.
+    #[cfg(feature = "tracing")]
+    PanickingInTryClose,
 }
 
 #[derive(Debug, PartialEq)]
@@ -189,9 +216,19 @@ fn child() -> ! {
     match sink.as_str() {
         "Unobserved" | "FailedWriteToStderr" => {}
         #[cfg(feature = "tracing")]
-        "RecordingSubscriber" => recording::install(false),
+        "RecordingSubscriber" => recording::install(None),
         #[cfg(feature = "tracing")]
-        "PanickingSubscriber" => recording::install(true),
+        "PanickingSubscriber" => recording::install(Some("event")),
+        #[cfg(feature = "tracing")]
+        "PanickingInEnabled" => recording::install(Some("enabled")),
+        #[cfg(feature = "tracing")]
+        "PanickingInNewSpan" => recording::install(Some("new_span")),
+        #[cfg(feature = "tracing")]
+        "PanickingInEnter" => recording::install(Some("enter")),
+        #[cfg(feature = "tracing")]
+        "PanickingInExit" => recording::install(Some("exit")),
+        #[cfg(feature = "tracing")]
+        "PanickingInTryClose" => recording::install(Some("try_close")),
         other => panic!("this spec has no sink named {other}"),
     }
     let outcome = match start.as_str() {
@@ -201,6 +238,8 @@ fn child() -> ! {
         "StaticGenerationAfterForeignExecutor" => static_generation_after_foreign_executor(),
         "ServerFnServiceAfterForeignExecutor" => server_fn_service_after_foreign_executor(),
         "StaticPathNeverAdmitted" => static_path_never_admitted(),
+        #[cfg(feature = "tracing")]
+        "PageRoute" => page_route(),
         other => panic!("this spec has no start named {other}"),
     };
     let _ = writeln!(std::io::stderr(), "{RETURNED}");
@@ -367,6 +406,33 @@ fn static_path_never_admitted() -> String {
 }
 
 #[cfg(feature = "tracing")]
+fn page_route() -> String {
+    ntex::rt::System::new(
+        "scoped",
+        leptos_ntex_unofficial::RequestRuntime::new(ntex::rt::DefaultRuntime),
+    )
+    .block_on(async {
+        let app = test::init_service(ntex::web::App::new().route(
+            "/",
+            leptos_ntex_unofficial::render_app_to_stream_with_context::<_, ntex::web::DefaultError>(
+                || {},
+                || "page",
+                leptos_router::Method::Get,
+            ),
+        ))
+        .await;
+        let mut statuses = Vec::new();
+        for _ in 0..2 {
+            let response =
+                test::call_service(&app, test::TestRequest::with_uri("/").to_request()).await;
+            statuses.push(response.status().as_u16().to_string());
+            test::read_body(response).await;
+        }
+        statuses.join(" ")
+    })
+}
+
+#[cfg(feature = "tracing")]
 mod recording {
     use std::sync::Mutex;
     use tracing::{Event, Metadata, Subscriber, field::Field, span};
@@ -374,7 +440,30 @@ mod recording {
     static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     struct Recording {
-        panics: bool,
+        /// The callback that panics: `event` for every event, the others for
+        /// a target of the adapter.
+        panics: Option<&'static str>,
+        /// Whether the target of each span is of the adapter, by its id less
+        /// one.
+        spans: Mutex<Vec<bool>>,
+    }
+
+    impl Recording {
+        /// Panics when `callback` panics and `of_the_adapter` holds.
+        fn fail(&self, callback: &str, of_the_adapter: bool) {
+            if of_the_adapter && self.panics == Some(callback) {
+                panic!("the tracing subscriber failed");
+            }
+        }
+
+        /// Whether the target of the span `id` is of the adapter.
+        fn of_the_adapter(&self, id: &span::Id) -> bool {
+            self.spans.lock().unwrap()[id.into_u64() as usize - 1]
+        }
+    }
+
+    fn of_the_adapter(metadata: &Metadata<'_>) -> bool {
+        metadata.target().starts_with("leptos_ntex_unofficial")
     }
 
     struct Message(String);
@@ -387,18 +476,21 @@ mod recording {
     }
 
     impl Subscriber for Recording {
-        fn enabled(&self, _: &Metadata<'_>) -> bool {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            self.fail("enabled", of_the_adapter(metadata));
             true
         }
-        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
-            span::Id::from_u64(1)
+        fn new_span(&self, span: &span::Attributes<'_>) -> span::Id {
+            let adapter = of_the_adapter(span.metadata());
+            self.fail("new_span", adapter);
+            let mut spans = self.spans.lock().unwrap();
+            spans.push(adapter);
+            span::Id::from_u64(spans.len() as u64)
         }
         fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
         fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
         fn event(&self, event: &Event<'_>) {
-            if self.panics {
-                panic!("the tracing subscriber failed");
-            }
+            self.fail("event", true);
             let mut message = Message(String::new());
             event.record(&mut message);
             let mut fields: Vec<_> = event.metadata().fields().iter().map(|f| f.name()).collect();
@@ -412,13 +504,24 @@ mod recording {
                 ));
             }
         }
-        fn enter(&self, _: &span::Id) {}
-        fn exit(&self, _: &span::Id) {}
+        fn enter(&self, id: &span::Id) {
+            self.fail("enter", self.of_the_adapter(id));
+        }
+        fn exit(&self, id: &span::Id) {
+            self.fail("exit", self.of_the_adapter(id));
+        }
+        fn try_close(&self, id: span::Id) -> bool {
+            self.fail("try_close", self.of_the_adapter(&id));
+            true
+        }
     }
 
-    pub(super) fn install(panics: bool) {
-        tracing::subscriber::set_global_default(Recording { panics })
-            .expect("the child installs the only subscriber");
+    pub(super) fn install(panics: Option<&'static str>) {
+        tracing::subscriber::set_global_default(Recording {
+            panics,
+            spans: Mutex::new(Vec::new()),
+        })
+        .expect("the child installs the only subscriber");
     }
 
     pub(super) fn events() -> Vec<String> {
@@ -604,6 +707,41 @@ mod with_a_tracing_subscriber {
                 let sink = Sink::PanickingSubscriber;
                 to still_lets_both_route_listings_finish {
                     have(outcome) equal(Some("2 and 2 routes listed".to_owned()))
+                }
+            }
+        }
+
+        expect(observe(Start::PageRoute, sink)) as the_span_of_a_request {
+            let sink = Sink::PanickingInEnabled;
+
+            when the_subscriber_panics_in_enabled {
+                let sink = Sink::PanickingInEnabled;
+                to lets_the_page_route_answer_both_requests {
+                    have(outcome) equal(Some("200 200".to_owned()))
+                }
+            }
+            when the_subscriber_panics_in_new_span {
+                let sink = Sink::PanickingInNewSpan;
+                to lets_the_page_route_answer_both_requests {
+                    have(outcome) equal(Some("200 200".to_owned()))
+                }
+            }
+            when the_subscriber_panics_in_enter {
+                let sink = Sink::PanickingInEnter;
+                to lets_the_page_route_answer_both_requests {
+                    have(outcome) equal(Some("200 200".to_owned()))
+                }
+            }
+            when the_subscriber_panics_in_exit {
+                let sink = Sink::PanickingInExit;
+                to lets_the_page_route_answer_both_requests {
+                    have(outcome) equal(Some("200 200".to_owned()))
+                }
+            }
+            when the_subscriber_panics_in_try_close {
+                let sink = Sink::PanickingInTryClose;
+                to lets_the_page_route_answer_both_requests {
+                    have(outcome) equal(Some("200 200".to_owned()))
                 }
             }
         }

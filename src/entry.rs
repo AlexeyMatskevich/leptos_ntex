@@ -872,6 +872,20 @@ fn held<Err: ErrorRenderer, B: BodyUse>(
     })
 }
 
+/// The future of [`answer`] of `req`, `body` and `handler` inside
+/// [`diag::request`](crate::diag::request) of `req`.
+pub(crate) fn serve<B, Fut>(
+    req: HttpRequest,
+    body: RequestBody,
+    handler: impl FnOnce(HttpRequest, B) -> Fut,
+) -> impl Future<Output = HttpResponse>
+where
+    B: BodyUse,
+    Fut: Future<Output = Reply>,
+{
+    crate::diag::request(&req.clone(), answer(req, body, handler))
+}
+
 /// Answers `req`, whose body is `body`, with the reply of `handler`, called
 /// with `req` and what the [`BodyUse`] `B` gives of `body`, which it takes
 /// before the first poll of the returned future, and which
@@ -886,7 +900,7 @@ fn held<Err: ErrorRenderer, B: BodyUse>(
 /// [`RequestBody::discard`] returns `Err`; otherwise, when
 /// [`RequestBody::while_unread`] gives [`BodyFailed::Errored`], it is the
 /// reply of [`Refusal::BodyFailed`].
-pub(crate) fn serve<B, Fut>(
+fn answer<B, Fut>(
     req: HttpRequest,
     body: RequestBody,
     handler: impl FnOnce(HttpRequest, B) -> Fut,

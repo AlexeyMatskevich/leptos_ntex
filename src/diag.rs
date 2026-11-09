@@ -54,7 +54,7 @@ impl ReportOnce {
 /// the feature is enabled, inside one panic guard. The line on stderr is
 /// written before `emit` returns.
 fn emit(level: Level, message: impl FnOnce() -> String, to_stderr: bool) {
-    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    attempt(|| {
         let message = message();
         if to_stderr {
             let label = match level {
@@ -68,5 +68,115 @@ fn emit(level: Level, message: impl FnOnce() -> String, to_stderr: bool) {
             Level::Warn => tracing::warn!("{message}"),
             Level::Error => tracing::error!("{message}"),
         }
-    }));
+    });
 }
+
+/// Runs `f` inside a panic guard: its value, or `None` when it panicked. The
+/// payload of the panic is dropped.
+fn attempt<T>(f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(AssertUnwindSafe(f)).ok()
+}
+
+/// `work`, the future of the request `req`, inside a span of the `tracing`
+/// subscriber when the `tracing` feature is enabled; `work` itself
+/// otherwise.
+///
+/// The span is created when `request` is called: its level is `TRACE`, its
+/// name `request`, its target `leptos_ntex_unofficial::diag`, and its
+/// fields `method`, the method of `req`, and `path`,
+/// the path of `req` without its query. The returned future enters the span
+/// around each poll of `work` and around the destruction of `work`, which
+/// happens when the returned future is dropped, and then closes the span.
+///
+/// Each call that the span makes to the subscriber runs in a panic guard: a
+/// panic in `new_span` leaves `work` without a span, a panic in an entry
+/// leaves that poll or that destruction outside the span, and a panic in an
+/// exit or in the closing of the span is dropped. The returned
+/// future gives what `work` gives; a panic of a poll or of the destruction
+/// of `work` leaves the returned future after the span was exited.
+#[cfg(feature = "tracing")]
+pub(crate) fn request<F: std::future::Future>(
+    req: &ntex::web::HttpRequest,
+    work: F,
+) -> impl std::future::Future<Output = F::Output> + use<F> {
+    let span =
+        attempt(|| tracing::trace_span!("request", method = %req.method(), path = req.path()));
+    InSpan {
+        span,
+        work: Some(Box::pin(work)),
+    }
+}
+
+/// `work` itself: without the `tracing` feature a request has no span.
+#[cfg(not(feature = "tracing"))]
+pub(crate) fn request<F: std::future::Future>(_: &ntex::web::HttpRequest, work: F) -> F {
+    work
+}
+
+/// The future of [`request`].
+#[cfg(feature = "tracing")]
+struct InSpan<F> {
+    /// The span of the request; `None` when its creation panicked, or once
+    /// it is closed.
+    span: Option<tracing::Span>,
+    /// The future of the request, until the destruction of `InSpan`.
+    work: Option<std::pin::Pin<Box<F>>>,
+}
+
+#[cfg(feature = "tracing")]
+impl<F> InSpan<F> {
+    /// Runs `f` with the span entered when its entry did not panic, then
+    /// exits the span; a panic of `f` is resumed after the exit.
+    fn inside<T>(span: Option<&tracing::Span>, f: impl FnOnce() -> T) -> T {
+        let entered = span
+            .and_then(|span| attempt(|| span.with_subscriber(|(id, dispatch)| dispatch.enter(id))))
+            .flatten()
+            .is_some();
+        let done = std::panic::catch_unwind(AssertUnwindSafe(f));
+        if entered {
+            attempt(|| {
+                span.and_then(|span| span.with_subscriber(|(id, dispatch)| dispatch.exit(id)))
+            });
+        }
+        match done {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+}
+
+#[cfg(feature = "tracing")]
+impl<F: std::future::Future> std::future::Future for InSpan<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        let this = &mut *self;
+        let work = this
+            .work
+            .as_mut()
+            .expect("the future of a request is polled before its destruction");
+        Self::inside(this.span.as_ref(), || work.as_mut().poll(cx))
+    }
+}
+
+#[cfg(feature = "tracing")]
+impl<F> Drop for InSpan<F> {
+    fn drop(&mut self) {
+        let work = self.work.take();
+        let destroyed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            Self::inside(self.span.as_ref(), || drop(work));
+        }));
+        let span = self.span.take();
+        attempt(|| drop(span));
+        if let Err(payload) = destroyed {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "tracing"))]
+#[path = "diag_specs.rs"]
+mod specs;

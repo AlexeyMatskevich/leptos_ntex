@@ -1,0 +1,12 @@
+about = "the future of diag::request exits its span outside a panic guard, so a panic of the subscriber in an exit leaves the poll of the future in place of what the work gave"
+spec = "src/diag_specs.rs"
+target = "lib"
+fails = [
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_its_first_exit::to_gives_what_the_work_gives_and_enters_the_span_on_the_next_poll",
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_its_first_exit::when_a_poll_of_the_work_panics::to_lets_the_panic_of_the_work_leave_the_poll",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "            attempt(|| {\n                span.and_then(|span| span.with_subscriber(|(id, dispatch)| dispatch.exit(id)))\n            });\n"
+replace = "            span.and_then(|span| span.with_subscriber(|(id, dispatch)| dispatch.exit(id)));\n"

@@ -1,0 +1,30 @@
+about = "diag::request and its future call the subscriber for the span of a request outside panic guards, so the page route does not answer both requests with 200 when the subscriber panics in such a call"
+spec = "tests/diagnostic_sink_failure.rs"
+target = "diagnostic_sink_failure"
+fails = [
+    "with_a_tracing_subscriber::expect_the_span_of_a_request::when_the_subscriber_panics_in_enabled::to_lets_the_page_route_answer_both_requests",
+    "with_a_tracing_subscriber::expect_the_span_of_a_request::when_the_subscriber_panics_in_enter::to_lets_the_page_route_answer_both_requests",
+    "with_a_tracing_subscriber::expect_the_span_of_a_request::when_the_subscriber_panics_in_exit::to_lets_the_page_route_answer_both_requests",
+    "with_a_tracing_subscriber::expect_the_span_of_a_request::when_the_subscriber_panics_in_new_span::to_lets_the_page_route_answer_both_requests",
+    "with_a_tracing_subscriber::expect_the_span_of_a_request::when_the_subscriber_panics_in_try_close::to_lets_the_page_route_answer_both_requests",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "    let span =\n        attempt(|| tracing::trace_span!(\"request\", method = %req.method(), path = req.path()));\n"
+replace = "    let span = Some(tracing::trace_span!(\"request\", method = %req.method(), path = req.path()));\n"
+
+[[edit]]
+file = "src/diag.rs"
+find = "            .and_then(|span| attempt(|| span.with_subscriber(|(id, dispatch)| dispatch.enter(id))))\n            .flatten()\n"
+replace = "            .and_then(|span| span.with_subscriber(|(id, dispatch)| dispatch.enter(id)))\n"
+
+[[edit]]
+file = "src/diag.rs"
+find = "            attempt(|| {\n                span.and_then(|span| span.with_subscriber(|(id, dispatch)| dispatch.exit(id)))\n            });\n"
+replace = "            span.and_then(|span| span.with_subscriber(|(id, dispatch)| dispatch.exit(id)));\n"
+
+[[edit]]
+file = "src/diag.rs"
+find = "        attempt(|| drop(span));\n"
+replace = "        drop(span);\n"

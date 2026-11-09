@@ -185,7 +185,7 @@ signatures, and runnable snippets.
 
 | Feature | Effect |
 |---|---|
-| `tracing` | Emit `tracing` spans around route rendering and server-fn dispatch, and write the warnings of static generation as `tracing` events instead of stderr lines |
+| `tracing` | Run the future that answers a request to a route of the adapter, and the future that `handle_response_inner` returns, inside a `tracing` span named `request`, of level `TRACE`, with the target `leptos_ntex_unofficial::diag` and the fields `method` and `path` |
 | `islands-router` | Forwards to `leptos/islands-router` and enables `tachys/islands`; see the note on `<For>` keys below |
 | `cookie` | Enable ntex's cookie support (`ntex/cookie`) for cookie-reading extractors; required to build `examples/auth_extractor.rs` |
 

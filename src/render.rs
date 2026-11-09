@@ -353,10 +353,6 @@ impl PageSelection {
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn render_app_to_stream<IV, Err>(
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
@@ -381,10 +377,6 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn render_app_to_stream_in_order<IV, Err>(
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
@@ -405,10 +397,6 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn render_app_async<IV, Err>(
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
@@ -446,15 +434,6 @@ where
 }
 
 /// The route of [`render_app_to_stream_with_context`].
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(
-        name = "render_app_to_stream_with_context",
-        level = "trace",
-        fields(error),
-        skip_all
-    )
-)]
 pub(crate) fn stream_route<IV, Err>(
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
@@ -505,15 +484,6 @@ where
 }
 
 /// The route of [`render_app_to_stream_with_context_and_replace_blocks`].
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(
-        name = "render_app_to_stream_with_context_and_replace_blocks",
-        level = "trace",
-        fields(error),
-        skip_all
-    )
-)]
 pub(crate) fn stream_route_replacing_blocks<IV, Err>(
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
@@ -595,15 +565,6 @@ where
 }
 
 /// The route of [`render_app_to_stream_in_order_with_context`].
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(
-        name = "render_app_to_stream_in_order_with_context",
-        level = "trace",
-        fields(error),
-        skip_all
-    )
-)]
 pub(crate) fn in_order_route<IV, Err>(
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
@@ -668,15 +629,6 @@ where
 }
 
 /// The route of [`render_app_async_with_context`].
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(
-        name = "render_app_async_with_context",
-        level = "trace",
-        fields(error),
-        skip_all
-    )
-)]
 pub(crate) fn async_route<IV, Err>(
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,

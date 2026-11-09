@@ -1,0 +1,33 @@
+about = "entry::serve returns the future of the answer without diag::request, so a request is answered outside a span"
+spec = "tests/tracing_spans.rs"
+target = "tracing_spans"
+fails = [
+    "expect_the_answer_to_a_request::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_an_application_handler_answers_it_with_handle_response_inner::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_asks_file_and_error_handler_for_a_file_of_the_site::to_is_served_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_asks_file_and_error_handler_for_a_missing_file::to_runs_the_shell_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_asks_file_and_error_handler_with_context_for_a_file_of_the_site::to_is_served_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_asks_file_and_error_handler_with_context_for_a_missing_file::to_runs_the_shell_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_asks_site_pkg_dir_service_for_a_file_of_the_package::to_is_served_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_calls_a_server_function_that_leptos_routes_registered::to_runs_the_function_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_calls_a_server_function_through_handle_server_fns::to_runs_the_function_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_calls_a_server_function_through_handle_server_fns_with_context::to_runs_the_function_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_built_by_render_app_async::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_built_by_render_app_async_with_context::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_built_by_render_app_to_stream::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_built_by_render_app_to_stream_in_order::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_built_by_render_app_to_stream_in_order_with_context::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_built_by_render_app_to_stream_with_context::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_built_by_render_app_to_stream_with_context_and_replace_blocks::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_listed_async::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_listed_in_order::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_listed_partially_blocked::to_runs_the_page_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_is_listed_static::to_renders_the_page_in_the_generation_outside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_names_a_method_that_site_pkg_dir_service_does_not_list::to_is_refused_inside_the_span_of_the_request",
+    "expect_the_answer_to_a_request::when_it_names_a_method_that_the_route_of_a_server_function_does_not_list::to_is_refused_inside_the_span_of_the_request",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    crate::diag::request(&req.clone(), answer(req, body, handler))\n"
+replace = "    answer(req, body, handler)\n"

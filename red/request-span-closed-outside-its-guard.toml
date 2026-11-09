@@ -1,0 +1,12 @@
+about = "the future of diag::request closes its span outside a panic guard, so a panic of the subscriber in try_close leaves the drop of the future in place of what the destruction of the work gave"
+spec = "src/diag_specs.rs"
+target = "lib"
+fails = [
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_try_close::to_drops_the_future_without_a_panic",
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_try_close::when_the_destruction_of_the_work_panics::to_lets_the_panic_of_the_work_leave_the_drop",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "        attempt(|| drop(span));\n"
+replace = "        drop(span);\n"

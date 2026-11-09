@@ -1,0 +1,11 @@
+about = "diag::request creates the span of a request outside a panic guard, so a panic of the subscriber in new_span leaves the call"
+spec = "src/diag_specs.rs"
+target = "lib"
+fails = [
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_new_span::to_runs_the_work_without_calling_the_subscriber_again",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "    let span =\n        attempt(|| tracing::trace_span!(\"request\", method = %req.method(), path = req.path()));\n"
+replace = "    let span = Some(tracing::trace_span!(\"request\", method = %req.method(), path = req.path()));\n"

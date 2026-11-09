@@ -304,6 +304,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With the `tracing` feature, run the future that answers a request to a
+  route of the adapter, and the future that `handle_response_inner` returns,
+  inside a span named `request`, of level `TRACE`, with the target
+  `leptos_ntex_unofficial::diag` and the fields `method` and `path`. The
+  calls that the adapter makes to the subscriber for that span run in a panic
+  guard. In 0.8.0, no span of the adapter covered the future that answers a
+  request: the seven `render_app_*` builders, `handle_server_fns` and
+  `handle_server_fns_with_context` opened a span of level `TRACE` named after
+  the function, with the target `leptos_ntex_unofficial::render` or
+  `leptos_ntex_unofficial::server_fn::handlers`, each time they were called
+  to build a route.
 - Build on non-Unix targets again. 0.8.0 called two Unix-only storage methods
   from portable code, so the crate did not compile for Windows. CI now checks
   that the library compiles for `x86_64-pc-windows-gnu` with warnings denied;

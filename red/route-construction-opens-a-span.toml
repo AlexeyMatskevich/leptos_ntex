@@ -1,0 +1,27 @@
+about = "entry::plain_route enters a span while it builds a route, so the registration of each route of the adapter opens a span"
+spec = "tests/tracing_spans.rs"
+target = "tracing_spans"
+fails = [
+    "expect_the_registration_of_a_route::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_file_and_error_handler::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_file_and_error_handler_with_context::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_handle_server_fns::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_handle_server_fns_with_context::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_render_app_async::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_render_app_async_with_context::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_render_app_to_stream::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_render_app_to_stream_in_order::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_render_app_to_stream_in_order_with_context::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_render_app_to_stream_with_context::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_render_app_to_stream_with_context_and_replace_blocks::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_is_site_pkg_dir_service::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_lists_a_page_in_order::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_lists_a_page_partially_blocked::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_lists_a_static_page::to_opens_no_span_of_the_adapter",
+    "expect_the_registration_of_a_route::when_it_lists_an_async_page::to_opens_no_span_of_the_adapter",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    let handler: Handler<B> = Box::new(move |req, given| Box::pin(handler(req, given)));\n"
+replace = "    let _registration = tracing::trace_span!(\"registration\").entered();\n    let handler: Handler<B> = Box::new(move |req, given| Box::pin(handler(req, given)));\n"

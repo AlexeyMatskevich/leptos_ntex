@@ -1,0 +1,21 @@
+about = "the future of diag::request destroys its work without entering its span"
+spec = "src/diag_specs.rs"
+target = "lib"
+fails = [
+    "diag::specs::expect_the_future_of_a_request::to_runs_each_poll_and_the_destruction_of_the_work_inside_the_span_then_closes_it",
+    "diag::specs::expect_the_future_of_a_request::when_a_poll_of_the_work_panics::to_exits_the_span_before_the_panic_of_the_work_leaves_the_poll",
+    "diag::specs::expect_the_future_of_a_request::when_it_is_dropped_before_its_first_poll::to_destroys_the_work_inside_the_span_then_closes_it",
+    "diag::specs::expect_the_future_of_a_request::when_it_is_dropped_while_pending::to_destroys_the_work_inside_the_span_then_closes_it",
+    "diag::specs::expect_the_future_of_a_request::when_the_destruction_of_the_work_panics::to_exits_and_closes_the_span_before_the_panic_of_the_work_leaves_the_drop",
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_its_first_enter::to_runs_that_poll_outside_the_span_and_enters_it_on_the_next_poll",
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_its_first_enter::when_it_is_dropped_before_its_first_poll::to_destroys_the_work_outside_the_span_then_closes_it",
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_its_first_exit::to_gives_what_the_work_gives_and_enters_the_span_on_the_next_poll",
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_its_first_exit::when_a_poll_of_the_work_panics::to_lets_the_panic_of_the_work_leave_the_poll",
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_try_close::to_drops_the_future_without_a_panic",
+    "diag::specs::expect_the_future_of_a_request::when_the_subscriber_panics_in_try_close::when_the_destruction_of_the_work_panics::to_lets_the_panic_of_the_work_leave_the_drop",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "            Self::inside(self.span.as_ref(), || drop(work));\n"
+replace = "            drop(work);\n"

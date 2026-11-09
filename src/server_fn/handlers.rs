@@ -430,10 +430,6 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn handle_server_fns<Err>() -> Route<Err>
 where
     Err: ErrorRenderer,
@@ -515,10 +511,6 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn handle_server_fns_with_context<Err>(
     additional_context: impl Fn() + 'static + Clone + Send,
 ) -> Route<Err>

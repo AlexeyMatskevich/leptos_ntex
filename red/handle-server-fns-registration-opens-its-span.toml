@@ -1,0 +1,11 @@
+about = "handle_server_fns carries its span, opened each time it is called to build a route"
+spec = "tests/tracing_spans.rs"
+target = "tracing_spans"
+fails = [
+    "expect_the_registration_of_a_route::when_it_is_handle_server_fns::to_opens_no_span_of_the_adapter",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "pub fn handle_server_fns<Err>() -> Route<Err>\n"
+replace = "#[tracing::instrument(level = \"trace\", fields(error), skip_all)]\npub fn handle_server_fns<Err>() -> Route<Err>\n"
