@@ -1419,9 +1419,7 @@ pub(crate) enum Pairing {
 }
 
 /// What [`open_static_metadata`] gives for the name of the file of
-/// `located` in its directory: [`Pairing::Plain`] for `Ok(None)`,
-/// [`Pairing::Failed`] for [`Unread::Failed`], and [`Pairing::Page`] for
-/// any other outcome.
+/// `located` in its directory, as a [`Pairing`].
 ///
 /// Ask after the file to be served is open: a publisher renames the
 /// metadata record of a page into place before its HTML.
@@ -1655,8 +1653,9 @@ mod verified {
 /// that failed.
 #[derive(Debug)]
 enum Unread {
-    /// [`Unread::of_fault`] of an
-    /// [`OpenFault::Absent`](crate::fs_boundary::OpenFault::Absent).
+    /// The page is absent, with an error that
+    /// [`OpenFault::of`](crate::fs_boundary::OpenFault::of) takes for an
+    /// absent entry.
     Absent(io::Error),
     /// An entry of the page is not what the publisher of the adapter
     /// writes there.
@@ -1716,14 +1715,9 @@ impl Unread {
 /// Each step of the read that fails ends it with an [`Unread`]:
 /// - [`Unread::of_fault`] of the fault of [`Directory::locate`] of `file`,
 ///   and of the open of the HTML;
-/// - the error of [`open_static_metadata`];
-/// - [`Unread::Damaged`] when the metadata record does not parse as JSON,
-///   when its version is not `1`, when the digest that it records is not
-///   the digest of the HTML, and when a status or a header field that it
-///   records is not valid;
-/// - [`Unread::Failed`] with the error of any other step: the lock of the
-///   directory of the page and the read of the metadata record and of the
-///   HTML.
+/// - the error of [`open_static_metadata`] and of [`parse_static_snapshot`];
+/// - [`Unread::Failed`] with an error of the lock of the directory of the
+///   page other than one of the kind `NotFound`.
 ///
 /// [`Directory::locate`]: crate::fs_boundary::Directory::locate
 fn read_paired_static_file(
@@ -1817,6 +1811,17 @@ fn read_page_at(
     read_paired_static_file(site.directory(), asset.relative(), now).map_err(Unread::into_error)
 }
 
+/// The HTML of the pinned pair of `opened` and `metadata`, the page at
+/// `path`, with the response parts and the [`RecordTag`] of its metadata
+/// record when `metadata` is set. Each step of the read of the pair that
+/// fails ends it with an [`Unread`]:
+/// - the error of [`MetadataRecord::read`] and of
+///   [`MetadataRecord::decode`] of the record;
+/// - [`Unread::Damaged`] when the digest that the record holds is not the
+///   digest of the HTML.
+///
+/// [`MetadataRecord::read`]: record::MetadataRecord::read
+/// [`MetadataRecord::decode`]: record::MetadataRecord::decode
 fn parse_static_snapshot(
     path: &Path,
     (mut opened, metadata): (Opened, Option<Opened>),
@@ -2120,16 +2125,15 @@ where
 pub(super) enum Stored {
     /// The page, with the response parts stored with it.
     Page(Box<Representation>, Option<ResponseParts>),
-    /// The read ended with [`Unread::Absent`], other than as
-    /// [`Stored::Unstorable`].
+    /// The page is absent, other than as [`Stored::Unstorable`].
     Absent,
-    /// What [`Unread::probed`] gives for an [`Unread::Absent`] when
-    /// [`unstorable`] gives an error.
+    /// The page is absent, and [`unstorable`] or
+    /// [`Place::unstorable`](crate::fs_boundary::Place::unstorable) gives an
+    /// error for its file.
     Unstorable,
     /// The read ended with [`Unread::Damaged`].
     Damaged(io::Error),
-    /// The read ended with [`Unread::Failed`], or its blocking task did not
-    /// complete.
+    /// Any other error that ended the read.
     Failed(io::Error),
 }
 
@@ -2143,17 +2147,15 @@ impl From<Unread> for Stored {
     }
 }
 
-/// Reads the stored page in `file` under the site root at `site_root` in a
-/// blocking task, as a cache hit reads it, through what
+/// Reads the stored page in `file` under the site root at `site_root` with
+/// [`read_blocking`], as a cache hit reads it, through what
 /// [`SiteRoot::held`](crate::fs_boundary::SiteRoot::held) gives for `held`
 /// and `site_root`: for a root, [`read_in`] of `file` in it; for
 /// [`Resolution::Missing`](crate::fs_boundary::Resolution::Missing),
 /// [`Stored::Unstorable`] when
 /// [`Place::unstorable`](crate::fs_boundary::Place::unstorable) of `file`
 /// gives an error and [`Stored::Absent`] otherwise; for its error,
-/// [`Unread::of_fault`] of [`OpenFault::of`] of it, as [`Stored`]. When
-/// [`blocking`] gives its error, an [`Incomplete`], the read is
-/// [`Stored::Failed`] with it.
+/// [`Unread::of_fault`] of [`OpenFault::of`] of it, as [`Stored`].
 ///
 /// [`OpenFault::of`]: crate::fs_boundary::OpenFault::of
 pub(super) async fn read_stored(
