@@ -87,3 +87,248 @@ lets_expect! {
         }
     }
 }
+
+/// What `accepted_encodings` reads in a request with the one
+/// `Accept-Encoding` line `accept_encoding`.
+fn encodings_of(accept_encoding: &str) -> AcceptedEncodings {
+    let req = ntex::web::test::TestRequest::default()
+        .header(header::ACCEPT_ENCODING, accept_encoding)
+        .to_http_request();
+    accepted_encodings(&req)
+}
+
+/// Each of `accept_encodings` with the names of the precompressed variants
+/// of [`precompressed_preference`] for a request with that one
+/// `Accept-Encoding` line.
+fn preference_of_each(accept_encodings: &[&'static str]) -> Vec<(&'static str, Vec<&'static str>)> {
+    accept_encodings
+        .iter()
+        .map(|&accept_encoding| {
+            let names = precompressed_preference(encodings_of(accept_encoding))
+                .into_iter()
+                .map(|(variant, _)| variant.header_value())
+                .collect();
+            (accept_encoding, names)
+        })
+        .collect()
+}
+
+/// Each of `accept_encodings` with whether `accepted_encodings` accepts
+/// `identity` for a request with that one `Accept-Encoding` line.
+fn identity_acceptance_of_each(accept_encodings: &[&'static str]) -> Vec<(&'static str, bool)> {
+    accept_encodings
+        .iter()
+        .map(|&accept_encoding| (accept_encoding, encodings_of(accept_encoding).identity))
+        .collect()
+}
+
+lets_expect! {
+    expect(preference_of_each(accept_encodings)) as the_preference_by_the_weight_of_brotli {
+        let accept_encodings: &[&'static str] = &[
+            "br;q=0, gzip;q=0.9",
+            "br;q=0., gzip;q=0.9",
+            "br;q=0.0, gzip;q=0.9",
+            "br;q=0.000, gzip;q=0.9",
+        ];
+
+        to refuses_brotli_at_a_weight_of_zero {
+            equal(vec![
+                ("br;q=0, gzip;q=0.9", vec!["gzip"]),
+                ("br;q=0., gzip;q=0.9", vec!["gzip"]),
+                ("br;q=0.0, gzip;q=0.9", vec!["gzip"]),
+                ("br;q=0.000, gzip;q=0.9", vec!["gzip"]),
+            ])
+        }
+
+        when the_weight_of_brotli_is_outside_the_qvalue_grammar {
+            let accept_encodings: &[&'static str] = &[
+                "br;q=-0, gzip;q=0.9",
+                "br;q=+0, gzip;q=0.9",
+                "br;q=+0.5, gzip;q=0.9",
+                "br;q=0e9, gzip;q=0.9",
+                "br;q=5e-1, gzip;q=0.9",
+                "br;q=.0, gzip;q=0.9",
+                "br;q=00.5, gzip;q=0.9",
+                "br;q=0.0000, gzip;q=0.9",
+                "br;q=0.0001, gzip;q=0.9",
+                "br;q=0.5000, gzip;q=0.9",
+                "br;q=2, gzip;q=0.9",
+                "br;q=nan, gzip;q=0.9",
+                "br;q=abc, gzip;q=0.9",
+                "br;q=\"0\", gzip;q=0.9",
+            ];
+            to weighs_brotli_as_without_a_weight {
+                equal(vec![
+                    ("br;q=-0, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=+0, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=+0.5, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=0e9, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=5e-1, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=.0, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=00.5, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=0.0000, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=0.0001, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=0.5000, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=2, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=nan, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=abc, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("br;q=\"0\", gzip;q=0.9", vec!["br", "gzip"]),
+                ])
+            }
+        }
+
+        when the_weights_differ_in_thousandths {
+            let accept_encodings: &[&'static str] = &[
+                "br;q=0.001, gzip;q=0.002",
+                "br;q=0.05, gzip;q=0.5",
+                "gzip;q=0.5, br;q=0.500",
+            ];
+            to orders_by_the_thousandths_and_ties_equal_weights_to_brotli {
+                equal(vec![
+                    ("br;q=0.001, gzip;q=0.002", vec!["gzip", "br"]),
+                    ("br;q=0.05, gzip;q=0.5", vec!["gzip", "br"]),
+                    ("gzip;q=0.5, br;q=0.500", vec!["br", "gzip"]),
+                ])
+            }
+        }
+    }
+
+    expect(preference_of_each(accept_encodings)) as the_preference_by_the_weight_of_gzip {
+        let accept_encodings: &[&'static str] = &["gzip;q=0, br;q=0.9", "gzip;q=0.000, br;q=0.9"];
+
+        to refuses_gzip_at_a_weight_of_zero {
+            equal(vec![
+                ("gzip;q=0, br;q=0.9", vec!["br"]),
+                ("gzip;q=0.000, br;q=0.9", vec!["br"]),
+            ])
+        }
+
+        when the_weight_of_gzip_is_outside_the_qvalue_grammar {
+            let accept_encodings: &[&'static str] = &[
+                "gzip;q=-0, br;q=0.9",
+                "gzip;q=+0, br;q=0.9",
+                "gzip;q=0e9, br;q=0.9",
+                "gzip;q=.0, br;q=0.9",
+                "gzip;q=0.0000, br;q=0.9",
+            ];
+            to weighs_gzip_as_without_a_weight {
+                equal(vec![
+                    ("gzip;q=-0, br;q=0.9", vec!["gzip", "br"]),
+                    ("gzip;q=+0, br;q=0.9", vec!["gzip", "br"]),
+                    ("gzip;q=0e9, br;q=0.9", vec!["gzip", "br"]),
+                    ("gzip;q=.0, br;q=0.9", vec!["gzip", "br"]),
+                    ("gzip;q=0.0000, br;q=0.9", vec!["gzip", "br"]),
+                ])
+            }
+        }
+    }
+
+    expect(preference_of_each(accept_encodings)) as the_preference_by_the_weight_of_the_wildcard {
+        let accept_encodings: &[&'static str] = &["*;q=0.", "*;q=0.000"];
+
+        to refuses_both_at_a_weight_of_zero {
+            equal(vec![("*;q=0.", Vec::<&str>::new()), ("*;q=0.000", Vec::<&str>::new())])
+        }
+
+        when the_weight_of_the_wildcard_is_outside_the_qvalue_grammar {
+            let accept_encodings: &[&'static str] =
+                &["*;q=-0", "*;q=+0", "*;q=0e9", "*;q=.0", "*;q=0.0000"];
+            to accepts_both_as_without_a_weight {
+                equal(vec![
+                    ("*;q=-0", vec!["br", "gzip"]),
+                    ("*;q=+0", vec!["br", "gzip"]),
+                    ("*;q=0e9", vec!["br", "gzip"]),
+                    ("*;q=.0", vec!["br", "gzip"]),
+                    ("*;q=0.0000", vec!["br", "gzip"]),
+                ])
+            }
+        }
+    }
+
+    expect(identity_acceptance_of_each(accept_encodings)) as the_identity_acceptance_by_its_weight {
+        let accept_encodings: &[&'static str] = &[
+            "identity;q=0.",
+            "identity;q=0.000",
+            "*;q=0.",
+            "*;q=0.000",
+        ];
+
+        to refuses_identity_at_a_weight_of_zero {
+            equal(vec![
+                ("identity;q=0.", false),
+                ("identity;q=0.000", false),
+                ("*;q=0.", false),
+                ("*;q=0.000", false),
+            ])
+        }
+
+        when the_weight_is_outside_the_qvalue_grammar {
+            let accept_encodings: &[&'static str] = &[
+                "identity;q=-0",
+                "identity;q=+0",
+                "identity;q=0e9",
+                "identity;q=.0",
+                "identity;q=0.0000",
+                "*;q=-0",
+                "*;q=+0",
+                "*;q=0e9",
+                "*;q=.0",
+                "*;q=0.0000",
+            ];
+            to accepts_identity_as_without_a_weight {
+                equal(vec![
+                    ("identity;q=-0", true),
+                    ("identity;q=+0", true),
+                    ("identity;q=0e9", true),
+                    ("identity;q=.0", true),
+                    ("identity;q=0.0000", true),
+                    ("*;q=-0", true),
+                    ("*;q=+0", true),
+                    ("*;q=0e9", true),
+                    ("*;q=.0", true),
+                    ("*;q=0.0000", true),
+                ])
+            }
+        }
+    }
+
+    expect(preference_of_each(accept_encodings)) as the_preference_by_a_q_with_whitespace_at_its_equals_sign {
+        let accept_encodings: &[&'static str] =
+            &["br;q =0, gzip;q=0.9", "gzip;q =0, br;q=0.9", "*;q =0"];
+
+        to reads_no_weight_where_whitespace_precedes_the_equals_sign {
+            equal(vec![
+                ("br;q =0, gzip;q=0.9", vec!["br", "gzip"]),
+                ("gzip;q =0, br;q=0.9", vec!["gzip", "br"]),
+                ("*;q =0", vec!["br", "gzip"]),
+            ])
+        }
+
+        when whitespace_follows_the_equals_sign {
+            let accept_encodings: &[&'static str] =
+                &["br;q= 0, gzip;q=0.9", "gzip;q= 0, br;q=0.9", "*;q= 0"];
+            to reads_no_weight {
+                equal(vec![
+                    ("br;q= 0, gzip;q=0.9", vec!["br", "gzip"]),
+                    ("gzip;q= 0, br;q=0.9", vec!["gzip", "br"]),
+                    ("*;q= 0", vec!["br", "gzip"]),
+                ])
+            }
+        }
+    }
+
+    expect(identity_acceptance_of_each(accept_encodings)) as the_identity_acceptance_by_a_q_with_whitespace_at_its_equals_sign {
+        let accept_encodings: &[&'static str] = &["identity;q =0", "*;q =0"];
+
+        to reads_no_weight_where_whitespace_precedes_the_equals_sign {
+            equal(vec![("identity;q =0", true), ("*;q =0", true)])
+        }
+
+        when whitespace_follows_the_equals_sign {
+            let accept_encodings: &[&'static str] = &["identity;q= 0", "*;q= 0"];
+            to reads_no_weight {
+                equal(vec![("identity;q= 0", true), ("*;q= 0", true)])
+            }
+        }
+    }
+}

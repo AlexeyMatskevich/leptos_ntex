@@ -330,18 +330,40 @@ pub(crate) fn content_length_exceeds(req: &HttpRequest, limit: usize) -> bool {
     }
 }
 
-/// Parses an RFC 9110 §12.4.2 quality value: a finite number in `0.0..=1.0`.
-/// Returns `None` for anything malformed — non-numeric, out of range, or
-/// non-finite (`NaN`/`inf`) — so every caller can apply one uniform
-/// "malformed → field default" policy. Shared by the `Accept` (HTML) and
-/// `Accept-Encoding` parsers so the two cannot drift on how they treat a bad
-/// `q` (the range check also rejects `NaN`/`inf`, since neither compares
-/// inside `0.0..=1.0`).
-pub(crate) fn parse_qvalue(s: &str) -> Option<f32> {
-    s.trim()
-        .parse::<f32>()
-        .ok()
-        .filter(|q| (0.0..=1.0).contains(q))
+/// A weight of RFC 9110 §12.4.2, in thousandths: `0..=1000`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Qvalue(u16);
+
+impl Qvalue {
+    /// The weight `1`.
+    pub(crate) const ONE: Self = Self(1000);
+
+    /// The weight that `text` spells by the production of RFC 9110 §12.4.2,
+    /// `qvalue = ( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] )`, where
+    /// `DIGIT` is an ASCII digit; `None` for a `text` outside it, whitespace
+    /// around the number included.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let (integer, fraction) = text.split_once('.').unwrap_or((text, ""));
+        if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let thousandths = fraction
+            .bytes()
+            .chain(std::iter::repeat(b'0'))
+            .take(3)
+            .fold(0, |sum, digit| sum * 10 + u16::from(digit - b'0'));
+        match integer {
+            "0" => Some(Self(thousandths)),
+            "1" if thousandths == 0 => Some(Self::ONE),
+            _ => None,
+        }
+    }
+
+    /// Whether the weight is `0`, by which a client refuses the member that
+    /// carries it.
+    pub(crate) fn refuses(self) -> bool {
+        self.0 == 0
+    }
 }
 
 /// Upper bound on the buffer capacity reserved up-front from a declared
@@ -396,3 +418,7 @@ pub(crate) async fn collect_payload(
     }
     Ok(buf.freeze())
 }
+
+#[cfg(test)]
+#[path = "config_specs.rs"]
+mod specs;

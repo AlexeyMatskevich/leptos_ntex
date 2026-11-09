@@ -1,0 +1,11 @@
+about = "the digits of the fraction of a weight are read as a number without padding them to three, so 0.05 and 0.5 read as the same weight"
+spec = "src/files_specs.rs"
+target = "lib"
+fails = [
+    "files::specs::expect_the_preference_by_the_weight_of_brotli::when_the_weights_differ_in_thousandths::to_orders_by_the_thousandths_and_ties_equal_weights_to_brotli",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "            .chain(std::iter::repeat(b'0'))\n            .take(3)\n"
+replace = ""

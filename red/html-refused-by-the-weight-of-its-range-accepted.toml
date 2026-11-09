@@ -1,0 +1,11 @@
+about = "a weight of 0 of a text/html range is not taken for a refusal of HTML"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_html_acceptance_by_the_weight_of_its_range::to_refuses_html_at_a_weight_of_zero_and_accepts_it_above",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = ".is_none_or(|q| !q.refuses())"
+replace = ".is_none_or(|_| true)"

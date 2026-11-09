@@ -1,0 +1,12 @@
+about = "the name of a parameter of an Accept-Encoding member is trimmed before it is compared with q, so whitespace before its equals sign still names the weight"
+spec = "src/files_specs.rs"
+target = "lib"
+fails = [
+    "files::specs::expect_the_preference_by_a_q_with_whitespace_at_its_equals_sign::to_reads_no_weight_where_whitespace_precedes_the_equals_sign",
+    "files::specs::expect_the_identity_acceptance_by_a_q_with_whitespace_at_its_equals_sign::to_reads_no_weight_where_whitespace_precedes_the_equals_sign",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "                if name.eq_ignore_ascii_case(\"q\")\n"
+replace = "                if name.trim().eq_ignore_ascii_case(\"q\")\n"

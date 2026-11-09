@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::config::Qvalue;
 use crate::entry::{Admission, Refusal, Reply};
 use crate::environment::{AppContext, Environment, PageMethod};
 use crate::fs_boundary::{
@@ -237,14 +238,14 @@ impl Coding {
 struct AcceptedEncodings {
     /// Effective q-weight the client gave `br` — `Some` only when accepted
     /// (an explicit token or the `*` wildcard, with q > 0).
-    br: Option<f32>,
+    br: Option<Qvalue>,
     /// Effective q-weight the client gave `gzip` (same rules as `br`).
-    gzip: Option<f32>,
+    gzip: Option<Qvalue>,
     identity: bool,
     /// Adapter policy: an explicit identity weight competes with compressed
     /// codings. An unspecified weight leaves identity as a fallback, unless
     /// the wildcard excludes it with `*;q=0`.
-    identity_q: Option<f32>,
+    identity_q: Option<Qvalue>,
 }
 
 /// A precompressed sibling variant of a static file (`<file>.br` /
@@ -281,25 +282,23 @@ impl Precompressed {
     }
 }
 
-/// The accepted precompressed variants, most preferred first: ordered by the
-/// client's q-weight (RFC 9110 §12.4.2), descending — a client sending
-/// `gzip;q=1, br;q=0.1` gets gzip even though a brotli sibling exists. An
-/// equal weight tie-breaks to `br` before `gzip` (the smaller transfer).
-/// Refused (`q=0`) and unmentioned encodings are absent.
-fn precompressed_preference(encodings: AcceptedEncodings) -> Vec<Precompressed> {
-    let mut weighted: Vec<(f32, Precompressed)> = Vec::with_capacity(2);
+/// The accepted precompressed variants with their weights, most preferred
+/// first: ordered by the client's q-weight (RFC 9110 §12.4.2), descending — a
+/// client sending `gzip;q=1, br;q=0.1` gets gzip even though a brotli sibling
+/// exists. An equal weight tie-breaks to `br` before `gzip` (the smaller
+/// transfer). Refused (`q=0`) and unmentioned encodings are absent.
+fn precompressed_preference(encodings: AcceptedEncodings) -> Vec<(Precompressed, Qvalue)> {
+    let mut weighted = Vec::with_capacity(2);
     if let Some(q) = encodings.br {
-        weighted.push((q, Precompressed::Br));
+        weighted.push((Precompressed::Br, q));
     }
     if let Some(q) = encodings.gzip {
-        weighted.push((q, Precompressed::Gzip));
+        weighted.push((Precompressed::Gzip, q));
     }
     // Stable sort: on an equal q the push order above (br first) is the
-    // tie-break. Accepted weights are > 0.0 and never NaN (the parser only
-    // stores a finite q within 0..=1, and acceptance requires q > 0), so the
-    // `partial_cmp` fallback cannot fire.
-    weighted.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    weighted.into_iter().map(|(_, variant)| variant).collect()
+    // tie-break.
+    weighted.sort_by_key(|&(_, q)| std::cmp::Reverse(q));
+    weighted
 }
 
 fn accepted_encodings(req: &HttpRequest) -> AcceptedEncodings {
@@ -315,19 +314,13 @@ fn accepted_encodings(req: &HttpRequest) -> AcceptedEncodings {
         for item in value.split(',') {
             let mut parts = item.split(';').map(str::trim);
             let token = parts.next().unwrap_or_default();
-            let mut q = 1.0;
+            let mut q = Qvalue::ONE;
             for part in parts {
                 let Some((name, value)) = part.split_once('=') else {
                     continue;
                 };
-                // Accept only a valid qvalue (RFC 9110 §12.4.2: 0 to 1).
-                // Out-of-range (`q=2`), non-finite, and unparseable (`q=abc`)
-                // weights are all malformed alike and keep the default 1.0 —
-                // an invalid declaration must not outrank a valid one. The
-                // finite/range policy lives in the shared `parse_qvalue` so the
-                // `Accept` (HTML) parser cannot drift from this one.
-                if name.trim().eq_ignore_ascii_case("q")
-                    && let Some(parsed) = crate::config::parse_qvalue(value)
+                if name.eq_ignore_ascii_case("q")
+                    && let Some(parsed) = Qvalue::parse(value)
                 {
                     q = parsed;
                 }
@@ -346,9 +339,9 @@ fn accepted_encodings(req: &HttpRequest) -> AcceptedEncodings {
     }
 
     AcceptedEncodings {
-        br: br_q.or(wildcard_q).filter(|q| *q > 0.0),
-        gzip: gzip_q.or(wildcard_q).filter(|q| *q > 0.0),
-        identity: identity_q.map_or(wildcard_q != Some(0.0), |q| q > 0.0),
+        br: br_q.or(wildcard_q).filter(|q| !q.refuses()),
+        gzip: gzip_q.or(wildcard_q).filter(|q| !q.refuses()),
+        identity: identity_q.map_or(!wildcard_q.is_some_and(Qvalue::refuses), |q| !q.refuses()),
         identity_q,
     }
 }
@@ -539,12 +532,7 @@ fn chosen_sibling(
     located: &crate::fs_boundary::Located,
     accepted_encodings: AcceptedEncodings,
 ) -> Option<Asset> {
-    for variant in precompressed_preference(accepted_encodings) {
-        let weight = match variant {
-            Precompressed::Br => accepted_encodings.br,
-            Precompressed::Gzip => accepted_encodings.gzip,
-        }
-        .unwrap_or_default();
+    for (variant, weight) in precompressed_preference(accepted_encodings) {
         if accepted_encodings
             .identity_q
             .is_some_and(|identity| identity > weight)
@@ -952,8 +940,8 @@ mod tests {
     // direction); wildcard absent/accepted/refused/backfilling one missing
     // token; an unrelated token enabling neither (the case a `== "*"` →
     // `!= "*"` slip would wrongly route into the wildcard branch); token and
-    // `q` case-insensitivity; a malformed, out-of-range, or non-finite q
-    // falling back to 1.0; and the tokens spanning two header lines.
+    // `q` case-insensitivity; and the tokens spanning two header lines. The
+    // spellings of a weight are the tables of `files_specs.rs`.
     fn preference(accept_encoding: &[&str]) -> Vec<&'static str> {
         let mut req = ntex::web::test::TestRequest::default();
         for value in accept_encoding {
@@ -961,7 +949,7 @@ mod tests {
         }
         precompressed_preference(accepted_encodings(&req.to_http_request()))
             .into_iter()
-            .map(Precompressed::header_value)
+            .map(|(variant, _)| variant.header_value())
             .collect()
     }
 
@@ -1048,22 +1036,6 @@ mod tests {
                 to honours_the_uppercase_q_name { equal(vec!["br", "gzip"]) }
             }
         }
-        expect(preference(accept_encoding)) as the_malformed_encoding_quality {
-            let accept_encoding: &[&str] = &["gzip;q=abc, br;q=0.5"];
-            to treats_the_malformed_q_as_full_weight { equal(vec!["gzip", "br"]) }
-            when the_q_value_is_out_of_range {
-                let accept_encoding: &[&str] = &["gzip;q=2, br;q=1"];
-                to treats_it_as_malformed_and_ties_at_full_weight {
-                    equal(vec!["br", "gzip"])
-                }
-            }
-            when the_q_value_is_not_finite {
-                let accept_encoding: &[&str] = &["gzip;q=nan, br;q=0.5"];
-                to treats_it_as_malformed_and_keeps_full_weight {
-                    equal(vec!["gzip", "br"])
-                }
-            }
-        }
         expect(preference(accept_encoding)) as the_repeated_encoding_token {
             let accept_encoding: &[&str] = &["br;q=0.9, br;q=0"];
             to takes_the_last_weight_and_refuses { equal(Vec::<&str>::new()) }
@@ -1102,7 +1074,7 @@ mod tests {
         }
         precompressed_preference(accepted_encodings(&req.to_http_request()))
             .into_iter()
-            .map(Precompressed::header_value)
+            .map(|(variant, _)| variant.header_value())
             .collect()
     }
 

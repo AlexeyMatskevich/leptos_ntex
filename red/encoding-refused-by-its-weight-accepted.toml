@@ -1,0 +1,13 @@
+about = "a weight of 0 of br, gzip or the wildcard is not taken for a refusal of the precompressed encoding"
+spec = "src/files_specs.rs"
+target = "lib"
+fails = [
+    "files::specs::expect_the_preference_by_the_weight_of_brotli::to_refuses_brotli_at_a_weight_of_zero",
+    "files::specs::expect_the_preference_by_the_weight_of_gzip::to_refuses_gzip_at_a_weight_of_zero",
+    "files::specs::expect_the_preference_by_the_weight_of_the_wildcard::to_refuses_both_at_a_weight_of_zero",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "        br: br_q.or(wildcard_q).filter(|q| !q.refuses()),\n        gzip: gzip_q.or(wildcard_q).filter(|q| !q.refuses()),\n"
+replace = "        br: br_q.or(wildcard_q),\n        gzip: gzip_q.or(wildcard_q),\n"

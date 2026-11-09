@@ -1,0 +1,11 @@
+about = "a wildcard of weight 0 in Accept-Encoding without an identity member counts as accepting the identity encoding"
+spec = "src/files_specs.rs"
+target = "lib"
+fails = [
+    "files::specs::expect_the_identity_acceptance_by_its_weight::to_refuses_identity_at_a_weight_of_zero",
+]
+
+[[edit]]
+file = "src/files.rs"
+find = "identity_q.map_or(!wildcard_q.is_some_and(Qvalue::refuses), |q| !q.refuses())"
+replace = "identity_q.map_or(true, |q| !q.refuses())"

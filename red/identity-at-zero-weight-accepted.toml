@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "identity: identity_q.map_or(wildcard_q != Some(0.0), |q| q > 0.0),"
-replace = "identity: identity_q.map_or(wildcard_q != Some(0.0), |q| q >= 0.0),"
+find = "identity: identity_q.map_or(!wildcard_q.is_some_and(Qvalue::refuses), |q| !q.refuses()),"
+replace = "identity: identity_q.map_or(!wildcard_q.is_some_and(Qvalue::refuses), |_| true),"

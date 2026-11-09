@@ -1007,6 +1007,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Accept: text/html`, `Referer: http://example.test:8080/form` and the lines
   `Host: example.test:8080` and `Host: other.test`, 0.8.0 kept the `302` of the
   form redirect.
+- Read the weights `q=-0`, `q=+0`, `q=0e9`, `q=.0` and `q=0.0000` of a
+  `text/html` range of `Accept` in `redirect` and of a `br`, `gzip`,
+  `identity` or `*` member of `Accept-Encoding` as no weight, since they are
+  outside the `qvalue` production of RFC 9110 §12.4.2. The parameters `q =0`
+  and `q= 0` of a `br`, `gzip`, `identity` or `*` member of `Accept-Encoding`
+  are read as no weight. 0.8.0 read each of these as the weight 0, which
+  refuses the range or the member.
 
 ### Changed
 

@@ -520,15 +520,9 @@ pub(crate) fn accept_header_includes_html(accept: &str) -> bool {
         if media.type_() != mime::TEXT || media.subtype() != mime::HTML {
             return false;
         }
-        // Honour an explicit `q=0`, which means the client refuses HTML. A
-        // MALFORMED `q` (non-numeric, negative, > 1, `NaN`/`inf`) is not a
-        // valid refusal, so it defaults to accepting — the same
-        // "malformed → field default" policy the `Accept-Encoding` parser
-        // applies, via the shared `parse_qvalue`.
+        // A `q` in which `Qvalue::parse` reads no weight counts as no `q`.
         match media.get_param("q") {
-            Some(q) => crate::config::parse_qvalue(q.as_str())
-                .map(|w| w > 0.0)
-                .unwrap_or(true),
+            Some(q) => crate::config::Qvalue::parse(q.as_str()).is_none_or(|q| !q.refuses()),
             None => true,
         }
     })
@@ -608,9 +602,10 @@ mod tests {
 
     // ----- HTML-navigation heuristic: selected characteristic states ----
     // Domain-walk of a type-poor `&str -> bool`: the media range parses or
-    // not, its type/subtype is text/html or not, the `q` quality is
-    // absent / positive / zero / unparseable, and HTML may appear among
-    // several comma-separated ranges. Every leaf below is the behaviour
+    // not, its type/subtype is text/html or not, the `q` weight is absent
+    // or zero (the spellings of a weight are the table of
+    // `response_specs.rs`), and HTML may appear among several
+    // comma-separated ranges. Every leaf below is the behaviour
     // derived from this helper's navigation contract, not full content negotiation.
     lets_expect! {
         expect(accept_header_includes_html(accept)) as html_acceptance {
@@ -621,26 +616,6 @@ mod tests {
             when the_html_range_carries_a_charset {
                 let accept = "text/html; charset=utf-8";
                 to accepts_html { be_true }
-            }
-
-            when the_html_range_has_a_positive_quality {
-                let accept = "text/html;q=0.1";
-                to accepts_html { be_true }
-            }
-
-            when the_html_quality_is_zero {
-                let accept = "text/html;q=0";
-                to does_not_accept_html { be_false }
-
-                when the_zero_quality_is_written_as_a_decimal {
-                    let accept = "text/html;q=0.0";
-                    to does_not_accept_html { be_false }
-                }
-            }
-
-            when the_quality_value_is_unparseable {
-                let accept = "text/html;q=not-a-number";
-                to treats_an_unparseable_quality_as_accepting { be_true }
             }
 
             when html_appears_among_several_ranges {
@@ -695,31 +670,6 @@ mod tests {
             when a_trailing_comma_leaves_an_empty_range {
                 let accept = "text/html,";
                 to ignores_the_empty_range_and_accepts_html { be_true }
-            }
-
-            // A negative `q` is outside the RFC 0..=1 range, i.e. MALFORMED —
-            // it is not a valid `q=0` refusal, so it defaults to accepting
-            // (the shared `parse_qvalue` policy), exactly like the unparseable
-            // case above. The out-of-range-high, finite-max, and non-finite
-            // siblings pin the rest of that boundary.
-            when the_quality_is_negative {
-                let accept = "text/html;q=-0.5";
-                to treats_an_out_of_range_quality_as_accepting { be_true }
-            }
-
-            when the_quality_is_above_the_maximum {
-                let accept = "text/html;q=2";
-                to treats_an_out_of_range_quality_as_accepting { be_true }
-            }
-
-            when the_quality_is_exactly_the_maximum {
-                let accept = "text/html;q=1";
-                to accepts_html { be_true }
-            }
-
-            when the_quality_is_not_a_finite_number {
-                let accept = "text/html;q=nan";
-                to treats_a_non_finite_quality_as_accepting { be_true }
             }
 
             when the_accept_header_is_empty {
@@ -911,3 +861,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "response_specs.rs"]
+mod specs;

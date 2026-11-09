@@ -1,0 +1,20 @@
+about = "the text before the first dot is checked only in a spelling of the weight 1, so another text whose fraction is up to three ASCII digits reads as the weight of that fraction, below 1"
+spec = "src/config_specs.rs"
+target = "lib"
+fails = [
+    "config::specs::expect_the_weight_of_a_spelling::when_the_number_has_a_sign::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_the_number_has_an_exponent::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_the_number_has_no_integer_digit::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_the_number_has_more_than_one_integer_digit::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_the_number_is_above_one::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_the_text_is_a_word::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_whitespace_surrounds_the_number::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_the_number_is_quoted::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_the_text_is_another_notation::to_reads_no_weight",
+    "config::specs::expect_the_weight_of_a_spelling::when_a_digit_is_not_ascii::to_reads_no_weight",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "            _ => None,\n        }\n"
+replace = "            _ => Some(Self(thousandths)),\n        }\n"

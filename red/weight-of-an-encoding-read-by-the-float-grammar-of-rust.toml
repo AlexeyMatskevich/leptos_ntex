@@ -1,0 +1,16 @@
+about = "a weight is read as a Rust f32 of the trimmed text within 0..=1, so the float grammar of Rust stands for the qvalue grammar"
+spec = "src/files_specs.rs"
+target = "lib"
+fails = [
+    "files::specs::expect_the_preference_by_the_weight_of_brotli::when_the_weight_of_brotli_is_outside_the_qvalue_grammar::to_weighs_brotli_as_without_a_weight",
+    "files::specs::expect_the_preference_by_the_weight_of_gzip::when_the_weight_of_gzip_is_outside_the_qvalue_grammar::to_weighs_gzip_as_without_a_weight",
+    "files::specs::expect_the_preference_by_the_weight_of_the_wildcard::when_the_weight_of_the_wildcard_is_outside_the_qvalue_grammar::to_accepts_both_as_without_a_weight",
+    "files::specs::expect_the_identity_acceptance_by_its_weight::when_the_weight_is_outside_the_qvalue_grammar::to_accepts_identity_as_without_a_weight",
+    "files::specs::expect_the_preference_by_a_q_with_whitespace_at_its_equals_sign::when_whitespace_follows_the_equals_sign::to_reads_no_weight",
+    "files::specs::expect_the_identity_acceptance_by_a_q_with_whitespace_at_its_equals_sign::when_whitespace_follows_the_equals_sign::to_reads_no_weight",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "        let (integer, fraction) = text.split_once('.').unwrap_or((text, \"\"));\n        if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {\n            return None;\n        }\n        let thousandths = fraction\n            .bytes()\n            .chain(std::iter::repeat(b'0'))\n            .take(3)\n            .fold(0, |sum, digit| sum * 10 + u16::from(digit - b'0'));\n        match integer {\n            \"0\" => Some(Self(thousandths)),\n            \"1\" if thousandths == 0 => Some(Self::ONE),\n            _ => None,\n        }\n"
+replace = "        text.trim()\n            .parse::<f32>()\n            .ok()\n            .filter(|q| (0.0..=1.0).contains(q))\n            .map(|q| Self((q * 1000.0).round() as u16))\n"

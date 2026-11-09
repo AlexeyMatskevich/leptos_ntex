@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "weighted.sort_by(|a, b| b.0.partial_cmp(&a.0)"
-replace = "weighted.sort_by(|a, b| a.0.partial_cmp(&b.0)"
+find = "weighted.sort_by_key(|&(_, q)| std::cmp::Reverse(q));"
+replace = "weighted.sort_by_key(|&(_, q)| q);"

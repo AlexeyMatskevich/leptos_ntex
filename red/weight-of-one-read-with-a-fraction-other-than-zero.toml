@@ -1,0 +1,11 @@
+about = "the integer part 1 takes any fraction of up to three digits, so 1.001 to 1.999 read as weights above 1"
+spec = "src/config_specs.rs"
+target = "lib"
+fails = [
+    "config::specs::expect_the_weight_of_a_spelling::when_the_number_is_above_one::to_reads_no_weight",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "            \"1\" if thousandths == 0 => Some(Self::ONE),\n"
+replace = "            \"1\" => Some(Self(1000 + thousandths)),\n"
