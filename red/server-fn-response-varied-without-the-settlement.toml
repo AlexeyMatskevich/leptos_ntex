@@ -1,0 +1,13 @@
+about = "ChainOutput::selected_by gives Accept also without the mark of the settlement of the form redirect, so the handlers of the adapter name Accept in the Vary of a response without Vary that the middleware of the function answers with or puts in place of the response of the function"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_answers_in_place_of_the_function::to_names_no_field",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_replaces_the_response_of_the_function::to_names_no_field",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_replaces_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_the_origin::to_names_no_field",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "            None => &[],\n            Some(FormRedirectRead { referer: false }) => &[Selector::Accept],\n"
+replace = "            None | Some(FormRedirectRead { referer: false }) => &[Selector::Accept],\n"

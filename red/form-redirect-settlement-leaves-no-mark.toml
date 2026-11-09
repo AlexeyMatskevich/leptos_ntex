@@ -1,0 +1,14 @@
+about = "the settlement of the form redirect leaves no mark on the response of a server function"
+spec = "src/server_fn/handlers_redirect_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::redirect_specs::expect_the_mark_of_a_settled_response::to_tells_that_no_redirect_was_set",
+    "server_fn::handlers::redirect_specs::expect_the_mark_of_a_settled_response::when_it_was_redirected_to_another_origin::to_tells_that_the_redirect_was_set",
+    "server_fn::handlers::redirect_specs::expect_the_mark_of_a_settled_response::when_it_was_redirected_to_the_origin_of_the_request::to_tells_that_the_redirect_was_set",
+    "server_fn::handlers::redirect_specs::expect_the_mark_of_a_settled_response::when_it_was_redirected_twice::to_tells_that_the_redirect_was_set",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    response.0.extensions_mut().insert(FormRedirectRead {\n        referer: redirected.is_some(),\n    });\n"
+replace = ""

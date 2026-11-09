@@ -1,0 +1,17 @@
+about = "the settlement of the form redirect marks a response that carried a redirect as one without it, so the handlers of the adapter add no Referer to the Vary of the response of a server function whose form redirect was set"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::when_registration_is_per_path::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::when_the_html_range_has_the_weight_zero::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::when_the_referer_has_another_origin::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::when_the_referer_has_the_origin_of_the_request::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_accept_contains_text_html::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::to_names_accept_and_referer",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "        referer: redirected.is_some(),\n"
+replace = "        referer: false,\n"

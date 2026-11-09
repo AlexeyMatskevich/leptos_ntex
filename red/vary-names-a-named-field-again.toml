@@ -1,0 +1,18 @@
+about = "vary appends the name of its selector also when a line of Vary already names it, in any case, or is *"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_vary_of_a_reply_named_by_each_selector::when_a_wildcard_vary_is_present::to_keeps_the_wildcard_alone",
+    "entry::reply::specs::expect_the_vary_of_a_reply_named_by_each_selector::when_the_selector_is_named_in_lower_case::to_keeps_that_name_alone",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::when_the_application_named_every_field::to_keeps_the_wildcard_alone",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::when_the_application_named_islands_router::to_names_it_once",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::when_the_application_named_islands_router_in_lower_case::to_names_it_once_as_the_application_did",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_the_application_named_every_field::to_keeps_the_wildcard_alone",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_the_application_named_accept_in_lower_case::to_names_it_once_as_the_application_did",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::when_the_application_named_accept::to_names_accept_once_and_referer_after_it",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            value == \"*\" || value.eq_ignore_ascii_case(selector.name())\n"
+replace = "            value == \"\\u{0}\"\n"

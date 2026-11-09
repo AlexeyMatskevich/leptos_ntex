@@ -1,0 +1,11 @@
+about = "the settlement of the form redirect writes Accept into the Vary of the response of a server function, so the service of get_server_fn_service that a handler of the application runs names it too"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_service_is_run_by_the_applications_own_handler::to_names_no_field",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let Some(Redirected { replaced }) = redirected else {\n"
+replace = "    response\n        .0\n        .headers_mut()\n        .append(header::VARY, HeaderValue::from_static(\"Accept\"));\n    let Some(Redirected { replaced }) = redirected else {\n"

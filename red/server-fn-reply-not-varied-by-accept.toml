@@ -1,0 +1,15 @@
+about = "the settlement of the form redirect leaves no mark on the response of a server function, so its reply adds neither Accept nor Referer to its Vary"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::to_names_accept",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_the_application_named_referer::to_names_accept_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::to_names_accept_and_referer",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::when_the_application_named_accept::to_names_accept_once_and_referer_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::when_the_application_named_another_field::to_names_accept_and_referer_after_it",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    response.0.extensions_mut().insert(FormRedirectRead {\n        referer: redirected.is_some(),\n    });\n"
+replace = ""

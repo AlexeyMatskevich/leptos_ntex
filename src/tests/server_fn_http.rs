@@ -1461,6 +1461,143 @@ lets_expect! {
     expect(listed_paths()) as server_function_listing { to include_both_registered_methods { equal((true, true)) } }
 }
 
+/// The members of the `Vary` lines of a response, in their order, are
+/// `expected`.
+fn have_vary(expected: &'static [&'static str]) -> impl Fn(&ResponseSnapshot) -> AssertionResult {
+    move |response| {
+        let members = response
+            .headers
+            .get_all(header::VARY)
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(|member| member.trim().to_owned())
+            .collect::<Vec<_>>();
+        equal(
+            expected
+                .iter()
+                .map(|member| (*member).to_owned())
+                .collect::<Vec<_>>(),
+        )(&members)
+    }
+}
+
+/// A `GET` call of [`EchoNameGet`] with an `Accept` field line for each of
+/// `accept`, in their order, and `referer`, if any, as its `Referer`.
+fn get_spec(accept: &'static [&'static str], referer: Option<&'static str>) -> RequestSpec {
+    RequestSpec {
+        uri: format!("{}?name=Alice", EchoNameGet::PATH),
+        method: Method::GET,
+        body: String::new(),
+        accept: accept.to_vec(),
+        referer,
+        ..Default::default()
+    }
+}
+
+lets_expect! {
+    expect(run_ntex(served(spec, registration))) as the_vary_of_the_response_of_a_server_function {
+        let accept: &'static [&'static str] = &["application/json"];
+        let referer: Option<&'static str> = None;
+        let spec = get_spec(accept, referer);
+        let registration = Registration::Mounted(Mount::CatchAll);
+
+        to names_accept { have_vary(&["Accept"]) }
+
+        when the_request_has_no_accept {
+            let accept: &'static [&'static str] = &[];
+            to names_accept { have_vary(&["Accept"]) }
+        }
+
+        when the_accept_names_html_in_upper_case {
+            let accept: &'static [&'static str] = &["TEXT/HTML"];
+            let referer = Some("http://example.test:8080/form");
+            to names_accept { have_vary(&["Accept"]) }
+        }
+
+        when the_accept_contains_text_html {
+            let accept: &'static [&'static str] = &["text/html"];
+
+            to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+
+            when the_referer_has_the_origin_of_the_request {
+                let referer = Some("http://example.test:8080/form");
+                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+            }
+
+            when the_referer_has_another_origin {
+                let referer = Some("http://other.test/form");
+                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+            }
+
+            when the_html_range_has_the_weight_zero {
+                let accept: &'static [&'static str] = &["text/html;q=0"];
+                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+            }
+
+            when registration_is_per_path {
+                let registration = Registration::Mounted(Mount::PerPathConfig);
+                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+            }
+        }
+
+        when registration_is_per_path {
+            let registration = Registration::Mounted(Mount::PerPathConfig);
+            to names_accept { have_vary(&["Accept"]) }
+        }
+
+        when registration_is_per_path_on_the_app {
+            let registration = Registration::Mounted(Mount::PerPathApp);
+            to names_accept { have_vary(&["Accept"]) }
+        }
+    }
+
+    expect(run_ntex(served(spec, registration))) as the_vary_of_the_response_of_a_server_function_to_a_post {
+        let spec = form_spec("application/json", None, false);
+        let registration = Registration::Mounted(Mount::CatchAll);
+
+        to names_accept { have_vary(&["Accept"]) }
+
+        when the_accept_contains_text_html {
+            let spec = form_spec("text/html", None, false);
+            to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+        }
+
+        when the_function_fails {
+            let spec = form_spec("application/json", None, true);
+            to names_accept { have_vary(&["Accept"]) }
+        }
+
+        when the_service_is_run_by_the_applications_own_handler {
+            let registration = Registration::OwnHandler;
+            let spec = form_spec("text/html", Some("http://example.test:8080/form"), false);
+            to names_no_field { have_vary(&[]) }
+        }
+
+        when the_middleware_replaces_the_response_of_the_function {
+            let spec = answered_spec(Answer::Replaces, None);
+            to names_no_field { have_vary(&[]) }
+            when the_request_is_a_form_post_of_a_page_of_the_origin {
+                let spec = answered_spec(Answer::Replaces, Some("http://example.test:8080/form"));
+                to names_no_field { have_vary(&[]) }
+            }
+        }
+
+        when the_middleware_answers_in_place_of_the_function {
+            let spec = answered_spec(Answer::RedirectsToAnotherOrigin, None);
+            to names_no_field { have_vary(&[]) }
+        }
+
+        when the_middleware_redirects_the_response_of_the_function {
+            let spec = answered_spec(Answer::RedirectsItsResponse, None);
+            to names_accept { have_vary(&["Accept"]) }
+            when the_request_is_a_form_post_of_a_page_of_another_origin {
+                let spec = answered_spec(Answer::RedirectsItsResponse, Some("http://other.test/form"));
+                to names_accept_and_referer { have_vary(&["Accept", "Referer"]) }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Rejection {
     MissingUpgrade,

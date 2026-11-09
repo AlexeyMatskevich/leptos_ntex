@@ -37,7 +37,7 @@ use fields::{FieldClass, FieldRule, field_rule, merge};
 #[cfg(test)]
 pub(crate) use reply::UnreadBodyIdle;
 pub(crate) use reply::{
-    BodyFailed, Reply, RequestBody, forbids_content, switching_fields, terminating,
+    BodyFailed, Reply, RequestBody, Selector, forbids_content, switching_fields, terminating, vary,
 };
 
 use crate::files::{Coding, FileRefusal};

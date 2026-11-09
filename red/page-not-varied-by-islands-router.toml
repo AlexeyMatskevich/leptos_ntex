@@ -1,0 +1,12 @@
+about = "selected_by gives no field for the content of a page, so the reply of a page rendered with the islands-router feature adds no Islands-Router to its Vary"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::to_names_islands_router",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::when_the_application_named_another_field::to_names_islands_router_after_it",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "        Content::Page(body) => return body.selected_by(),\n"
+replace = "        Content::Page(_) => return &[],\n"

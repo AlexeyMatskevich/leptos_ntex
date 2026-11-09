@@ -232,12 +232,19 @@ fn resolve(
     (refusal.response(req), Authorship::Refused, selectors)
 }
 
-/// A header field of a request by which the content of a [`Reply`] was
-/// selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Selector {
-    /// `Accept-Encoding`.
-    AcceptEncoding,
+enumerated! {
+    /// A header field of a request by which the content of a response was
+    /// selected.
+    pub(crate) enum Selector {
+        /// `Accept-Encoding`.
+        AcceptEncoding,
+        /// `Islands-Router`.
+        IslandsRouter,
+        /// `Accept`.
+        Accept,
+        /// `Referer`.
+        Referer,
+    }
 }
 
 impl Selector {
@@ -245,25 +252,28 @@ impl Selector {
     fn name(self) -> &'static str {
         match self {
             Self::AcceptEncoding => "Accept-Encoding",
+            Self::IslandsRouter => "Islands-Router",
+            Self::Accept => "Accept",
+            Self::Referer => "Referer",
         }
     }
 }
 
-/// The fields of the request by which `content` was selected: of a stored
+/// The fields of the request by which `content` was selected: of a page,
+/// those of [`PageBody::selected_by`]; of what the chain of a server
+/// function returned, those of [`ChainOutput::selected_by`]; of a stored
 /// file, or of a refusal of the evaluation of one, that `Accept-Encoding`
 /// selected among the files stored for its path, and of
 /// [`Refusal::NotAcceptable`](super::Refusal::NotAcceptable),
 /// `Accept-Encoding`; of other content, none.
 fn selected_by(content: &Content) -> &'static [Selector] {
     let coding = match content {
+        Content::Page(body) => return body.selected_by(),
+        Content::ServerFn(output) => return output.selected_by(),
         Content::Stored(served) => served.coding(),
         Content::Refused(super::Refusal::File { coding, .. }) => *coding,
         Content::Refused(super::Refusal::NotAcceptable) => return &[Selector::AcceptEncoding],
-        Content::Page(_)
-        | Content::Inline(_)
-        | Content::ServerFn(_)
-        | Content::Refused(_)
-        | Content::Detached => return &[],
+        Content::Inline(_) | Content::Refused(_) | Content::Detached => return &[],
     };
     if coding.negotiated() {
         &[Selector::AcceptEncoding]
@@ -274,7 +284,7 @@ fn selected_by(content: &Content) -> &'static [Selector] {
 
 /// Names `selector` in the `Vary` of `headers`, unless a line of `Vary`
 /// there already names it, in any case, or is `*`.
-fn vary(headers: &mut HeaderMap, selector: Selector) {
+pub(crate) fn vary(headers: &mut HeaderMap, selector: Selector) {
     let named = headers
         .get_all(header::VARY)
         .filter_map(|value| value.to_str().ok())

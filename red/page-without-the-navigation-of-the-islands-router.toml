@@ -1,4 +1,4 @@
-about = "render::page renders every page in an Environment::Page without a navigation of the islands router, whatever the header Islands-Router of its request"
+about = "the selection of a page is no navigation of the islands router, whatever the header Islands-Router of its request, so render::page renders every page in an Environment::Page without one"
 spec = "src/tests/environment.rs"
 target = "lib"
 fails = [
@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/render.rs"
-find = "    let islands_navigation =\n        cfg!(feature = \"islands-router\") && entered.http().headers().contains_key(\"Islands-Router\");\n"
-replace = "    let islands_navigation = false;\n"
+find = "            islands_navigation: cfg!(feature = \"islands-router\")\n                && headers.contains_key(\"Islands-Router\"),\n"
+replace = "            islands_navigation: false,\n"

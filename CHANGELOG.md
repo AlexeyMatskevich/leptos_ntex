@@ -1014,6 +1014,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `q= 0` of a `br`, `gzip`, `identity` or `*` member of `Accept-Encoding`
   are read as no weight. 0.8.0 read each of these as the weight 0, which
   refuses the range or the member.
+- Name fields of the request in `Vary`: with the `islands-router` feature,
+  `Islands-Router` in the response of each page that the adapter renders for
+  the request, other than the page of a static route, whether or not the
+  request carries that field; `Accept` in the response of the service of its
+  own around a server function, which the section "Form redirect" of the
+  rustdoc of `get_server_fn_service` names, when a server-function handler
+  of the adapter sends that response, and `Referer` too when that service
+  settled a redirect of `Res::redirect` on it; and `Accept` in the
+  `ResponseOptions` whose `Location` `redirect` sets. 0.8.0 named none of
+  them.
 
 ### Changed
 

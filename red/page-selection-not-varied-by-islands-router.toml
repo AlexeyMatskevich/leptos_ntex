@@ -1,0 +1,16 @@
+about = "the selection of a page names no field of the request, so the adapter adds no Islands-Router to the Vary of the pages of the routes of LeptosRoutes and of the shell of file_and_error_handler with the islands-router feature"
+spec = "src/render_specs.rs"
+target = "lib"
+fails = [
+    "render::specs::expect_the_selection_of_a_page_with_the_islands_router::to_is_no_navigation_selected_by_islands_router",
+    "render::specs::expect_the_selection_of_a_page_with_the_islands_router::when_the_islands_router_header_is_present::to_is_a_navigation_selected_by_islands_router",
+    "render::specs::expect_the_vary_of_a_page_with_the_islands_router::to_names_islands_router",
+    "render::specs::expect_the_vary_of_a_page_with_the_islands_router::when_it_is_the_shell_of_the_file_fallback::to_names_islands_router",
+    "render::specs::expect_the_vary_of_a_page_with_the_islands_router::when_it_is_the_shell_of_the_file_fallback::when_the_islands_router_header_is_present::to_names_islands_router",
+    "render::specs::expect_the_vary_of_a_page_with_the_islands_router::when_the_islands_router_header_is_present::to_names_islands_router",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "            &[Selector::IslandsRouter]\n        } else {\n"
+replace = "            &[]\n        } else {\n"

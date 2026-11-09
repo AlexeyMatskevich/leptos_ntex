@@ -1,0 +1,12 @@
+about = "ChainOutput::selected_by gives Accept also without the mark of the settlement of the form redirect"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_not_settled::to_names_no_field",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_not_settled::when_the_application_named_another_field::to_names_only_that_field",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "            None => &[],\n            Some(FormRedirectRead { referer: false }) => &[Selector::Accept],\n"
+replace = "            None | Some(FormRedirectRead { referer: false }) => &[Selector::Accept],\n"

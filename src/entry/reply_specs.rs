@@ -1,6 +1,7 @@
 use super::*;
 use crate::entry::RefusalKind;
 use crate::files::{Coding, FileRefusal, Precompressed};
+use crate::render::PageSelection;
 use crate::tests::support::{
     self,
     collection::contain_exactly,
@@ -156,10 +157,13 @@ async fn head_reply_of_a_life(poll: bool) -> Lifetime {
     .expect("the life runs");
     let polls = Rc::new(Cell::new(0));
     let dropped = Rc::new(RefCell::new(None));
-    let body = PageBody::of(Producer {
-        polls: polls.clone(),
-        dropped: dropped.clone(),
-    });
+    let body = PageBody::of(
+        Producer {
+            polls: polls.clone(),
+            dropped: dropped.clone(),
+        },
+        PageSelection::of(&HeaderMap::new()),
+    );
     let request = ntex::web::test::TestRequest::default()
         .method(Method::HEAD)
         .to_http_request();
@@ -1225,6 +1229,156 @@ lets_expect! {
     }
 }
 
+/// Parts that set `Vary` to `context`, when it is set.
+fn parts_with_vary(context: Option<&'static str>) -> ResponseParts {
+    let mut parts = ResponseParts::default();
+    if let Some(context) = context {
+        parts.insert_header(header::VARY, HeaderValue::from_static(context));
+    }
+    parts
+}
+
+/// The members of the `Vary` of the response that [`Reply::finish`] gives
+/// for a page rendered for a request without `Islands-Router`, after parts
+/// that set `Vary` to `context`, when it is set, in the order in which the
+/// response sends them.
+fn vary_of_a_page(context: Option<&'static str>) -> Vec<String> {
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let page = PageBody::of(
+        futures::stream::empty(),
+        PageSelection::of(&HeaderMap::new()),
+    );
+    let response = Reply::page(page, parts_with_vary(context)).finish(&request, no_body(&request));
+    vary_members(&response)
+}
+
+#[cfg(feature = "islands-router")]
+lets_expect! {
+    expect(vary_of_a_page(context)) as the_vary_of_the_reply_of_a_page_with_the_islands_router {
+        let context = None;
+
+        to names_islands_router { equal(vec!["Islands-Router".to_owned()]) }
+
+        when the_application_named_islands_router {
+            let context = Some("Islands-Router");
+            to names_it_once { equal(vec!["Islands-Router".to_owned()]) }
+        }
+
+        when the_application_named_islands_router_in_lower_case {
+            let context = Some("islands-router");
+            to names_it_once_as_the_application_did { equal(vec!["islands-router".to_owned()]) }
+        }
+
+        when the_application_named_another_field {
+            let context = Some("Origin");
+            to names_islands_router_after_it { equal(vec!["Origin".to_owned(), "Islands-Router".to_owned()]) }
+        }
+
+        when the_application_named_every_field {
+            let context = Some("*");
+            to keeps_the_wildcard_alone { equal(vec!["*".to_owned()]) }
+        }
+    }
+}
+
+#[cfg(not(feature = "islands-router"))]
+lets_expect! {
+    expect(vary_of_a_page(context)) as the_vary_of_the_reply_of_a_page_without_the_islands_router {
+        let context = None;
+
+        to names_no_field { equal(Vec::<String>::new()) }
+
+        when the_application_named_another_field {
+            let context = Some("Origin");
+            to names_only_that_field { equal(vec!["Origin".to_owned()]) }
+        }
+    }
+}
+
+/// How the response of the chain of a server function reached
+/// [`Reply::server_fn`].
+#[derive(Clone, Copy, Debug)]
+enum Chained {
+    /// Without a settlement of its form redirect, as a middleware answers.
+    Unsettled,
+    /// Settled, without a redirect of `Res::redirect`.
+    Settled,
+    /// Settled, after `Res::redirect` to a path.
+    SettledRedirect,
+}
+
+/// The members of the `Vary` of the response that [`Reply::finish`] gives
+/// for a `200` that the chain of a server function returned as `chained`
+/// says, after parts that set `Vary` to `context`, when it is set, in the
+/// order in which the response sends them.
+fn vary_of_a_server_fn(chained: Chained, context: Option<&'static str>) -> Vec<String> {
+    use server_fn::response::Res;
+    let request = ntex::web::test::TestRequest::default().to_http_request();
+    let mut response = crate::NtexServerResponse::from(HttpResponse::Ok().finish());
+    if let Chained::SettledRedirect = chained {
+        response.redirect("/next");
+    }
+    let settled_for = match chained {
+        Chained::Unsettled => None,
+        Chained::Settled | Chained::SettledRedirect => Some(&request),
+    };
+    let output = crate::server_fn::handlers::ChainOutput::of(response, settled_for);
+    let response = Reply::server_fn(output, Some(parts_with_vary(context)))
+        .finish(&request, no_body(&request));
+    vary_members(&response)
+}
+
+lets_expect! {
+    expect(vary_of_a_server_fn(chained, context)) as the_vary_of_the_reply_of_a_server_function {
+        let chained = Chained::Settled;
+        let context = None;
+
+        to names_accept { equal(vec!["Accept".to_owned()]) }
+
+        when the_application_named_accept_in_lower_case {
+            let context = Some("accept");
+            to names_it_once_as_the_application_did { equal(vec!["accept".to_owned()]) }
+        }
+
+        when the_application_named_referer {
+            let context = Some("Referer");
+            to names_accept_after_it { equal(vec!["Referer".to_owned(), "Accept".to_owned()]) }
+        }
+
+        when the_application_named_every_field {
+            let context = Some("*");
+            to keeps_the_wildcard_alone { equal(vec!["*".to_owned()]) }
+        }
+
+        when its_form_redirect_was_set {
+            let chained = Chained::SettledRedirect;
+
+            to names_accept_and_referer { equal(vec!["Accept".to_owned(), "Referer".to_owned()]) }
+
+            when the_application_named_accept {
+                let context = Some("Accept");
+                to names_accept_once_and_referer_after_it { equal(vec!["Accept".to_owned(), "Referer".to_owned()]) }
+            }
+
+            when the_application_named_another_field {
+                let context = Some("Origin");
+                to names_accept_and_referer_after_it { equal(vec!["Origin".to_owned(), "Accept".to_owned(), "Referer".to_owned()]) }
+            }
+        }
+
+        when its_form_redirect_was_not_settled {
+            let chained = Chained::Unsettled;
+
+            to names_no_field { equal(Vec::<String>::new()) }
+
+            when the_application_named_another_field {
+                let context = Some("Origin");
+                to names_only_that_field { equal(vec!["Origin".to_owned()]) }
+            }
+        }
+    }
+}
+
 /// The status, the number of header fields and the body size of the
 /// response that [`Reply::finish`] gives for [`Reply::detached`].
 fn detached_response() -> (u16, usize, BodySize) {
@@ -1337,6 +1491,125 @@ lets_expect! {
     }
 }
 
+/// The `Vary` lines of a response before [`vary`] names a [`Selector`] in
+/// them.
+#[derive(Clone, Copy, Debug)]
+enum Lines {
+    /// No line.
+    None,
+    /// One line with the name of the selector in lower case.
+    ItsNameInLowerCase,
+    /// One line `*`.
+    Wildcard,
+    /// One line `Origin`.
+    AnotherField,
+}
+
+/// Each [`Selector`], with its name as [`vary`] writes it and in lower
+/// case.
+const SELECTOR_NAMES: [(super::Selector, &str, &str); 4] = [
+    (
+        super::Selector::AcceptEncoding,
+        "Accept-Encoding",
+        "accept-encoding",
+    ),
+    (
+        super::Selector::IslandsRouter,
+        "Islands-Router",
+        "islands-router",
+    ),
+    (super::Selector::Accept, "Accept", "accept"),
+    (super::Selector::Referer, "Referer", "referer"),
+];
+
+/// For each [`Selector`], in the order of the declaration, the members of
+/// the `Vary` of a response whose `Vary` lines are `lines` after [`vary`]
+/// named that selector in them.
+fn vary_after_naming_each_selector(lines: Lines) -> Vec<(super::Selector, Vec<String>)> {
+    super::Selector::ALL
+        .iter()
+        .map(|&selector| {
+            let (_, _, lower) = SELECTOR_NAMES
+                .iter()
+                .find(|(named, _, _)| *named == selector)
+                .expect("a name for each selector");
+            let mut headers = HeaderMap::new();
+            let line = match lines {
+                Lines::None => None,
+                Lines::ItsNameInLowerCase => Some(*lower),
+                Lines::Wildcard => Some("*"),
+                Lines::AnotherField => Some("Origin"),
+            };
+            if let Some(line) = line {
+                headers.append(header::VARY, HeaderValue::from_static(line));
+            }
+            vary(&mut headers, selector);
+            let members = headers
+                .get_all(header::VARY)
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .map(|value| value.trim().to_owned())
+                .collect();
+            (selector, members)
+        })
+        .collect()
+}
+
+/// The members of a `Vary` by the name of a [`Selector`].
+#[derive(Clone, Copy, Debug)]
+enum Members {
+    /// Its name as [`vary`] writes it.
+    Name,
+    /// Its name in lower case.
+    LowerCase,
+    /// `*`.
+    Wildcard,
+    /// `Origin`, then its name as [`vary`] writes it.
+    OriginThenName,
+}
+
+/// For each row of [`SELECTOR_NAMES`], its selector with `members`.
+fn for_each_selector(members: Members) -> Vec<(super::Selector, Vec<String>)> {
+    SELECTOR_NAMES
+        .iter()
+        .map(|&(selector, name, lower)| {
+            let members: &[&str] = match members {
+                Members::Name => &[name],
+                Members::LowerCase => &[lower],
+                Members::Wildcard => &["*"],
+                Members::OriginThenName => &["Origin", name],
+            };
+            (
+                selector,
+                members.iter().map(|member| (*member).to_owned()).collect(),
+            )
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(vary_after_naming_each_selector(lines)) as the_vary_of_a_reply_named_by_each_selector {
+        let lines = Lines::None;
+
+        to names_the_selector { equal(for_each_selector(Members::Name)) }
+
+        when the_selector_is_named_in_lower_case {
+            let lines = Lines::ItsNameInLowerCase;
+            to keeps_that_name_alone { equal(for_each_selector(Members::LowerCase)) }
+        }
+
+        when a_wildcard_vary_is_present {
+            let lines = Lines::Wildcard;
+            to keeps_the_wildcard_alone { equal(for_each_selector(Members::Wildcard)) }
+        }
+
+        when another_field_is_named {
+            let lines = Lines::AnotherField;
+            to names_the_selector_after_it { equal(for_each_selector(Members::OriginThenName)) }
+        }
+    }
+}
+
 /// The body that [`Reply::finish`] hands to ntex, told apart as the
 /// `Compress` middleware of ntex tells bodies apart.
 #[derive(Debug, PartialEq)]
@@ -1381,10 +1654,13 @@ async fn finished_page(status: Option<u16>) -> Finished {
         .expect("the life runs");
     let polls = Rc::new(Cell::new(0));
     let dropped = Rc::new(RefCell::new(None));
-    let body = PageBody::of(Producer {
-        polls: polls.clone(),
-        dropped: dropped.clone(),
-    });
+    let body = PageBody::of(
+        Producer {
+            polls: polls.clone(),
+            dropped: dropped.clone(),
+        },
+        PageSelection::of(&HeaderMap::new()),
+    );
     let parts = ResponseParts {
         status: status.map(|status| StatusCode::from_u16(status).unwrap()),
         ..Default::default()
@@ -1463,7 +1739,10 @@ fn finished_with_fields(status: u16) -> (u16, Vec<(String, String)>) {
         );
     }
     let request = ntex::web::test::TestRequest::default().to_http_request();
-    let page = PageBody::of(futures::stream::empty());
+    let page = PageBody::of(
+        futures::stream::empty(),
+        PageSelection::of(&HeaderMap::new()),
+    );
     let response = Reply::page(page, parts).finish(&request, no_body(&request));
     let mut fields = response
         .headers()
@@ -1617,7 +1896,10 @@ fn status_of_a_finished_reply(before: BeforeTheFinish) -> u16 {
             HttpResponse::build(StatusCode::IM_A_TEAPOT).finish()
         }))
         .to_http_request();
-    let body = PageBody::of(futures::stream::empty::<std::io::Result<Bytes>>());
+    let body = PageBody::of(
+        futures::stream::empty::<std::io::Result<Bytes>>(),
+        PageSelection::of(&HeaderMap::new()),
+    );
     Reply::page(body, ResponseParts::default())
         .owned_by(life)
         .finish(&request, no_body(&request))
@@ -2628,9 +2910,12 @@ async fn waiting_body(
             Ok::<_, std::io::Error>(Bytes::from_static(b"second"))
         }),
     );
-    Reply::page(PageBody::of(body), ResponseParts::default())
-        .owned_by(life)
-        .finish_with(&req, PERIOD, no_body(&req))
+    Reply::page(
+        PageBody::of(body, PageSelection::of(&HeaderMap::new())),
+        ResponseParts::default(),
+    )
+    .owned_by(life)
+    .finish_with(&req, PERIOD, no_body(&req))
 }
 
 /// Serves `earlier` responses whose bodies wait once and then end, and one

@@ -70,3 +70,111 @@ lets_expect! {
         }
     }
 }
+
+/// The context in which [`redirect`] runs.
+#[derive(Clone, Copy, Debug)]
+enum Redirecting {
+    /// A [`Request`] and a [`ResponseOptions`].
+    WithBoth,
+    /// A [`ResponseOptions`] and no [`Request`].
+    WithoutTheRequest,
+    /// A [`Request`] whose request scope is closed and a
+    /// [`ResponseOptions`].
+    WithAClosedRequest,
+}
+
+/// The members of the `Vary` lines of the [`ResponseOptions`] of a request
+/// with an `Accept` field line `accept`, if any, once [`redirect`] ran with
+/// `path` `calls` times in the context of `redirecting`, in their order.
+fn vary_after_redirect(
+    redirecting: Redirecting,
+    accept: Option<&'static [u8]>,
+    path: &'static str,
+    calls: usize,
+) -> Vec<String> {
+    let scope = crate::RequestScope::new();
+    let mut request = ntex::web::test::TestRequest::with_uri("/");
+    if let Some(accept) = accept {
+        request = request.header(header::ACCEPT, HeaderValue::from_bytes(accept).unwrap());
+    }
+    let request = request.to_http_request();
+    let options = ResponseOptions::default();
+    leptos::prelude::Owner::new().with(|| {
+        match redirecting {
+            Redirecting::WithBoth | Redirecting::WithAClosedRequest => {
+                provide_context(Request::new(&request));
+            }
+            Redirecting::WithoutTheRequest => {}
+        }
+        provide_context(options.clone());
+        let _open = match redirecting {
+            Redirecting::WithAClosedRequest => {
+                drop(scope);
+                None
+            }
+            Redirecting::WithBoth | Redirecting::WithoutTheRequest => Some(scope),
+        };
+        for _ in 0..calls {
+            redirect(path);
+        }
+    });
+    options
+        .snapshot()
+        .expect("redirect leaves the options open")
+        .headers
+        .get_all(header::VARY)
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|member| member.trim().to_owned())
+        .collect()
+}
+
+lets_expect! {
+    expect(vary_after_redirect(redirecting, accept, path, calls)) as the_vary_after_a_redirect {
+        let redirecting = Redirecting::WithBoth;
+        let accept: Option<&'static [u8]> = Some(b"text/html");
+        let path = "/target";
+        let calls = 1;
+
+        to names_accept { equal(vec!["Accept".to_owned()]) }
+
+        when the_client_does_not_accept_html {
+            let accept: Option<&'static [u8]> = Some(b"application/json");
+            to names_accept { equal(vec!["Accept".to_owned()]) }
+        }
+
+        when the_request_has_no_accept {
+            let accept: Option<&'static [u8]> = None;
+            to names_accept { equal(vec!["Accept".to_owned()]) }
+        }
+
+        when the_accept_is_not_utf8 {
+            let accept: Option<&'static [u8]> = Some(&[0xFF, 0xFE]);
+            to names_accept { equal(vec!["Accept".to_owned()]) }
+        }
+
+        when it_runs_twice {
+            let calls = 2;
+            to names_accept_once { equal(vec!["Accept".to_owned()]) }
+            when the_client_does_not_accept_html {
+                let accept: Option<&'static [u8]> = Some(b"application/json");
+                to names_accept_once { equal(vec!["Accept".to_owned()]) }
+            }
+        }
+
+        when the_path_is_not_a_header_value {
+            let path = "/target\nx";
+            to names_no_field { equal(Vec::<String>::new()) }
+        }
+
+        when the_request_scope_is_closed {
+            let redirecting = Redirecting::WithAClosedRequest;
+            to names_no_field { equal(Vec::<String>::new()) }
+        }
+
+        when the_context_has_no_request {
+            let redirecting = Redirecting::WithoutTheRequest;
+            to names_no_field { equal(Vec::<String>::new()) }
+        }
+    }
+}

@@ -1189,7 +1189,7 @@ lets_expect! {
             let body = Body::Redirects;
             to sends_the_redirect_fields_with_the_101 {
                 have(status) equal(101),
-                have(lines) equal(handshake_lines_with(&[("location", "/elsewhere"), ("serverfnredirect", "")])),
+                have(lines) equal(handshake_lines_with(&[("location", "/elsewhere"), ("serverfnredirect", ""), ("vary", "Accept")])),
             }
         }
         when the_application_answers_instead_of_upgrading {

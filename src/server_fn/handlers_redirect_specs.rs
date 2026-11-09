@@ -3,7 +3,9 @@
 //! response before the first call, the number of calls, and whether the
 //! target of the last call has the origin of the request; and, for one call,
 //! by the `Host` field lines of the request, the forwarding field that it
-//! carries, the authority of its URI and its version.
+//! carries, the authority of its URI and its version. And the mark that it
+//! puts on a response, by the number of calls of `Res::redirect` on it and
+//! whether the target of the last call has the origin of the request.
 
 use super::*;
 use lets_expect::{AssertionError, AssertionResult, lets_expect};
@@ -224,6 +226,48 @@ lets_expect! {
         when the_target_is_a_path {
             let targets: &[&str] = &[OWN];
             to keeps_the_redirect { each_be((302, Some(OWN))) }
+        }
+    }
+}
+
+/// The [`FormRedirectRead`] that [`settle_form_redirect`] leaves on a `500`
+/// response once `Res::redirect` was called on it with each of `targets`,
+/// in this order, for a request to `http://example.test`.
+fn read_by_the_settlement(targets: &[&str]) -> Option<FormRedirectRead> {
+    let request = ntex::web::test::TestRequest::with_uri("/api/f")
+        .header("host", "example.test")
+        .to_http_request();
+    let mut response = NtexServerResponse::from(HttpResponse::InternalServerError().finish());
+    for target in targets {
+        response.redirect(target);
+    }
+    settle_form_redirect(&mut response, &request);
+    response
+        .take()
+        .extensions()
+        .get::<FormRedirectRead>()
+        .copied()
+}
+
+lets_expect! {
+    expect(read_by_the_settlement(targets)) as the_mark_of_a_settled_response {
+        let targets: &[&str] = &[];
+
+        to tells_that_no_redirect_was_set { equal(Some(FormRedirectRead { referer: false })) }
+
+        when it_was_redirected_to_the_origin_of_the_request {
+            let targets: &[&str] = &[OWN];
+            to tells_that_the_redirect_was_set { equal(Some(FormRedirectRead { referer: true })) }
+        }
+
+        when it_was_redirected_to_another_origin {
+            let targets: &[&str] = &[FOREIGN];
+            to tells_that_the_redirect_was_set { equal(Some(FormRedirectRead { referer: true })) }
+        }
+
+        when it_was_redirected_twice {
+            let targets: &[&str] = &[OWN, FOREIGN];
+            to tells_that_the_redirect_was_set { equal(Some(FormRedirectRead { referer: true })) }
         }
     }
 }

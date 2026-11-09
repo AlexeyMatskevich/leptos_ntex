@@ -1,0 +1,16 @@
+about = "redirect() writes no Vary into the ResponseOptions whose Location it sets"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_vary_after_a_redirect::to_names_accept",
+    "response::specs::expect_the_vary_after_a_redirect::when_the_client_does_not_accept_html::to_names_accept",
+    "response::specs::expect_the_vary_after_a_redirect::when_the_request_has_no_accept::to_names_accept",
+    "response::specs::expect_the_vary_after_a_redirect::when_the_accept_is_not_utf8::to_names_accept",
+    "response::specs::expect_the_vary_after_a_redirect::when_it_runs_twice::to_names_accept_once",
+    "response::specs::expect_the_vary_after_a_redirect::when_it_runs_twice::when_the_client_does_not_accept_html::to_names_accept_once",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        res.write(Write::Header, |parts| {\n            vary(&mut parts.headers, Selector::Accept)\n        });\n"
+replace = ""

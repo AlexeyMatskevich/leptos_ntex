@@ -12,7 +12,7 @@ use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use server_fn::{ServerFnTraitObj, middleware::BoxedService};
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
-use crate::entry::{Admission, Bound, Methods, Refusal, Reply};
+use crate::entry::{Admission, Bound, Methods, Refusal, Reply, Selector};
 use crate::environment::{AppContext, Environment};
 use crate::response::ResponseOptions;
 use crate::server_fn::registry::{dispatched, lookup_server_fn, server_fn_methods};
@@ -29,6 +29,38 @@ impl ChainOutput {
     pub(crate) fn into_response(self) -> HttpResponse {
         self.0.take()
     }
+
+    /// The fields of the request by which the response that the chain
+    /// returned was selected, by the [`FormRedirectRead`] that the response
+    /// carries: none without one, `Accept` with one whose `referer` is
+    /// `false`, and `Accept` and `Referer` with one whose `referer` is `true`.
+    pub(crate) fn selected_by(&self) -> &'static [Selector] {
+        match self.0.0.extensions().get::<FormRedirectRead>() {
+            None => &[],
+            Some(FormRedirectRead { referer: false }) => &[Selector::Accept],
+            Some(FormRedirectRead { referer: true }) => &[Selector::Accept, Selector::Referer],
+        }
+    }
+}
+
+#[cfg(test)]
+impl ChainOutput {
+    /// What a chain returned as `response`, after [`settle_form_redirect`]
+    /// settled it for `settled_for` when that is `Some`.
+    pub(crate) fn of(mut response: NtexServerResponse, settled_for: Option<&HttpRequest>) -> Self {
+        if let Some(request) = settled_for {
+            settle_form_redirect(&mut response, request);
+        }
+        Self(response)
+    }
+}
+
+/// The mark, in the extensions of the response of the service of a server
+/// function, that [`settle_form_redirect`] puts on it; `referer` is whether
+/// the response carried [`Redirected`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FormRedirectRead {
+    pub(super) referer: bool,
 }
 
 /// Runs `service`, the chain of a server function, for `req`, with
@@ -175,9 +207,15 @@ async fn dispatch_server_fn(
 /// [`get_server_fn_service`](crate::get_server_fn_service): the mark of
 /// `Res::redirect` is [`Redirected`], the reference that the rule keeps is the
 /// one that [`same_origin_location`] returns for the [`Origin`] of `request`,
-/// and the status that it gives back is [`Redirected::replaced`].
+/// and the status that it gives back is [`Redirected::replaced`]. It marks
+/// `response` with a [`FormRedirectRead`] whose `referer` is whether
+/// `response` carried [`Redirected`].
 pub(super) fn settle_form_redirect(response: &mut NtexServerResponse, request: &HttpRequest) {
-    let Some(Redirected { replaced }) = response.0.extensions_mut().remove::<Redirected>() else {
+    let redirected = response.0.extensions_mut().remove::<Redirected>();
+    response.0.extensions_mut().insert(FormRedirectRead {
+        referer: redirected.is_some(),
+    });
+    let Some(Redirected { replaced }) = redirected else {
         return;
     };
     let origin = Origin::of(request);

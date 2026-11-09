@@ -1,0 +1,11 @@
+about = "redirect() writes no Vary into the ResponseOptions whose Location it sets, so redirect() in the body of a WebSocket server function adds no Vary to its 101"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_websocket_function_handshake::when_the_body_redirects::to_sends_the_redirect_fields_with_the_101",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        res.write(Write::Header, |parts| {\n            vary(&mut parts.headers, Selector::Accept)\n        });\n"
+replace = ""

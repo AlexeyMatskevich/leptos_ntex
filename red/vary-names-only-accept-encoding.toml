@@ -1,0 +1,18 @@
+about = "vary adds no name but Accept-Encoding to Vary, so it adds none of Islands-Router, Accept and Referer to the Vary of the replies selected by them"
+spec = "src/entry/reply_specs.rs"
+target = "lib"
+fails = [
+    "entry::reply::specs::expect_the_vary_of_a_reply_named_by_each_selector::to_names_the_selector",
+    "entry::reply::specs::expect_the_vary_of_a_reply_named_by_each_selector::when_another_field_is_named::to_names_the_selector_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::to_names_islands_router",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_page_with_the_islands_router::when_the_application_named_another_field::to_names_islands_router_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::to_names_accept",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_the_application_named_referer::to_names_accept_after_it",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::to_names_accept_and_referer",
+    "entry::reply::specs::expect_the_vary_of_the_reply_of_a_server_function::when_its_form_redirect_was_set::when_the_application_named_another_field::to_names_accept_and_referer_after_it",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    if !named {\n"
+replace = "    if !named && selector == Selector::AcceptEncoding {\n"

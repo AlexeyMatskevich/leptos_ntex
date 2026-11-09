@@ -24,8 +24,9 @@ use leptos::prelude::ReadValue;
 use leptos::{IntoView, PrefetchLazyFn, WasmSplitManifest};
 use leptos_meta::{Link, ServerMetaContextOutput};
 
-use crate::entry::{Refusal, Reply};
+use crate::entry::{Refusal, Reply, Selector, vary};
 use crate::owner::{Life, StreamBuilder};
+use crate::render::PageSelection;
 use crate::request::Request;
 
 /// A boxed stream of HTML chunks, as used for progressive streaming of SSR
@@ -350,32 +351,47 @@ impl ResponseOptions {
 /// it holds as UTF-8: `text/html; charset=utf-8`.
 pub(crate) const HTML_UTF8: mime::Mime = mime::TEXT_HTML_UTF_8;
 
-/// The HTML of a page that the application renders, as a stream. Built
-/// only by [`render_page`].
-pub(crate) struct PageBody(std::pin::Pin<Box<dyn Stream<Item = io::Result<NBytes>>>>);
+/// The HTML of a page that the application renders, as a stream, with the
+/// selection of its request. Built only by [`render_page`].
+pub(crate) struct PageBody {
+    stream: std::pin::Pin<Box<dyn Stream<Item = io::Result<NBytes>>>>,
+    selection: PageSelection,
+}
 
 #[cfg(test)]
 impl PageBody {
-    /// The page whose HTML `stream` yields.
-    pub(crate) fn of(stream: impl Stream<Item = io::Result<NBytes>> + 'static) -> Self {
-        Self(Box::pin(stream))
+    /// The page whose HTML `stream` yields, rendered with `selection`.
+    pub(crate) fn of(
+        stream: impl Stream<Item = io::Result<NBytes>> + 'static,
+        selection: PageSelection,
+    ) -> Self {
+        Self {
+            stream: Box::pin(stream),
+            selection,
+        }
     }
 }
 
 impl PageBody {
+    /// The fields of the request by which the page was selected, those of
+    /// [`PageSelection::selected_by`].
+    pub(crate) fn selected_by(&self) -> &'static [Selector] {
+        self.selection.selected_by()
+    }
+
     /// The response that streams the page: `200`, with the `Content-Type`
     /// [`HTML_UTF8`].
     pub(crate) fn into_response(self) -> HttpResponse {
         HttpResponse::Ok()
             .content_type(HTML_UTF8.as_ref())
-            .streaming(self.0)
+            .streaming(self.stream)
     }
 }
 
-/// Renders a page of `app_fn` into a reply whose body streams its HTML,
-/// with the parts of `res_options`, which it commits once the first chunk
-/// of the page was rendered or the life of the page stopped, and with the
-/// status that `status` makes of the status set there.
+/// Renders a page of `app_fn` for `selection` into a reply whose body
+/// streams its HTML, with the parts of `res_options`, which it commits once
+/// the first chunk of the page was rendered or the life of the page stopped,
+/// and with the status that `status` makes of the status set there.
 ///
 /// It takes the steps of `ExtendResponse::from_app` of
 /// `leptos_integration_utils` 0.8.9 in a [`Life`] of `scope`. The
@@ -395,7 +411,7 @@ pub(crate) async fn render_page<IV>(
     additional_context: impl FnOnce() + Send + 'static,
     res_options: ResponseOptions,
     stream_builder: StreamBuilder<IV>,
-    supports_ooo: bool,
+    selection: PageSelection,
     status: fn(Option<StatusCode>) -> Option<StatusCode>,
     scope: crate::request::ScopeOfLives,
 ) -> Reply
@@ -406,7 +422,7 @@ where
         app_fn,
         additional_context,
         stream_builder,
-        supports_ooo,
+        !selection.islands_navigation(),
         Some(scope),
     );
     let built = life
@@ -473,11 +489,14 @@ where
             // wait for the first chunk of the stream, then set the status and headers
             let first_chunk = stream.next().await.unwrap_or_default();
 
-            PageBody(Box::pin(
-                once(async move { first_chunk })
-                    .chain(stream)
-                    .map(|chunk| Ok::<NBytes, io::Error>(NBytes::from(chunk))),
-            ))
+            PageBody {
+                stream: Box::pin(
+                    once(async move { first_chunk })
+                        .chain(stream)
+                        .map(|chunk| Ok::<NBytes, io::Error>(NBytes::from(chunk))),
+                ),
+                selection,
+            }
         })
         .await;
     let mut parts = res_options.commit();
@@ -574,6 +593,9 @@ pub fn redirect(path: &str) {
             eprintln!("redirect() could not access the current request scope");
             return;
         };
+        res.write(Write::Header, |parts| {
+            vary(&mut parts.headers, Selector::Accept)
+        });
         res.insert_header(header::LOCATION, location);
 
         if accepts_html {

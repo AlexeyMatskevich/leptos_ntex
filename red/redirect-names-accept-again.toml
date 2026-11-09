@@ -1,0 +1,12 @@
+about = "vary appends the name of its selector also when a line of Vary already names it, so a second call of redirect() names Accept again"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_vary_after_a_redirect::when_it_runs_twice::to_names_accept_once",
+    "response::specs::expect_the_vary_after_a_redirect::when_it_runs_twice::when_the_client_does_not_accept_html::to_names_accept_once",
+]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "            value == \"*\" || value.eq_ignore_ascii_case(selector.name())\n"
+replace = "            value == \"\\u{0}\"\n"

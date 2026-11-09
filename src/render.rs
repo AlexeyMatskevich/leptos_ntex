@@ -13,7 +13,7 @@ use ntex::http::StatusCode;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
 use send_wrapper::SendWrapper;
 
-use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply};
+use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply, Selector};
 use crate::environment::{AppContext, Environment, PageMethod, RouteMethod};
 use crate::path::{PathRefusal, RoutePath};
 use crate::response::ResponseOptions;
@@ -274,8 +274,7 @@ where
         Ok(url) => url,
         Err(refusal) => return Reply::refused(refusal, None),
     };
-    let islands_navigation =
-        cfg!(feature = "islands-router") && entered.http().headers().contains_key("Islands-Router");
+    let selection = PageSelection::of(entered.http().headers());
     let (meta_context, meta_output) = ServerMetaContext::new();
 
     let scope = entered.scope();
@@ -285,7 +284,7 @@ where
         meta: meta_context,
         options: res_options.clone(),
         method,
-        islands_navigation,
+        islands_navigation: selection.islands_navigation(),
     };
 
     crate::response::render_page(
@@ -294,11 +293,47 @@ where
         move || environment.provide(additional_context),
         res_options,
         stream_builder,
-        !islands_navigation,
+        selection,
         status,
         scope,
     )
     .await
+}
+
+/// What the header fields of the request of a page select of its render.
+/// Built only by [`PageSelection::of`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageSelection {
+    islands_navigation: bool,
+}
+
+impl PageSelection {
+    /// The selection of a page for a request whose header fields are
+    /// `headers`: a navigation of the islands router when the feature
+    /// `islands-router` is enabled and `headers` has an `Islands-Router`
+    /// field.
+    pub(crate) fn of(headers: &ntex::http::HeaderMap) -> Self {
+        Self {
+            islands_navigation: cfg!(feature = "islands-router")
+                && headers.contains_key("Islands-Router"),
+        }
+    }
+
+    /// Whether the page is rendered for a navigation of the islands router.
+    pub(crate) fn islands_navigation(self) -> bool {
+        self.islands_navigation
+    }
+
+    /// The fields of the request by which the page was selected:
+    /// `Islands-Router` when the feature `islands-router` is enabled, whether
+    /// or not the request has it; none otherwise.
+    pub(crate) fn selected_by(self) -> &'static [Selector] {
+        if cfg!(feature = "islands-router") {
+            &[Selector::IslandsRouter]
+        } else {
+            &[]
+        }
+    }
 }
 
 /// Returns an ntex [`Route`] that responds to a request for the given
@@ -779,3 +814,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "render_specs.rs"]
+mod specs;

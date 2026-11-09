@@ -1,0 +1,25 @@
+about = "the settlement of the form redirect leaves no mark on the response of a server function, so the handlers of the adapter add neither Accept nor Referer to the Vary of its response"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::to_names_accept",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_registration_is_per_path::to_names_accept",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_registration_is_per_path_on_the_app::to_names_accept",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_names_html_in_upper_case::to_names_accept",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_request_has_no_accept::to_names_accept",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::to_names_accept",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_function_fails::to_names_accept",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_redirects_the_response_of_the_function::to_names_accept",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::when_registration_is_per_path::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::when_the_html_range_has_the_weight_zero::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::when_the_referer_has_another_origin::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function::when_the_accept_contains_text_html::when_the_referer_has_the_origin_of_the_request::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_accept_contains_text_html::to_names_accept_and_referer",
+    "tests::server_fn_http::expect_the_vary_of_the_response_of_a_server_function_to_a_post::when_the_middleware_redirects_the_response_of_the_function::when_the_request_is_a_form_post_of_a_page_of_another_origin::to_names_accept_and_referer",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    response.0.extensions_mut().insert(FormRedirectRead {\n        referer: redirected.is_some(),\n    });\n"
+replace = ""

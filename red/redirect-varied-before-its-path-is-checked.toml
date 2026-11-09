@@ -1,0 +1,18 @@
+about = "redirect() writes Accept into the Vary of the ResponseOptions of its context before it reads the Request of its context, checks its path and reads the Accept of the request"
+spec = "src/response_specs.rs"
+target = "lib"
+fails = [
+    "response::specs::expect_the_vary_after_a_redirect::when_the_path_is_not_a_header_value::to_names_no_field",
+    "response::specs::expect_the_vary_after_a_redirect::when_the_request_scope_is_closed::to_names_no_field",
+    "response::specs::expect_the_vary_after_a_redirect::when_the_context_has_no_request::to_names_no_field",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        res.write(Write::Header, |parts| {\n            vary(&mut parts.headers, Selector::Accept)\n        });\n"
+replace = ""
+
+[[edit]]
+file = "src/response.rs"
+find = "pub fn redirect(path: &str) {\n"
+replace = "pub fn redirect(path: &str) {\n    if let Some(res) = use_context::<ResponseOptions>() {\n        res.write(Write::Header, |parts| {\n            vary(&mut parts.headers, Selector::Accept)\n        });\n    }\n"
