@@ -16,14 +16,14 @@ fails = [
 [[edit]]
 file = "src/static_routes.rs"
 find = '''
-        let stored = probe
-            .missing
-            .is_empty()
-            .then(|| {
+            probe
+                .missing
+                .is_empty()
+                .then(|| {
 '''
 replace = '''
-        let stored = Some(())
-            .map(|()| {
+            Some(())
+                .map(|()| {
 '''
 
 [[edit]]
@@ -34,6 +34,11 @@ find = '''
             let (_, inode) = identity;
             #[cfg(test)]
             if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+                crate::checkpoint::blocking(
+                    crate::checkpoint::BlockingStep::EntryLookedUp,
+                    crate::checkpoint::Key::Object(object),
+                )
+                .ok()?;
                 crate::checkpoint::observed(
                     crate::checkpoint::Observed::DirectoryListed,
                     crate::checkpoint::Key::Object(object),
@@ -47,6 +52,11 @@ find = '''
 replace = '''
             #[cfg(test)]
             if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+                crate::checkpoint::blocking(
+                    crate::checkpoint::BlockingStep::EntryLookedUp,
+                    crate::checkpoint::Key::Object(object),
+                )
+                .ok()?;
                 crate::checkpoint::observed(
                     crate::checkpoint::Observed::DirectoryListed,
                     crate::checkpoint::Key::Object(object),

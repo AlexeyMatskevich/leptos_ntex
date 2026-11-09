@@ -298,13 +298,15 @@ impl Frame {
 // Generation work is keyed by the entry that the path of the page names
 // below the site root that the work publishes into, never by a symlink
 // target: publication replaces the final entry, not its target. The names
-// below the root are the canonical names of the existing directories,
-// found through the root as publication finds them, then the missing names
-// as requested. An existing entry is identified by its stored spelling as
-// listed by its parent directory, which the native lookup of the requested
-// spelling selects through the entry inode. A missing entry keeps the
-// requested spelling. Where the parent demonstrably folds ASCII case, both
-// spellings fold so that aliases of one future or replaced entry agree.
+// below the root are the names of the existing directories, found through
+// the root as publication finds them, then the missing names as requested,
+// then the name of the entry. The name of an existing directory or of the
+// entry, when no directory is missing, is the name that
+// `platform::stored_entry_name` gives in the directory that holds it,
+// otherwise the name that ends the canonical path of the directory, or the
+// requested name of the entry. Where the case rule of the existing directory
+// that holds the entry folds case, the name of the entry folds, and so does
+// its requested name.
 // Each directory on the path whose identity is the identity of a site root
 // that the process holds anchors the key too, with the names below it, so
 // that the works of nested site roots that name one entry meet.
@@ -313,8 +315,8 @@ impl Frame {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StaticWorkKey {
     // Each anchor with the names of the entry below it, and with the
-    // spelling this work publishes under when it differs from the stored
-    // spelling after folding: a filesystem may adopt it on replacement.
+    // spelling this work publishes under when it differs from the name of
+    // the entry after folding: a filesystem may adopt it on replacement.
     keys: Vec<(RootKey, PathBuf)>,
 }
 
@@ -353,27 +355,41 @@ impl StaticWorkKey {
             inside,
             directory.canonical(),
         );
-        let stored = probe
-            .missing
-            .is_empty()
-            .then(|| {
-                crate::platform::stored_entry_name(&probe.deepest, name, |name| rule.fold(name))
-            })
-            .flatten()
-            .unwrap_or_else(|| name.to_os_string());
+        let stored = named(
+            probe
+                .missing
+                .is_empty()
+                .then(|| {
+                    crate::platform::stored_entry_name(&probe.deepest, name, |name| rule.fold(name))
+                })
+                .flatten(),
+            name,
+        );
         let entry = rule.fold(&stored);
         let published = rule.fold(name);
+        let listed = lineage
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| {
+                let holder = index
+                    .checked_sub(1)
+                    .map_or(directory.dir(), |above| &lineage[above].1);
+                let found =
+                    crate::platform::stored_entry_name(holder, name, std::ffi::OsStr::to_os_string);
+                named(found, name)
+            })
+            .collect::<Vec<_>>();
         // The names below each directory of the lineage, outermost first,
         // and below the root.
         let below = |from: usize| {
             let mut names = PathBuf::new();
-            names.extend(lineage.iter().skip(from).map(|(name, _)| name));
+            names.extend(listed.iter().skip(from));
             names.extend(&probe.missing);
             names
         };
         let mut anchors = vec![(own, below(0))];
         let mut canonical = directory.canonical().to_path_buf();
-        for (index, (name, dir)) in lineage.iter().enumerate() {
+        for (index, (name, (_, dir))) in listed.iter().zip(&lineage).enumerate() {
             canonical.push(name);
             let held = crate::platform::dir_identity(dir, &canonical)
                 .ok()
@@ -391,6 +407,15 @@ impl StaticWorkKey {
         }
         Self { keys }
     }
+}
+
+/// The name that a [`StaticWorkKey`] gives an entry: the name that `found`
+/// holds, otherwise `name`.
+fn named(found: Option<crate::platform::ListedName>, name: &std::ffi::OsStr) -> std::ffi::OsString {
+    found.map_or_else(
+        || name.to_os_string(),
+        crate::platform::ListedName::into_name,
+    )
 }
 
 /// Whether one directory resolves ASCII letters of a name regardless of case.

@@ -1,0 +1,19 @@
+about = "the key of the work of a page names each existing directory above the page by the name that ends it in the canonical path of the directory, without a listing of the directory that holds it"
+spec = "src/static_routes/work_key_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_key_specs::expect_the_directories_above_the_page_listed_by_a_static_work_key::to_lists_the_site_root_once_for_the_name_of_the_directory_of_the_page",
+    "static_routes::work_key_specs::expect_the_directories_above_the_page_listed_by_a_static_work_key::when_the_page_is_two_directories_below_the_site_root::to_lists_each_directory_above_the_directory_of_the_page_once",
+    "static_routes::work_key_specs::expect_the_directories_above_the_page_listed_by_a_static_work_key::when_the_directory_of_the_page_is_reached_through_a_symlink::to_lists_the_site_root_once_for_the_name_of_the_target_directory",
+]
+
+[[edit]]
+file = "src/static_routes.rs"
+find = '''
+                let found =
+                    crate::platform::stored_entry_name(holder, name, std::ffi::OsStr::to_os_string);
+'''
+replace = '''
+                let _ = holder;
+                let found = None;
+'''

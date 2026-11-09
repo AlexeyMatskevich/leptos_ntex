@@ -437,6 +437,254 @@ fn read_as_the_native_names_say(actual: &Reads) -> AssertionResult {
     }
 }
 
+/// The spelling of an existing directory as stored, and as the other request
+/// names it.
+fn directory_spellings(spelling: Spelling) -> (&'static str, &'static str) {
+    match spelling {
+        Spelling::Exact => ("Blog", "Blog"),
+        Spelling::AsciiCase => ("Blog", "blog"),
+        Spelling::DecomposedUnicode => ("caf\u{e9}", "cafe\u{301}"),
+    }
+}
+
+/// How the other request reaches the existing directory.
+#[derive(Clone, Copy, Debug)]
+enum Reach {
+    /// By its name in the other spelling.
+    Direct,
+    /// Through the symlink `link` next to it, whose target is its name in
+    /// the other spelling.
+    ThroughLink,
+    /// By its name in the other spelling below `inner`, a directory of the
+    /// site root that is a site root the process holds, whose work the
+    /// other request takes; the request of the stored spelling goes
+    /// through the site root above `inner`.
+    BelowHeldRoot,
+}
+
+/// Where the existing directory lies on the path of the page `x.html`.
+#[derive(Clone, Copy, Debug)]
+enum Depth {
+    /// It is the directory of the page and the site root holds it:
+    /// `<directory>/x.html`.
+    HeldByTheRoot,
+    /// It is the directory of the page and the existing directory `a`
+    /// holds it: `a/<directory>/x.html`.
+    HeldByADirectory,
+    /// It holds the existing directory `b` of the page:
+    /// `<directory>/b/x.html`.
+    AboveTheDirectoryOfThePage,
+}
+
+/// Whether the page `x.html` exists.
+#[derive(Clone, Copy, Debug)]
+enum Page {
+    Exists,
+    Missing,
+}
+
+#[derive(Debug)]
+struct DirectoryKeys {
+    /// Whether the other spelling names the stored directory.
+    names: NativeNames,
+    stored_key: StaticWorkKey,
+    alias_key: StaticWorkKey,
+    /// The key of the page in the existing directory `Other` next to the
+    /// stored one.
+    other_key: StaticWorkKey,
+}
+
+/// Whether the two keys have a key of one anchor in common.
+fn share(first: &StaticWorkKey, second: &StaticWorkKey) -> bool {
+    first
+        .keys()
+        .any(|key| second.keys().any(|other| other == key))
+}
+
+fn observe_directory(reach: Reach, spelling: Spelling, depth: Depth, page: Page) -> DirectoryKeys {
+    let site = site(false);
+    let (stored, alias) = directory_spellings(spelling);
+    let base = match reach {
+        Reach::Direct | Reach::ThroughLink => site.dir.clone(),
+        Reach::BelowHeldRoot => site.dir.join("inner"),
+    };
+    let holder = match depth {
+        Depth::HeldByTheRoot | Depth::AboveTheDirectoryOfThePage => base.clone(),
+        Depth::HeldByADirectory => base.join("a"),
+    };
+    fs::create_dir_all(&holder).unwrap();
+    let page_of = |directory: &str| match depth {
+        Depth::HeldByTheRoot => Path::new(directory).join("x.html"),
+        Depth::HeldByADirectory => Path::new("a").join(directory).join("x.html"),
+        Depth::AboveTheDirectoryOfThePage => Path::new(directory).join("b").join("x.html"),
+    };
+    for directory in [stored, "Other"] {
+        let file = base.join(page_of(directory));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if matches!(page, Page::Exists) {
+            fs::write(&file, "page").unwrap();
+        }
+    }
+    let names = same_entry(&holder, stored, alias);
+    let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
+    match reach {
+        Reach::Direct => DirectoryKeys {
+            names,
+            stored_key: key(&root, page_of(stored)),
+            alias_key: key(&root, page_of(alias)),
+            other_key: key(&root, page_of("Other")),
+        },
+        Reach::ThroughLink => {
+            symlink(alias, holder.join("link")).unwrap();
+            DirectoryKeys {
+                names,
+                stored_key: key(&root, page_of(stored)),
+                alias_key: key(&root, page_of("link")),
+                other_key: key(&root, page_of("Other")),
+            }
+        }
+        Reach::BelowHeldRoot => {
+            let inner = crate::fs_boundary::SiteRoot::existing(&base).unwrap();
+            DirectoryKeys {
+                names,
+                stored_key: key(&root, Path::new("inner").join(page_of(stored))),
+                alias_key: key(&inner, page_of(alias)),
+                other_key: key(&inner, page_of("Other")),
+            }
+        }
+    }
+}
+
+fn respect_the_native_names_of_the_directory(actual: &DirectoryKeys) -> AssertionResult {
+    let shared = share(&actual.alias_key, &actual.stored_key);
+    let expected = match actual.names {
+        NativeNames::Equivalent => shared,
+        NativeNames::Distinct => !shared,
+    };
+    if expected {
+        Ok(())
+    } else {
+        Err(AssertionError::new(vec![format!(
+            "expected {:?} native names of the directory to give {} work; actual {actual:?}",
+            actual.names,
+            if shared { "two" } else { "one" }
+        )]))
+    }
+}
+
+fn keep_the_other_directory_apart(actual: &DirectoryKeys) -> AssertionResult {
+    if !share(&actual.other_key, &actual.stored_key) && !share(&actual.other_key, &actual.alias_key)
+    {
+        Ok(())
+    } else {
+        Err(AssertionError::new(vec![format!(
+            "expected the page in Other keyed apart from the requested page; actual {actual:?}"
+        )]))
+    }
+}
+
+#[derive(Debug)]
+struct Creation {
+    /// Whether the other spelling names the directory once it exists.
+    names: NativeNames,
+    /// The key taken for the stored spelling before the directory exists.
+    before: StaticWorkKey,
+    alias_after: StaticWorkKey,
+    stored_after: StaticWorkKey,
+}
+
+/// The keys of the page `x.html` in a directory of the site root, taken
+/// for the spelling the directory is then made under before it exists,
+/// and after it is made for both spellings.
+fn observe_creation(spelling: Spelling) -> Creation {
+    let site = site(false);
+    let (stored, alias) = directory_spellings(spelling);
+    let page_of = |directory: &str| Path::new(directory).join("x.html");
+    let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
+    let before = key(&root, page_of(stored));
+    fs::create_dir(site.dir.join(stored)).unwrap();
+    Creation {
+        names: same_entry(&site.dir, stored, alias),
+        before,
+        alias_after: key(&root, page_of(alias)),
+        stored_after: key(&root, page_of(stored)),
+    }
+}
+
+fn keep_the_pending_work_reachable(actual: &Creation) -> AssertionResult {
+    let expected = match actual.names {
+        NativeNames::Equivalent => {
+            share(&actual.before, &actual.alias_after)
+                && share(&actual.before, &actual.stored_after)
+        }
+        NativeNames::Distinct => {
+            !share(&actual.before, &actual.alias_after)
+                && share(&actual.before, &actual.stored_after)
+        }
+    };
+    if expected {
+        Ok(())
+    } else {
+        Err(AssertionError::new(vec![format!(
+            "expected {:?} names to keep the work begun before the directory existed reachable through the spellings of the directory; actual {actual:?}",
+            actual.names
+        )]))
+    }
+}
+
+/// How the page `Stored.html` lies below the site root.
+#[derive(Clone, Copy, Debug)]
+enum Above {
+    /// `sub/Stored.html`.
+    One,
+    /// `a/b/Stored.html`.
+    Two,
+    /// `link/Stored.html`, where the symlink `link` names the directory
+    /// `sub`.
+    OneThroughASymlink,
+}
+
+/// What one [`StaticWorkKey::of`] listed of the directories above the
+/// directory of the page.
+#[derive(Debug)]
+struct ListingsAbove {
+    /// The passes of [`Observed::DirectoryListed`] for the site root.
+    root: u64,
+    /// The passes of [`Observed::DirectoryListed`] for `a`, for
+    /// [`Above::Two`].
+    a: Option<u64>,
+}
+
+fn listings_above(above: Above) -> ListingsAbove {
+    let site = site(false);
+    let directory = match above {
+        Above::One | Above::OneThroughASymlink => site.dir.join("sub"),
+        Above::Two => site.dir.join("a").join("b"),
+    };
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("Stored.html"), "stored").unwrap();
+    let page = match above {
+        Above::One => PathBuf::from("sub/Stored.html"),
+        Above::Two => PathBuf::from("a/b/Stored.html"),
+        Above::OneThroughASymlink => {
+            symlink("sub", site.dir.join("link")).unwrap();
+            PathBuf::from("link/Stored.html")
+        }
+    };
+    let root = crate::fs_boundary::SiteRoot::existing(&site.dir).unwrap();
+    let watch = |dir: &Path| {
+        let object = crate::platform::object(&fs::metadata(dir).unwrap()).unwrap();
+        crate::checkpoint::watch(Observed::DirectoryListed, Key::Object(object))
+    };
+    let root_listings = watch(&site.dir);
+    let a_listings = matches!(above, Above::Two).then(|| watch(&site.dir.join("a")));
+    key(&root, page);
+    ListingsAbove {
+        root: root_listings.passes(),
+        a: a_listings.as_ref().map(crate::checkpoint::Watch::passes),
+    }
+}
+
 lets_expect! {
     expect(observe(entry, spelling, seeded)) as static_work_entry_key {
         let entry = Entry::Regular;
@@ -674,6 +922,131 @@ lets_expect! {
                         have(rule_names) equal(1)
                     }
                 }
+            }
+        }
+    }
+    expect(observe_directory(reach, spelling, depth, page)) as static_work_directory_key {
+        let reach = Reach::Direct;
+        let spelling = Spelling::Exact;
+        let depth = Depth::HeldByTheRoot;
+        let page = Page::Exists;
+        to keys_one_work_for_one_spelling_of_the_directory {
+            respect_the_native_names_of_the_directory,
+            keep_the_other_directory_apart
+        }
+        when the_directory_is_requested_by_its_ascii_case_alias {
+            let spelling = Spelling::AsciiCase;
+            to keys_one_work_only_where_the_volume_folds_case {
+                respect_the_native_names_of_the_directory,
+                keep_the_other_directory_apart
+            }
+            when the_page_is_missing {
+                let page = Page::Missing;
+                to keys_one_work_only_where_the_volume_folds_case {
+                    respect_the_native_names_of_the_directory,
+                    keep_the_other_directory_apart
+                }
+            }
+            when the_directory_is_held_by_a_directory_below_the_site_root {
+                let depth = Depth::HeldByADirectory;
+                to keys_one_work_only_where_the_volume_folds_case {
+                    respect_the_native_names_of_the_directory,
+                    keep_the_other_directory_apart
+                }
+            }
+            when the_directory_holds_the_directory_of_the_page {
+                let depth = Depth::AboveTheDirectoryOfThePage;
+                to keys_one_work_only_where_the_volume_folds_case {
+                    respect_the_native_names_of_the_directory,
+                    keep_the_other_directory_apart
+                }
+            }
+        }
+        when the_directory_is_requested_by_its_decomposed_unicode_alias {
+            let spelling = Spelling::DecomposedUnicode;
+            to keys_one_work_only_where_the_volume_normalizes {
+                respect_the_native_names_of_the_directory,
+                keep_the_other_directory_apart
+            }
+            when the_page_is_missing {
+                let page = Page::Missing;
+                to keys_one_work_only_where_the_volume_normalizes {
+                    respect_the_native_names_of_the_directory,
+                    keep_the_other_directory_apart
+                }
+            }
+        }
+        when the_directory_is_reached_through_a_symlink {
+            let reach = Reach::ThroughLink;
+            to keys_one_work_by_the_target_directory {
+                respect_the_native_names_of_the_directory,
+                keep_the_other_directory_apart
+            }
+            when the_link_names_the_directory_by_its_ascii_case_alias {
+                let spelling = Spelling::AsciiCase;
+                to keys_one_work_only_where_the_volume_folds_case {
+                    respect_the_native_names_of_the_directory,
+                    keep_the_other_directory_apart
+                }
+            }
+            when the_link_names_the_directory_by_its_decomposed_unicode_alias {
+                let spelling = Spelling::DecomposedUnicode;
+                to keys_one_work_only_where_the_volume_normalizes {
+                    respect_the_native_names_of_the_directory,
+                    keep_the_other_directory_apart
+                }
+            }
+        }
+        when the_directory_is_below_a_site_root_the_process_holds {
+            let reach = Reach::BelowHeldRoot;
+            to keys_one_work_through_either_site_root {
+                respect_the_native_names_of_the_directory,
+                keep_the_other_directory_apart
+            }
+            when the_directory_is_requested_by_its_ascii_case_alias {
+                let spelling = Spelling::AsciiCase;
+                to keys_one_work_only_where_the_volume_folds_case {
+                    respect_the_native_names_of_the_directory,
+                    keep_the_other_directory_apart
+                }
+            }
+            when the_directory_is_requested_by_its_decomposed_unicode_alias {
+                let spelling = Spelling::DecomposedUnicode;
+                to keys_one_work_only_where_the_volume_normalizes {
+                    respect_the_native_names_of_the_directory,
+                    keep_the_other_directory_apart
+                }
+            }
+        }
+    }
+    expect(observe_creation(spelling)) as static_work_directory_key_after_creation {
+        let spelling = Spelling::AsciiCase;
+        to keeps_the_key_of_the_pending_work_only_where_the_volume_folds_case {
+            keep_the_pending_work_reachable
+        }
+        when the_directory_is_requested_by_its_decomposed_unicode_alias {
+            let spelling = Spelling::DecomposedUnicode;
+            to keeps_the_key_of_the_pending_work_only_where_the_volume_normalizes {
+                keep_the_pending_work_reachable
+            }
+        }
+    }
+    expect(listings_above(above)) as the_directories_above_the_page_listed_by_a_static_work_key {
+        let above = Above::One;
+        to lists_the_site_root_once_for_the_name_of_the_directory_of_the_page {
+            have(root) equal(1)
+        }
+        when the_page_is_two_directories_below_the_site_root {
+            let above = Above::Two;
+            to lists_each_directory_above_the_directory_of_the_page_once {
+                have(root) equal(1),
+                have(a) equal(Some(1))
+            }
+        }
+        when the_directory_of_the_page_is_reached_through_a_symlink {
+            let above = Above::OneThroughASymlink;
+            to lists_the_site_root_once_for_the_name_of_the_target_directory {
+                have(root) equal(1)
             }
         }
     }

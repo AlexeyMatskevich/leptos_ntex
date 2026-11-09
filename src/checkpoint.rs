@@ -98,6 +98,10 @@ pub(crate) enum BlockingStep {
     /// of the directory capability that the entry is looked up through, or
     /// the path of the directory that names the entry.
     LockEntryClassified,
+    /// [`crate::platform::stored_entry_name`] looked its entry up, and lists
+    /// the directory of the entry next; the key is the [`Key::Object`] of
+    /// the directory.
+    EntryLookedUp,
     /// A step of the inventory of a site root on an entry that the listing
     /// of its directory named starts; the key is the name of the entry as
     /// that listing gives it.

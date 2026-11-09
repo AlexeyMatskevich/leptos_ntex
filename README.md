@@ -429,19 +429,18 @@ initial generation creates a relative `site_root`. Static file hits do not run
 rendering callbacks.
 
 Generation work is keyed by the entry that the path of the page names below
-the directory of `site_root` when the work starts: the canonical names of the
-directories of that path below that directory plus the entry's stored spelling
-as listed by its own directory, without following a final symlink. While a
+the directory of `site_root` when the work starts: the names of the
+directories of that path below that directory plus the name of the entry,
+without following a final symlink. While a
 policy lives, cache misses whose `site_root` is the directory directly above the
 directory of that policy share the work of one entry with the cache misses and
 regenerations of that entry under the policy. A missing entry keeps its
-requested spelling. Where the directory demonstrably folds ASCII case, spellings fold so
-that aliases of one future or replaced entry share one generation and one
-regeneration subscription. Distinct symlinks to one target, including
-hard-linked symlink entries, are separate work. Not covered: non-ASCII case or
-Unicode-normalization aliases of a still-missing entry, and directories whose
-case rule cannot be observed (an empty directory at a volume root); such
-aliases run separate generations until an entry exists.
+requested spelling. Where the existing directory that holds the entry
+demonstrably folds ASCII case, the spellings of the name of the entry fold, so
+that aliases of one future or replaced entry that differ only in the ASCII case
+of that name share one generation and one regeneration subscription. Distinct
+symlinks to one target, including hard-linked symlink entries, are separate
+work.
 
 The page of `/x` is stored in `x.html` and the page of `/x/` in `x/index.html`,
 the file names being the percent-decoded segments of the path. Static routes

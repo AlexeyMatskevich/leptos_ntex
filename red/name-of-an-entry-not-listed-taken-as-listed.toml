@@ -1,0 +1,43 @@
+about = "the lookup of the name of an entry in the listing of its directory gives the name looked up as the listed name when the listing shows no entry of the identity found after each of two lookups, or when of several entries of that identity none is selected"
+spec = "src/platform_entry_name_specs.rs"
+target = "lib"
+fails = [
+    "platform::entry_name_specs::expect_the_name_of_an_entry_listed_by_its_directory::when_the_entry_is_replaced_after_each_lookup::to_is_none",
+    "platform::entry_name_specs::expect_the_name_of_an_entry_listed_by_its_directory::when_the_entry_takes_two_other_names_in_place_of_its_own::to_is_none",
+]
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+            pub(crate) fn into_name(self) -> OsString {
+                self.0
+            }
+'''
+replace = '''
+            pub(crate) fn into_name(self) -> OsString {
+                self.0
+            }
+
+            pub(in super::super) fn requested(name: &std::ffi::OsStr) -> Self {
+                Self(name.to_os_string())
+            }
+'''
+
+[[edit]]
+file = "src/platform.rs"
+find = '''
+                (Some(candidate), None) => Some(ListedName::of(candidate)),
+                _ => None,
+            };
+        }
+        None
+    }
+'''
+replace = '''
+                (Some(candidate), None) => Some(ListedName::of(candidate)),
+                _ => Some(ListedName::requested(name)),
+            };
+        }
+        Some(ListedName::requested(name))
+    }
+'''

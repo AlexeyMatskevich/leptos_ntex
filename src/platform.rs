@@ -194,14 +194,41 @@ mod imp {
         OsString::from_vec(name.as_bytes().iter().copied().map(map).collect())
     }
 
-    /// The stored spelling of the existing entry `name` of `dir`, without
-    /// following a symlink. `None` means the entry is missing or its
-    /// spelling cannot be observed.
+    mod listed {
+        use std::ffi::OsString;
+
+        /// The name of an entry as an entry of the listing of its directory
+        /// gives it: [`ListedName::of`] is its only constructor.
+        pub(crate) struct ListedName(OsString);
+
+        impl ListedName {
+            /// The name of `entry`.
+            pub(super) fn of(entry: &cap_std::fs::DirEntry) -> Self {
+                Self(entry.file_name())
+            }
+
+            pub(crate) fn into_name(self) -> OsString {
+                self.0
+            }
+        }
+    }
+
+    pub(crate) use listed::ListedName;
+
+    /// The name of the entry `name` of `dir`, without following a symlink,
+    /// as the entry of the listing of `dir` gives it whose metadata has the
+    /// identity of the metadata of `name`: of several such entries, the one
+    /// that is `name`, otherwise the only one whose `fold` is `fold(name)`.
+    ///
+    /// `None` when the metadata of `name` or the listing of `dir` does not
+    /// read, when after each of two lookups of `name` the listing shows no
+    /// entry of the identity that the lookup found, or when of several such
+    /// entries none is selected.
     pub(crate) fn stored_entry_name(
         dir: &Dir,
         name: &OsStr,
         fold: impl Fn(&OsStr) -> OsString,
-    ) -> Option<OsString> {
+    ) -> Option<ListedName> {
         // A concurrent replacement between the lookup and the listing yields
         // a new identity; the second attempt observes the replaced entry.
         for _ in 0..2 {
@@ -210,6 +237,11 @@ mod imp {
             let (_, inode) = identity;
             #[cfg(test)]
             if let Some(object) = dir.dir_metadata().ok().as_ref().and_then(capability_object) {
+                crate::checkpoint::blocking(
+                    crate::checkpoint::BlockingStep::EntryLookedUp,
+                    crate::checkpoint::Key::Object(object),
+                )
+                .ok()?;
                 crate::checkpoint::observed(
                     crate::checkpoint::Observed::DirectoryListed,
                     crate::checkpoint::Key::Object(object),
@@ -225,27 +257,29 @@ mod imp {
                             .symlink_metadata(entry.file_name())
                             .is_ok_and(|listed| capability_identity(&listed) == identity)
                 })
-                .map(|entry| entry.file_name())
                 .collect::<Vec<_>>();
             match candidates.len() {
                 0 => continue,
-                1 => return candidates.pop(),
+                1 => return candidates.pop().as_ref().map(ListedName::of),
                 _ => {}
             }
             // Hard links: the requested spelling selects one of the entries.
-            if let Some(exact) = candidates.iter().find(|candidate| *candidate == name) {
-                return Some(exact.clone());
+            if let Some(exact) = candidates
+                .iter()
+                .find(|candidate| candidate.file_name() == name)
+            {
+                return Some(ListedName::of(exact));
             }
             let folded = fold(name);
             let mut matching = candidates
                 .iter()
-                .filter(|candidate| fold(candidate) == folded);
+                .filter(|candidate| fold(&candidate.file_name()) == folded);
             return match (matching.next(), matching.next()) {
-                (Some(candidate), None) => Some(candidate.clone()),
-                _ => Some(name.to_os_string()),
+                (Some(candidate), None) => Some(ListedName::of(candidate)),
+                _ => None,
             };
         }
-        Some(name.to_os_string())
+        None
     }
 }
 
@@ -401,31 +435,29 @@ mod imp {
         }
     }
 
-    /// The stored spelling of the existing entry `name` of `dir`, without
-    /// following a symlink. `None` means the entry is missing or its
-    /// spelling cannot be observed.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the canonical path of one existing entry gives its stored spelling"
-    )]
-    pub(crate) fn stored_entry_name(
-        dir: &Dir,
-        name: &OsStr,
-        _fold: impl Fn(&OsStr) -> OsString,
-    ) -> Option<OsString> {
-        let metadata = dir.symlink_metadata(name).ok()?;
-        if metadata.is_symlink() {
-            return Some(name.to_os_string());
+    /// A name of an entry from a listing, of which this target has no
+    /// value: see [`stored_entry_name`].
+    pub(crate) enum ListedName {}
+
+    impl ListedName {
+        pub(crate) fn into_name(self) -> OsString {
+            match self {}
         }
-        Some(
-            dir.canonicalize(name)
-                .ok()
-                .and_then(|canonical| canonical.file_name().map(OsStr::to_os_string))
-                .unwrap_or_else(|| name.to_os_string()),
-        )
+    }
+
+    /// `None`.
+    pub(crate) fn stored_entry_name(
+        _dir: &Dir,
+        _name: &OsStr,
+        _fold: impl Fn(&OsStr) -> OsString,
+    ) -> Option<ListedName> {
+        None
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "platform_entry_name_specs.rs"]
+mod entry_name_specs;
 #[cfg(test)]
 #[path = "platform_specs.rs"]
 mod specs;
