@@ -1,0 +1,11 @@
+about = "the accepts of NtexRequest gives server_fn the first field line of Accept"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_form_fallback_with_html_on_the_second_accept_line::to_normalize_same_origin",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "        crate::response::accept(self.0.0.headers())\n"
+replace = "        self.header(\"Accept\")\n"

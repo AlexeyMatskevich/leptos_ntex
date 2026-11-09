@@ -299,11 +299,11 @@ fn answered_spec(answer: Answer, form: Option<&'static str>) -> RequestSpec {
     RequestSpec {
         uri: uri.into(),
         body: String::new(),
-        accept: Some(if form.is_some() {
+        accept: vec![if form.is_some() {
             "text/html"
         } else {
             "application/json"
-        }),
+        }],
         referer: form,
         ..Default::default()
     }
@@ -336,8 +336,11 @@ struct RequestSpec {
     uri: String,
     method: Method,
     body: String,
-    accept: Option<&'static str>,
+    /// The `Accept` field lines of the request, in their order.
+    accept: Vec<&'static str>,
     referer: Option<&'static str>,
+    /// The `Host` field lines of the request, in their order.
+    hosts: Vec<&'static str>,
     scheme: Option<&'static str>,
     limit: usize,
     declared: Option<&'static str>,
@@ -348,8 +351,9 @@ impl Default for RequestSpec {
             uri: EchoName::PATH.into(),
             method: Method::POST,
             body: "name=Alice".into(),
-            accept: Some("application/json"),
+            accept: vec!["application/json"],
             referer: None,
+            hosts: vec!["example.test:8080"],
             scheme: None,
             limit: crate::DEFAULT_PAYLOAD_LIMIT,
             declared: None,
@@ -501,7 +505,6 @@ async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapsh
     let app = test::init_service(app).await;
     let mut request = test::TestRequest::with_uri(&spec.uri)
         .method(spec.method)
-        .header(header::HOST, "example.test:8080")
         .header(
             header::CONTENT_TYPE,
             if spec.uri == DrainStreamingInput::PATH {
@@ -511,7 +514,10 @@ async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapsh
             },
         )
         .set_payload(spec.body);
-    if let Some(value) = spec.accept {
+    for value in spec.hosts {
+        request = request.header(header::HOST, value);
+    }
+    for value in spec.accept {
         request = request.header(header::ACCEPT, value);
     }
     if let Some(value) = spec.referer {
@@ -611,9 +617,17 @@ fn form_spec(accept: &'static str, referer: Option<&'static str>, error: bool) -
         }
         .into(),
         body: if error { "" } else { "name=Alice" }.into(),
-        accept: Some(accept),
+        accept: vec![accept],
         referer,
         ..Default::default()
+    }
+}
+/// The form post of [`form_spec`] with `accept: text/html`, in a request
+/// with the `Host` field lines `example.test:8080` and `other.test`.
+fn form_spec_with_two_host_lines(referer: Option<&'static str>, error: bool) -> RequestSpec {
+    RequestSpec {
+        hosts: vec!["example.test:8080", "other.test"],
+        ..form_spec("text/html", referer, error)
     }
 }
 fn payload_spec(streaming: bool, length: usize, limit: usize) -> RequestSpec {
@@ -633,11 +647,16 @@ fn payload_spec(streaming: bool, length: usize, limit: usize) -> RequestSpec {
         ..Default::default()
     }
 }
-fn redirect_parts(path: &'static str) -> (Option<StatusCode>, Option<String>) {
+/// The status and the `Location` that `redirect(path)` sets on the
+/// `ResponseOptions` of a request with an `Accept` field line for each of
+/// `accept`, in their order.
+fn redirect_parts(path: &'static str, accept: &[&[u8]]) -> (Option<StatusCode>, Option<String>) {
     let _scope = crate::RequestScope::new();
-    let request = test::TestRequest::with_uri("/")
-        .header(header::ACCEPT, "text/html")
-        .to_http_request();
+    let mut request = test::TestRequest::with_uri("/");
+    for line in accept {
+        request = request.header(header::ACCEPT, *line);
+    }
+    let request = request.to_http_request();
     let owner = leptos::reactive::owner::Owner::new();
     owner.with(|| {
         provide_context(crate::Request::new(&request));
@@ -1242,10 +1261,14 @@ lets_expect! {
         to accept_small_actual_body { on_every_mount(have_status(StatusCode::OK)), on_every_mount(have_body("\"Hello, Bob\"")) }
         when declared_size_exceeds_limit { let declared = Some("999999"); to reject_before_reading { on_every_mount(have_status(StatusCode::PAYLOAD_TOO_LARGE)) } }
     }
-    expect(run_ntex(response(RequestSpec { uri: RedirectToAbout::PATH.into(), body: String::new(), accept: Some(accept), ..Default::default() }, Mount::CatchAll))) as explicit_redirect {
-        let accept = "text/html";
+    expect(run_ntex(response(RequestSpec { uri: RedirectToAbout::PATH.into(), body: String::new(), accept, ..Default::default() }, Mount::CatchAll))) as explicit_redirect {
+        let accept = vec!["text/html"];
         to redirect_html_client { have_status(StatusCode::FOUND), have_header("location", Some("/about")) }
-        when client_accepts_json { let accept = "application/json"; to signal_client_navigation { have_status(StatusCode::OK), have_header("location", Some("/about")), have_client_redirect } }
+        when client_accepts_json { let accept = vec!["application/json"]; to signal_client_navigation { have_status(StatusCode::OK), have_header("location", Some("/about")), have_client_redirect } }
+        when html_is_on_the_second_accept_line {
+            let accept = vec!["application/json", "text/html"];
+            to redirect_html_client { have_status(StatusCode::FOUND), have_header("location", Some("/about")), have_header(REDIRECT_HEADER, None) }
+        }
     }
     expect(run_ntex(response(form_spec(accept, referer, false), mount))) as successful_form_fallback {
         let accept = "text/html";
@@ -1271,6 +1294,16 @@ lets_expect! {
             when referer_holds_a_space { let referer = Some("/form page"); to omit_location { have_status(StatusCode::OK), have_header("location", None) } }
         }
     }
+    expect(run_ntex(response(RequestSpec { accept: vec!["application/json", "text/html"], ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as form_fallback_with_html_on_the_second_accept_line {
+        to normalize_same_origin { have_status(StatusCode::FOUND), have_header("location", Some("/form")) }
+    }
+    expect(run_ntex(response(form_spec_with_two_host_lines(referer, error), Mount::CatchAll))) as form_fallback_with_two_host_lines {
+        let referer = Some("http://example.test:8080/form");
+        let error = false;
+        to omit_location { have_status(StatusCode::OK), have_header("location", None) }
+        when referer_is_a_path { let referer = Some("/form"); to keep_the_path { have_status(StatusCode::FOUND), have_header("location", Some("/form")) } }
+        when the_function_fails { let error = true; to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
+    }
     expect(run_ntex(response(RequestSpec { scheme: Some("https"), ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as different_scheme_form {
         to omit_location { have_status(StatusCode::OK), have_header("location", None) }
     }
@@ -1295,7 +1328,7 @@ lets_expect! {
             when referer_holds_a_space { let referer = Some("/form page"); to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
         }
     }
-    expect(run_ntex(on_every_mount_answer(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: Some(accept), referer, ..Default::default() }))) as middleware_redirect {
+    expect(run_ntex(on_every_mount_answer(RequestSpec { uri: GuardedByRedirect::PATH.into(), body: String::new(), accept: vec![accept], referer, ..Default::default() }))) as middleware_redirect {
         let accept = "application/json";
         let referer = None;
         to preserve_middleware_response { on_every_mount(have_status(StatusCode::FOUND)), on_every_mount(have_header("location", Some("/login"))) }
@@ -1392,7 +1425,7 @@ lets_expect! {
             }
         }
     }
-    expect(run_ntex(response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: None, ..Default::default() }, Mount::CatchAll))) as raw_function_error {
+    expect(run_ntex(response(RequestSpec { uri: AlwaysErr::PATH.into(), body: String::new(), accept: Vec::new(), ..Default::default() }, Mount::CatchAll))) as raw_function_error {
         to report_error_encoding { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("content-type", Some("text/plain")) }
     }
     expect(run_ntex(response(RequestSpec { uri: MultiLocation::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as response_options_location {
@@ -1401,10 +1434,13 @@ lets_expect! {
     expect(run_ntex(response(RequestSpec { uri: ProbePath::PATH.into(), body: String::new(), ..Default::default() }, Mount::CatchAll))) as request_path_extraction {
         to return_request_path { have_status(StatusCode::OK), have_body("\"/api/probe_path\"") }
     }
-    expect(run_ntex(async move { redirect_parts(path) })) as redirect_options {
+    expect(run_ntex(async move { redirect_parts(path, accept) })) as redirect_options {
         let path = "/about";
+        let accept: &'static [&'static [u8]] = &[b"text/html"];
         to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) }
         when target_has_invalid_header_bytes { let path = "/about\r\ninvalid"; to leave_options_unchanged { equal((None, None)) } }
+        when html_is_on_the_second_accept_line { let accept: &'static [&'static [u8]] = &[b"application/json", b"text/html"]; to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) } }
+        when an_accept_line_holds_html_next_to_a_byte_that_is_not_utf8 { let accept: &'static [&'static [u8]] = &[b"text/html, \xff"]; to set_redirect { equal((Some(StatusCode::FOUND), Some("/about".to_string()))) } }
     }
     expect(registration_count(repeat)) as explicit_registration {
         let repeat = false;

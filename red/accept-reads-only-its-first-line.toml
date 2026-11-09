@@ -1,0 +1,14 @@
+about = "the value of the Accept field of a request is its first field line, so a field line after it is not read"
+spec = "src/server_fn/request.rs"
+target = "lib"
+fails = [
+    "server_fn::request::tests::expect_the_request_accept::when_the_accept_field_has_two_lines::to_joins_the_lines_in_their_order_with_a_comma_and_a_space",
+    "server_fn::request::tests::expect_the_request_accept::when_the_accept_field_has_two_lines::when_the_html_line_comes_first::to_joins_the_lines_in_their_order_with_a_comma_and_a_space",
+    "server_fn::request::tests::expect_the_request_accept::when_the_accept_field_has_two_lines::when_the_first_line_is_empty::to_keeps_the_empty_line_before_the_comma",
+    "server_fn::request::tests::expect_the_request_accept::when_the_accept_field_has_two_lines::when_the_second_line_holds_a_byte_that_is_not_utf8::to_replaces_the_byte_with_u_fffd",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "    Some(lines.fold(first, |joined, line| {\n        Cow::Owned(format!(\"{joined}, {line}\"))\n    }))\n"
+replace = "    Some(first)\n"

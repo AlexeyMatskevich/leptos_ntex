@@ -1,0 +1,11 @@
+about = "the form redirect of a server function removes a Location that begins with / when the request has two Host field lines"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_form_fallback_with_two_host_lines::when_referer_is_a_path::to_keep_the_path",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let value = value.to_str().ok()?;\n    if value.starts_with('/') {\n"
+replace = "    let value = value.to_str().ok()?;\n    origin?;\n    if value.starts_with('/') {\n"

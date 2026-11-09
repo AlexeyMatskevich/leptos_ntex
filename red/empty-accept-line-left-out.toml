@@ -1,0 +1,12 @@
+about = "an empty field line of Accept is left out of the value of the field"
+spec = "src/server_fn/request.rs"
+target = "lib"
+fails = [
+    "server_fn::request::tests::expect_the_request_accept::when_the_accept_line_is_empty::to_returns_an_empty_string",
+    "server_fn::request::tests::expect_the_request_accept::when_the_accept_field_has_two_lines::when_the_first_line_is_empty::to_keeps_the_empty_line_before_the_comma",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        .get_all(header::ACCEPT)\n"
+replace = "        .get_all(header::ACCEPT)\n        .filter(|line| !line.is_empty())\n"

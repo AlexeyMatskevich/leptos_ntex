@@ -1,0 +1,13 @@
+about = "a request with one Host field line has no origin, as one with more than one"
+spec = "src/server_fn/handlers_redirect_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_against_the_host_of_the_request::to_keeps_a_target_with_the_host_of_its_host_line",
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_against_the_host_of_the_request::when_x_forwarded_host_names_another_host::to_keeps_a_target_with_the_forwarded_host",
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_against_the_host_of_the_request::when_forwarded_names_another_host::to_keeps_a_target_with_the_forwarded_host",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "        if request.headers().get_all(header::HOST).nth(1).is_some() {\n"
+replace = "        if request.headers().get_all(header::HOST).nth(0).is_some() {\n"

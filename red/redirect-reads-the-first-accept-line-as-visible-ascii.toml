@@ -1,0 +1,13 @@
+about = "redirect() reads the first field line of Accept, and not when it holds the byte 0xFF"
+spec = "src/tests/server_fn_http.rs"
+target = "lib"
+fails = [
+    "tests::server_fn_http::expect_redirect_options::when_html_is_on_the_second_accept_line::to_set_redirect",
+    "tests::server_fn_http::expect_redirect_options::when_an_accept_line_holds_html_next_to_a_byte_that_is_not_utf8::to_set_redirect",
+    "tests::server_fn_http::expect_explicit_redirect::when_html_is_on_the_second_accept_line::to_redirect_html_client",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "            accept(http.headers()).is_some_and(|value| accept_header_includes_html(&value))\n"
+replace = "            http.headers()\n                .get(header::ACCEPT)\n                .and_then(|v| v.to_str().ok())\n                .is_some_and(accept_header_includes_html)\n"

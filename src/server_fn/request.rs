@@ -79,7 +79,7 @@ where
     }
 
     fn accepts(&self) -> Option<Cow<'_, str>> {
-        self.header("Accept")
+        crate::response::accept(self.0.0.headers())
     }
 
     fn referer(&self) -> Option<Cow<'_, str>> {
@@ -382,8 +382,14 @@ mod tests {
         <NtexRequest as Req<E, E, E>>::to_content_type(&req).map(|value| value.into_owned())
     }
 
-    fn accept(headers: &[(&str, &str)]) -> Option<String> {
-        let req = request_with("/", headers);
+    /// What `accepts` gives for a request with an `Accept` field line for
+    /// each of `lines`, in their order.
+    fn accept(lines: &[&[u8]]) -> Option<String> {
+        let mut builder = test::TestRequest::with_uri("/");
+        for line in lines {
+            builder = builder.header("Accept", *line);
+        }
+        let req = NtexRequest::from(builder.to_http_parts());
         <NtexRequest as Req<E, E, E>>::accepts(&req).map(|value| value.into_owned())
     }
 
@@ -491,19 +497,59 @@ mod tests {
     }
 
     lets_expect! {
-        expect(accept(headers)) as the_request_accept {
-            let headers: &[(&str, &str)] = &[("Accept", "text/html")];
+        expect(accept(lines)) as the_request_accept {
+            let lines: &[&[u8]] = &[b"text/html"];
 
             to reads_the_accept_header { equal(Some("text/html".to_string())) }
 
             when a_different_accept_is_present {
-                let headers: &[(&str, &str)] = &[("Accept", "application/json")];
+                let lines: &[&[u8]] = &[b"application/json"];
                 to returns_that_accept { equal(Some("application/json".to_string())) }
             }
 
             when the_accept_header_is_absent {
-                let headers: &[(&str, &str)] = &[];
+                let lines: &[&[u8]] = &[];
                 to returns_none { be_none }
+            }
+
+            when the_accept_line_is_empty {
+                let lines: &[&[u8]] = &[b""];
+                to returns_an_empty_string { equal(Some(String::new())) }
+            }
+
+            when the_accept_line_holds_a_byte_that_is_not_utf8 {
+                let lines: &[&[u8]] = &[b"text/html, \xff"];
+                to replaces_the_byte_with_u_fffd {
+                    equal(Some("text/html, \u{fffd}".to_string()))
+                }
+            }
+
+            when the_accept_field_has_two_lines {
+                let lines: &[&[u8]] = &[b"application/json", b"text/html"];
+                to joins_the_lines_in_their_order_with_a_comma_and_a_space {
+                    equal(Some("application/json, text/html".to_string()))
+                }
+
+                when the_html_line_comes_first {
+                    let lines: &[&[u8]] = &[b"text/html", b"application/json"];
+                    to joins_the_lines_in_their_order_with_a_comma_and_a_space {
+                        equal(Some("text/html, application/json".to_string()))
+                    }
+                }
+
+                when the_first_line_is_empty {
+                    let lines: &[&[u8]] = &[b"", b"text/html"];
+                    to keeps_the_empty_line_before_the_comma {
+                        equal(Some(", text/html".to_string()))
+                    }
+                }
+
+                when the_second_line_holds_a_byte_that_is_not_utf8 {
+                    let lines: &[&[u8]] = &[b"text/html", b"\xff"];
+                    to replaces_the_byte_with_u_fffd {
+                        equal(Some("text/html, \u{fffd}".to_string()))
+                    }
+                }
             }
         }
     }

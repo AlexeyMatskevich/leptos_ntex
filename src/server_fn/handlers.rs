@@ -174,20 +174,18 @@ async fn dispatch_server_fn(
 /// section "Form redirect" of the rustdoc of
 /// [`get_server_fn_service`](crate::get_server_fn_service): the mark of
 /// `Res::redirect` is [`Redirected`], the reference that the rule keeps is the
-/// one that [`same_origin_location`] returns, and the status that it gives
-/// back is [`Redirected::replaced`].
+/// one that [`same_origin_location`] returns for the [`Origin`] of `request`,
+/// and the status that it gives back is [`Redirected::replaced`].
 pub(super) fn settle_form_redirect(response: &mut NtexServerResponse, request: &HttpRequest) {
     let Some(Redirected { replaced }) = response.0.extensions_mut().remove::<Redirected>() else {
         return;
     };
-    let target = {
-        let connection = request.connection_info();
-        response
-            .0
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|value| same_origin_location(connection.scheme(), connection.host(), value))
-    };
+    let origin = Origin::of(request);
+    let target = response
+        .0
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|value| same_origin_location(origin.as_ref(), value));
     match target {
         Some(target) => {
             response
@@ -213,29 +211,49 @@ fn without_an_empty_query(reference: HeaderValue) -> HeaderValue {
     }
 }
 
+/// The origin of a request against which the form redirect reads an
+/// absolute `Location`, by the section "Form redirect" of the rustdoc of
+/// [`get_server_fn_service`](crate::get_server_fn_service).
+struct Origin {
+    scheme: String,
+    host: String,
+}
+
+impl Origin {
+    /// `None` when `request` has more than one `Host` field line; otherwise
+    /// the scheme and the host that ntex's `ConnectionInfo` gives for it.
+    fn of(request: &HttpRequest) -> Option<Self> {
+        if request.headers().get_all(header::HOST).nth(1).is_some() {
+            return None;
+        }
+        let connection = request.connection_info();
+        Some(Self {
+            scheme: connection.scheme().to_owned(),
+            host: connection.host().to_owned(),
+        })
+    }
+}
+
 /// Returns, unchanged, the reference that the `Location` value `value` names
-/// against the origin of the connection, given by `conn_scheme` and
-/// `conn_host`, when [`origin_relative`] accepts it; a value that names no
-/// reference, or whose reference `origin_relative` refuses, gives `None`.
+/// against `origin`, when [`origin_relative`] accepts it; a value that names
+/// no reference, or whose reference `origin_relative` refuses, gives `None`.
 ///
 /// The first item of the section "Form redirect" of the rustdoc of
 /// [`get_server_fn_service`](crate::get_server_fn_service) gives the reference
-/// that a value names; the path and query of an absolute URI are those that
-/// [`Uri`] reads.
-fn same_origin_location(
-    conn_scheme: &str,
-    conn_host: &str,
-    value: &HeaderValue,
-) -> Option<HeaderValue> {
+/// that a value names; an absolute URI names none without an `origin`, and its
+/// path and query are those that [`Uri`] reads.
+fn same_origin_location(origin: Option<&Origin>, value: &HeaderValue) -> Option<HeaderValue> {
     let value = value.to_str().ok()?;
     if value.starts_with('/') {
         return origin_relative(value);
     }
 
+    let origin = origin?;
     let uri = value.parse::<Uri>().ok()?;
     let scheme = uri.scheme_str()?;
     let authority = uri.authority()?.as_str();
-    if !scheme.eq_ignore_ascii_case(conn_scheme) || !authority.eq_ignore_ascii_case(conn_host) {
+    if !scheme.eq_ignore_ascii_case(&origin.scheme) || !authority.eq_ignore_ascii_case(&origin.host)
+    {
         return None;
     }
     origin_relative(uri.path_and_query()?.as_str())
@@ -449,10 +467,11 @@ where
 /// # Proxy headers
 ///
 /// The service of the function takes the origin of the request for its form
-/// redirect from ntex's `ConnectionInfo`, which trusts `Forwarded` /
-/// `X-Forwarded-Host` / `X-Forwarded-Proto`. Behind a reverse proxy, strip any
-/// client-supplied forwarding headers and set trusted values at the proxy
-/// before the request reaches ntex (see the crate-level "Proxy headers" note).
+/// redirect, when the request has one, from ntex's `ConnectionInfo`, which
+/// trusts `Forwarded` / `X-Forwarded-Host` / `X-Forwarded-Proto`. Behind a
+/// reverse proxy, strip any client-supplied forwarding headers and set trusted
+/// values at the proxy before the request reaches ntex (see the crate-level
+/// "Proxy headers" note).
 ///
 /// # Panics
 ///
@@ -484,11 +503,17 @@ mod tests {
     // The rule is the rustdoc of `same_origin_location` and `origin_relative`;
     // `handlers_location_specs.rs` checks the references that
     // `same_origin_location` emits, over the space that its module doc gives.
-    // The connection origin is fixed at `http://example.test:8080`.
+    // The origin is fixed at `http://example.test:8080`.
+    fn example_origin() -> Origin {
+        Origin {
+            scheme: "http".to_owned(),
+            host: "example.test:8080".to_owned(),
+        }
+    }
+
     fn same_origin(value: &str) -> Option<String> {
         same_origin_location(
-            "http",
-            "example.test:8080",
+            Some(&example_origin()),
             &HeaderValue::from_str(value).unwrap(),
         )
         .and_then(|v| v.to_str().ok().map(str::to_owned))
@@ -571,7 +596,7 @@ mod tests {
     // invalid-UTF-8 leaf below constructs the fixture directly rather than
     // reusing the `same_origin(value: &str)` helper.
     fn same_origin_from_header(value: HeaderValue) -> Option<String> {
-        same_origin_location("http", "example.test:8080", &value)
+        same_origin_location(Some(&example_origin()), &value)
             .and_then(|v| v.to_str().ok().map(str::to_owned))
     }
 

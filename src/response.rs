@@ -7,13 +7,14 @@
 
 use futures::{Stream, StreamExt, stream::once};
 use ntex::http::{
-    StatusCode,
+    HeaderMap, StatusCode,
     header::{self, HeaderName, HeaderValue},
 };
 use ntex::util::Bytes as NBytes;
 use ntex::web::HttpResponse;
 use server_fn::redirect::REDIRECT_HEADER;
 use std::{
+    borrow::Cow,
     io,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -489,6 +490,19 @@ where
     }
 }
 
+/// The value of the `Accept` field of a request whose header fields are
+/// `headers`: each of its field lines, in their order, decoded by
+/// `String::from_utf8_lossy`, joined with `", "`; `None` when it has no line.
+pub(crate) fn accept(headers: &HeaderMap) -> Option<Cow<'_, str>> {
+    let mut lines = headers
+        .get_all(header::ACCEPT)
+        .map(|line| String::from_utf8_lossy(line.as_bytes()));
+    let first = lines.next()?;
+    Some(lines.fold(first, |joined, line| {
+        Cow::Owned(format!("{joined}, {line}"))
+    }))
+}
+
 /// Returns whether an `Accept` header value indicates the client will accept
 /// an HTML response — an ordinary browser navigation or a plain `<form>`
 /// submission, as opposed to a programmatic client expecting structured data.
@@ -557,11 +571,7 @@ pub fn redirect(path: &str) {
             return;
         };
         let accepts_html = req.with(|http| {
-            http.headers()
-                .get(header::ACCEPT)
-                .and_then(|v| v.to_str().ok())
-                .map(accept_header_includes_html)
-                .unwrap_or(false)
+            accept(http.headers()).is_some_and(|value| accept_header_includes_html(&value))
         });
         let Ok(accepts_html) = accepts_html else {
             #[cfg(feature = "tracing")]
@@ -732,10 +742,10 @@ mod tests {
     //      present (the only state that can do anything) vs. either/both
     //      missing (the `else` branch: warn and no-op);
     //   2. Accept-header presence: present-and-parseable vs. ABSENT
-    //      (`headers().get(..)` is `None`) vs. present-but-NOT-valid-UTF-8
-    //      (`to_str()` is `Err`) — both of the latter must fall through to
-    //      `unwrap_or(false)`, i.e. "does not accept html", so a client
-    //      redirect header is emitted rather than a raw 302;
+    //      (`accept` is `None`) vs. present-but-NOT-valid-UTF-8 (decoded
+    //      with U+FFFD, which names no media range) — both of the latter
+    //      are "does not accept html", so a client redirect header is
+    //      emitted rather than a raw 302;
     //   3. within "context present", whether the resolved accepts-html verdict
     //      is true or false, driving 302-vs-REDIRECT_HEADER.
     // The oracle is the full observable outcome (Location + status +
@@ -827,10 +837,9 @@ mod tests {
                 }
             }
 
-            // `headers().get(ACCEPT)` is `None` — the `Option` chain's absent
-            // state, distinct from a present-but-unparseable value below.
-            // Must fall through the SAME `unwrap_or(false)` as a rejected
-            // Accept header, i.e. NOT accept html.
+            // `accept` is `None` — the absent state, distinct from a
+            // present-but-unparseable value below. It does not accept html,
+            // like an Accept header that refuses it.
             when the_accept_header_is_absent {
                 let accept: Option<HeaderValue> = None;
                 to treats_a_missing_accept_header_as_not_accepting_html {
@@ -842,15 +851,12 @@ mod tests {
                 }
             }
 
-            // Present, but its bytes are not valid UTF-8, so `to_str()` is
-            // `Err` and `.ok()` collapses it to `None` — same fallthrough as
-            // "absent" above, exercised via the OTHER branch of the `Option`
-            // chain (`Some(header) -> to_str().ok() == None`, rather than
-            // `headers().get(..) == None`). A byte `>= 0x80` is a VALID
+            // Present, but its bytes are not valid UTF-8, so `accept` gives
+            // U+FFFD in their place, which parses as no media range — the
+            // same outcome as "absent" above. A byte `>= 0x80` is a VALID
             // header-value byte (only control bytes are rejected) but is
             // never valid UTF-8 on its own, so `HeaderValue::from_bytes`
-            // succeeds while `to_str()` fails — this is the only way to
-            // reach that branch without panicking.
+            // accepts it.
             when the_accept_header_is_present_but_not_valid_utf8 {
                 let accept: Option<HeaderValue> =
                     Some(HeaderValue::from_bytes(&[0xFF, 0xFE]).unwrap());

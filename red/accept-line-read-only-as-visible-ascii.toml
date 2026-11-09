@@ -1,0 +1,12 @@
+about = "a field line of Accept that holds the byte 0xFF is left out of the value of the field"
+spec = "src/server_fn/request.rs"
+target = "lib"
+fails = [
+    "server_fn::request::tests::expect_the_request_accept::when_the_accept_line_holds_a_byte_that_is_not_utf8::to_replaces_the_byte_with_u_fffd",
+    "server_fn::request::tests::expect_the_request_accept::when_the_accept_field_has_two_lines::when_the_second_line_holds_a_byte_that_is_not_utf8::to_replaces_the_byte_with_u_fffd",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "        .map(|line| String::from_utf8_lossy(line.as_bytes()));\n"
+replace = "        .filter_map(|line| line.to_str().ok().map(Cow::Borrowed));\n"

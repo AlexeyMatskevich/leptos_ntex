@@ -340,7 +340,8 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// `server_fn` does to send a request whose `Accept` contains `text/html`
 /// back to the page of its form, that service settles the redirect before the
 /// middleware gets the response. It reads the `Location` against the origin
-/// of the request, the scheme and the host that ntex's `ConnectionInfo` gives
+/// of the request: none when the request has more than one `Host` field line,
+/// and otherwise the scheme and the host that ntex's `ConnectionInfo` gives
 /// for it (see the crate-level "Proxy headers" note):
 ///
 /// - A `Location` that begins with `/` names itself; an absolute URI whose

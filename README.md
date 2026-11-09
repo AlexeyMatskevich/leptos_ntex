@@ -805,8 +805,9 @@ ntex's `ConnectionInfo` trusts `Forwarded`, `X-Forwarded-Host`, and
 application runs behind a reverse proxy, configure the proxy to strip any
 client-supplied forwarding headers and set trusted values itself before the
 request reaches ntex. The service of a server function takes the origin of the
-request for its form redirect from that host and scheme; the section "Form
-redirect" of the rustdoc of `get_server_fn_service` gives the rule.
+request for its form redirect, when the request has one, from that host and
+scheme; the section "Form redirect" of the rustdoc of `get_server_fn_service`
+gives the rule.
 
 ## Development
 

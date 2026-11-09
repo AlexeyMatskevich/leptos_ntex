@@ -996,6 +996,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `Accept-Encoding: gzip`, where `hello.txt.gz` was a symlink to
   `go.html`, the file of the page `/go` published with the status `302`, with
   `200` and `Content-Encoding: gzip`.
+- Read each field line of `Accept` in `redirect` and in `NtexRequest::accepts`,
+  and take no origin for the form redirect of a server function from a request
+  with more than one `Host` field line. Both now decode each line of `Accept`
+  by `String::from_utf8_lossy`, and `NtexRequest::accepts` gives the lines in
+  their order, joined with `", "`; the section "Form redirect" of the rustdoc of
+  `get_server_fn_service` gives the rule of the origin. For the lines
+  `Accept: application/json` and `Accept: text/html`, 0.8.0 set no `302` in
+  `redirect`, and `accepts` returned `application/json`; for a form post with
+  `Accept: text/html`, `Referer: http://example.test:8080/form` and the lines
+  `Host: example.test:8080` and `Host: other.test`, 0.8.0 kept the `302` of the
+  form redirect.
 
 ### Changed
 

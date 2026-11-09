@@ -1,0 +1,12 @@
+about = "a Location that begins with / is removed when the request has no origin"
+spec = "src/server_fn/handlers_redirect_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_against_the_host_of_the_request::when_the_request_has_two_host_lines::when_the_target_is_a_path::to_keeps_the_redirect",
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_for_a_request_with_more_than_one_host_line::when_the_target_is_a_path::to_keeps_the_redirect",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    let value = value.to_str().ok()?;\n    if value.starts_with('/') {\n"
+replace = "    let value = value.to_str().ok()?;\n    origin?;\n    if value.starts_with('/') {\n"

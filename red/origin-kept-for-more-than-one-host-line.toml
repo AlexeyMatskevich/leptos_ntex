@@ -1,0 +1,12 @@
+about = "a request with more than one Host field line has the origin that ntex's ConnectionInfo gives for it"
+spec = "src/server_fn/handlers_redirect_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_against_the_host_of_the_request::when_the_request_has_two_host_lines::to_gives_back_the_status_before_the_redirect_without_a_location",
+    "server_fn::handlers::redirect_specs::expect_a_redirect_settled_for_a_request_with_more_than_one_host_line::to_gives_back_the_status_before_the_redirect_without_a_location_for_an_absolute_target",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "        if request.headers().get_all(header::HOST).nth(1).is_some() {\n"
+replace = "        if false {\n"

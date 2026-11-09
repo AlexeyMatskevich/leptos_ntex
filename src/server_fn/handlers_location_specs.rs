@@ -5,8 +5,8 @@
 //! The space: each byte that a `HeaderValue` holds, as `from_bytes` accepts
 //! it, at the first and the second position of a path with each tail of
 //! `TAILS`, and at the third position after each prefix of
-//! `THIRD_BYTE_AFTER`; each such path also follows the origin of the
-//! connection as an absolute URI.
+//! `THIRD_BYTE_AFTER`; each such path also follows the origin `ORIGIN` as an
+//! absolute URI.
 
 use super::*;
 use lets_expect::lets_expect;
@@ -60,11 +60,11 @@ fn values(form: Form) -> Vec<Vec<u8>> {
 }
 
 fn emitted(value: &[u8]) -> Option<HeaderValue> {
-    same_origin_location(
-        "http",
-        "example.test:8080",
-        &HeaderValue::from_bytes(value).unwrap(),
-    )
+    let origin = Origin {
+        scheme: "http".to_owned(),
+        host: "example.test:8080".to_owned(),
+    };
+    same_origin_location(Some(&origin), &HeaderValue::from_bytes(value).unwrap())
 }
 
 /// The reference that `value` of `form` names: the value itself for a path,

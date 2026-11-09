@@ -1,10 +1,13 @@
 //! What [`settle_form_redirect`] leaves of a response on which
 //! `Res::redirect` of `NtexServerResponse` was called: by the status of the
 //! response before the first call, the number of calls, and whether the
-//! target of the last call has the origin of the request.
+//! target of the last call has the origin of the request; and, for one call,
+//! by the `Host` field lines of the request, the forwarding field that it
+//! carries, the authority of its URI and its version.
 
 use super::*;
-use lets_expect::lets_expect;
+use lets_expect::{AssertionError, AssertionResult, lets_expect};
+use ntex::http::Version;
 use server_fn::response::Res;
 
 /// A target with the origin of the request of [`settled`].
@@ -18,16 +21,23 @@ const FOREIGN: &str = "http://other.test/next";
 /// order, and [`settle_form_redirect`] settled it for a request to
 /// `http://example.test`.
 fn settled(status: u16, targets: &[&str]) -> (u16, Option<String>) {
+    let request = ntex::web::test::TestRequest::with_uri("/api/f")
+        .header("host", "example.test")
+        .to_http_request();
+    settled_for(&request, status, targets)
+}
+
+/// The status and the `Location` of a response with the status `status`
+/// once `Res::redirect` was called on it with each of `targets`, in this
+/// order, and [`settle_form_redirect`] settled it for `request`.
+fn settled_for(request: &HttpRequest, status: u16, targets: &[&str]) -> (u16, Option<String>) {
     let mut response = NtexServerResponse::from(
         HttpResponse::build(ntex::http::StatusCode::from_u16(status).unwrap()).finish(),
     );
     for target in targets {
         response.redirect(target);
     }
-    let request = ntex::web::test::TestRequest::with_uri("/api/f")
-        .header("host", "example.test")
-        .to_http_request();
-    settle_form_redirect(&mut response, &request);
+    settle_form_redirect(&mut response, request);
     let response = response.take();
     let location = response
         .headers()
@@ -61,6 +71,159 @@ lets_expect! {
                 let targets: &[&str] = &[OWN, FOREIGN];
                 to gives_back_the_status_before_the_first_redirect_without_a_location { equal((200, None)) }
             }
+        }
+    }
+}
+
+/// The head of a request: its URI, its version, a `Host` field line for each
+/// of `hosts`, in this order, and the field `forwarding`, if any.
+#[derive(Clone, Copy, Debug)]
+struct Head {
+    uri: &'static str,
+    version: Version,
+    hosts: &'static [&'static str],
+    forwarding: Option<(&'static str, &'static str)>,
+}
+
+fn request_of(head: Head) -> HttpRequest {
+    let mut request = ntex::web::test::TestRequest::with_uri(head.uri).version(head.version);
+    for host in head.hosts {
+        request = request.header("host", *host);
+    }
+    if let Some((name, value)) = head.forwarding {
+        request = request.header(name, value);
+    }
+    request.to_http_request()
+}
+
+/// What [`settle_form_redirect`] leaves of a `500` response once
+/// `Res::redirect` was called on it with `target`, for a request with `head`.
+fn settled_against(head: Head, target: &str) -> (u16, Option<String>) {
+    settled_for(&request_of(head), 500, &[target])
+}
+
+lets_expect! {
+    expect(settled_against(Head { uri, version: Version::HTTP_11, hosts, forwarding }, target)) as a_redirect_settled_against_the_host_of_the_request {
+        let uri = "/api/f";
+        let hosts: &'static [&'static str] = &["example.test"];
+        let forwarding: Option<(&'static str, &'static str)> = None;
+        let target = "http://example.test/next";
+
+        to keeps_a_target_with_the_host_of_its_host_line { equal((302, Some(OWN.to_owned()))) }
+        when x_forwarded_host_names_another_host {
+            let forwarding = Some(("x-forwarded-host", "other.test"));
+            let target = FOREIGN;
+            to keeps_a_target_with_the_forwarded_host { equal((302, Some(OWN.to_owned()))) }
+        }
+        when forwarded_names_another_host {
+            let forwarding = Some(("forwarded", "host=other.test"));
+            let target = FOREIGN;
+            to keeps_a_target_with_the_forwarded_host { equal((302, Some(OWN.to_owned()))) }
+        }
+        when the_request_has_no_host_line {
+            let hosts: &'static [&'static str] = &[];
+            let target = "http://localhost:8080/next";
+            to keeps_a_target_with_the_host_of_the_configuration { equal((302, Some(OWN.to_owned()))) }
+            when the_uri_of_the_request_has_an_authority {
+                let uri = "http://example.test/api/f";
+                let target = "http://example.test/next";
+                to keeps_a_target_with_that_authority { equal((302, Some(OWN.to_owned()))) }
+            }
+        }
+        when the_request_has_two_host_lines {
+            let hosts: &'static [&'static str] = &["example.test", "other.test"];
+            to gives_back_the_status_before_the_redirect_without_a_location { equal((500, None)) }
+            when the_target_is_a_path {
+                let target = OWN;
+                to keeps_the_redirect { equal((302, Some(OWN.to_owned()))) }
+            }
+        }
+    }
+}
+
+/// The `Host` field lines of a request that has more than one.
+const HOST_LINES: [&[&str]; 4] = [
+    &["example.test", "other.test"],
+    &["other.test", "example.test"],
+    &["example.test", "example.test"],
+    &["example.test", "example.test", "other.test"],
+];
+
+/// No forwarding field, `X-Forwarded-Host` and `Forwarded` with a `host`, and
+/// `Forwarded` with only a `for`.
+const FORWARDING: [Option<(&str, &str)>; 4] = [
+    None,
+    Some(("x-forwarded-host", "other.test")),
+    Some(("forwarded", "host=other.test")),
+    Some(("forwarded", "for=192.0.2.1")),
+];
+
+const URIS: [&str; 2] = ["/api/f", "http://example.test/api/f"];
+
+const VERSIONS: [Version; 2] = [Version::HTTP_11, Version::HTTP_2];
+
+/// Absolute targets with each host that [`HOST_LINES`], [`FORWARDING`] and
+/// [`URIS`] name, and with `localhost:8080`.
+const ABSOLUTE_TARGETS: [&str; 3] = [
+    "http://example.test/next",
+    "http://other.test/next",
+    "http://localhost:8080/next",
+];
+
+/// Each request of a table, with what [`settled_against`] leaves for it.
+type Settled = Vec<(String, (u16, Option<String>))>;
+
+/// Each request of the product of [`HOST_LINES`], [`FORWARDING`], [`URIS`]
+/// and [`VERSIONS`], with what [`settled_against`] leaves for it and each of
+/// `targets`.
+fn with_more_host_lines(targets: &[&str]) -> Settled {
+    let mut settled = Vec::new();
+    for hosts in HOST_LINES {
+        for forwarding in FORWARDING {
+            for uri in URIS {
+                for version in VERSIONS {
+                    for target in targets {
+                        let head = Head {
+                            uri,
+                            version,
+                            hosts,
+                            forwarding,
+                        };
+                        let cell = format!("{head:?} -> {target}");
+                        settled.push((cell, settled_against(head, target)));
+                    }
+                }
+            }
+        }
+    }
+    settled
+}
+
+/// Each outcome of `settled` is `expected`; the failure names each request
+/// whose outcome is not.
+fn each_be(expected: (u16, Option<&'static str>)) -> impl Fn(&Settled) -> AssertionResult {
+    move |settled| {
+        let expected = (expected.0, expected.1.map(str::to_owned));
+        let others = settled
+            .iter()
+            .filter(|(_, outcome)| *outcome != expected)
+            .map(|(cell, outcome)| format!("{cell}: {outcome:?}"))
+            .collect::<Vec<_>>();
+        if others.is_empty() {
+            Ok(())
+        } else {
+            Err(AssertionError::new(others))
+        }
+    }
+}
+
+lets_expect! {
+    expect(with_more_host_lines(targets)) as a_redirect_settled_for_a_request_with_more_than_one_host_line {
+        let targets: &[&str] = &ABSOLUTE_TARGETS;
+        to gives_back_the_status_before_the_redirect_without_a_location_for_an_absolute_target { each_be((500, None)) }
+        when the_target_is_a_path {
+            let targets: &[&str] = &[OWN];
+            to keeps_the_redirect { each_be((302, Some(OWN))) }
         }
     }
 }
