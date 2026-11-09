@@ -9,8 +9,8 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-            Err(error) if escapes(&error) => {
+                Err(error) if escapes(&error) => step(&self.resolved(path)?),
 """
 replace = """
-            Err(error) if false && escapes(&error) => {
+                Err(error) if false && escapes(&error) => step(&self.resolved(path)?),
 """

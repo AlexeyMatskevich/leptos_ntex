@@ -1,0 +1,24 @@
+about = "a `..` of a resolution takes back the last name without a lookup of the `..` under it, so a symlink to the path of the site root followed by a regular file, `..` and a directory names that directory"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_it_is_located::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_the_sibling_of_a_file_below_it_is_located::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_a_page_below_it_is_probed::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_the_ancestry_of_a_page_below_it_is_taken::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_the_directory_of_a_page_below_it_is_made::to_is_absent_in_every_writing",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                let entry = resolved.join(name.as_path());
+"""
+replace = """
+                if let Name::Parent = name {
+                    resolved.pop();
+                    continue;
+                }
+                let entry = resolved.join(name.as_path());
+"""

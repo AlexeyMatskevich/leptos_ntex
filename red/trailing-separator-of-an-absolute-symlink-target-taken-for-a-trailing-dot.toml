@@ -1,0 +1,15 @@
+about = "separators without a `.` after a resolved path are written as `/.`, so the locate of an absolute symlink to a directory that cannot be searched followed by a separator fails instead of refusing it as a directory"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_is_a_directory_that_cannot_be_searched_with_a_trailing_separator::when_it_is_located::to_is_refused_as_a_directory_in_every_writing",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                Self::Directory => "/",
+"""
+replace = """
+                Self::Directory => "/.",
+"""

@@ -1,0 +1,19 @@
+about = "the names that a resolution reached before an absolute symlink are kept before the names that its target gives, so through an absolute symlink below a directory of the site root the target is looked up below that directory"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_directory::to_finds_the_file_of_folder_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_directory::when_it_is_located::to_is_refused_as_a_directory_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_directory::when_the_sibling_of_a_file_below_it_is_located::to_finds_the_sibling_in_folder_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_directory::when_a_page_below_it_is_probed::to_gives_folder_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_directory::when_the_ancestry_of_a_page_below_it_is_taken::to_gives_folder_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_directory::when_the_directory_of_a_page_below_it_is_made::to_gives_folder_in_every_writing",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                        resolved.clear();
+"""
+replace = """
+"""

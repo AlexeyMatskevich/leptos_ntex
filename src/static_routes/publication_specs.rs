@@ -636,6 +636,13 @@ mod unix {
         /// The symlink `../site/folder`, which leaves the site root and comes
         /// back to the directory `folder` of the site root.
         RelativeLinkOutOfTheRootAndBack,
+        /// The symlink `file/../folder`, through the regular file `file` of
+        /// the site root.
+        RelativeLinkThroughAFile,
+        /// A symlink to the path of the site root followed by
+        /// `/file/../folder`, through the regular file `file` of the site
+        /// root.
+        AbsoluteLinkThroughAFile,
     }
 
     /// Where the page is below `c`.
@@ -696,6 +703,18 @@ mod unix {
                 std::os::unix::fs::symlink("../site/folder", &c).expect("the symlink of the page");
                 site.join("folder")
             }
+            Component::RelativeLinkThroughAFile => {
+                fs::write(site.join("file"), "FILE").expect("a file of the site");
+                std::os::unix::fs::symlink("file/../folder", &c).expect("the symlink of the page");
+                site.join("folder")
+            }
+            Component::AbsoluteLinkThroughAFile => {
+                fs::write(site.join("file"), "FILE").expect("a file of the site");
+                let mut link = site.clone().into_os_string();
+                link.push("/file/../folder");
+                std::os::unix::fs::symlink(link, &c).expect("the symlink of the page");
+                site.join("folder")
+            }
         };
         let (route, file) = match below {
             Below::InIt => ("/c/page", target.join("page.html")),
@@ -739,6 +758,14 @@ mod unix {
     fn denied() -> Placement {
         Placement {
             published: Err(Some(io::ErrorKind::PermissionDenied)),
+            at_the_target: false,
+            outside: Ok(0),
+        }
+    }
+
+    fn not_a_directory() -> Placement {
+        Placement {
+            published: Err(Some(io::ErrorKind::NotADirectory)),
             at_the_target: false,
             outside: Ok(0),
         }
@@ -788,6 +815,16 @@ mod unix {
                     to refuses_as_denied_and_writes_nothing { equal(denied()) }
                     when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing { equal(denied()) } }
                 }
+                when it_is_a_relative_symlink_through_a_regular_file {
+                    let component = Component::RelativeLinkThroughAFile;
+                    to fails_as_not_a_directory_without_publishing_into_folder { equal(not_a_directory()) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to fails_as_not_a_directory_without_publishing_into_folder { equal(not_a_directory()) } }
+                }
+                when it_is_an_absolute_symlink_through_a_regular_file {
+                    let component = Component::AbsoluteLinkThroughAFile;
+                    to fails_as_not_a_directory_without_publishing_into_folder { equal(not_a_directory()) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to fails_as_not_a_directory_without_publishing_into_folder { equal(not_a_directory()) } }
+                }
             }
             when the_publisher_is_under_the_policy {
                 let publisher = Publisher::UnderThePolicy;
@@ -830,6 +867,16 @@ mod unix {
                     let component = Component::RelativeLinkOutOfTheRootAndBack;
                     to refuses_as_denied_and_writes_nothing { equal(denied()) }
                     when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to refuses_as_denied_and_writes_nothing { equal(denied()) } }
+                }
+                when it_is_a_relative_symlink_through_a_regular_file {
+                    let component = Component::RelativeLinkThroughAFile;
+                    to fails_as_not_a_directory_without_publishing_into_folder { equal(not_a_directory()) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to fails_as_not_a_directory_without_publishing_into_folder { equal(not_a_directory()) } }
+                }
+                when it_is_an_absolute_symlink_through_a_regular_file {
+                    let component = Component::AbsoluteLinkThroughAFile;
+                    to fails_as_not_a_directory_without_publishing_into_folder { equal(not_a_directory()) }
+                    when the_page_is_in_a_missing_directory_below_it { let below = Below::InAMissingDirectory; to fails_as_not_a_directory_without_publishing_into_folder { equal(not_a_directory()) } }
                 }
             }
         }

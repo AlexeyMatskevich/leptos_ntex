@@ -1,0 +1,31 @@
+about = "a lookup of a resolution that fails without leaving the site root gives the text of the name and of every component after it to the step, so a lookup that a directory without search permission fails, followed by long target texts, is taken for a name that is too long"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_long_bodies_follow_a_directory_that_cannot_be_searched::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_long_bodies_follow_a_directory_that_cannot_be_searched::when_it_is_located::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_long_bodies_follow_a_directory_that_cannot_be_searched::when_the_sibling_of_a_file_below_it_is_located::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_long_bodies_follow_a_directory_that_cannot_be_searched::when_a_page_below_it_is_probed::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_long_bodies_follow_a_directory_that_cannot_be_searched::when_the_ancestry_of_a_page_below_it_is_taken::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_long_bodies_follow_a_directory_that_cannot_be_searched::when_the_directory_of_a_page_below_it_is_made::to_fails_in_both_writings",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                let metadata = self.dir.symlink_metadata(&entry)?;
+"""
+replace = """
+                let metadata = match self.dir.symlink_metadata(&entry) {
+                    Err(error) if !escapes(&error) => {
+                        let mut rest = entry.into_os_string();
+                        for name in names.iter().rev() {
+                            rest.push("/");
+                            rest.push(name.as_path());
+                        }
+                        rest.push(end.text());
+                        return Ok(rest.into());
+                    }
+                    metadata => metadata?,
+                };
+"""

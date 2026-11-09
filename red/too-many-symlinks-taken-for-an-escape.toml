@@ -10,8 +10,8 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-                return Err(crate::platform::too_many_links());
+                    return Err(crate::platform::too_many_links());
 """
 replace = """
-                return Err(escape());
+                    return Err(escape());
 """

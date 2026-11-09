@@ -1,0 +1,42 @@
+about = "a resolved path is followed by the text of the separators and `.` that end each target that stood in the place of its last component, one after another, so two such targets with long trailing dots give a path that is too long"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_two_targets_end_with_long_trailing_dots::when_it_is_located::to_is_refused_as_a_directory_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_two_targets_end_with_long_trailing_dots::when_a_page_below_it_is_probed::to_gives_folder_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_two_targets_end_with_long_trailing_dots::when_the_ancestry_of_a_page_below_it_is_taken::to_gives_folder_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_symlinks_with_long_targets::when_two_targets_end_with_long_trailing_dots::when_the_directory_of_a_page_below_it_is_made::to_gives_folder_in_both_writings",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            let mut end = End::of(path);
+"""
+replace = """
+            let mut end = End::of(path);
+            let mut ends = OsString::new();
+"""
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                        end = end.max(End::of(&target));
+"""
+replace = """
+                        end = end.max(End::of(&target));
+                        let body = target.components().as_path().as_os_str().len();
+                        ends.push(
+                            std::str::from_utf8(&target.as_os_str().as_encoded_bytes()[body..])
+                                .unwrap_or_default(),
+                        );
+"""
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            resolved.push(end.text());
+"""
+replace = """
+            resolved.push(&ends);
+"""

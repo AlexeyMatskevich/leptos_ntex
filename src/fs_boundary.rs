@@ -456,7 +456,7 @@ impl Directory {
         let mut path = PathBuf::new();
         let mut missing = Vec::new();
         for (index, name) in names.iter().enumerate() {
-            match self.below(&path.join(name), |path| self.dir.open_dir(path)) {
+            match self.open_dir_below(&path.join(name)) {
                 Ok(dir) => {
                     deepest = dir;
                     path.push(name);
@@ -483,9 +483,9 @@ impl Directory {
     }
 
     /// [`Probe::deepest`] of `probe` and each directory below the root that
-    /// holds it, outermost first; none when it is the root. The path of
-    /// [`Probe::deepest`] below the root is canonicalized through the
-    /// capability as [`Directory::below`] runs a step, and each directory
+    /// holds it, outermost first; none when it is the root. The canonical
+    /// path of [`Probe::deepest`] below the root is the one that
+    /// [`Directory::canonical_below`] gives for its path, and each directory
     /// that a name of the canonical path ends is opened through the
     /// capability.
     pub(crate) fn ancestry(&self, probe: &Probe) -> io::Result<Vec<Dir>> {
@@ -499,7 +499,7 @@ impl Directory {
         if probe.path.as_os_str().is_empty() {
             return Ok(Vec::new());
         }
-        let canonical = self.below(&probe.path, |path| self.dir.canonicalize(path))?;
+        let (canonical, _) = self.canonical_below(&probe.path)?;
         let mut path = PathBuf::new();
         let mut lineage = Vec::new();
         for component in canonical.components() {
@@ -532,101 +532,21 @@ impl Directory {
                 Err(error) => return Err(error),
             }
             path.push(name);
-            dir = self.below(&path, |path| self.dir.open_dir(path))?;
+            dir = self.open_dir_below(&path)?;
         }
         let name = relative.as_path().file_name().ok_or_else(not_regular)?;
         Ok((dir, name.to_os_string()))
     }
 
-    /// `step` at `path`, a path below the root. When it fails with an error
-    /// for which [`escapes`] holds, `step` runs again at the path that
-    /// [`Directory::resolved`] gives for `path`; the error of that
-    /// resolution is the error of this function.
-    fn below<T>(&self, path: &Path, step: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
-        match step(path) {
-            Err(error) if escapes(&error) => {
-                let resolved = self.resolved(path)?;
-                step(&resolved)
-            }
-            result => result,
-        }
-    }
-
-    /// The path below the root, without symlinks, that `path` names in the
-    /// directory of the root. From the root, each name of `path` is looked
-    /// up through the capability without following it, below the names
-    /// taken before it: a `.` is passed over, a `..` takes back the last
-    /// name taken, and a symlink is replaced by its target, which is read
-    /// through the capability. A relative target stands in the place of the
-    /// symlink. An absolute target that one of the spellings of the root
-    /// (see [`Directory::opened`]) is a prefix of, by components, stands for
-    /// the names after the longest such spelling, taken from the root. The
-    /// path of the root itself is `.`.
-    ///
-    /// A `..` when no name is taken, and an absolute target that no
-    /// spelling is a prefix of, give an error for which [`escapes`] holds;
-    /// more than [`LINKS`] symlinks give the error of
-    /// [`crate::platform::too_many_links`]; another error of a lookup or a
-    /// read is the error of this function. Blocking I/O.
-    fn resolved(&self, path: &Path) -> io::Result<PathBuf> {
-        let mut names = Vec::new();
-        push_names(&mut names, path);
-        let mut resolved = PathBuf::new();
-        let mut links = 0;
-        while let Some(name) = names.pop() {
-            if name == "." {
-                continue;
-            }
-            if name == ".." {
-                if !resolved.pop() {
-                    return Err(escape());
-                }
-                continue;
-            }
-            let entry = resolved.join(&name);
-            if !self.dir.symlink_metadata(&entry)?.is_symlink() {
-                resolved = entry;
-                continue;
-            }
-            links += 1;
-            if links > LINKS {
-                return Err(crate::platform::too_many_links());
-            }
-            let target = self.dir.read_link_contents(&entry)?;
-            if target.has_root() {
-                resolved.clear();
-                push_names(&mut names, &self.spelled(&target)?);
-            } else {
-                push_names(&mut names, &target);
-            }
-        }
-        if resolved.as_os_str().is_empty() {
-            resolved.push(".");
-        }
-        Ok(resolved)
-    }
-
-    /// The names of `target` after the longest spelling of the root that is
-    /// a prefix of it, by components; the error for which [`escapes`] holds
-    /// when no spelling is.
-    fn spelled(&self, target: &Path) -> io::Result<PathBuf> {
-        self.spellings
-            .lock()
-            .or_poisoned()
-            .iter()
-            .filter_map(|spelling| target.strip_prefix(spelling).ok())
-            .min_by_key(|names| names.components().count())
-            .map(Path::to_path_buf)
-            .ok_or_else(escape)
-    }
-
     /// The regular file that `relative` names below the root.
     ///
-    /// The directory of the entry is opened through the capability of the
-    /// root, and the entry is looked at without being followed; an entry
-    /// that is a symlink stands for its target, which the capability
-    /// resolves. These steps run at the path as [`Directory::below`] runs a
-    /// step. [`OpenFault::of`] classifies the error of the step that fails.
+    /// The directory of the entry is opened as
+    /// [`Directory::named_dir_below`] opens it, and the entry is looked at
+    /// in it without being followed; an entry that is a symlink stands for the
+    /// canonical path that [`Directory::canonical_below`] gives for
+    /// `relative`, and is not a regular file unless the metadata that it
+    /// gives is the one of a regular file. [`OpenFault::of`] classifies the
+    /// error of the step that fails.
     pub(crate) fn locate(&self, relative: &crate::path::Relative) -> Result<Located, OpenFault> {
         self.locate_path(relative.as_path())
     }
@@ -641,22 +561,20 @@ impl Directory {
     }
 
     fn locate_path(&self, path: &Path) -> Result<Located, OpenFault> {
-        self.below(path, |path| self.located(path))
-            .map_err(OpenFault::of)
+        self.located(path).map_err(OpenFault::of)
     }
 
     fn located(&self, path: &Path) -> io::Result<Located> {
-        let (dir, name) = self.directory_of(path)?;
+        let (dir, name, entry) = self.directory_of(path)?;
         let metadata = dir.symlink_metadata(&name)?;
         let (dir, name, entry) = if metadata.is_symlink() {
-            let target = self.dir.canonicalize(path)?;
-            let (dir, name) = self.directory_of(&target)?;
-            if !dir.symlink_metadata(&name)?.is_file() {
+            let (target, followed) = self.canonical_below(path)?;
+            if !followed.is_file() {
                 return Err(not_regular());
             }
-            (dir, name, target)
+            self.directory_of(&target)?
         } else if metadata.is_file() {
-            (dir, name, path.to_path_buf())
+            (dir, name, entry)
         } else {
             return Err(not_regular());
         };
@@ -668,16 +586,245 @@ impl Directory {
         })
     }
 
-    /// The directory that holds the entry `path`, opened through the
-    /// capability, and the name of the entry in it. A path without a last
-    /// name is the root, which is not a regular file.
-    fn directory_of(&self, path: &Path) -> io::Result<(Dir, OsString)> {
+    /// The directory that holds the entry `path`, as
+    /// [`Directory::named_dir_below`] opens and names it, the name of the
+    /// entry in it, and the path of the entry below the root: the name
+    /// under the path that names the directory, or the name alone when that
+    /// path is `.`. A path without a last name is the root, which is not a
+    /// regular file.
+    fn directory_of(&self, path: &Path) -> io::Result<(Dir, OsString, PathBuf)> {
         let name = path.file_name().ok_or_else(not_regular)?;
         let parent = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        Ok((self.dir.open_dir(parent)?, name.to_os_string()))
+        let (dir, named) = self.named_dir_below(parent)?;
+        let entry = if named == Path::new(".") {
+            PathBuf::from(name)
+        } else {
+            named.join(name)
+        };
+        Ok((dir, name.to_os_string(), entry))
+    }
+}
+
+/// The steps that run at a path below the root of a [`Directory`] and the
+/// paths that [`Directory::resolved`] makes for them.
+mod beneath {
+    use super::{Directory, LINKS, escape, escapes};
+    use cap_std::fs::{Dir, Metadata};
+    use or_poisoned::OrPoisoned;
+    use std::{
+        ffi::OsString,
+        io,
+        path::{Component, Path, PathBuf},
+    };
+
+    impl Directory {
+        /// [`Dir::open_dir`] of the capability of the root at `path`, a path
+        /// below the root, as [`Directory::below`] runs a step.
+        pub(super) fn open_dir_below(&self, path: &Path) -> io::Result<Dir> {
+            self.below(path, |path| self.dir.open_dir(path))
+        }
+
+        /// [`Directory::open_dir_below`] of `path`, and the path below the
+        /// root that names the directory: `path` when the step at `path`
+        /// opens it, and otherwise the path that [`Directory::named`] gives
+        /// for the path at which the step opens it.
+        pub(super) fn named_dir_below(&self, path: &Path) -> io::Result<(Dir, PathBuf)> {
+            self.below(path, |at| {
+                let dir = self.dir.open_dir(at)?;
+                let named = if at == path {
+                    path.to_path_buf()
+                } else {
+                    self.named(at)?
+                };
+                Ok((dir, named))
+            })
+        }
+
+        /// The canonical path below the root of what `path`, a path below
+        /// the root, names, and the metadata of what it names: as
+        /// [`Directory::below`] runs a step, [`Dir::metadata`] of the
+        /// capability of the root at the path, whose error is the error of
+        /// the step, then [`Directory::named`] of the same path.
+        pub(super) fn canonical_below(&self, path: &Path) -> io::Result<(PathBuf, Metadata)> {
+            self.below(path, |path| {
+                let followed = self.dir.metadata(path)?;
+                Ok((self.named(path)?, followed))
+            })
+        }
+
+        /// [`Dir::canonicalize`] of the capability of the root at `path`, a
+        /// path at which a step of [`Directory::below`] has reached what it
+        /// names.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the canonical path names what a step at the same path reached"
+        )]
+        fn named(&self, path: &Path) -> io::Result<PathBuf> {
+            self.dir.canonicalize(path)
+        }
+
+        /// `step` at `path`, a path below the root; when it fails with an
+        /// error for which [`escapes`] holds, `step` at the path that
+        /// [`Directory::resolved`] gives for `path`, whose error is then the
+        /// error of this function. Blocking I/O.
+        fn below<T>(&self, path: &Path, step: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
+            match step(path) {
+                Err(error) if escapes(&error) => step(&self.resolved(path)?),
+                result => result,
+            }
+        }
+
+        /// The path below the root, without symlinks, that `path` names in
+        /// the directory of the root, `.` for the root, followed by the text
+        /// of the strongest [`End`] of `path` and of the targets that stand
+        /// in the place of its last component.
+        ///
+        /// From the root, each component of `path` is looked up through the
+        /// capability without following it, below the names that the
+        /// components before it reached: after a lookup that finds no
+        /// symlink, a name is taken, a `.` is passed over, and a `..` takes
+        /// back the last name taken.
+        /// A symlink is replaced by its target, read through the capability.
+        /// A relative target stands in the place of the symlink. An absolute
+        /// target that one of the spellings of the root (see
+        /// [`Directory::opened`]) is a prefix of, by components, stands for
+        /// the names after the longest such spelling, taken from the root.
+        ///
+        /// The error of a lookup or a read is the error of this function;
+        /// an absolute target that no spelling is a prefix of, and a root or
+        /// a prefix among the components, give an error for which
+        /// [`escapes`] holds, and more than [`LINKS`] symlinks give the error
+        /// of [`crate::platform::too_many_links`]. Blocking I/O.
+        fn resolved(&self, path: &Path) -> io::Result<PathBuf> {
+            let mut names = Vec::new();
+            push_names(&mut names, path)?;
+            let mut end = End::of(path);
+            let mut resolved = PathBuf::new();
+            let mut links = 0;
+            while let Some(name) = names.pop() {
+                let entry = resolved.join(name.as_path());
+                let metadata = self.dir.symlink_metadata(&entry)?;
+                if metadata.is_symlink() {
+                    links += 1;
+                    if links > LINKS {
+                        return Err(crate::platform::too_many_links());
+                    }
+                    let target = self.dir.read_link_contents(&entry)?;
+                    if names.is_empty() {
+                        end = end.max(End::of(&target));
+                    }
+                    if target.has_root() {
+                        resolved.clear();
+                        push_names(&mut names, &self.spelled(&target)?)?;
+                    } else {
+                        push_names(&mut names, &target)?;
+                    }
+                    continue;
+                }
+                match name {
+                    Name::Normal(name) => resolved.push(name),
+                    Name::Current => {}
+                    Name::Parent => {
+                        resolved.pop();
+                    }
+                }
+            }
+            if resolved.as_os_str().is_empty() {
+                resolved.push(".");
+            }
+            let mut resolved = resolved.into_os_string();
+            resolved.push(end.text());
+            Ok(resolved.into())
+        }
+
+        /// The names of `target` after the longest spelling of the root that
+        /// is a prefix of it, by components; the error for which [`escapes`]
+        /// holds when no spelling is.
+        fn spelled(&self, target: &Path) -> io::Result<PathBuf> {
+            self.spellings
+                .lock()
+                .or_poisoned()
+                .iter()
+                .filter_map(|spelling| target.strip_prefix(spelling).ok())
+                .min_by_key(|names| names.components().count())
+                .map(Path::to_path_buf)
+                .ok_or_else(escape)
+        }
+    }
+
+    /// A component of a path that [`Directory::resolved`] looks up.
+    enum Name {
+        Normal(OsString),
+        Current,
+        Parent,
+    }
+
+    impl Name {
+        /// The text of the component.
+        fn as_path(&self) -> &Path {
+            match self {
+                Self::Normal(name) => Path::new(name),
+                Self::Current => Path::new("."),
+                Self::Parent => Path::new(".."),
+            }
+        }
+    }
+
+    /// Pushes the components of `path` onto `names`, last first, so that
+    /// the first is popped first; a root or a prefix gives an error for
+    /// which [`escapes`] holds.
+    fn push_names(names: &mut Vec<Name>, path: &Path) -> io::Result<()> {
+        let mut components = Vec::new();
+        for component in path.components() {
+            components.push(match component {
+                Component::Normal(name) => Name::Normal(name.to_os_string()),
+                Component::CurDir => Name::Current,
+                Component::ParentDir => Name::Parent,
+                Component::RootDir | Component::Prefix(_) => return Err(escape()),
+            });
+        }
+        names.extend(components.into_iter().rev());
+        Ok(())
+    }
+
+    /// What the separators and `.` after the last component of a path ask
+    /// of what the path names, weakest first.
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum End {
+        /// Nothing follows the last component.
+        Nothing,
+        /// A directory: separators and no `.` follow the last component.
+        Directory,
+        /// A directory that can be searched: a `.` follows the last
+        /// component.
+        Searched,
+    }
+
+    impl End {
+        /// What the text of `path` after its last component asks.
+        fn of(path: &Path) -> Self {
+            let body = path.components().as_path().as_os_str().len();
+            let end = &path.as_os_str().as_encoded_bytes()[body..];
+            if end.contains(&b'.') {
+                Self::Searched
+            } else if end.is_empty() {
+                Self::Nothing
+            } else {
+                Self::Directory
+            }
+        }
+
+        /// The text that asks what `self` asks after a path.
+        fn text(self) -> &'static str {
+            match self {
+                Self::Nothing => "",
+                Self::Directory => "/",
+                Self::Searched => "/.",
+            }
+        }
     }
 }
 
@@ -690,14 +837,6 @@ pub(crate) struct Probe {
     /// The names of the directories of the path below
     /// [`Probe::deepest`], in order, that do not exist.
     pub(crate) missing: Vec<OsString>,
-}
-
-/// Pushes the names of `path` onto `names` in reverse, so that the first
-/// name is popped first.
-fn push_names(names: &mut Vec<OsString>, path: &Path) {
-    let start = names.len();
-    names.extend(path.iter().map(std::ffi::OsStr::to_os_string));
-    names[start..].reverse();
 }
 
 /// The error of a path that leads out of the directory, for which
@@ -1223,37 +1362,6 @@ pub(crate) fn lock_entry(dir: &Dir, name: &Path, write: bool) -> io::Result<File
         LockMode::Shared
     };
     FileLock::acquire(file, mode)
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use crate::tests::temp_site_root;
-    use lets_expect::lets_expect;
-
-    fn swapped_ancestor() -> (bool, String) {
-        let parent = temp_site_root("capability_swap");
-        let site = parent.join("site");
-        let outside = parent.join("outside");
-        fs::create_dir_all(site.join("folder")).unwrap();
-        fs::create_dir(&outside).unwrap();
-        fs::write(site.join("folder/file"), "INSIDE").unwrap();
-        fs::write(outside.join("file"), "OUTSIDE").unwrap();
-        let (root, _) = Directory::opened(&site, &site).unwrap();
-        // The resolution through the capability gives the path, the
-        // namespace is replaced, and the capability opens that path.
-        let relative = root.resolved(Path::new("folder/file")).unwrap();
-        fs::rename(site.join("folder"), site.join("old-folder")).unwrap();
-        std::os::unix::fs::symlink(&outside, site.join("folder")).unwrap();
-        let refused = open_regular(&root.dir, &relative).is_err();
-        (refused, fs::read_to_string(outside.join("file")).unwrap())
-    }
-
-    lets_expect! {
-        expect(swapped_ancestor()) as the_replaced_path_ancestor {
-            to does_not_follow_the_new_outside_target { equal((true, "OUTSIDE".to_owned())) }
-        }
-    }
 }
 
 #[cfg(all(test, unix))]

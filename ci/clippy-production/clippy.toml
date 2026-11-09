@@ -24,5 +24,6 @@ disallowed-methods = [
     { path = "std::fs::canonicalize", reason = "the library resolves a path into a directory with fs_boundary::SiteRoot::of_with or fs_boundary::Directory::held in src/fs_boundary.rs" },
     { path = "std::path::absolute", reason = "the library resolves a path into a directory with fs_boundary::SiteRoot::of_with or fs_boundary::Directory::held in src/fs_boundary.rs" },
     { path = "cap_std::fs::Dir::open_ambient_dir", reason = "the library resolves a path into a directory with fs_boundary::SiteRoot::of_with or fs_boundary::Directory::held in src/fs_boundary.rs" },
+    { path = "cap_std::fs::Dir::canonicalize", reason = "the library names the canonical path below a directory with fs_boundary::Directory::canonical_below in src/fs_boundary.rs" },
     { path = "std::fs::create_dir_all", reason = "the library resolves a path into a directory with fs_boundary::SiteRoot::of_with or fs_boundary::Directory::held in src/fs_boundary.rs" },
 ]

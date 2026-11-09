@@ -11,10 +11,11 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-                if !resolved.pop() {
-                    return Err(escape());
-                }
+                let metadata = self.dir.symlink_metadata(&entry)?;
 """
 replace = """
-                resolved.pop();
+                let metadata = match self.dir.symlink_metadata(&entry) {
+                    Err(error) if escapes(&error) => continue,
+                    metadata => metadata?,
+                };
 """

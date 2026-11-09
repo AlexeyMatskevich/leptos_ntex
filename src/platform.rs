@@ -26,6 +26,21 @@ mod imp {
     /// Whether this target implements the storage of a static route policy.
     pub(crate) const MANAGED_STORAGE: bool = true;
 
+    /// Whether cap-primitives 4.0.3 looks a name up in a directory with
+    /// search permission and without read permission on this target: it
+    /// opens the directories of a path with `O_PATH` on the targets that
+    /// `target_o_path` in its src/rustix/fs/dir_utils.rs names, and for
+    /// reading on the others.
+    #[cfg(test)]
+    pub(crate) const SEARCHES_WITHOUT_READ_PERMISSION: bool = cfg!(any(
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "freebsd",
+        target_os = "fuchsia",
+        target_os = "linux",
+        target_os = "redox",
+    ));
+
     /// Syncs the directory `dir`, to make the renames and creations of its
     /// entries durable.
     ///
@@ -245,6 +260,11 @@ mod imp {
     /// Whether this target implements the storage of a static route policy.
     pub(crate) const MANAGED_STORAGE: bool = false;
 
+    /// `false`: the specifications that read it are compiled for Unix
+    /// targets only.
+    #[cfg(test)]
+    pub(crate) const SEARCHES_WITHOUT_READ_PERMISSION: bool = false;
+
     /// Returns `Ok(())` without a system call.
     pub(crate) fn sync_dir(_dir: &Dir) -> io::Result<()> {
         Ok(())
@@ -384,6 +404,10 @@ mod imp {
     /// The stored spelling of the existing entry `name` of `dir`, without
     /// following a symlink. `None` means the entry is missing or its
     /// spelling cannot be observed.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the canonical path of one existing entry gives its stored spelling"
+    )]
     pub(crate) fn stored_entry_name(
         dir: &Dir,
         name: &OsStr,

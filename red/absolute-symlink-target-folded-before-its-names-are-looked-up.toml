@@ -1,0 +1,28 @@
+about = "a `..` of the names that an absolute symlink target gives takes back the name before it, so a symlink to the path of the site root followed by a regular file, `..` and a name names that name"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_it_is_located::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_the_sibling_of_a_file_below_it_is_located::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_a_page_below_it_is_probed::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_the_ancestry_of_a_page_below_it_is_taken::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_goes_up_from_a_regular_file::when_the_directory_of_a_page_below_it_is_made::to_is_absent_in_every_writing",
+    "fs_boundary::specs::expect_the_file_fallback_through_a_link_whose_target_goes_up_from_a_regular_file::to_answers_both_targets_with_404_without_the_content_of_x",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                        push_names(&mut names, &self.spelled(&target)?)?;
+"""
+replace = """
+                        push_names(&mut names, &self.spelled(&target)?.iter().fold(PathBuf::new(), |mut lexical, name| {
+                            if name == ".." && lexical.file_name().is_some() {
+                                lexical.pop();
+                            } else {
+                                lexical.push(name);
+                            }
+                            lexical
+                        }))?;
+"""

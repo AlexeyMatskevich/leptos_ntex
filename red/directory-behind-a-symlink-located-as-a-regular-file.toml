@@ -6,8 +6,8 @@ fails = ["fs_boundary::specs::expect_the_located_entry::when_the_entry_is_a_syml
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-            if !dir.symlink_metadata(&name)?.is_file() {
+            if !followed.is_file() {
 """
 replace = """
-            if dir.symlink_metadata(&name)?.is_symlink() {
+            if followed.is_symlink() {
 """

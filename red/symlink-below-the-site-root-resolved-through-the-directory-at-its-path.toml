@@ -98,15 +98,15 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-                let resolved = self.resolved(path)?;
+                Err(error) if escapes(&error) => step(&self.resolved(path)?),
 """
 replace = """
-                let resolved = {
-                    let (canonical, _) =
-                        canonicalize_existing_prefix(&self.canonical.join(path), |_| false)?;
-                    canonical
-                        .strip_prefix(&self.canonical)
-                        .map_err(|_| escape())?
-                        .to_path_buf()
-                };
+                Err(error) if escapes(&error) => {
+                    drop(error);
+                    let (canonical, _) = super::canonicalize_existing_prefix(
+                        &self.canonical.join(path),
+                        |_| false,
+                    )?;
+                    step(canonical.strip_prefix(&self.canonical).map_err(|_| escape())?)
+                }
 """

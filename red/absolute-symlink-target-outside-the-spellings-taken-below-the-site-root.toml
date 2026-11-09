@@ -11,8 +11,8 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-            .ok_or_else(escape)
+                .ok_or_else(escape)
 """
 replace = """
-            .map_or_else(|| Ok(target.iter().skip(1).collect()), Ok)
+                .map_or_else(|| Ok(target.iter().skip(1).collect()), Ok)
 """

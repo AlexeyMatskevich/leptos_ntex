@@ -1,0 +1,25 @@
+about = "a `..` of the names that an absolute symlink target gives takes back the name before it, so a publication through a symlink to the path of the site root followed by a regular file, `..` and a directory publishes into that directory"
+spec = "src/static_routes/publication_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_an_absolute_symlink_through_a_regular_file::to_fails_as_not_a_directory_without_publishing_into_folder",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_has_no_policy::when_it_is_an_absolute_symlink_through_a_regular_file::when_the_page_is_in_a_missing_directory_below_it::to_fails_as_not_a_directory_without_publishing_into_folder",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_an_absolute_symlink_through_a_regular_file::to_fails_as_not_a_directory_without_publishing_into_folder",
+    "static_routes::publication_specs::unix::expect_the_directory_of_a_published_page::when_the_publisher_is_under_the_policy::when_it_is_an_absolute_symlink_through_a_regular_file::when_the_page_is_in_a_missing_directory_below_it::to_fails_as_not_a_directory_without_publishing_into_folder",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                        push_names(&mut names, &self.spelled(&target)?)?;
+"""
+replace = """
+                        push_names(&mut names, &self.spelled(&target)?.iter().fold(PathBuf::new(), |mut lexical, name| {
+                            if name == ".." && lexical.file_name().is_some() {
+                                lexical.pop();
+                            } else {
+                                lexical.push(name);
+                            }
+                            lexical
+                        }))?;
+"""

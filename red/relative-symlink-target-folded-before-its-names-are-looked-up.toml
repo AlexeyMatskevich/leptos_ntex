@@ -1,4 +1,4 @@
-about = "the `..` of a relative symlink target takes back the name before it in the target, so a `..` after a symlink to a directory leads to the directory that holds the symlink rather than to the one that holds its target"
+about = "the `..` of a relative symlink target takes back the name before it in the target, so a `..` of a relative symlink target after an absolute symlink to a directory leads to the directory that holds the absolute symlink rather than to the one that holds its target"
 spec = "src/fs_boundary_specs.rs"
 target = "lib"
 fails = [
@@ -8,18 +8,15 @@ fails = [
 [[edit]]
 file = "src/fs_boundary.rs"
 find = """
-                push_names(&mut names, &target);
+                        push_names(&mut names, &target)?;
 """
 replace = """
-                push_names(
-                    &mut names,
-                    &target.iter().fold(PathBuf::new(), |mut lexical, name| {
-                        if name == ".." && lexical.file_name().is_some() {
-                            lexical.pop();
-                        } else {
-                            lexical.push(name);
-                        }
-                        lexical
-                    }),
-                );
+                        push_names(&mut names, &target.iter().fold(PathBuf::new(), |mut lexical, name| {
+                            if name == ".." && lexical.file_name().is_some() {
+                                lexical.pop();
+                            } else {
+                                lexical.push(name);
+                            }
+                            lexical
+                        }))?;
 """

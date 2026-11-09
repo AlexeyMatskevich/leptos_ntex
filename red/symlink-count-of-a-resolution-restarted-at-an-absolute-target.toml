@@ -1,0 +1,33 @@
+about = "a resolution counts the symlinks after an absolute target from zero, so a path through forty-one symlinks whose absolute one is the first or the twenty-sixth, or through fifty-one whose absolute one is the twenty-sixth, does not fail"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_on_both_sides_of_abs::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_on_both_sides_of_abs::when_it_is_located::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_on_both_sides_of_abs::when_the_sibling_of_a_file_below_it_is_located::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_on_both_sides_of_abs::when_a_page_below_it_is_probed::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_on_both_sides_of_abs::when_the_ancestry_of_a_page_below_it_is_taken::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_on_both_sides_of_abs::when_the_directory_of_a_page_below_it_is_made::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_all_after_abs::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_all_after_abs::when_it_is_located::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_all_after_abs::when_the_sibling_of_a_file_below_it_is_located::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_all_after_abs::when_a_page_below_it_is_probed::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_all_after_abs::when_the_ancestry_of_a_page_below_it_is_taken::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_forty_one_symlinks_are_followed_all_after_abs::when_the_directory_of_a_page_below_it_is_made::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_fifty_one_symlinks_are_followed_on_both_sides_of_abs::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_fifty_one_symlinks_are_followed_on_both_sides_of_abs::when_it_is_located::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_fifty_one_symlinks_are_followed_on_both_sides_of_abs::when_the_sibling_of_a_file_below_it_is_located::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_fifty_one_symlinks_are_followed_on_both_sides_of_abs::when_a_page_below_it_is_probed::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_fifty_one_symlinks_are_followed_on_both_sides_of_abs::when_the_ancestry_of_a_page_below_it_is_taken::to_fails_in_both_writings",
+    "fs_boundary::specs::expect_a_path_through_a_chain_of_symlinks_around_abs::when_fifty_one_symlinks_are_followed_on_both_sides_of_abs::when_the_directory_of_a_page_below_it_is_made::to_fails_in_both_writings",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+                        resolved.clear();
+"""
+replace = """
+                        resolved.clear();
+                        links = 0;
+"""

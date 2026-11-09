@@ -1,0 +1,20 @@
+about = "a resolution that ends at the site root writes no name before the text of what its end asks, so the locate of a file and of its sibling, and the probe, the ancestry and the destination of a page, below a symlink to the path of the site root followed by `/./` are refused"
+spec = "src/fs_boundary_specs.rs"
+target = "lib"
+fails = [
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_is_its_own_directory_with_a_trailing_separator::to_finds_the_file_of_the_directory_that_holds_the_symlink_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_is_its_own_directory_with_a_trailing_separator::when_the_sibling_of_a_file_below_it_is_located::to_finds_the_sibling_in_the_directory_that_holds_the_symlink_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_is_its_own_directory_with_a_trailing_separator::when_a_page_below_it_is_probed::to_gives_the_directory_that_holds_the_symlink_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_is_its_own_directory_with_a_trailing_separator::when_the_ancestry_of_a_page_below_it_is_taken::to_gives_the_directory_that_holds_the_symlink_in_every_writing",
+    "fs_boundary::specs::expect_a_symlink_whose_target_names_a_path_through_another_name::when_its_target_is_its_own_directory_with_a_trailing_separator::when_the_directory_of_a_page_below_it_is_made::to_gives_the_directory_that_holds_the_symlink_in_every_writing",
+]
+
+[[edit]]
+file = "src/fs_boundary.rs"
+find = """
+            if resolved.as_os_str().is_empty() {
+                resolved.push(".");
+            }
+"""
+replace = """
+"""

@@ -1,7 +1,10 @@
 //! What [`Directory::locate`] finds and [`Located::open`] opens, by what
 //! the path names; what the operations of a site root reach through a
 //! symlink below it, by what becomes of the path of the root after it is
-//! opened and by the path of the root that an absolute target names it by;
+//! opened, by the path of the root that an absolute target names it by,
+//! by what a target names after the path of the site root and how the
+//! target is written, and by the number of symlinks of a chain and the
+//! length of their targets;
 //! which root [`SiteRoot::of`] returns, by the path
 //! that it is given and by what becomes of the path while another call
 //! for it runs; and which directory the readers of the site root read:
@@ -84,6 +87,9 @@ enum Entry {
     /// of the site root; `deep/sibling/file` holds "INSIDE" and
     /// `sibling/file` "LEXICAL".
     BehindASymlinkUpFromTheTargetOfAnAbsoluteOne,
+    /// `link`, a symlink to `abs/`, where `abs` is a symlink to the
+    /// absolute path of `file` under the path of the site root.
+    SymlinkWithATrailingSeparatorToAnAbsoluteSymlinkToAFile,
     /// `link`, a symlink to `link`.
     SymlinkToItself,
     /// `link`, a symlink to `other`, a symlink to `link`.
@@ -97,7 +103,7 @@ enum Entry {
 }
 
 /// The class of an [`OpenFault`].
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Fault {
     Absent,
     Refused,
@@ -216,6 +222,11 @@ fn located(entry: Entry) -> Result<String, Fault> {
         Entry::BehindADirectorySymlinkOutOfTheRootAndBack => {
             symlink("../site/folder", site.join("alias")).unwrap();
             "alias/file"
+        }
+        Entry::SymlinkWithATrailingSeparatorToAnAbsoluteSymlinkToAFile => {
+            symlink(site.join("file"), site.join("abs")).unwrap();
+            symlink("abs/", site.join("link")).unwrap();
+            "link"
         }
         Entry::BehindASymlinkUpFromTheTargetOfAnAbsoluteOne => {
             fs::create_dir_all(site.join("deep/inner")).unwrap();
@@ -539,6 +550,474 @@ fn through_a_link(operation: Operation, link: Link, change: Change) -> Result<St
             content(&dir)
         }
     }
+}
+
+/// What the target of the symlink `d` names after the path of the site
+/// root, in a site root `site` that holds the regular files `file`
+/// ("FILE") and `file.br` ("FILE-BR"), the directory `folder` with the
+/// regular files `folder/file` ("FOLDER") and `folder/file.br`
+/// ("FOLDER-BR"), the directory `sub` with the regular file `sub/file`
+/// ("FILE"), and the symlink `tofile` to `file`.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    /// `file/../folder`.
+    UpFromARegularFile,
+    /// `tofile/../folder`.
+    UpFromASymlinkToARegularFile,
+    /// `pipe/../folder`, where `pipe` is a FIFO.
+    UpFromAFifo,
+    /// `locked/../folder`, where `locked` is a directory without search
+    /// permission.
+    UpFromADirectoryWithoutSearchPermission,
+    /// `locked/../folder`, where `locked` is a directory with search
+    /// permission and without read permission.
+    UpFromADirectoryWithSearchButNotRead,
+    /// `locked/../folder`, where `locked` is a directory with read
+    /// permission and without search permission.
+    UpFromADirectoryWithReadButNotSearch,
+    /// `missing/../folder`, where `missing` is not there.
+    UpFromAMissingName,
+    /// `file/./folder`.
+    ThroughTheCurrentDirectoryOfARegularFile,
+    /// `file/`.
+    ARegularFileWithATrailingSeparator,
+    /// `file/.`.
+    ARegularFileWithATrailingDot,
+    /// `folder/../folder`.
+    UpFromADirectory,
+    /// `folder/`.
+    ADirectoryWithATrailingSeparator,
+    /// `folder/.`.
+    ADirectoryWithATrailingDot,
+    /// `./`, the site root.
+    TheDirectoryWithATrailingSeparator,
+    /// `locked/`, where `locked` is a directory with read permission and
+    /// without search permission.
+    ADirectoryWithoutSearchWithATrailingSeparator,
+    /// `locked/.`, where `locked` is a directory with read permission and
+    /// without search permission.
+    ADirectoryWithoutSearchWithATrailingDot,
+}
+
+/// How the target of `d` is written, and the path through `d` that a
+/// lookup is given.
+#[derive(Clone, Copy, Debug)]
+enum Writing {
+    /// `d` in the site root is a symlink to the [`Form`]; the path begins
+    /// with `d`.
+    Relative,
+    /// `d` in the site root is a symlink to the path of the site root, a
+    /// separator and the [`Form`]; the path begins with `d`.
+    Absolute,
+    /// `d` in the site root is a symlink to the [`Form`], and `alias` a
+    /// symlink to the path of the site root; the path begins with
+    /// `alias/d`.
+    RelativeAfterAnAbsolute,
+    /// `d` in the site root is a symlink to the path of the site root, a
+    /// separator and the [`Form`], and `r` a symlink to `d`; the path
+    /// begins with `r`.
+    AbsoluteBehindARelative,
+    /// `sub/d` is a symlink to the path of the site root, a separator and
+    /// the [`Form`]; the path begins with `sub/d`.
+    AbsoluteBelowADirectory,
+}
+
+/// The lookup of the kept site root that is given a path through `d`, and
+/// what is read of its result. `<link>` is the beginning of the path that
+/// the [`Writing`], or the fixture that runs the lookup, says.
+#[derive(Clone, Copy, Debug)]
+enum Lookup {
+    /// [`Directory::locate`] of `<link>/file`, and the content of the file
+    /// that [`Located::open`] opens.
+    BelowTheLink,
+    /// [`Directory::locate`] of `<link>`, and the content of the file that
+    /// [`Located::open`] opens.
+    TheLink,
+    /// [`Directory::sibling`] `br` of the file that [`Directory::locate`]
+    /// finds for `<link>/file`, and the content of the file that
+    /// [`Located::open`] opens.
+    Sibling,
+    /// [`Directory::probe`] of `<link>/page.html`, and the content of
+    /// `file` in [`Probe::deepest`].
+    Probe,
+    /// [`Directory::ancestry`] of the [`Directory::probe`] of
+    /// `<link>/page.html`, and the content of `file` in the last directory
+    /// that it gives, or in the root.
+    Ancestry,
+    /// [`Directory::destination`] of `<link>/page.html`, with a `make` that
+    /// makes a directory, and the content of `file` in the directory that
+    /// it gives.
+    Destination,
+}
+
+/// What a [`Lookup`] reads through `d` in each [`Writing`] of its target.
+#[derive(Debug, PartialEq, Eq)]
+struct Writings {
+    relative: Result<String, Fault>,
+    absolute: Result<String, Fault>,
+    relative_after_an_absolute: Result<String, Fault>,
+    absolute_behind_a_relative: Result<String, Fault>,
+    absolute_below_a_directory: Result<String, Fault>,
+}
+
+/// The same `outcome` in each [`Writing`].
+fn every(outcome: Result<&str, Fault>) -> Writings {
+    let outcome = outcome.map(str::to_owned);
+    Writings {
+        relative: outcome.clone(),
+        absolute: outcome.clone(),
+        relative_after_an_absolute: outcome.clone(),
+        absolute_behind_a_relative: outcome.clone(),
+        absolute_below_a_directory: outcome,
+    }
+}
+
+/// [`every`] of `outcome` where the capability looks a name up in a
+/// directory with search permission and without read permission
+/// ([`crate::platform::SEARCHES_WITHOUT_READ_PERMISSION`]), and of
+/// [`Fault::Failed`] elsewhere.
+fn every_where_searched_without_read(outcome: Result<&str, Fault>) -> Writings {
+    every(match crate::platform::SEARCHES_WITHOUT_READ_PERMISSION {
+        true => outcome,
+        false => Err(Fault::Failed),
+    })
+}
+
+/// What `lookup` reads through `d`, whose target names what `form` says,
+/// in each [`Writing`] of the target.
+fn through_a_target(lookup: Lookup, form: Form) -> Writings {
+    Writings {
+        relative: through_a_written_target(lookup, form, Writing::Relative),
+        absolute: through_a_written_target(lookup, form, Writing::Absolute),
+        relative_after_an_absolute: through_a_written_target(
+            lookup,
+            form,
+            Writing::RelativeAfterAnAbsolute,
+        ),
+        absolute_behind_a_relative: through_a_written_target(
+            lookup,
+            form,
+            Writing::AbsoluteBehindARelative,
+        ),
+        absolute_below_a_directory: through_a_written_target(
+            lookup,
+            form,
+            Writing::AbsoluteBelowADirectory,
+        ),
+    }
+}
+
+/// What `lookup` reads through `d`, whose target names what `form` says,
+/// written as `writing` says: the content that the row of [`Lookup`]
+/// reads, or the class of the fault of the lookup or of the read.
+fn through_a_written_target(lookup: Lookup, form: Form, writing: Writing) -> Result<String, Fault> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let parent = temp_site_root("target_through_a_name");
+    let site = parent.join("site");
+    fs::create_dir_all(site.join("folder")).expect("the directory of the site");
+    fs::write(site.join("file"), "FILE").expect("a file of the site");
+    fs::write(site.join("file.br"), "FILE-BR").expect("a file of the site");
+    fs::write(site.join("folder/file"), "FOLDER").expect("a file of the site");
+    fs::write(site.join("folder/file.br"), "FOLDER-BR").expect("a file of the site");
+    fs::create_dir(site.join("sub")).expect("a directory of the site");
+    fs::write(site.join("sub/file"), "FILE").expect("a file of the site");
+    symlink("file", site.join("tofile")).expect("a symlink of the site");
+    let mut _restore = None;
+    let mut locked = |mode: u32| {
+        fs::create_dir(site.join("locked")).expect("a directory of the site");
+        _restore = Some(RestoreMode(site.join("locked")));
+        fs::set_permissions(site.join("locked"), fs::Permissions::from_mode(mode))
+            .expect("the locked directory");
+    };
+    let form = match form {
+        Form::UpFromARegularFile => "file/../folder",
+        Form::UpFromASymlinkToARegularFile => "tofile/../folder",
+        Form::UpFromAFifo => {
+            make_fifo(&site.join("pipe"));
+            "pipe/../folder"
+        }
+        Form::UpFromADirectoryWithoutSearchPermission => {
+            locked(0o0);
+            "locked/../folder"
+        }
+        Form::UpFromADirectoryWithSearchButNotRead => {
+            locked(0o100);
+            "locked/../folder"
+        }
+        Form::UpFromADirectoryWithReadButNotSearch => {
+            locked(0o600);
+            "locked/../folder"
+        }
+        Form::UpFromAMissingName => "missing/../folder",
+        Form::ThroughTheCurrentDirectoryOfARegularFile => "file/./folder",
+        Form::ARegularFileWithATrailingSeparator => "file/",
+        Form::ARegularFileWithATrailingDot => "file/.",
+        Form::UpFromADirectory => "folder/../folder",
+        Form::ADirectoryWithATrailingSeparator => "folder/",
+        Form::ADirectoryWithATrailingDot => "folder/.",
+        Form::TheDirectoryWithATrailingSeparator => "./",
+        Form::ADirectoryWithoutSearchWithATrailingSeparator => {
+            locked(0o600);
+            "locked/"
+        }
+        Form::ADirectoryWithoutSearchWithATrailingDot => {
+            locked(0o600);
+            "locked/."
+        }
+    };
+    let absolute = || {
+        let mut target = site.clone().into_os_string();
+        target.push("/");
+        target.push(form);
+        target
+    };
+    let prefix = match writing {
+        Writing::Relative => {
+            symlink(form, site.join("d")).expect("the symlink of the site");
+            "d"
+        }
+        Writing::Absolute => {
+            symlink(absolute(), site.join("d")).expect("the symlink of the site");
+            "d"
+        }
+        Writing::RelativeAfterAnAbsolute => {
+            symlink(form, site.join("d")).expect("the symlink of the site");
+            symlink(&site, site.join("alias")).expect("the symlink of the site");
+            "alias/d"
+        }
+        Writing::AbsoluteBehindARelative => {
+            symlink(absolute(), site.join("d")).expect("the symlink of the site");
+            symlink("d", site.join("r")).expect("the symlink of the site");
+            "r"
+        }
+        Writing::AbsoluteBelowADirectory => {
+            symlink(absolute(), site.join("sub/d")).expect("the symlink of the site");
+            "sub/d"
+        }
+    };
+    read_through(&site, prefix, lookup)
+}
+
+/// What `lookup` reads in the site root `site` through the path that
+/// begins with `prefix`, the `<link>` of [`Lookup`]: the content that the
+/// row of [`Lookup`] reads, or the class of the fault of the lookup or of
+/// the read.
+fn read_through(site: &Path, prefix: &str, lookup: Lookup) -> Result<String, Fault> {
+    use std::io::Read;
+    let path = match lookup {
+        Lookup::BelowTheLink | Lookup::Sibling => format!("{prefix}/file"),
+        Lookup::TheLink => prefix.to_owned(),
+        Lookup::Probe | Lookup::Ancestry | Lookup::Destination => format!("{prefix}/page.html"),
+    };
+    let root = SiteRoot::existing(site).expect("the site root resolves");
+    let asset = crate::path::AssetPath::parse(&path, 0).expect("an accepted path");
+    let relative = asset.relative();
+    let fault = |error: io::Error| class(OpenFault::of(error));
+    let content = |dir: &Dir| dir.read_to_string("file").map_err(fault);
+    let read = |located: Located| {
+        let mut content = String::new();
+        located
+            .open()
+            .map_err(class)?
+            .file
+            .read_to_string(&mut content)
+            .map_err(fault)?;
+        Ok(content)
+    };
+    match lookup {
+        Lookup::BelowTheLink | Lookup::TheLink => {
+            read(root.directory().locate(relative).map_err(class)?)
+        }
+        Lookup::Sibling => {
+            let located = root.directory().locate(relative).map_err(class)?;
+            read(root.directory().sibling(&located, "br").map_err(class)?)
+        }
+        Lookup::Probe => content(&root.directory().probe(relative).map_err(fault)?.deepest),
+        Lookup::Ancestry => {
+            let probe = root.directory().probe(relative).map_err(fault)?;
+            let ancestry = root.directory().ancestry(&probe).map_err(fault)?;
+            content(ancestry.last().unwrap_or(root.directory().dir()))
+        }
+        Lookup::Destination => {
+            let (dir, _) = root
+                .directory()
+                .destination(relative, |dir, name| dir.create_dir(name))
+                .map_err(fault)?;
+            content(&dir)
+        }
+    }
+}
+
+/// How the target of the symlink of a fixture that names a path below the
+/// site root in either writing is written.
+#[derive(Clone, Copy, Debug)]
+enum Abs {
+    /// The path below the site root.
+    Relative,
+    /// The path of the site root, a separator and the path below it.
+    Absolute,
+}
+
+/// What a [`Lookup`] reads in each writing of the target of the symlink
+/// that [`Abs`] says.
+#[derive(Debug, PartialEq, Eq)]
+struct BothWritings {
+    relative: Result<String, Fault>,
+    absolute: Result<String, Fault>,
+}
+
+/// The same `outcome` in each writing of [`Abs`].
+fn both(outcome: Result<&str, Fault>) -> BothWritings {
+    let outcome = outcome.map(str::to_owned);
+    BothWritings {
+        relative: outcome.clone(),
+        absolute: outcome,
+    }
+}
+
+/// A directory that holds the site root `site`, removed when it is
+/// dropped, and `site`, which holds the directory `folder` with the regular
+/// files `folder/file` ("FOLDER") and `folder/file.br` ("FOLDER-BR").
+fn site_with_folder(name: &str) -> (crate::tests::TempSiteRoot, PathBuf) {
+    let parent = temp_site_root(name);
+    let site = parent.join("site");
+    fs::create_dir_all(site.join("folder")).expect("the directory of the site");
+    fs::write(site.join("folder/file"), "FOLDER").expect("a file of the site");
+    fs::write(site.join("folder/file.br"), "FOLDER-BR").expect("a file of the site");
+    (parent, site)
+}
+
+/// The text of a target that names `path` below the site root `site`,
+/// written as `abs` says.
+fn written_target(site: &Path, abs: Abs, path: &str) -> std::ffi::OsString {
+    match abs {
+        Abs::Relative => path.into(),
+        Abs::Absolute => {
+            let mut target = site.as_os_str().to_owned();
+            target.push("/");
+            target.push(path);
+            target
+        }
+    }
+}
+
+/// What `lookup` reads through a chain of symlinks in each writing of the
+/// target of `abs`, as [`through_a_written_chain`] says.
+fn through_a_chain(lookup: Lookup, before: usize, after: usize) -> BothWritings {
+    BothWritings {
+        relative: through_a_written_chain(lookup, before, after, Abs::Relative),
+        absolute: through_a_written_chain(lookup, before, after, Abs::Absolute),
+    }
+}
+
+/// What `lookup` reads through a chain of symlinks in a site root that
+/// [`site_with_folder`] makes: `before` symlinks `a1`, `a2`, … each to the
+/// next by its name and the last to `abs`, the symlink `abs` to `b1`, or to
+/// `folder` when `after` is 0, written as `abs` says, and `after` symlinks
+/// `b1`, `b2`, … each to the next by its name and the last to `folder`. The
+/// `<link>` of [`Lookup`] is `a1`, or `abs` when `before` is 0.
+fn through_a_written_chain(
+    lookup: Lookup,
+    before: usize,
+    after: usize,
+    abs: Abs,
+) -> Result<String, Fault> {
+    use std::os::unix::fs::symlink;
+    let (_parent, site) = site_with_folder("chain_of_symlinks");
+    let target = |path: &str| written_target(&site, abs, path);
+    let name = |prefix: &str, index: usize| format!("{prefix}{index}");
+    for index in 1..=before {
+        let next = if index == before {
+            "abs".to_owned()
+        } else {
+            name("a", index + 1)
+        };
+        symlink(next, site.join(name("a", index))).expect("a symlink of the site");
+    }
+    let first_after = if after == 0 {
+        "folder".to_owned()
+    } else {
+        name("b", 1)
+    };
+    symlink(target(&first_after), site.join("abs")).expect("a symlink of the site");
+    for index in 1..=after {
+        let next = if index == after {
+            "folder".to_owned()
+        } else {
+            name("b", index + 1)
+        };
+        symlink(next, site.join(name("b", index))).expect("a symlink of the site");
+    }
+    let link = if before == 0 {
+        "abs".to_owned()
+    } else {
+        name("a", 1)
+    };
+    read_through(&site, &link, lookup)
+}
+
+/// Long targets of the symlinks `l1` and `l2` of a site root that
+/// [`site_with_folder`] makes; the `<link>` of [`Lookup`] is `l1`.
+#[derive(Clone, Copy, Debug)]
+enum Long {
+    /// `l1` is a symlink to `x/../` 450 times and `l2`, `l2` to `x/../`
+    /// 450 times and `abs`, and `abs` to `folder` written as [`Abs`] says;
+    /// `x` is a directory.
+    BodiesBeforeTheSymlinkThatNamesTheTarget,
+    /// `l1` is a symlink to `l2`, written as [`Abs`] says, followed by
+    /// `/.` 1050 times, and `l2` to `folder` followed by `/.` 1050 times.
+    TrailingDotsOfTwoTargets,
+    /// `l1` is a symlink to `l2`, written as [`Abs`] says, followed by
+    /// `/x/..` 525 times, and `l2` to `locked/y` followed by `/x/..` 525
+    /// times; `locked` is a directory with read permission and without
+    /// search permission, and `x` a directory.
+    BodiesAfterADirectoryThatCannotBeSearched,
+}
+
+/// What `lookup` reads through `l1` in each writing that [`Abs`] says of
+/// the target that `long` writes either way.
+fn through_long_targets(lookup: Lookup, long: Long) -> BothWritings {
+    BothWritings {
+        relative: through_long_written_targets(lookup, long, Abs::Relative),
+        absolute: through_long_written_targets(lookup, long, Abs::Absolute),
+    }
+}
+
+/// What `lookup` reads through `l1`, whose targets are as `long` says, with
+/// the target that `long` writes either way written as `abs` says.
+fn through_long_written_targets(lookup: Lookup, long: Long, abs: Abs) -> Result<String, Fault> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (_parent, site) = site_with_folder("long_targets");
+    let target = |path: &str| written_target(&site, abs, path);
+    fs::create_dir(site.join("x")).expect("a directory of the site");
+    let mut _restore = None;
+    let link = |body: std::ffi::OsString, name: &str| {
+        symlink(body, site.join(name)).expect("a symlink of the site");
+    };
+    let joined = |mut head: std::ffi::OsString, tail: &str| {
+        head.push(tail);
+        head
+    };
+    match long {
+        Long::BodiesBeforeTheSymlinkThatNamesTheTarget => {
+            link(format!("{}l2", "x/../".repeat(450)).into(), "l1");
+            link(format!("{}abs", "x/../".repeat(450)).into(), "l2");
+            link(target("folder"), "abs");
+        }
+        Long::TrailingDotsOfTwoTargets => {
+            link(joined(target("l2"), &"/.".repeat(1050)), "l1");
+            link(format!("folder{}", "/.".repeat(1050)).into(), "l2");
+        }
+        Long::BodiesAfterADirectoryThatCannotBeSearched => {
+            fs::create_dir(site.join("locked")).expect("a directory of the site");
+            _restore = Some(RestoreMode(site.join("locked")));
+            fs::set_permissions(site.join("locked"), fs::Permissions::from_mode(0o600))
+                .expect("the locked directory");
+            link(joined(target("l2"), &"/x/..".repeat(525)), "l1");
+            link(format!("locked/y{}", "/x/..".repeat(525)).into(), "l2");
+        }
+    }
+    read_through(&site, "l1", lookup)
 }
 
 /// How the site root `site` is configured: the path that
@@ -1173,6 +1652,44 @@ async fn fallback_through_a_missing_directory() -> (u16, Body, bool) {
     (status, body, site.join("missing").exists())
 }
 
+/// The status of the answer of `file_and_error_handler` to `/absolute.txt`
+/// and to `/relative.txt`, each with whether its body is the content of
+/// `x.txt`, in a site root `site` that holds the regular files `file.txt`
+/// and `x.txt` ("X"), where `absolute.txt` is a symlink to the path of the
+/// site root followed by `/file.txt/../x.txt`, and `relative.txt` a
+/// symlink to `file.txt/../x.txt`.
+async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, bool); 2] {
+    let parent = temp_site_root("site_root_link_up_from_a_file");
+    let site = parent.join("site");
+    fs::create_dir_all(&site).expect("the site root");
+    fs::write(site.join("file.txt"), "FILE").expect("a file of the site");
+    fs::write(site.join("x.txt"), "X").expect("a file of the site");
+    let mut absolute = site.clone().into_os_string();
+    absolute.push("/file.txt/../x.txt");
+    std::os::unix::fs::symlink(absolute, site.join("absolute.txt")).expect("a symlink of the site");
+    std::os::unix::fs::symlink("file.txt/../x.txt", site.join("relative.txt"))
+        .expect("a symlink of the site");
+    let options = LeptosOptions::builder()
+        .output_name("site_root_link_up_from_a_file")
+        .site_root(site.to_string_lossy().into_owned())
+        .build();
+    let app = test::init_service(App::new().state(options).route(
+        "/{tail}*",
+        crate::file_and_error_handler::<_, DefaultError>(|_: LeptosOptions| {
+            view! { <p>"Shell"</p> }
+        }),
+    ))
+    .await;
+    let mut answers = [(0, false); 2];
+    for (answer, uri) in answers.iter_mut().zip(["/absolute.txt", "/relative.txt"]) {
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri(uri).to_request()).await;
+        let status = response.status().as_u16();
+        *answer = (status, &test::read_body(response).await[..] == b"X");
+    }
+    answers
+}
+
 lets_expect! {
     expect(run_ntex(second_answer(first, reader, between))) as the_site_root_representative {
         let first = First::Answer(reader);
@@ -1520,6 +2037,9 @@ lets_expect! {
     expect(run_ntex(package_through_a_link())) as the_package_directory_behind_a_link {
         to serves_the_file_of_the_linked_directory { equal((200, Body::Before)) }
     }
+    expect(run_ntex(fallback_through_a_link_up_from_a_regular_file())) as the_file_fallback_through_a_link_whose_target_goes_up_from_a_regular_file {
+        to answers_both_targets_with_404_without_the_content_of_x { equal([(404, false), (404, false)]) }
+    }
 
 
     expect(located(entry)) as the_located_entry {
@@ -1546,6 +2066,7 @@ lets_expect! {
         when the_entry_is_a_symlink_out_of_the_root_and_back { let entry = Entry::SymlinkOutOfTheRootAndBack; to is_refused { equal(Err(Fault::Refused)) } }
         when the_directory_is_a_symlink_out_of_the_root_and_back { let entry = Entry::BehindADirectorySymlinkOutOfTheRootAndBack; to is_refused { equal(Err(Fault::Refused)) } }
         when the_directory_is_a_symlink_up_from_the_target_of_an_absolute_one { let entry = Entry::BehindASymlinkUpFromTheTargetOfAnAbsoluteOne; to finds_the_file_beside_that_target { equal(Ok("INSIDE".to_owned())) } }
+        when the_entry_is_a_symlink_with_a_trailing_separator_to_an_absolute_symlink_to_a_file { let entry = Entry::SymlinkWithATrailingSeparatorToAnAbsoluteSymlinkToAFile; to is_absent { equal(Err(Fault::Absent)) } }
         when the_entry_is_a_symlink_to_itself { let entry = Entry::SymlinkToItself; to fails { equal(Err(Fault::Failed)) } }
         when the_entry_is_one_of_symlinks_in_a_cycle { let entry = Entry::SymlinksInACycle; to fails { equal(Err(Fault::Failed)) } }
         when the_entry_is_one_of_absolute_symlinks_in_a_cycle { let entry = Entry::AbsoluteSymlinksInACycle; to fails { equal(Err(Fault::Failed)) } }
@@ -1759,6 +2280,249 @@ lets_expect! {
             when it_spells_the_configured_path { let spelled = Spelled::AsConfigured; to finds_the_file_of_the_target { equal(found("A")) } }
             when it_spells_another_symlink_to_the_root { let spelled = Spelled::ThroughAnotherSymlink; to is_refused { equal(Err(Fault::Refused)) } }
             when it_spells_a_path_that_a_later_resolution_was_given { let spelled = Spelled::AsASecondConfiguredPath; to finds_the_file_of_the_target { equal(found("A")) } }
+        }
+    }
+    expect(through_a_target(lookup, form)) as a_symlink_whose_target_names_a_path_through_another_name {
+        let lookup = Lookup::BelowTheLink;
+        when its_target_goes_up_from_a_regular_file {
+            let form = Form::UpFromARegularFile;
+            to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+        }
+        when its_target_goes_up_from_a_symlink_to_a_regular_file {
+            let form = Form::UpFromASymlinkToARegularFile;
+            to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+        }
+        when its_target_goes_up_from_a_fifo {
+            let form = Form::UpFromAFifo;
+            to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+        }
+        when its_target_goes_up_from_a_directory_that_cannot_be_searched {
+            let form = Form::UpFromADirectoryWithoutSearchPermission;
+            to fails_in_every_writing { equal(every(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+        }
+        when its_target_goes_up_from_a_directory_that_can_be_searched_but_not_read {
+            let form = Form::UpFromADirectoryWithSearchButNotRead;
+            to finds_the_file_of_folder_in_every_writing_where_searched_without_read { equal(every_where_searched_without_read(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_every_writing_where_searched_without_read { equal(every_where_searched_without_read(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_every_writing_where_searched_without_read { equal(every_where_searched_without_read(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_every_writing_where_searched_without_read { equal(every_where_searched_without_read(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_every_writing_where_searched_without_read { equal(every_where_searched_without_read(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_every_writing_where_searched_without_read { equal(every_where_searched_without_read(Ok("FOLDER"))) } }
+        }
+        when its_target_goes_up_from_a_directory_that_can_be_read_but_not_searched {
+            let form = Form::UpFromADirectoryWithReadButNotSearch;
+            to fails_in_every_writing { equal(every(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+        }
+        when its_target_goes_up_from_a_name_that_is_not_there {
+            let form = Form::UpFromAMissingName;
+            to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_the_directory_that_holds_the_symlink_in_every_writing { equal(every(Ok("FILE"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_the_directory_that_holds_the_symlink_in_every_writing { equal(every(Ok("FILE"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+        }
+        when its_target_goes_through_the_current_directory_of_a_regular_file {
+            let form = Form::ThroughTheCurrentDirectoryOfARegularFile;
+            to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+        }
+        when its_target_is_a_regular_file_with_a_trailing_separator {
+            let form = Form::ARegularFileWithATrailingSeparator;
+            to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+        }
+        when its_target_is_a_regular_file_with_a_trailing_dot {
+            let form = Form::ARegularFileWithATrailingDot;
+            to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to is_absent_in_every_writing { equal(every(Err(Fault::Absent))) } }
+        }
+        when its_target_goes_up_from_a_directory {
+            let form = Form::UpFromADirectory;
+            to finds_the_file_of_folder_in_every_writing { equal(every(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_every_writing { equal(every(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_every_writing { equal(every(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+        }
+        when its_target_is_a_directory_with_a_trailing_separator {
+            let form = Form::ADirectoryWithATrailingSeparator;
+            to finds_the_file_of_folder_in_every_writing { equal(every(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_every_writing { equal(every(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_every_writing { equal(every(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+        }
+        when its_target_is_a_directory_with_a_trailing_dot {
+            let form = Form::ADirectoryWithATrailingDot;
+            to finds_the_file_of_folder_in_every_writing { equal(every(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_every_writing { equal(every(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_every_writing { equal(every(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_every_writing { equal(every(Ok("FOLDER"))) } }
+        }
+        when its_target_is_its_own_directory_with_a_trailing_separator {
+            let form = Form::TheDirectoryWithATrailingSeparator;
+            to finds_the_file_of_the_directory_that_holds_the_symlink_in_every_writing { equal(every(Ok("FILE"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_every_writing { equal(every(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_the_directory_that_holds_the_symlink_in_every_writing { equal(every(Ok("FILE-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_the_directory_that_holds_the_symlink_in_every_writing { equal(every(Ok("FILE"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_the_directory_that_holds_the_symlink_in_every_writing { equal(every(Ok("FILE"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_the_directory_that_holds_the_symlink_in_every_writing { equal(every(Ok("FILE"))) } }
+        }
+        when its_target_is_a_directory_that_cannot_be_searched_with_a_trailing_separator {
+            let form = Form::ADirectoryWithoutSearchWithATrailingSeparator;
+            to fails_in_every_writing { equal(every(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_every_writing { equal(every(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+        }
+        when its_target_is_a_directory_that_cannot_be_searched_with_a_trailing_dot {
+            let form = Form::ADirectoryWithoutSearchWithATrailingDot;
+            to fails_in_every_writing { equal(every(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_every_writing { equal(every(Err(Fault::Failed))) } }
+        }
+    }
+    expect(through_a_chain(lookup, before, after)) as a_path_through_a_chain_of_symlinks_around_abs {
+        let lookup = Lookup::BelowTheLink;
+        when forty_symlinks_are_followed_on_both_sides_of_abs {
+            let before = 25; let after = 14;
+            to finds_the_file_of_folder_in_both_writings { equal(both(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_both_writings { equal(both(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_both_writings { equal(both(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+        }
+        when forty_symlinks_are_followed_all_before_abs {
+            let before = 39; let after = 0;
+            to finds_the_file_of_folder_in_both_writings { equal(both(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_both_writings { equal(both(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_both_writings { equal(both(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+        }
+        when forty_symlinks_are_followed_all_after_abs {
+            let before = 0; let after = 39;
+            to finds_the_file_of_folder_in_both_writings { equal(both(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_both_writings { equal(both(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_both_writings { equal(both(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+        }
+        when forty_one_symlinks_are_followed_on_both_sides_of_abs {
+            let before = 25; let after = 15;
+            to fails_in_both_writings { equal(both(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+        }
+        when forty_one_symlinks_are_followed_all_before_abs {
+            let before = 40; let after = 0;
+            to fails_in_both_writings { equal(both(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+        }
+        when forty_one_symlinks_are_followed_all_after_abs {
+            let before = 0; let after = 40;
+            to fails_in_both_writings { equal(both(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+        }
+        when fifty_one_symlinks_are_followed_on_both_sides_of_abs {
+            let before = 25; let after = 25;
+            to fails_in_both_writings { equal(both(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+        }
+    }
+    expect(through_long_targets(lookup, long)) as a_path_through_symlinks_with_long_targets {
+        let lookup = Lookup::BelowTheLink;
+        when two_long_bodies_come_before_abs {
+            let long = Long::BodiesBeforeTheSymlinkThatNamesTheTarget;
+            to finds_the_file_of_folder_in_both_writings { equal(both(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_both_writings { equal(both(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_both_writings { equal(both(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+        }
+        when two_targets_end_with_long_trailing_dots {
+            let long = Long::TrailingDotsOfTwoTargets;
+            to finds_the_file_of_folder_in_both_writings { equal(both(Ok("FOLDER"))) }
+            when it_is_located { let lookup = Lookup::TheLink; to is_refused_as_a_directory_in_both_writings { equal(both(Err(Fault::Refused))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to finds_the_sibling_in_folder_in_both_writings { equal(both(Ok("FOLDER-BR"))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to gives_folder_in_both_writings { equal(both(Ok("FOLDER"))) } }
+        }
+        when long_bodies_follow_a_directory_that_cannot_be_searched {
+            let long = Long::BodiesAfterADirectoryThatCannotBeSearched;
+            to fails_in_both_writings { equal(both(Err(Fault::Failed))) }
+            when it_is_located { let lookup = Lookup::TheLink; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_sibling_of_a_file_below_it_is_located { let lookup = Lookup::Sibling; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when a_page_below_it_is_probed { let lookup = Lookup::Probe; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_ancestry_of_a_page_below_it_is_taken { let lookup = Lookup::Ancestry; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
+            when the_directory_of_a_page_below_it_is_made { let lookup = Lookup::Destination; to fails_in_both_writings { equal(both(Err(Fault::Failed))) } }
         }
     }
     expect(resolved_again(second)) as the_resolved_site_root {
