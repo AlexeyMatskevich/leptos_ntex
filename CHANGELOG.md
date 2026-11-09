@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `options.snapshot()` in place of `options.0.read()`, and write them with
   `set_status`, `insert_header`, `append_header` and `overwrite` in place of
   `options.0.write()`.
+- Make `NtexExecutor` `#[non_exhaustive]`, so that code outside this crate
+  can construct it neither as `NtexExecutor` nor as `NtexExecutor {}`. With
+  0.8.0, code outside the crate could construct it and pass it to
+  `any_spawner::Executor::init_custom_executor`.
+  Migration: remove that call; `try_init_executor()` installs the executor of
+  the adapter.
 - Render a static page for the path that its file is named after. A static
   route parses the request path, and `StaticRouteGenerator::try_generate` each
   resolved path, once into the path that the page is rendered for and the file

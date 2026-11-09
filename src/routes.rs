@@ -365,8 +365,7 @@ where
 ///
 /// Returns [`ExecutorError`](any_spawner::ExecutorError)'s `AlreadySet` variant
 /// if an executor was installed outside this crate's initialization path.
-/// `any_spawner` cannot identify that executor: this includes an explicitly
-/// installed [`NtexExecutor`](crate::NtexExecutor). Async work uses whichever
+/// Async work uses whichever
 /// executor won the process-global installation. If it moves request work to
 /// another thread, access to [`Request`](crate::Request) panics and its final
 /// drop retains request state; see its thread-affinity contract.

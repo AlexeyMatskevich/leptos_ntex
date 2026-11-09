@@ -317,8 +317,22 @@ fn static_generator() -> String {
     })
 }
 
+/// The executor of this specification that a `Start` installs first: it
+/// hands each task to the ntex runtime of the thread that spawns it.
+struct OnNtexRuntime;
+
+impl any_spawner::CustomExecutor for OnNtexRuntime {
+    fn spawn(&self, task: any_spawner::PinnedFuture<()>) {
+        ntex::rt::spawn(task);
+    }
+    fn spawn_local(&self, task: any_spawner::PinnedLocalFuture<()>) {
+        ntex::rt::spawn(task);
+    }
+    fn poll_local(&self) {}
+}
+
 fn route_listing_after_foreign_executor() -> String {
-    any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor)
+    any_spawner::Executor::init_custom_executor(OnNtexRuntime)
         .expect("the first executor installs");
     let first = generate_route_list(two_static_paths).len();
     let second = generate_route_list(two_static_paths).len();
@@ -326,7 +340,7 @@ fn route_listing_after_foreign_executor() -> String {
 }
 
 fn static_generation_after_foreign_executor() -> String {
-    any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor)
+    any_spawner::Executor::init_custom_executor(OnNtexRuntime)
         .expect("the first executor installs");
     ntex::rt::System::new(
         "scoped",
@@ -355,7 +369,7 @@ fn static_generation_after_foreign_executor() -> String {
 }
 
 fn server_fn_service_after_foreign_executor() -> String {
-    any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor)
+    any_spawner::Executor::init_custom_executor(OnNtexRuntime)
         .expect("the first executor installs");
     let missing = (0..2)
         .filter(|_| {

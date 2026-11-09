@@ -136,6 +136,7 @@ pub use response::NtexServerResponse;
 /// the route whose generation it has not waited for, among its failures, as
 /// [`StaticGenerationError::failures`](crate::StaticGenerationError::failures)
 /// says; the other routes go on.
+#[non_exhaustive]
 pub struct NtexExecutor;
 
 // `any_spawner` takes no answer from an executor, so a task that
@@ -151,6 +152,42 @@ impl any_spawner::CustomExecutor for NtexExecutor {
 
     fn poll_local(&self) {}
 }
+
+/// A value of [`NtexExecutor`], named by either of its public paths, can be
+/// passed to `any_spawner::Executor::init_custom_executor`:
+///
+/// ```no_run
+/// fn install(
+///     root: leptos_ntex_unofficial::NtexExecutor,
+///     module: leptos_ntex_unofficial::server_fn::NtexExecutor,
+/// ) {
+///     let _ = any_spawner::Executor::init_custom_executor(root);
+///     let _ = any_spawner::Executor::init_custom_executor(module);
+/// }
+/// ```
+///
+/// and code outside this crate can construct it by neither path, either as a
+/// unit struct:
+///
+/// ```compile_fail
+/// let _ = any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor);
+/// ```
+///
+/// ```compile_fail
+/// let _ = any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::server_fn::NtexExecutor);
+/// ```
+///
+/// or with braces:
+///
+/// ```compile_fail
+/// let _ = any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::NtexExecutor {});
+/// ```
+///
+/// ```compile_fail
+/// let _ = any_spawner::Executor::init_custom_executor(leptos_ntex_unofficial::server_fn::NtexExecutor {});
+/// ```
+#[cfg(doctest)]
+pub struct ExecutorConstruction;
 
 /// The server-function backend used by `#[server]` macros to target the
 /// ntex integration.
