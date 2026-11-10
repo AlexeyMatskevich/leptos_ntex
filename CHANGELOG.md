@@ -324,6 +324,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Copy into a buffer of its length each chunk of the body that the stream
+  returned by `try_into_stream` of `NtexRequest` yields. In 0.8.0, an item of
+  that stream could share the allocation of a larger `ntex::util::BytesMut`
+  that its chunk was cut from.
 - Register a request with `Request::try_new` also in a request scope that has
   already registered `usize::MAX` requests. In 0.8.0, that registration
   panicked.

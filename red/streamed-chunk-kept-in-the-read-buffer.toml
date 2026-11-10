@@ -1,0 +1,18 @@
+about = "the stream of a request body hands over the ntex chunk itself"
+spec = "src/server_fn/request_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::request::specs::expect_streamed_chunk_storage::to_shares_no_storage_with_the_read_buffer",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_exceeds_the_inline_boundary::to_shares_no_storage_with_the_read_buffer",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_reaches_the_limit::to_shares_no_storage_with_the_read_buffer",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_leaves_bytes_in_the_read_buffer::to_shares_no_storage_with_the_read_buffer",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_leaves_bytes_in_the_read_buffer::when_the_chunk_exceeds_the_inline_boundary::to_shares_no_storage_with_the_read_buffer",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_body_arrives_in_several_chunks::to_shares_no_storage_with_the_read_buffer",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_body_arrives_in_several_chunks::when_the_last_chunk_leaves_bytes_in_the_read_buffer::to_shares_no_storage_with_the_read_buffer",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_body_arrives_in_several_chunks::when_the_body_reaches_the_limit::to_shares_no_storage_with_the_read_buffer",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "Ok(retained(&b))"
+replace = "Ok(SfBytes::from_owner(b))"

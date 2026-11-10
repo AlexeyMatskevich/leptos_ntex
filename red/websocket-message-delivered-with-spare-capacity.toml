@@ -1,4 +1,4 @@
-about = "each message that the assembly delivers keeps a buffer one byte longer than the message"
+about = "the copy that `retained` makes keeps a buffer one byte longer than what it copies"
 spec = "src/server_fn/websocket_specs.rs"
 target = "lib"
 fails = [
@@ -15,10 +15,10 @@ fails = [
 ]
 
 [[edit]]
-file = "src/server_fn/websocket.rs"
-find = "    Bytes::copy_from_slice(payload)\n"
+file = "src/server_fn/request.rs"
+find = "    SfBytes::copy_from_slice(payload)\n"
 replace = """
-    let mut buffer = BytesMut::with_capacity(payload.len() + 1);
+    let mut buffer = bytes::BytesMut::with_capacity(payload.len() + 1);
     buffer.extend_from_slice(payload);
     buffer.freeze()
 """

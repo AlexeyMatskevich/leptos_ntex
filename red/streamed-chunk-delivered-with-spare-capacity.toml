@@ -1,0 +1,28 @@
+about = "the copy that `retained` makes keeps a buffer one byte longer than what it copies"
+spec = "src/server_fn/request_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::request::specs::expect_streamed_chunk_storage::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_is_empty::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_fits_inline::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_is_at_the_inline_boundary::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_exceeds_the_inline_boundary::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_reaches_the_limit::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_leaves_bytes_in_the_read_buffer::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_leaves_bytes_in_the_read_buffer::when_the_chunk_is_empty::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_leaves_bytes_in_the_read_buffer::when_the_chunk_fits_inline::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_leaves_bytes_in_the_read_buffer::when_the_chunk_is_at_the_inline_boundary::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_chunk_leaves_bytes_in_the_read_buffer::when_the_chunk_exceeds_the_inline_boundary::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_body_arrives_in_several_chunks::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_body_arrives_in_several_chunks::when_the_last_chunk_leaves_bytes_in_the_read_buffer::to_keeps_a_buffer_of_its_length",
+    "server_fn::request::specs::expect_streamed_chunk_storage::when_the_body_arrives_in_several_chunks::when_the_body_reaches_the_limit::to_keeps_a_buffer_of_its_length",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "    SfBytes::copy_from_slice(payload)\n"
+replace = """
+    let mut buffer = bytes::BytesMut::with_capacity(payload.len() + 1);
+    buffer.extend_from_slice(payload);
+    buffer.freeze()
+"""

@@ -55,6 +55,11 @@ impl From<(HttpRequest, Payload)> for NtexRequest {
     }
 }
 
+/// Copies `payload` into a buffer of its length.
+pub(super) fn retained(payload: &[u8]) -> SfBytes {
+    SfBytes::copy_from_slice(payload)
+}
+
 /// Whether the head of `request` has the upgrade flag that
 /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads.
 pub(crate) fn carries_connection(request: &HttpRequest) -> bool {
@@ -142,15 +147,7 @@ where
                             .ser();
                             Some((Err(err), None))
                         } else {
-                            Some((
-                                // Zero-copy hand-off of the ntex chunk: the
-                                // ntex `Bytes` owner is moved into the
-                                // `bytes::Bytes` shared box instead of being
-                                // memcpy'd. The owner is exactly this chunk,
-                                // so nothing extra is kept alive.
-                                Ok(SfBytes::from_owner(b)),
-                                Some((req, payload, next, limit)),
-                            ))
+                            Some((Ok(retained(&b)), Some((req, payload, next, limit))))
                         }
                     }
                     Err(e) => {
@@ -689,3 +686,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "request_specs.rs"]
+mod specs;

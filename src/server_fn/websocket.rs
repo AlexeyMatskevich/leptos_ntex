@@ -36,7 +36,10 @@ use crate::{
     entry::{Refusal, switching_fields},
     owner::Stopped,
     response::ResponseOptions,
-    server_fn::{NtexRequest, NtexServerResponse, request::carries_connection},
+    server_fn::{
+        NtexRequest, NtexServerResponse,
+        request::{carries_connection, retained},
+    },
 };
 
 /// Shared only within one dispatch. An upgrade takes the sender into its
@@ -837,12 +840,6 @@ impl Decoder for CheckedCodec {
         }
         self.codec.decode(bytes).map_err(FrameError::Ntex)
     }
-}
-
-/// The message that `Assembly` delivers for a validated `payload`: a copy of
-/// it in a buffer of its length, apart from the buffers of the transport.
-fn retained(payload: &[u8]) -> Bytes {
-    Bytes::copy_from_slice(payload)
 }
 
 #[derive(Default)]
