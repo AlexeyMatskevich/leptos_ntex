@@ -1,0 +1,600 @@
+//! The patterns at which `generate_route_list` and `LeptosRoutes` register
+//! the routes of a Leptos app, read through the public surface.
+//!
+//! The forms of [`Form`] are routes of one segment after a static `/p`, or of
+//! one static segment, whose name or text is taken from the characters that
+//! a path holds without percent-encoding ([`PATH_CHARACTERS`]) in three
+//! positions ([`spellings`]), and the forms of a wildcard after a static
+//! segment and before a slash, and at the root. A path with a trailing slash
+//! after a static segment, a percent-encoded path and a route with `//` are
+//! outside these tables.
+//!
+//! The URLs that the Leptos router matches are read from the same app behind
+//! one route at `/{tail}*` that renders it ([`matched_by_leptos`]); the URLs
+//! that the listings serve, from the app that `LeptosRoutes` registers alone,
+//! whose answer to a URL that no resource takes is the empty `404` of ntex.
+
+use crate::LeptosRoutes;
+use leptos::config::LeptosOptions;
+use leptos::prelude::*;
+use leptos_router::{
+    Method as Listed, ParamSegment, StaticSegment, WildcardSegment,
+    components::{Route, Router, Routes},
+    path,
+};
+use lets_expect::*;
+use ntex::http::{Method, header};
+use ntex::web::{App, HttpResponse, test};
+
+/// The characters that a segment of a path holds without percent-encoding,
+/// other than letters and digits.
+const PATH_CHARACTERS: [char; 17] = [
+    '-', '.', '_', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@',
+];
+
+/// What the page of a route renders.
+const PAGE: &str = "ROUTE-MARKER";
+/// What the page of the static route `/files` of [`Form::PrefixAndWildcard`]
+/// renders.
+const PREFIX_PAGE: &str = "PREFIX-MARKER";
+/// What the fallback of the routes renders.
+const FALLBACK: &str = "FALLBACK-MARKER";
+/// What the route that the application registers itself answers.
+const OWN: &str = "OWN-ROUTE";
+
+/// A route of the app of [`app`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// `(StaticSegment("p"), ParamSegment(name))`.
+    Param(&'static str),
+    /// `(StaticSegment("p"), WildcardSegment(name))`.
+    Wildcard(&'static str),
+    /// `StaticSegment(text)`.
+    Static(&'static str),
+    /// `(StaticSegment("files"), WildcardSegment("rest"), StaticSegment("/"))`,
+    /// a form whose route the Leptos router matches at none of the URLs of
+    /// [`urls`].
+    WildcardBeforeASlash,
+    /// `(StaticSegment("files"), WildcardSegment("rest"), StaticSegment(""))`.
+    WildcardBeforeAnEmptySegment,
+    /// `path!("/*any")`.
+    RootWildcard,
+    /// `path!("/files/*rest")`.
+    FilesWildcard,
+    /// `path!("/files")` and `path!("/files/*rest")`.
+    PrefixAndWildcard,
+}
+
+/// An app whose routes are `form`, with a page that renders [`PAGE`] and a
+/// fallback that renders [`FALLBACK`].
+fn app(form: Form) -> impl Fn() -> AnyView + Clone + Send + 'static {
+    move || {
+        let fallback = || view! { <h1>{FALLBACK}</h1> };
+        let page = || view! { <h1>{PAGE}</h1> };
+        match form {
+            Form::Param(name) => view! {
+                <Router><Routes fallback>
+                    <Route path=(StaticSegment("p"), ParamSegment(name)) view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::Wildcard(name) => view! {
+                <Router><Routes fallback>
+                    <Route path=(StaticSegment("p"), WildcardSegment(name)) view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::Static(text) => view! {
+                <Router><Routes fallback>
+                    <Route path=StaticSegment(text) view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::WildcardBeforeASlash => view! {
+                <Router><Routes fallback>
+                    <Route path=(StaticSegment("files"), WildcardSegment("rest"), StaticSegment("/")) view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::WildcardBeforeAnEmptySegment => view! {
+                <Router><Routes fallback>
+                    <Route path=(StaticSegment("files"), WildcardSegment("rest"), StaticSegment("")) view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::RootWildcard => view! {
+                <Router><Routes fallback>
+                    <Route path=path!("/*any") view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::FilesWildcard => view! {
+                <Router><Routes fallback>
+                    <Route path=path!("/files/*rest") view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::PrefixAndWildcard => view! {
+                <Router><Routes fallback>
+                    <Route path=path!("/files") view=|| view! { <h1>{PREFIX_PAGE}</h1> }/>
+                    <Route path=path!("/files/*rest") view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+        }
+    }
+}
+
+/// `c` before, inside and after other letters, as a `&'static str` each.
+fn spellings(c: char) -> [&'static str; 3] {
+    [format!("{c}a"), format!("a{c}b"), format!("a{c}")].map(|s| &*Box::leak(s.into_boxed_str()))
+}
+
+/// The names of the parameters and wildcards of the tables: [`spellings`]
+/// of each of [`PATH_CHARACTERS`], a name that begins with a digit and the
+/// empty name.
+fn names() -> Vec<&'static str> {
+    PATH_CHARACTERS
+        .into_iter()
+        .flat_map(spellings)
+        .chain(["1st", ""])
+        .collect()
+}
+
+/// The texts of the static segments of the tables: [`spellings`] of each of
+/// [`PATH_CHARACTERS`].
+fn texts() -> Vec<&'static str> {
+    PATH_CHARACTERS.into_iter().flat_map(spellings).collect()
+}
+
+/// A kind of URL asked of a form.
+#[derive(Clone, Copy, Debug)]
+enum Url {
+    /// The URL that the route names, with one segment for a parameter or a
+    /// wildcard.
+    Exact,
+    /// The prefix of a wildcard without a trailing slash.
+    EmptyTailWithoutASlash,
+    /// The prefix of a wildcard with a trailing slash.
+    EmptyTailWithASlash,
+    /// Two segments for a parameter or a wildcard.
+    DeepTail,
+    /// A URL that differs from the route in its last segment.
+    Sibling,
+}
+
+/// The URLs asked of `form`.
+fn urls(form: Form) -> Vec<(Url, String)> {
+    match form {
+        Form::Param(_) => vec![
+            (Url::Exact, "/p/v".to_owned()),
+            (Url::DeepTail, "/p/v/w".to_owned()),
+            (Url::Sibling, "/q/v".to_owned()),
+        ],
+        Form::Wildcard(_) => vec![
+            (Url::Exact, "/p/v".to_owned()),
+            (Url::EmptyTailWithoutASlash, "/p".to_owned()),
+            (Url::EmptyTailWithASlash, "/p/".to_owned()),
+            (Url::DeepTail, "/p/v/w".to_owned()),
+            (Url::Sibling, "/q/v".to_owned()),
+        ],
+        Form::Static(text) => vec![
+            (Url::Exact, format!("/{text}")),
+            (Url::Sibling, format!("/{text}x")),
+        ],
+        Form::WildcardBeforeASlash
+        | Form::WildcardBeforeAnEmptySegment
+        | Form::FilesWildcard
+        | Form::PrefixAndWildcard => vec![
+            (Url::Exact, "/files/v".to_owned()),
+            (Url::EmptyTailWithoutASlash, "/files".to_owned()),
+            (Url::EmptyTailWithASlash, "/files/".to_owned()),
+            (Url::DeepTail, "/files/v/w".to_owned()),
+            (Url::Sibling, "/q/v".to_owned()),
+        ],
+        Form::RootWildcard => vec![
+            (Url::Exact, "/v".to_owned()),
+            (Url::EmptyTailWithASlash, "/".to_owned()),
+            (Url::DeepTail, "/v/w".to_owned()),
+        ],
+    }
+}
+
+/// The paths of `listings` that `ResourceDef::new` of ntex-router panics
+/// on.
+///
+/// It runs outside the runtime of the leaves, whose panic count it would
+/// otherwise change.
+fn refused(listings: &[crate::NtexRouteListing]) -> Vec<String> {
+    listings
+        .iter()
+        .map(|listing| listing.path().to_owned())
+        .filter(|path| {
+            crate::tests::support::panics::quiet(|| {
+                std::panic::catch_unwind(|| ntex::router::ResourceDef::new(path.as_str()))
+            })
+            .is_err()
+        })
+        .collect()
+}
+
+/// For each form of `forms` whose listings have a path that
+/// `ResourceDef::new` panics on, the form and those paths.
+fn refused_forms(forms: &[Form]) -> Vec<String> {
+    forms
+        .iter()
+        .filter_map(|&form| {
+            let refused = refused(&crate::generate_route_list(app(form)));
+            (!refused.is_empty()).then(|| format!("{form:?}: {refused:?}"))
+        })
+        .collect()
+}
+
+/// Each URL of [`urls`] of each form of `forms` at which the Leptos router
+/// matches the route of the form and no listing serves it, or a listing
+/// serves it and the Leptos router does not match it, and each form whose
+/// listings ntex-router refuses ([`refused_forms`]).
+fn mismatches(forms: Vec<Form>) -> Vec<String> {
+    let mut found = refused_forms(&forms);
+    let registered = forms
+        .into_iter()
+        .map(|form| (form, crate::generate_route_list(app(form))))
+        .filter(|(_, listings)| refused(listings).is_empty())
+        .collect::<Vec<_>>();
+    found.extend(crate::tests::run_ntex(async move {
+        let mut found = Vec::new();
+        for (form, listings) in registered {
+            let leptos = test::init_service(App::new().route(
+                "/{tail}*",
+                crate::render_app_to_stream(app(form), Listed::Get),
+            ))
+            .await;
+            let listed = test::init_service(App::new().leptos_routes(listings, app(form))).await;
+            for (url, uri) in urls(form) {
+                let request = || test::TestRequest::with_uri(&uri).to_request();
+                let matched = String::from_utf8(
+                    test::read_body(test::call_service(&leptos, request()).await)
+                        .await
+                        .to_vec(),
+                )
+                .unwrap()
+                .contains(PAGE);
+                let served = !test::read_body(test::call_service(&listed, request()).await)
+                    .await
+                    .is_empty();
+                if matched != served {
+                    found.push(format!(
+                        "{form:?} {url:?} {uri}: the Leptos router matches it: {matched}, a listing \
+                         serves it: {served}"
+                    ));
+                }
+            }
+        }
+        found
+    }));
+    found
+}
+
+/// The path of each listing of the app of `form`.
+fn listing_paths(form: Form) -> Vec<String> {
+    crate::generate_route_list(app(form))
+        .into_iter()
+        .map(|listing| listing.path().to_owned())
+        .collect()
+}
+
+/// The path of each listing that is not excluded, for the app of `form`
+/// with the exclusion `excluded`.
+fn active_paths(form: Form, excluded: &str) -> Vec<String> {
+    crate::generate_route_list_with_exclusions(app(form), Some(vec![excluded.to_owned()]))
+        .into_iter()
+        .filter(|listing| !listing.exclude)
+        .map(|listing| listing.path().to_owned())
+        .collect()
+}
+
+lets_expect! {
+    expect(listing_paths(form)) as the_path_of_the_listing_of_a_route {
+        let form = Form::Param("post_id");
+
+        to is_the_name_of_its_parameter_in_braces { equal(vec!["/p/{post_id}".to_owned()]) }
+
+        when the_name_is_alphabetic_outside_ascii {
+            let form = Form::Param("имя");
+            to is_that_name_in_braces { equal(vec!["/p/{имя}".to_owned()]) }
+        }
+        when the_name_holds_a_dash {
+            let form = Form::Param("post-id");
+            to replaces_the_dash_with_an_underscore { equal(vec!["/p/{post_id}".to_owned()]) }
+        }
+        when the_name_holds_a_dot {
+            let form = Form::Param("file.ext");
+            to replaces_the_dot_with_an_underscore { equal(vec!["/p/{file_ext}".to_owned()]) }
+        }
+        when the_name_holds_a_tilde {
+            let form = Form::Param("a~b");
+            to replaces_the_tilde_with_an_underscore { equal(vec!["/p/{a_b}".to_owned()]) }
+        }
+        when the_name_holds_an_at_sign {
+            let form = Form::Param("a@b");
+            to replaces_the_at_sign_with_an_underscore { equal(vec!["/p/{a_b}".to_owned()]) }
+        }
+        when the_name_holds_a_colon {
+            let form = Form::Param("id:x");
+            to replaces_the_colon_with_an_underscore { equal(vec!["/p/{id_x}".to_owned()]) }
+        }
+        when the_name_holds_a_closing_brace {
+            let form = Form::Param("a}b");
+            to replaces_the_brace_with_an_underscore { equal(vec!["/p/{a_b}".to_owned()]) }
+        }
+        when the_name_begins_with_a_digit {
+            let form = Form::Param("1st");
+            to puts_an_underscore_before_it { equal(vec!["/p/{_1st}".to_owned()]) }
+        }
+        when the_name_is_empty {
+            let form = Form::Param("");
+            to is_an_underscore { equal(vec!["/p/{_}".to_owned()]) }
+        }
+        when the_route_is_a_wildcard_with_an_empty_name {
+            let form = Form::Wildcard("");
+            to is_an_underscore_as_a_tail_match { equal(vec!["/p/{_}*".to_owned()]) }
+        }
+    }
+
+    expect(active_paths(Form::Param("post-id"), excluded)) as the_listings_left_by_an_exclusion {
+        let excluded = "/posts/none";
+
+        to keep_the_listing_of_another_path { equal(vec!["/p/{post_id}".to_owned()]) }
+
+        when it_names_the_path_of_the_listing {
+            let excluded = "/p/{post_id}";
+            to drop_the_listing { equal(Vec::<String>::new()) }
+        }
+        when it_names_the_name_of_the_route_unchanged {
+            let excluded = "/p/{post-id}";
+            to keep_the_listing { equal(vec!["/p/{post_id}".to_owned()]) }
+        }
+    }
+
+    expect(refused_forms(&forms)) as the_listings_of_routes_whose_names_ntex_router_does_not_read {
+        let forms = names().into_iter().map(Form::Param).collect::<Vec<_>>();
+
+        to have_paths_that_ntex_router_reads { equal(Vec::<String>::new()) }
+
+        when the_routes_are_wildcards {
+            let forms = names().into_iter().map(Form::Wildcard).collect::<Vec<_>>();
+            to have_paths_that_ntex_router_reads { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(mismatches(forms)) as the_urls_that_the_listings_of_a_route_serve {
+        let forms = names().into_iter().map(Form::Param).collect::<Vec<_>>();
+
+        to are_the_urls_that_the_leptos_router_matches_for_a_parameter { equal(Vec::<String>::new()) }
+
+        when the_route_is_a_wildcard_after_a_static_segment {
+            let forms = names().into_iter().map(Form::Wildcard).collect::<Vec<_>>();
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when the_route_is_a_static_segment {
+            let forms = texts().into_iter().map(Form::Static).collect::<Vec<_>>();
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when the_route_is_a_wildcard_before_a_slash {
+            let forms = vec![Form::WildcardBeforeASlash];
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when the_route_is_a_wildcard_before_an_empty_segment {
+            let forms = vec![Form::WildcardBeforeAnEmptySegment];
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when the_route_is_a_wildcard_at_the_root {
+            let forms = vec![Form::RootWildcard];
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+    }
+}
+
+/// The order of the listings of [`Form::PrefixAndWildcard`] given to
+/// `LeptosRoutes`.
+#[derive(Clone, Copy, Debug)]
+enum Order {
+    AsListed,
+    Reversed,
+}
+
+/// The status of the answer to `POST /files` of the listings of
+/// [`Form::PrefixAndWildcard`] in `order`, where the listing of the wildcard
+/// also lists `POST` and the listing of `/files` lists `GET` alone.
+async fn post_to_the_prefix_of_the_pair(order: Order) -> u16 {
+    let mut listings = crate::generate_route_list(app(Form::PrefixAndWildcard));
+    for listing in &mut listings {
+        if listing.path().ends_with('*') {
+            listing.methods.push(Listed::Post);
+        }
+    }
+    if let Order::Reversed = order {
+        listings.reverse();
+    }
+    let app =
+        test::init_service(App::new().leptos_routes(listings, app(Form::PrefixAndWildcard))).await;
+    let request = test::TestRequest::with_uri("/files")
+        .method(Method::POST)
+        .to_request();
+    test::call_service(&app, request).await.status().as_u16()
+}
+
+/// Where the application registers its route at `/files`, relative to the
+/// routes of `LeptosRoutes`.
+#[derive(Clone, Copy, Debug)]
+enum Own {
+    Before,
+    After,
+}
+
+/// What answered a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Answer {
+    /// The page of the route of the wildcard.
+    Page,
+    /// The route that the application registers itself.
+    OwnRoute,
+    /// Neither, with its status and body.
+    Other(u16, String),
+}
+
+/// What answers `method /files` with the listings of
+/// [`Form::FilesWildcard`] and the exclusions `excluded`, and a route of the
+/// application of every method at `/files` registered where `own` says.
+async fn answer_at_the_prefix(
+    own: Own,
+    excluded: &'static [&'static str],
+    method: Method,
+) -> Answer {
+    let excluded =
+        (!excluded.is_empty()).then(|| excluded.iter().map(|path| (*path).to_owned()).collect());
+    let listings = crate::generate_route_list_with_exclusions(app(Form::FilesWildcard), excluded);
+    let own_route = || ntex::web::route().to(|| async { HttpResponse::Ok().body(OWN) });
+    let app = match own {
+        Own::Before => {
+            test::init_service(
+                App::new()
+                    .route("/files", own_route())
+                    .leptos_routes(listings, app(Form::FilesWildcard)),
+            )
+            .await
+        }
+        Own::After => {
+            test::init_service(
+                App::new()
+                    .leptos_routes(listings, app(Form::FilesWildcard))
+                    .route("/files", own_route()),
+            )
+            .await
+        }
+    };
+    let request = test::TestRequest::with_uri("/files")
+        .method(method)
+        .to_request();
+    let response = test::call_service(&app, request).await;
+    let status = response.status().as_u16();
+    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+    if body == OWN {
+        Answer::OwnRoute
+    } else if body.contains(PAGE) {
+        Answer::Page
+    } else {
+        Answer::Other(status, body)
+    }
+}
+
+/// The status, the `Allow` field and what answered `method /files` with the
+/// listings of [`Form::FilesWildcard`], for `GET`, and the route of
+/// `file_and_error_handler` at `/{tail}*` registered after them, in a site
+/// whose root holds a file named `files` when `file` is set.
+async fn answer_beside_the_file_fallback(
+    method: Method,
+    file: bool,
+) -> (u16, Option<String>, Answer) {
+    let root = crate::tests::temp_site_root("route_patterns");
+    if file {
+        std::fs::write(root.join("files"), "FILE-OF-THE-SITE").unwrap();
+    }
+    let options = LeptosOptions::builder()
+        .output_name("route_patterns")
+        .site_root(root.to_string_lossy().into_owned())
+        .build();
+    let listings = crate::generate_route_list(app(Form::FilesWildcard));
+    let app = test::init_service(
+        App::new()
+            .state(options)
+            .leptos_routes(listings, app(Form::FilesWildcard))
+            .route("/{tail}*", crate::file_and_error_handler(|_| "SHELL")),
+    )
+    .await;
+    let request = test::TestRequest::with_uri("/files")
+        .method(method)
+        .to_request();
+    let response = test::call_service(&app, request).await;
+    let status = response.status().as_u16();
+    let allow = response
+        .headers()
+        .get(header::ALLOW)
+        .map(|value| value.to_str().unwrap().to_owned());
+    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+    let answer = if body.contains(PAGE) {
+        Answer::Page
+    } else {
+        Answer::Other(status, body)
+    };
+    drop(root);
+    (status, allow, answer)
+}
+
+lets_expect! {
+    expect(crate::tests::run_ntex(post_to_the_prefix_of_the_pair(order))) as a_post_to_the_prefix_of_a_wildcard_that_another_route_names {
+        let order = Order::AsListed;
+
+        to is_taken_by_no_listing { equal(404) }
+
+        when the_listings_are_in_the_other_order {
+            let order = Order::Reversed;
+            to is_taken_by_no_listing { equal(404) }
+        }
+    }
+
+    expect(crate::tests::run_ntex(answer_at_the_prefix(own, excluded, method))) as the_answer_at_the_prefix_of_a_wildcard_beside_a_route_of_the_application {
+        let own = Own::Before;
+        let excluded: &'static [&'static str] = &[];
+        let method = Method::GET;
+
+        to is_the_route_of_the_application { equal(Answer::OwnRoute) }
+
+        when the_request_is_a_post {
+            let method = Method::POST;
+            to is_the_route_of_the_application { equal(Answer::OwnRoute) }
+        }
+        when the_prefix_is_excluded {
+            let excluded: &'static [&'static str] = &["/files"];
+            to is_the_route_of_the_application { equal(Answer::OwnRoute) }
+            when the_request_is_a_post {
+                let method = Method::POST;
+                to is_the_route_of_the_application { equal(Answer::OwnRoute) }
+            }
+        }
+        when the_application_registers_its_route_after_the_listings {
+            let own = Own::After;
+            to is_the_page_of_the_wildcard { equal(Answer::Page) }
+            when the_request_is_a_post {
+                let method = Method::POST;
+                to is_the_route_of_the_application { equal(Answer::OwnRoute) }
+            }
+            when the_prefix_is_excluded {
+                let excluded: &'static [&'static str] = &["/files"];
+                to is_the_route_of_the_application { equal(Answer::OwnRoute) }
+                when the_request_is_a_post {
+                    let method = Method::POST;
+                    to is_the_route_of_the_application { equal(Answer::OwnRoute) }
+                }
+            }
+        }
+    }
+
+    expect(crate::tests::run_ntex(answer_beside_the_file_fallback(method, file))) as the_answer_at_the_prefix_of_a_wildcard_beside_the_file_fallback {
+        let method = Method::GET;
+        let file = false;
+
+        to is_the_page_of_the_wildcard { equal((200, None, Answer::Page)) }
+
+        when the_site_holds_a_file_at_that_path {
+            let file = true;
+            to is_the_page_of_the_wildcard { equal((200, None, Answer::Page)) }
+        }
+        when the_request_is_a_post {
+            let method = Method::POST;
+            to is_a_405_that_allows_the_methods_of_the_wildcard {
+                equal((405, Some("GET, HEAD".to_owned()), Answer::Other(405, String::new())))
+            }
+        }
+    }
+}

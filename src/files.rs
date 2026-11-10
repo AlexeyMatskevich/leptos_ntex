@@ -21,6 +21,7 @@ use crate::fs_boundary::{
 use crate::render::async_stream_builder;
 use crate::representation::{Conditions, Representation, decide, respond};
 use crate::response::{ResponseOptions, ResponseParts};
+use crate::routes::NtexPattern;
 
 /// Creates a file-serving ntex scope for the
 /// `options.site_pkg_dir` directory under `options.site_root`, which it
@@ -100,7 +101,7 @@ where
     // The served directory, which the first request that resolves it keeps
     // for the requests after it.
     let canon_root: Arc<DirectoryCell> = Arc::default();
-    let scope = ntex::web::scope(prefix);
+    let scope = crate::entry::scope(&NtexPattern::verbatim(prefix));
     let route = crate::entry::plain_route::<Err, _, _, _>(
         crate::entry::Methods::GetAndHead,
         move |req: HttpRequest, ()| {
@@ -126,12 +127,12 @@ where
     );
     scope
         .service(crate::entry::resource(
-            &format!("/{{{PACKAGE_TAIL}}}*"),
+            &NtexPattern::verbatim(format!("/{{{PACKAGE_TAIL}}}*")),
             vec![route],
             crate::entry::Unlisted::MethodNotAllowed,
         ))
         .service(crate::entry::resource(
-            "",
+            &NtexPattern::verbatim(String::new()),
             vec![directory],
             crate::entry::Unlisted::MethodNotAllowed,
         ))
@@ -750,9 +751,9 @@ pub(crate) fn serve(
 /// find a file of the site, and the methods of each page registered by
 /// [`LeptosRoutes`](crate::LeptosRoutes) or
 /// [`register_leptos_routes`](crate::register_leptos_routes) that the router
-/// of the `App` tried for the request, its path pattern matching the path of
-/// the request, and that did not take the request by its method; it names
-/// each method once.
+/// of the `App` tried for the request, a path pattern of it matching the
+/// path of the request, and that did not take the request by its method; it
+/// names each method once.
 ///
 /// A route that the application registers with `App::route` after this
 /// route receives a request whose method is neither `GET` nor `HEAD`, at a

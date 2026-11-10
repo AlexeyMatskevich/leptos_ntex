@@ -1,0 +1,11 @@
+about = "the production lint does not disallow Resource::new of ntex, so the library could register a resource at a pattern that no NtexPattern made"
+spec = "tests/ntex_handler_binding.rs"
+target = "ntex_handler_binding"
+fails = [
+    "expect_the_public_functions_of_ntex_web_that_take_a_path_pattern::to_are_each_a_disallowed_method_of_the_production_lint",
+]
+
+[[edit]]
+file = "ci/clippy-production/clippy.toml"
+find = "    { path = \"ntex::web::Resource::new\", reason = \"the library registers a resource at an NtexPattern with entry::resource in src/entry.rs\" },\n"
+replace = ""

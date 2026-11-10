@@ -17,17 +17,20 @@
 //!
 //! The count comes from a panic hook, installed once per process, that
 //! counts a panic on its thread when the panic begins, whoever catches it,
-//! and then calls the hook that was installed before it, so what a panic
-//! prints does not change. A panic resumed with `std::panic::resume_unwind`
-//! does not run the hook and is not counted: the failure of a leaf through
-//! `super::runtime::fail`, and a panic that a fixture makes on purpose that
-//! way so that it prints nothing.
+//! and then, outside [`quiet`], calls the hook that was installed before it,
+//! so what such a panic prints does not change. A panic resumed with
+//! `std::panic::resume_unwind` does not run the hook and is not counted: the
+//! failure of a leaf through `super::runtime::fail`, and a panic that a
+//! fixture makes on purpose that way so that it prints nothing.
 
 use std::{cell::Cell, panic, sync::Once};
 
 thread_local! {
     /// The panics that began on this thread since the hook was installed.
     static PANICS: Cell<usize> = const { Cell::new(0) };
+    /// Whether the hook prints nothing for a panic on this thread
+    /// ([`quiet`]).
+    static QUIET: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Installs the hook of this module, once per process.
@@ -37,9 +40,28 @@ fn counting() {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
             let _ = PANICS.try_with(|panics| panics.set(panics.get() + 1));
-            previous(info);
+            if !QUIET.try_with(Cell::get).unwrap_or(false) {
+                previous(info);
+            }
         }));
     });
+}
+
+/// Runs `run` on this thread and returns its output, with the hook of this
+/// module installed and printing nothing for a panic that begins on this
+/// thread while `run` runs; such a panic is still counted. A leaf that
+/// catches the panics of a dependency on purpose runs the call through it,
+/// so that a failure of the leaf shows its assertion alone.
+pub fn quiet<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = QUIET.try_with(|quiet| quiet.set(self.0));
+        }
+    }
+    counting();
+    let _restore = Restore(QUIET.replace(true));
+    run()
 }
 
 /// Runs `run` on this thread and returns its output.

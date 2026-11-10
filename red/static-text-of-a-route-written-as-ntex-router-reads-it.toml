@@ -1,0 +1,11 @@
+about = "the path of a listing writes the text of a static segment as it is, also a last text that ends with *, which ntex-router reads as the text before the * followed by one or more characters"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_static_segment::to_are_the_urls_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            Piece::Text(text) if text.contains('{') || (at == last && text.ends_with('*')) => {\n"
+replace = "            Piece::Text(text) if text.is_empty() && at == last => {\n"

@@ -1,5 +1,6 @@
-//! Which functions of `ntex::web` take a handler or a service that answers
-//! requests, in the release of `ntex` that Cargo resolves for this package.
+//! Which functions of `ntex::web` take a handler, a service that answers
+//! requests or a path pattern, in the release of `ntex` that Cargo resolves
+//! for this package.
 //!
 //! [`functions_taking`] reads the sources of that release in its src/web
 //! directory, which Cargo names (`cargo metadata`), with `syn`. Its area is
@@ -10,8 +11,9 @@
 //! leaf fails when those names change, since the rule then has to be checked
 //! against what a new macro declares.
 //!
-//! The public functions among them that take a handler or a service that
-//! answers requests, and the public functions among them whose body calls
+//! The public functions among them that take a handler, a service that
+//! answers requests or a path pattern, and the public functions among them
+//! whose body calls
 //! `take_guards`, a private method of `Route` ([`calls_take_guards`] gives
 //! the area of that reading), are compared with the entries of the
 //! `disallowed-methods` of ci/clippy-production/clippy.toml under
@@ -78,6 +80,8 @@ enum Takes {
     AnsweringService,
     /// As [`Takes::AnsweringService`], with `Response = WebRequest<..>`.
     PassingService,
+    /// A parameter bound by `IntoPattern`, a path pattern of ntex-router.
+    Pattern,
 }
 
 /// The packages that Cargo resolves for this package, and their
@@ -240,7 +244,8 @@ fn reads_a_service(bound: &syn::Path) -> bool {
 }
 
 /// What `path`, a trait bound among `bounds`, says that a function takes:
-/// [`Takes::Handler`] for a bound whose last segment is `Handler`; for a
+/// [`Takes::Handler`] for a bound whose last segment is `Handler`;
+/// [`Takes::Pattern`] for a bound whose last segment is `IntoPattern`; for a
 /// bound for which [`reads_a_service`] holds,
 /// `IntoServiceFactory<S, WebRequest<..>>`, the `Response` of the first
 /// `ServiceFactory` bound of `S` that has one: [`Takes::AnsweringService`]
@@ -250,6 +255,7 @@ fn reads_a_service(bound: &syn::Path) -> bool {
 fn reading(path: &syn::Path, bounds: &BTreeMap<String, Vec<&syn::Path>>) -> Option<Takes> {
     match last(path).as_str() {
         "Handler" => Some(Takes::Handler),
+        "IntoPattern" => Some(Takes::Pattern),
         "IntoServiceFactory" if reads_a_service(path) => {
             let service = type_arguments(path)
                 .first()
@@ -285,7 +291,7 @@ fn reading(path: &syn::Path, bounds: &BTreeMap<String, Vec<&syn::Path>>) -> Opti
 }
 
 /// The identifiers by which [`reading`] recognizes what it reads.
-const READ_NAMES: [&str; 2] = ["Handler", "WebRequest"];
+const READ_NAMES: [&str; 3] = ["Handler", "IntoPattern", "WebRequest"];
 
 /// The first segment of each path without a qualified self in `ty`.
 fn first_segments(ty: &Type) -> BTreeSet<String> {
@@ -1196,6 +1202,25 @@ fn binding_functions_allowed() -> Vec<String> {
         .collect()
 }
 
+/// The public functions declared in src/web of the resolved `ntex` that
+/// take a path pattern, as [`Function::path`] writes them.
+fn public_pattern_functions() -> BTreeSet<String> {
+    declared_functions_taking(Takes::Pattern)
+        .into_iter()
+        .filter(|function| function.visibility == "pub")
+        .map(|function| function.path())
+        .collect()
+}
+
+/// The public functions of [`public_pattern_functions`] that no
+/// `disallowed-methods` entry names.
+fn pattern_functions_allowed() -> Vec<String> {
+    public_pattern_functions()
+        .difference(&disallowed_methods())
+        .cloned()
+        .collect()
+}
+
 /// The public functions declared in src/web of the resolved `ntex` whose
 /// body calls `take_guards`, as [`Function::path`] writes them.
 fn public_functions_taking_route_guards() -> BTreeSet<String> {
@@ -1216,11 +1241,13 @@ fn functions_taking_route_guards_allowed() -> Vec<String> {
 }
 
 /// The functions of [`disallowed_methods`] that are not functions of
-/// [`public_binding_functions`] or [`public_functions_taking_route_guards`].
+/// [`public_binding_functions`], [`public_pattern_functions`] or
+/// [`public_functions_taking_route_guards`].
 fn disallowed_methods_binding_nothing() -> Vec<String> {
     let named: BTreeSet<String> = public_binding_functions()
-        .union(&public_functions_taking_route_guards())
-        .cloned()
+        .into_iter()
+        .chain(public_pattern_functions())
+        .chain(public_functions_taking_route_guards())
         .collect();
     disallowed_methods().difference(&named).cloned().collect()
 }
@@ -1299,6 +1326,21 @@ lets_expect! {
             }
         }
 
+        when they_take_a_path_pattern {
+            let kind = Takes::Pattern;
+
+            to are_the_constructors_of_a_resource_a_scope_and_a_service_and_their_functions {
+                equal(vec![
+                    "resource.rs Resource::new (pub)".to_owned(),
+                    "scope.rs Scope::new (pub)".to_owned(),
+                    "service.rs WebServiceAdapter::new (pub)".to_owned(),
+                    "util.rs resource (pub)".to_owned(),
+                    "util.rs scope (pub)".to_owned(),
+                    "util.rs service (pub)".to_owned(),
+                ])
+            }
+        }
+
         when they_take_a_service_that_passes_the_request_on {
             let kind = Takes::PassingService;
 
@@ -1313,6 +1355,10 @@ lets_expect! {
     }
 
     expect(binding_functions_allowed()) as the_public_functions_of_ntex_web_that_take_a_handler_or_an_answering_service {
+        to are_each_a_disallowed_method_of_the_production_lint { equal(Vec::<String>::new()) }
+    }
+
+    expect(pattern_functions_allowed()) as the_public_functions_of_ntex_web_that_take_a_path_pattern {
         to are_each_a_disallowed_method_of_the_production_lint { equal(Vec::<String>::new()) }
     }
 
@@ -1339,7 +1385,7 @@ lets_expect! {
     }
 
     expect(disallowed_methods_binding_nothing()) as the_disallowed_methods_of_ntex_web_in_the_production_lint {
-        to name_each_a_public_function_of_ntex_web_that_takes_a_handler_an_answering_service_or_the_guards_of_a_route {
+        to name_each_a_public_function_of_ntex_web_that_takes_a_handler_an_answering_service_a_path_pattern_or_the_guards_of_a_route {
             equal(Vec::<String>::new())
         }
     }

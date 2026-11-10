@@ -10,6 +10,7 @@ use leptos_router::{
     ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode,
     static_routes::RegenerationFn,
 };
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::environment::{AppContext, Environment};
@@ -24,7 +25,7 @@ pub(crate) mod walk_gate;
 /// [`register_leptos_routes`](crate::register_leptos_routes).
 #[derive(Clone, Debug)]
 pub struct NtexRouteListing {
-    pub(crate) path: String,
+    pub(crate) pattern: NtexPattern,
     pub(crate) mode: SsrMode,
     pub(crate) methods: Vec<Method>,
     pub(crate) regenerate: Vec<RegenerationFn>,
@@ -32,98 +33,208 @@ pub struct NtexRouteListing {
     pub(crate) runtime: Arc<crate::static_routes::StaticRuntime>,
 }
 
-trait NtexPath {
-    fn to_ntex_path(&self) -> String;
+/// The patterns of ntex-router at which the adapter registers a resource:
+/// its primary pattern and the alias that [`NtexPattern::from_segments`]
+/// describes, when the value has one.
+///
+/// A value is made by [`NtexPattern::from_segments`], from the path of a
+/// Leptos route, or by [`NtexPattern::verbatim`], from a pattern written in
+/// the grammar of ntex-router.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NtexPattern {
+    primary: String,
+    alias: Option<String>,
 }
 
-/// The ntex paths of the route whose path is `segments`, one for each
-/// expansion of its optional parameters, as the listings of the route name
-/// them.
-pub(crate) fn listing_paths(segments: Vec<PathSegment>) -> Vec<String> {
-    segments
-        .expand_optionals()
-        .into_iter()
-        .map(|path| {
-            let path = path.to_ntex_path();
-            if path.is_empty() {
-                "/".to_string()
+/// A piece of the primary pattern that [`NtexPattern::from_segments`]
+/// writes.
+enum Piece<'a> {
+    /// A `/`.
+    Slash,
+    /// The text of a static segment between two `/`, or before the end.
+    Text(&'a str),
+    /// A parameter, `{name}`, or a tail match, `{name}*`.
+    Dynamic(String),
+}
+
+impl NtexPattern {
+    /// The patterns of a route whose path is `segments`, after the
+    /// expansion of its optional parameters.
+    ///
+    /// The primary pattern is the path that [`NtexRouteListing::path`]
+    /// describes, in which a static segment is written as its text, or as
+    /// the regex that `path` describes for a part of it, with a `/` before
+    /// a non-empty text that does not begin with one, a parameter as
+    /// `/{name}`, and the last wildcard of `segments`, when only `Unit` and
+    /// empty static segments follow it, as `/{name}*`, with the segments
+    /// after it left out. Another wildcard is written as a parameter, and an
+    /// empty pattern is `/`.
+    ///
+    /// The alias is the pattern of the segments before that last wildcard,
+    /// written in the same way, when it is not `/`.
+    pub(crate) fn from_segments(segments: &[PathSegment]) -> Self {
+        let tail = segments
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(at, segment)| match segment {
+                PathSegment::Splat(name) => Some((at, name)),
+                _ => None,
+            })
+            .filter(|(at, _)| {
+                segments[at + 1..].iter().all(|segment| match segment {
+                    PathSegment::Unit => true,
+                    PathSegment::Static(text) => text.is_empty(),
+                    _ => false,
+                })
+            });
+        let Some((at, name)) = tail else {
+            return Self {
+                primary: written(pieces(segments)),
+                alias: None,
+            };
+        };
+        let mut primary = pieces(&segments[..at]);
+        primary.push(Piece::Slash);
+        primary.push(Piece::Dynamic(format!("{{{}}}*", ntex_name(name))));
+        let alias = written(pieces(&segments[..at]));
+        Self {
+            primary: written(primary),
+            alias: (alias != "/").then_some(alias),
+        }
+    }
+
+    /// The pattern `pattern`, which ntex-router reads in its own grammar,
+    /// without an alias.
+    pub(crate) fn verbatim(pattern: String) -> Self {
+        Self {
+            primary: pattern,
+            alias: None,
+        }
+    }
+
+    /// The primary pattern.
+    pub(crate) fn primary(&self) -> &str {
+        &self.primary
+    }
+
+    /// These patterns without the alias when `claimed` holds it.
+    pub(crate) fn unclaimed(&self, claimed: &HashSet<&str>) -> Self {
+        Self {
+            primary: self.primary.clone(),
+            alias: self
+                .alias
+                .clone()
+                .filter(|alias| !claimed.contains(alias.as_str())),
+        }
+    }
+
+    /// The primary pattern, then the alias.
+    pub(crate) fn patterns(&self) -> Vec<String> {
+        std::iter::once(self.primary.clone())
+            .chain(self.alias.clone())
+            .collect()
+    }
+}
+
+/// The pieces of the pattern of `segments`, each wildcard written as a
+/// parameter, as [`NtexPattern::from_segments`] describes them.
+fn pieces(segments: &[PathSegment]) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    for segment in segments {
+        let name = match segment {
+            PathSegment::Unit => continue,
+            PathSegment::Static(text) => {
+                if !text.is_empty() && !text.starts_with('/') {
+                    pieces.push(Piece::Slash);
+                }
+                for (at, part) in text.split('/').enumerate() {
+                    if at > 0 {
+                        pieces.push(Piece::Slash);
+                    }
+                    if !part.is_empty() {
+                        pieces.push(Piece::Text(part));
+                    }
+                }
+                continue;
+            }
+            PathSegment::Param(name) | PathSegment::Splat(name) => name,
+            PathSegment::OptionalParam(name) => {
+                crate::diag::report(crate::diag::Level::Error, || {
+                    "a route path still had an optional parameter after its \
+                     expansion; it is registered as a required parameter"
+                        .to_owned()
+                });
+                name
+            }
+        };
+        pieces.push(Piece::Slash);
+        pieces.push(Piece::Dynamic(format!("{{{}}}", ntex_name(name))));
+    }
+    pieces
+}
+
+/// The text of `pieces`, `/` when it is empty.
+fn written(pieces: Vec<Piece<'_>>) -> String {
+    let last = pieces.len().saturating_sub(1);
+    let mut pattern = String::new();
+    for (at, piece) in pieces.into_iter().enumerate() {
+        match piece {
+            Piece::Slash => pattern.push('/'),
+            Piece::Text(text) if text.contains('{') || (at == last && text.ends_with('*')) => {
+                pattern.push_str("{_:");
+                for c in text.chars() {
+                    if c.is_ascii_alphanumeric() || !c.is_ascii() {
+                        pattern.push(c);
+                    } else {
+                        pattern.push_str(&format!("\\x{:02X}", u32::from(c)));
+                    }
+                }
+                pattern.push('}');
+            }
+            Piece::Text(text) => pattern.push_str(text),
+            Piece::Dynamic(dynamic) => pattern.push_str(&dynamic),
+        }
+    }
+    if pattern.is_empty() {
+        pattern.push('/');
+    }
+    pattern
+}
+
+/// The name under which ntex-router reads the parameter or wildcard named
+/// `name`, as [`NtexRouteListing::path`] describes it.
+fn ntex_name(name: &str) -> String {
+    let replaced: String = name
+        .chars()
+        .map(|c| {
+            if c == '_' || c.is_alphanumeric() {
+                c
             } else {
-                path
+                '_'
             }
         })
-        .collect()
+        .collect();
+    match replaced.chars().next() {
+        Some(first) if first == '_' || first.is_alphabetic() => replaced,
+        _ => format!("_{replaced}"),
+    }
 }
 
-impl NtexPath for Vec<PathSegment> {
-    fn to_ntex_path(&self) -> String {
-        let mut path = String::new();
-        for segment in self {
-            match segment {
-                PathSegment::Static(s) => {
-                    // A multi-segment path arrives as separate `Static`
-                    // segments WITHOUT leading slashes (`/outer/inner` splits),
-                    // while a lone `/about` is stored whole — so insert a
-                    // separator only when the text does not already carry one.
-                    if !s.is_empty() && !s.starts_with('/') {
-                        path.push('/');
-                    }
-                    path.push_str(s);
-                }
-                PathSegment::Param(s) => {
-                    // A param is always its own segment, so its separator does
-                    // NOT depend on the (always-non-empty in practice) name —
-                    // gating the `/` on `!name.is_empty()` while still emitting
-                    // the braces would glue a degenerate `Param("")` onto the
-                    // previous segment as `…{}` with no separator.
-                    path.push('/');
-                    path.push('{');
-                    path.push_str(s);
-                    path.push('}');
-                }
-                PathSegment::Splat(s) => {
-                    // ntex tail-segment syntax: `{name}*` matches the whole
-                    // remainder of the path. The actix-style `{name:.*}` is a
-                    // custom regex on a SINGLE segment in ntex-router, so it
-                    // silently stops matching at the next `/` (nested URLs
-                    // would fall through to the catch-all/fallback). Leptos
-                    // splats are always terminal, which is exactly what the
-                    // ntex tail match requires. The leading `/` is emitted
-                    // unconditionally for the same reason as `Param`.
-                    path.push('/');
-                    path.push('{');
-                    path.push_str(s);
-                    path.push_str("}*");
-                }
-                PathSegment::Unit => {}
-                PathSegment::OptionalParam(s) => {
-                    // `expand_optionals()` runs before this, so an
-                    // `OptionalParam` reaching here is a contract violation
-                    // (a future caller, a bypassed expansion, an upstream
-                    // regression). Log it, but degrade to a matchable
-                    // `Param`-shaped segment rather than silently dropping the
-                    // segment — dropping it produced a *wrong but live* route
-                    // (e.g. `/users/{id}` collapsing to `/users/`).
-                    crate::diag::report(crate::diag::Level::Error, || {
-                        "to_ntex_path should only be called on expanded paths, \
-                         which do not have OptionalParam any longer; \
-                         falling back to a required param segment"
-                            .to_owned()
-                    });
-                    path.push('/');
-                    path.push('{');
-                    path.push_str(s);
-                    path.push('}');
-                }
-            }
-        }
-        path
-    }
+/// The patterns of the listings of the route whose path is `segments`,
+/// one for each expansion of its optional parameters.
+pub(crate) fn listing_patterns(segments: Vec<PathSegment>) -> Vec<NtexPattern> {
+    segments
+        .expand_optionals()
+        .iter()
+        .map(|path| NtexPattern::from_segments(path))
+        .collect()
 }
 
 /// A listing of a route walk before it takes the runtime of its call in
 /// [`NtexRouteListing::of`].
 struct Listed {
-    path: String,
+    pattern: NtexPattern,
     mode: SsrMode,
     methods: Vec<Method>,
     regenerate: Vec<RegenerationFn>,
@@ -136,10 +247,10 @@ trait IntoRouteListing {
 
 impl IntoRouteListing for RouteListing {
     fn into_route_listing(self) -> Vec<Listed> {
-        listing_paths(self.path().to_vec())
+        listing_patterns(self.path().to_vec())
             .into_iter()
-            .map(|path| Listed {
-                path,
+            .map(|pattern| Listed {
+                pattern,
                 mode: self.mode().clone(),
                 methods: self.methods().collect(),
                 regenerate: self.regenerate().into(),
@@ -165,7 +276,7 @@ impl NtexRouteListing {
     ) -> Self {
         Self::of(
             Listed {
-                path,
+                pattern: NtexPattern::verbatim(path),
                 mode,
                 methods: methods.into_iter().collect(),
                 regenerate: regenerate.into(),
@@ -178,14 +289,14 @@ impl NtexRouteListing {
     /// The listing `listed` with the runtime `runtime`.
     fn of(listed: Listed, runtime: Arc<crate::static_routes::StaticRuntime>) -> Self {
         let Listed {
-            path,
+            pattern,
             mode,
             methods,
             regenerate,
             exclude,
         } = listed;
         Self {
-            path,
+            pattern,
             mode,
             methods,
             regenerate,
@@ -194,9 +305,22 @@ impl NtexRouteListing {
         }
     }
 
-    /// The path this route handles.
+    /// The pattern of ntex-router of this route, which an exclusion of
+    /// [`generate_route_list_with_exclusions`] names to leave the route out.
+    ///
+    /// For a listing that a `generate_route_list*` function returns for a
+    /// route of the app, it is the path of the route, in which the name of
+    /// each parameter and wildcard is the name in the route with each
+    /// character other than `_` and those of `char::is_alphanumeric`
+    /// replaced by `_`, and with `_` before a name that then begins with
+    /// neither `_` nor a character of `char::is_alphabetic` (`:post-id` is
+    /// `{post_id}`, `:1st` is `{_1st}`, and an empty name is `{_}`), and in
+    /// which a part of a static segment between two `/` that holds `{`, or
+    /// that ends the path and ends with `*`, is a parameter `{_:<regex>}`
+    /// whose regex matches that part alone. For a listing of
+    /// [`NtexRouteListing::new`], it is the path given there.
     pub fn path(&self) -> &str {
-        &self.path
+        self.pattern.primary()
     }
 
     /// The SSR rendering mode for this route.
@@ -530,7 +654,7 @@ where
         // custom handler.
         let mut routes = if routes.is_empty() {
             vec![Listed {
-                path: "/".to_string(),
+                pattern: NtexPattern::verbatim("/".to_owned()),
                 mode: Default::default(),
                 methods: vec![Method::Get],
                 regenerate: Vec::new(),
@@ -541,11 +665,11 @@ where
         };
 
         if let Some(excluded_routes) = &excluded_routes {
-            routes.retain(|p| !excluded_routes.contains(&p.path))
+            routes.retain(|p| !excluded_routes.iter().any(|e| e == p.pattern.primary()))
         }
 
         let excluded = excluded_routes.into_iter().flatten().map(|path| Listed {
-            path,
+            pattern: NtexPattern::verbatim(path),
             mode: Default::default(),
             methods: Vec::new(),
             regenerate: Vec::new(),
@@ -568,121 +692,6 @@ mod tests {
     use super::*;
     use lets_expect::lets_expect;
     use std::sync::Mutex;
-
-    // ----- to_ntex_path raw-segment edge cases ---------------------------
-    // `to_ntex_path` runs AFTER `expand_optionals()`, so an `OptionalParam`
-    // reaching it is a contract violation, and an empty-named `Param`/`Splat`
-    // is degenerate input. Both used to fail SILENTLY: the leaked optional
-    // dropped its whole segment (turning `/users/{id}` into a wrong-but-live
-    // `/users/`), and an empty name emitted `{}` / `{}*` glued onto the
-    // previous segment with no `/` separator. Neither shape is reachable
-    // through the public route API (`generate_route_list` expands optionals first
-    // and leptos never emits an empty segment name), so they are pinned here
-    // directly against the private `NtexPath` trait.
-    fn ntex_path(segments: Vec<PathSegment>) -> String {
-        segments.to_ntex_path()
-    }
-
-    lets_expect! {
-        expect(ntex_path(segments)) as the_raw_ntex_path {
-            let segments = vec![
-                PathSegment::Static("users".into()),
-                PathSegment::Param("id".into()),
-            ];
-
-            to renders_a_param_with_its_leading_separator {
-                equal("/users/{id}".to_string())
-            }
-
-            when an_optional_param_leaks_past_expansion {
-                let segments = vec![
-                    PathSegment::Static("users".into()),
-                    PathSegment::OptionalParam("id".into()),
-                ];
-                to degrades_to_a_matchable_param_not_a_dropped_segment {
-                    equal("/users/{id}".to_string())
-                }
-            }
-
-            when a_splat_name_is_empty {
-                let segments = vec![
-                    PathSegment::Static("files".into()),
-                    PathSegment::Splat("".into()),
-                ];
-                to keeps_the_segment_separator {
-                    equal("/files/{}*".to_string())
-                }
-            }
-
-            when a_param_name_is_empty {
-                let segments = vec![
-                    PathSegment::Static("a".into()),
-                    PathSegment::Param("".into()),
-                ];
-                to keeps_the_segment_separator {
-                    equal("/a/{}".to_string())
-                }
-            }
-
-            // The intersection of the two degenerate axes: a LEAKED optional
-            // with an EMPTY name. The separator must still be emitted (it is
-            // driven by the segment kind, not the name), and the optional still
-            // degrades to a `{}` param rather than vanishing.
-            when a_leaked_optional_param_has_an_empty_name {
-                let segments = vec![
-                    PathSegment::Static("a".into()),
-                    PathSegment::OptionalParam("".into()),
-                ];
-                to keeps_the_separator_and_degrades_to_an_empty_param {
-                    equal("/a/{}".to_string())
-                }
-            }
-
-            // `Unit` is the empty-tuple root-segment marker; it must contribute
-            // no text at all, even when sandwiched between two real segments.
-            when a_unit_segment_is_present {
-                let segments = vec![
-                    PathSegment::Static("a".into()),
-                    PathSegment::Unit,
-                    PathSegment::Param("id".into()),
-                ];
-                to contributes_no_text_to_the_path {
-                    equal("/a/{id}".to_string())
-                }
-            }
-
-            // A lone whole-path `Static` segment already carries its own
-            // leading slash (see the comment on the guard above) — the
-            // separator-insertion must not double it up.
-            when a_static_segment_already_has_a_leading_slash {
-                let segments = vec![PathSegment::Static("/about".into())];
-                to keeps_the_single_leading_slash {
-                    equal("/about".to_string())
-                }
-            }
-
-            // The sibling of the three degenerate-name contexts above: an
-            // empty `Static` segment must not push an extra separator beyond
-            // what the following `Param` already adds.
-            when a_static_segment_is_empty {
-                let segments = vec![
-                    PathSegment::Static("".into()),
-                    PathSegment::Param("id".into()),
-                ];
-                to adds_no_extra_separator {
-                    equal("/{id}".to_string())
-                }
-            }
-
-            // The zero-segment boundary: no loop iterations must run at all.
-            when the_segment_vector_is_empty {
-                let segments: Vec<PathSegment> = vec![];
-                to returns_an_empty_string {
-                    equal(String::new())
-                }
-            }
-        }
-    }
 
     // ----- generate_route_list_with_exclusions_and_ssg_and_context -------
     // The "most general form" backing every public `generate_route_list*`
@@ -753,3 +762,7 @@ mod tests {
 #[cfg(all(test, feature = "tracing"))]
 #[path = "routes/path_event_specs.rs"]
 mod path_event_specs;
+
+#[cfg(test)]
+#[path = "routes/pattern_specs.rs"]
+mod pattern_specs;

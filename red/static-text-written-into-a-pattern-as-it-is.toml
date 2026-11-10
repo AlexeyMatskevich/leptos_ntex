@@ -1,0 +1,18 @@
+about = "NtexPattern::from_segments writes the text of a static segment as it is, also a text that holds { or a last text that ends with *, which ntex-router reads otherwise or panics on"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_route_paths_whose_patterns_ntex_router_does_not_read::when_the_character_is_in_the_last_text_of_the_path::to_are_none",
+    "routes::pattern_specs::expect_the_route_paths_whose_patterns_ntex_router_does_not_read::when_the_character_is_in_a_text_before_a_parameter::to_are_none",
+    "routes::pattern_specs::expect_the_route_paths_whose_patterns_ntex_router_does_not_read::when_the_character_is_in_a_text_before_a_wildcard::to_are_none_for_the_pattern_and_its_alias",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_static_text_ends_the_path_with_a_star::to_match_the_text_with_a_regex",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_static_text_ends_the_path_with_a_star::when_a_unit_segment_follows::to_match_the_text_with_a_regex",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_static_text_ends_the_path_with_a_star::when_an_empty_static_segment_follows::to_match_the_text_with_a_regex",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_static_text_holds_an_opening_brace::to_match_the_text_with_a_regex",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_ends_with_a_wildcard::when_the_text_before_it_ends_with_a_star::to_match_that_text_with_a_regex_in_the_path_before_it",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            Piece::Text(text) if text.contains('{') || (at == last && text.ends_with('*')) => {\n"
+replace = "            Piece::Text(text) if text.is_empty() && at == last => {\n"

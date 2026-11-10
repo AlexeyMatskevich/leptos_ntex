@@ -13,13 +13,20 @@ use crate::render::{
     async_route, in_order_route, stream_route, stream_route_replacing_blocks,
     unsupported_ssr_mode_route,
 };
-use crate::routes::NtexRouteListing;
+use crate::routes::{NtexPattern, NtexRouteListing};
 use crate::server_fn::handlers::{ServerFnKey, server_fn_route};
 use crate::server_fn::registry::server_fn_paths;
 use crate::static_routes::handle_static_route;
 
 /// Adds a list of [`NtexRouteListing`]s and a Leptos app to an ntex router,
 /// avoiding the need to use wildcards or to define every route manually.
+///
+/// The route of a listing that is not excluded is registered at its
+/// [`path`](NtexRouteListing::path). The route of a listing that a
+/// `generate_route_list*` function returns for a route that ends with a
+/// wildcard is also registered at the path before the wildcard, `/files`
+/// for `/files/{rest}*`, when that path is not `/` and no listing of the
+/// same call, excluded or not, has it as its path.
 ///
 /// The route of a listing whose mode is `SsrMode::Static` reads
 /// `LeptosOptions` from the application state, and answers without them as
@@ -156,14 +163,20 @@ fn mount<IV, Err>(
         let excluded = paths
             .iter()
             .filter(|p| p.exclude)
-            .map(|p| p.path.as_str())
+            .map(NtexRouteListing::path)
+            .collect::<HashSet<_>>();
+        // The patterns that the listings of this call name, which a listing
+        // of a wildcard does not take as its alias.
+        let claimed = paths
+            .iter()
+            .map(NtexRouteListing::path)
             .collect::<HashSet<_>>();
 
         let mut mounted = HashSet::new();
         for (path, _) in server_fn_paths() {
             if !excluded.contains(path) && mounted.insert(path) {
                 cfg.service(crate::entry::resource(
-                    path,
+                    &NtexPattern::verbatim(path.to_owned()),
                     vec![server_fn_route(
                         ServerFnKey::Registered(path),
                         additional_context.clone(),
@@ -181,7 +194,7 @@ fn mount<IV, Err>(
                 })
                 .collect();
             cfg.service(crate::entry::resource(
-                listing.path(),
+                &listing.pattern.unclaimed(&claimed),
                 routes,
                 Unlisted::ToFallback,
             ));

@@ -1,0 +1,26 @@
+about = "the path of a listing writes the name of a parameter or wildcard as the route spells it, also a name that ntex-router reads otherwise or panics on"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_begins_with_a_digit::to_puts_an_underscore_before_it",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_holds_a_closing_brace::to_replaces_the_brace_with_an_underscore",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_holds_a_colon::to_replaces_the_colon_with_an_underscore",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_holds_a_dash::to_replaces_the_dash_with_an_underscore",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_holds_a_dot::to_replaces_the_dot_with_an_underscore",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_holds_a_tilde::to_replaces_the_tilde_with_an_underscore",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_holds_an_at_sign::to_replaces_the_at_sign_with_an_underscore",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_is_empty::to_is_an_underscore",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_route_is_a_wildcard_with_an_empty_name::to_is_an_underscore_as_a_tail_match",
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::to_keep_the_listing_of_another_path",
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_it_names_the_name_of_the_route_unchanged::to_keep_the_listing",
+    "tests::route_patterns::expect_the_listings_left_by_an_exclusion::when_it_names_the_path_of_the_listing::to_drop_the_listing",
+    "tests::route_patterns::expect_the_listings_of_routes_whose_names_ntex_router_does_not_read::to_have_paths_that_ntex_router_reads",
+    "tests::route_patterns::expect_the_listings_of_routes_whose_names_ntex_router_does_not_read::when_the_routes_are_wildcards::to_have_paths_that_ntex_router_reads",
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::to_are_the_urls_that_the_leptos_router_matches_for_a_parameter",
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_wildcard_after_a_static_segment::to_are_the_urls_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    let replaced: String = name\n        .chars()\n        .map(|c| {\n            if c == '_' || c.is_alphanumeric() {\n                c\n            } else {\n                '_'\n            }\n        })\n        .collect();\n    match replaced.chars().next() {\n        Some(first) if first == '_' || first.is_alphabetic() => replaced,\n        _ => format!(\"_{replaced}\"),\n    }\n"
+replace = "    name.to_owned()\n"

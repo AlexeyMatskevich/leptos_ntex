@@ -1,0 +1,15 @@
+about = "LeptosRoutes registers the route of a listing at its path alone, so the listing of a route that ends with a wildcard after other segments does not serve the path before the wildcard"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_wildcard_before_an_empty_segment::to_are_the_urls_that_the_leptos_router_matches",
+    "tests::route_patterns::expect_the_answer_at_the_prefix_of_a_wildcard_beside_a_route_of_the_application::when_the_application_registers_its_route_after_the_listings::to_is_the_page_of_the_wildcard",
+    "tests::route_patterns::expect_the_answer_at_the_prefix_of_a_wildcard_beside_the_file_fallback::to_is_the_page_of_the_wildcard",
+    "tests::route_patterns::expect_the_answer_at_the_prefix_of_a_wildcard_beside_the_file_fallback::when_the_request_is_a_post::to_is_a_405_that_allows_the_methods_of_the_wildcard",
+    "tests::route_patterns::expect_the_answer_at_the_prefix_of_a_wildcard_beside_the_file_fallback::when_the_site_holds_a_file_at_that_path::to_is_the_page_of_the_wildcard",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "                &listing.pattern.unclaimed(&claimed),\n"
+replace = "                &NtexPattern::verbatim(listing.path().to_owned()).unclaimed(&claimed),\n"

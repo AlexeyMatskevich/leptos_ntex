@@ -30,7 +30,7 @@ file = "src/files.rs"
 find = """
         ))
         .service(crate::entry::resource(
-            "",
+            &NtexPattern::verbatim(String::new()),
             vec![directory],
             crate::entry::Unlisted::MethodNotAllowed,
         ))

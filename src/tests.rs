@@ -350,7 +350,7 @@ fn splat_shell() -> impl IntoView {
 // Single-variant apps so the `PathSegment`-kind route-list spec can pin each
 // kind in its own context: a `:param`, a terminal `*splat`, and an optional
 // `:id?` (which `expand_optionals` rewrites into two listings before
-// `to_ntex_path` runs).
+// `NtexPattern::from_segments` runs).
 #[component]
 fn ParamRouteApp() -> impl IntoView {
     provide_meta_context();
@@ -784,6 +784,7 @@ mod rendering;
 mod request_body_panics;
 mod response_fields;
 mod response_options;
+mod route_patterns;
 mod route_walks;
 mod server_fn_http;
 mod static_routes;

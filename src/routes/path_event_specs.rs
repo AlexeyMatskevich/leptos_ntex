@@ -1,7 +1,7 @@
-//! The events that the conversion of route path segments to an ntex path
-//! emits.
+//! The events that the conversion of route path segments to the patterns of
+//! ntex-router emits.
 
-use super::{NtexPath, PathSegment};
+use super::{NtexPattern, PathSegment};
 use lets_expect::lets_expect;
 use std::sync::{Arc, Mutex};
 
@@ -43,13 +43,13 @@ impl tracing::Subscriber for Recording {
 fn events_of(segments: Vec<PathSegment>) -> Vec<String> {
     let events = Arc::new(Mutex::new(Vec::new()));
     tracing::subscriber::with_default(Recording(events.clone()), || {
-        segments.to_ntex_path();
+        NtexPattern::from_segments(&segments);
     });
     std::mem::take(&mut *events.lock().unwrap())
 }
 
 lets_expect! {
-    expect(events_of(segments)) as the_events_of_the_raw_ntex_path {
+    expect(events_of(segments)) as the_events_of_the_patterns_of_the_segments {
         let segments = vec![
             PathSegment::Static("users".into()),
             PathSegment::Param("id".into()),

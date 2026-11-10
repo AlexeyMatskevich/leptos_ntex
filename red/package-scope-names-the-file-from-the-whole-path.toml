@@ -15,8 +15,8 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    let scope = ntex::web::scope(prefix);"
-replace = "    let scope = ntex::web::scope(prefix.clone());"
+find = "    let scope = crate::entry::scope(&NtexPattern::verbatim(prefix));"
+replace = "    let scope = crate::entry::scope(&NtexPattern::verbatim(prefix.clone()));"
 
 [[edit]]
 file = "src/files.rs"

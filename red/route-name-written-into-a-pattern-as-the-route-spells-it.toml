@@ -1,0 +1,16 @@
+about = "NtexPattern::from_segments writes the name of a parameter or wildcard as the route spells it, also a name that ntex-router reads otherwise or panics on"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_route_paths_whose_patterns_ntex_router_does_not_read::to_are_none_for_the_name_of_a_parameter",
+    "routes::pattern_specs::expect_the_route_paths_whose_patterns_ntex_router_does_not_read::when_the_route_ends_with_a_wildcard::to_are_none_for_its_name",
+    "routes::pattern_specs::expect_the_route_paths_whose_patterns_ntex_router_does_not_read::when_the_path_has_other_forms::to_are_none",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_name_of_the_parameter_holds_a_dash::to_replace_it_with_an_underscore",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_name_of_the_parameter_holds_a_combining_accent::to_replace_it_with_an_underscore",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_name_of_the_parameter_begins_with_a_digit_outside_ascii::to_put_an_underscore_before_it",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    let replaced: String = name\n        .chars()\n        .map(|c| {\n            if c == '_' || c.is_alphanumeric() {\n                c\n            } else {\n                '_'\n            }\n        })\n        .collect();\n    match replaced.chars().next() {\n        Some(first) if first == '_' || first.is_alphabetic() => replaced,\n        _ => format!(\"_{replaced}\"),\n    }\n"
+replace = "    name.to_owned()\n"

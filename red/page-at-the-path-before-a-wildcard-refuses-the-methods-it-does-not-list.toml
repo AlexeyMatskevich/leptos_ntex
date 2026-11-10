@@ -1,0 +1,11 @@
+about = "LeptosRoutes registers the route of a listing so that it answers a method that the listing does not list with 405, so a route of the application registered after it at the path before a wildcard does not receive such a request"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_answer_at_the_prefix_of_a_wildcard_beside_a_route_of_the_application::when_the_application_registers_its_route_after_the_listings::when_the_request_is_a_post::to_is_the_route_of_the_application",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "                Unlisted::ToFallback,\n"
+replace = "                Unlisted::MethodNotAllowed,\n"

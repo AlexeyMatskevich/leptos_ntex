@@ -1,0 +1,11 @@
+about = "NtexPattern::from_segments writes a wildcard followed by a static segment \"/\" as a tail match"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_slash_follows_the_wildcard::to_write_the_wildcard_as_a_parameter",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                    PathSegment::Static(text) => text.is_empty(),\n"
+replace = "                    PathSegment::Static(text) => text.is_empty() || text == \"/\",\n"

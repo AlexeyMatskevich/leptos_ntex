@@ -1,0 +1,12 @@
+about = "the path of a listing writes an underscore before the name of a parameter also when the name begins with a letter, which ntex-router reads as it is"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::to_is_the_name_of_its_parameter_in_braces",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_name_is_alphabetic_outside_ascii::to_is_that_name_in_braces",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        Some(first) if first == '_' || first.is_alphabetic() => replaced,\n"
+replace = "        Some(first) if first == '\\0' => replaced,\n"

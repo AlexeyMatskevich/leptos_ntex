@@ -269,6 +269,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [README.md](README.md) names. In 0.8.0,
   `file_and_error_handler_with_context` answered a `GET` for `/go.html`, the
   file of the page `/go` published with the status `302`, with `200`.
+- Write the path of the listing of a route of `generate_route_list*` as the
+  rustdoc of `NtexRouteListing::path` gives, and register the route of such
+  a listing, for a route that ends with a wildcard, also at the path before
+  the wildcard, as the rustdoc of `LeptosRoutes` gives. With 0.8.0,
+  `ResourceDef::new` of ntex-router 1.1.0 panicked on the path of the
+  listing of a route whose parameter or wildcard name held `-` or `.`, began
+  with a digit or was empty, which `LeptosRoutes` registered; the listings
+  of the route `/files/*rest` did not serve `/files`; and the listing of the
+  route `/a*` served `/a*x`.
+  Migration: name an excluded route as `NtexRouteListing::path` returns it,
+  `/p/{post_id}` for the route `/p/:post-id`; for a route of the application
+  at the path before a wildcard of a listing to receive the requests whose
+  method that listing lists, register it before `leptos_routes*` or
+  exclude that path.
 
 ### Security
 

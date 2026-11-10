@@ -1,0 +1,12 @@
+about = "NtexPattern::from_segments takes the alias of a wildcard as the text of the primary pattern before its last slash, so a last text before the wildcard that ends with * is left in the alias as it is, which ntex-router reads otherwise or panics on"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_ends_with_a_wildcard::when_the_text_before_it_ends_with_a_star::to_match_that_text_with_a_regex_in_the_path_before_it",
+    "routes::pattern_specs::expect_the_route_paths_whose_patterns_ntex_router_does_not_read::when_the_path_has_other_forms::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        let alias = written(pieces(&segments[..at]));\n        Self {\n            primary: written(primary),\n            alias: (alias != \"/\").then_some(alias),\n        }\n"
+replace = "        let primary = written(primary);\n        let alias = primary\n            .rsplit_once('/')\n            .map_or(String::new(), |(before, _)| before.to_owned());\n        Self {\n            alias: (!alias.is_empty()).then_some(alias),\n            primary,\n        }\n"

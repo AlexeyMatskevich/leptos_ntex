@@ -1,0 +1,13 @@
+about = "the listing of a wildcard keeps the path before the wildcard among its patterns when another listing of the call, excluded or not, names that path"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_a_post_to_the_prefix_of_a_wildcard_that_another_route_names::to_is_taken_by_no_listing",
+    "tests::route_patterns::expect_a_post_to_the_prefix_of_a_wildcard_that_another_route_names::when_the_listings_are_in_the_other_order::to_is_taken_by_no_listing",
+    "tests::route_patterns::expect_the_answer_at_the_prefix_of_a_wildcard_beside_a_route_of_the_application::when_the_application_registers_its_route_after_the_listings::when_the_prefix_is_excluded::to_is_the_route_of_the_application",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                .filter(|alias| !claimed.contains(alias.as_str())),\n"
+replace = "                .filter(|_| !claimed.contains(\"\")),\n"

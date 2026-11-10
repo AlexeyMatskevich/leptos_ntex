@@ -1111,9 +1111,9 @@ impl StaticRouteGenerator {
                                 Err(cause) => {
                                     let error = paths_stopped(cause);
                                     failures.extend(
-                                        crate::routes::listing_paths(template)
-                                            .into_iter()
-                                            .map(|path| (path, error.clone())),
+                                        crate::routes::listing_patterns(template).into_iter().map(
+                                            |pattern| (pattern.primary().to_owned(), error.clone()),
+                                        ),
                                     );
                                     continue;
                                 }

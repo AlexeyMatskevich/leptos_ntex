@@ -44,13 +44,14 @@ use crate::files::{Coding, FileRefusal};
 use crate::owner::{Life, OwnerContextFuture, Tasks};
 use crate::path::RoutePath;
 use crate::request::{Request, RequestAccessError, ScopeId, ScopeOfLives};
+use crate::routes::NtexPattern;
 use crate::server_fn::NtexExecutor;
 use crate::server_fn::websocket::{Requirement, SUPPORTED_VERSION};
 use futures::future::LocalBoxFuture;
 use hydration_context::SsrSharedContext;
 use leptos::config::LeptosOptions;
 use ntex::http::{Method, Payload, RequestHead, header};
-use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Resource, Route};
+use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Resource, Route, Scope};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -745,13 +746,14 @@ pub(crate) enum Unlisted {
     MethodNotAllowed,
 }
 
-/// A resource of `pattern` whose routes are `routes`, each with the guard
-/// of [`Bound::into_route`], in their order, and which does with a request
-/// whose method no route takes what `unlisted` says. When a route of
-/// `routes` is of [`Methods::Any`], the resource takes a request of every
-/// method, whatever `unlisted` says.
+/// A resource of the patterns of `pattern` whose routes are `routes`, each
+/// with the guard of [`Bound::into_route`], in their order, and which does
+/// with a request whose method no route takes what `unlisted` says. When a
+/// route of `routes` is of [`Methods::Any`], the resource takes a request of
+/// every method, whatever `unlisted` says.
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn resource<Err: ErrorRenderer>(
-    pattern: &str,
+    pattern: &NtexPattern,
     routes: Vec<Bound<Err>>,
     unlisted: Unlisted,
 ) -> Resource<Err> {
@@ -770,7 +772,7 @@ pub(crate) fn resource<Err: ErrorRenderer>(
         });
     let resource = routes
         .into_iter()
-        .fold(Resource::new(pattern), |resource, bound| {
+        .fold(Resource::new(pattern.patterns()), |resource, bound| {
             resource.route(bound.into_route())
         });
     match (listed, unlisted) {
@@ -780,6 +782,12 @@ pub(crate) fn resource<Err: ErrorRenderer>(
             resource.route(unlisted_method(allow).into_route())
         }
     }
+}
+
+/// A scope of the patterns of `pattern`.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn scope<Err: ErrorRenderer>(pattern: &NtexPattern) -> Scope<Err> {
+    Scope::new(pattern.patterns())
 }
 
 /// The route that answers each request with [`Refusal::UnlistedMethod`]

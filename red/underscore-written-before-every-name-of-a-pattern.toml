@@ -1,0 +1,13 @@
+about = "NtexPattern::from_segments writes an underscore before the name of a parameter also when the name begins with a letter, which ntex-router reads as it is"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::to_write_a_parameter_in_braces_after_a_slash",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_name_of_the_parameter_is_alphabetic_outside_ascii::to_keep_the_name",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_optional_parameter_was_not_expanded::to_write_it_as_a_parameter",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        Some(first) if first == '_' || first.is_alphabetic() => replaced,\n"
+replace = "        Some(first) if first == '\\0' => replaced,\n"

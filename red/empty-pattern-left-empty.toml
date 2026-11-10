@@ -1,0 +1,12 @@
+about = "NtexPattern::from_segments writes the empty pattern for a route path without text, not the root"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_is_empty::to_are_the_root",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_is_an_empty_static_segment::to_are_the_root",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    if pattern.is_empty() {\n        pattern.push('/');\n    }\n"
+replace = ""

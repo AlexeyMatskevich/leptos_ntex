@@ -1,0 +1,12 @@
+about = "NtexPattern::from_segments writes a wildcard that no segment with text comes before as a parameter"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_ends_with_a_wildcard::when_the_wildcard_is_the_whole_path::to_are_a_tail_match_alone",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_ends_with_a_wildcard::when_a_unit_segment_comes_before_it::to_are_a_tail_match_alone",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            .filter(|(at, _)| {\n                segments[at + 1..]"
+replace = "            .filter(|(at, _)| {\n                !pieces(&segments[..*at]).is_empty() && segments[at + 1..]"

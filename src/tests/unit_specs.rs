@@ -404,8 +404,7 @@ lets_expect! {
 
 // ----- generate_route_list exclusion + path rendering ---------------
 // Two behaviours in one spec over the public route-list API:
-//   * every produced path carries its leading slash (the `to_ntex_path`
-//     segment-separator logic), and
+//   * every produced path carries its leading slash, and
 //   * an excluded path is dropped from the *active* listings (the
 //     `retain(!excluded)` filter).
 // `StaticApp` registers exactly `/` and `/about`.
@@ -473,7 +472,7 @@ lets_expect! {
     }
 }
 
-// ----- to_ntex_path segment kinds ------------------------------------
+// ----- route path segment kinds ----------------------------------------
 // Characteristic axis: the `PathSegment` variant of each route segment,
 // carried by the `SegmentKind` enum below — one `when`-context per kind.
 //   * `Static` — pinned by the `/about` (single segment) and `/outer/inner`
@@ -485,7 +484,8 @@ lets_expect! {
 // actix-style `{name:.*}` is a single-segment regex in ntex-router, so
 // nested URLs under the splat silently fell through to the fallback.
 // `OptionalParam` is rewritten by `expand_optionals()` into two listings
-// (with and without the optional segment) BEFORE `to_ntex_path` runs.
+// (with and without the optional segment) BEFORE `NtexPattern::from_segments`
+// runs.
 enum SegmentKind {
     Param,
     Splat,
@@ -526,9 +526,9 @@ lets_expect! {
 // A multi-segment route path keeps a `/` separator BETWEEN segments.
 // Multi-segment paths arrive as separate `Static` segments WITHOUT
 // leading slashes (a lone `/about` is stored whole, but `/outer/inner`
-// splits), so the separator-insertion in `to_ntex_path` is load-bearing:
-// dropping the `!raw.is_empty()` or `!raw.starts_with('/')` guard
-// collapses `/outer/inner` into `outerinner`.
+// splits), so the `/` that `NtexPattern::from_segments` writes before a
+// non-empty text that does not begin with one is load-bearing: without it
+// `/outer/inner` collapses into `outerinner`.
 lets_expect! {
     expect(crate::generate_route_list(NestedApp).into_iter().map(|route| route.path().to_string()).collect::<Vec<_>>()) as nested_route_paths {
         to separates_parent_and_child_segments { equal(vec!["/outer/inner".to_string()]) }
