@@ -139,61 +139,120 @@ lets_expect! {
     }
 }
 
-// ----- content_length_exceeds preflight: boundary spec --------------
-// The 413 preflight that rejects an oversize body declared up-front via
-// `Content-Length`, WITHOUT reading it. The boundary is the crux: a body
-// of *exactly* `limit` bytes does NOT "exceed" the limit (the predicate
-// is strict `>`), so the preflight must let it through — only `limit + 1`
-// and above are rejected. A MISSING header is not a size declaration, so the
-// preflight stays out of the way (false); a PRESENT but malformed declaration
-// (non-numeric, or a number beyond `usize`) is a pathological/oversize claim
-// and is rejected up-front (true).
-fn content_length_preflight(content_length: Option<&str>, limit: usize) -> bool {
+// ----- content_length_exceeds -----------------------------------------
+// The rule is the rustdoc of `crate::config::content_length_exceeds`; each
+// item of `fields` is the value of one `Content-Length` field, in order.
+fn content_length_preflight(fields: &[&[u8]], limit: usize) -> bool {
     let mut req = test::TestRequest::default();
-    if let Some(value) = content_length {
-        req = req.header(header::CONTENT_LENGTH, value);
+    for value in fields {
+        req = req.header(header::CONTENT_LENGTH, *value);
     }
     crate::config::content_length_exceeds(&req.to_http_request(), limit)
 }
 
 lets_expect! {
-    expect(content_length_preflight(content_length, limit)) as the_preflight {
+    expect(content_length_preflight(fields, limit)) as the_preflight {
         let limit = 1024usize;
-        let content_length: Option<&str> = Some("2048");
+        let fields: &[&[u8]] = &[b"2048"];
 
         to rejects_an_oversize_declaration { be_true }
 
         when the_declared_length_is_below_the_limit {
-            let content_length = Some("1023");
+            let fields: &[&[u8]] = &[b"1023"];
             to allows_the_body { be_false }
         }
 
         when the_declared_length_is_exactly_the_limit {
-            let content_length = Some("1024");
+            let fields: &[&[u8]] = &[b"1024"];
             to allows_the_body { be_false }
         }
 
         when the_declared_length_is_one_byte_over_the_limit {
-            let content_length = Some("1025");
+            let fields: &[&[u8]] = &[b"1025"];
             to rejects_the_body { be_true }
         }
 
+        when the_number_carries_a_plus_sign {
+            let fields: &[&[u8]] = &[b"+1024"];
+            to reads_the_number_after_the_sign { be_false }
+        }
+
         when no_content_length_is_declared {
-            let content_length: Option<&str> = None;
+            let fields: &[&[u8]] = &[];
             to stays_out_of_the_way { be_false }
         }
 
         when the_content_length_is_not_a_number {
-            let content_length = Some("not-a-number");
+            let fields: &[&[u8]] = &[b"not-a-number"];
             to rejects_the_malformed_declaration { be_true }
         }
 
-        when the_declared_length_overflows_usize {
-            // A value beyond `usize::MAX` cannot parse, so it must be rejected
-            // as a malformed oversize claim rather than slipping past as "no
-            // declaration".
-            let content_length = Some("99999999999999999999999999");
+        when the_declared_length_is_beyond_the_range_of_u64 {
+            let fields: &[&[u8]] = &[b"99999999999999999999999999"];
             to rejects_the_overflowing_declaration { be_true }
+        }
+
+        when the_number_carries_a_minus_sign {
+            let fields: &[&[u8]] = &[b"-1024"];
+            to rejects_the_malformed_declaration { be_true }
+        }
+
+        when the_number_has_a_leading_space {
+            let fields: &[&[u8]] = &[b" 1024"];
+            to rejects_the_malformed_declaration { be_true }
+        }
+
+        when the_content_length_is_empty {
+            let fields: &[&[u8]] = &[b""];
+            to rejects_the_malformed_declaration { be_true }
+        }
+
+        when the_content_length_is_not_visible_ascii {
+            let fields: &[&[u8]] = &[b"\x80"];
+            to rejects_the_malformed_declaration { be_true }
+        }
+
+        when two_content_length_fields_are_declared {
+            when the_first_is_within_the_limit_and_the_second_beyond_it {
+                let fields: &[&[u8]] = &[b"1023", b"2048"];
+                to reads_the_first_field { be_false }
+            }
+
+            when the_first_is_beyond_the_limit_and_the_second_within_it {
+                let fields: &[&[u8]] = &[b"2048", b"1023"];
+                to reads_the_first_field { be_true }
+            }
+        }
+    }
+}
+
+// ----- payload_capacity ------------------------------------------------
+// The rule is the rustdoc of `crate::config::payload_capacity`; `limit` sits
+// above the cap of the initial capacity, so a declared length below the cap
+// shows through.
+fn declared_payload_capacity(fields: &[&[u8]], limit: usize) -> usize {
+    let mut req = test::TestRequest::default();
+    for value in fields {
+        req = req.header(header::CONTENT_LENGTH, *value);
+    }
+    crate::config::payload_capacity(&req.to_http_request(), limit)
+}
+
+lets_expect! {
+    expect(declared_payload_capacity(fields, limit)) as the_capacity_of_a_declared_payload {
+        let limit = 8 * 1024 * 1024usize;
+        let fields: &[&[u8]] = &[b"1024"];
+
+        to reserves_the_declared_length { equal(1024usize) }
+
+        when no_content_length_is_declared {
+            let fields: &[&[u8]] = &[];
+            to reserves_nothing { equal(0usize) }
+        }
+
+        when the_content_length_is_not_a_number {
+            let fields: &[&[u8]] = &[b"not-a-number"];
+            to reserves_nothing { equal(0usize) }
         }
     }
 }
@@ -201,8 +260,7 @@ lets_expect! {
 // ----- initial_payload_capacity: eager-allocation clamp -------------
 // The up-front buffer reservation derived from a client-declared
 // `Content-Length`. Axes: declaration present/absent; declared vs `limit`
-// (an over-limit declaration reserves NOTHING — it is rejected later
-// anyway, so pre-sizing for it would only serve an attacker; boundary at
+// (an over-limit declaration reserves NOTHING; boundary at
 // exactly-limit and one-over); declared vs the 64 KiB cap (a plausible
 // declaration passes through below the cap and clamps at/above it —
 // boundary at exactly-cap and one-over). The default `limit` sits ABOVE

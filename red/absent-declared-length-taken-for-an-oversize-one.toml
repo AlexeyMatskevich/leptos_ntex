@@ -1,0 +1,9 @@
+about = "a request without a Content-Length field counts as declaring a length beyond the payload limit"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = ["tests::unit_specs::expect_the_preflight::when_no_content_length_is_declared::to_stays_out_of_the_way"]
+
+[[edit]]
+file = "src/config.rs"
+find = "        DeclaredLength::Absent => false,\n"
+replace = "        DeclaredLength::Absent => true,\n"

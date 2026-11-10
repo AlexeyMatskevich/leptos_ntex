@@ -5,5 +5,5 @@ fails = ["tests::unit_specs::expect_the_preflight::when_the_declared_length_is_e
 
 [[edit]]
 file = "src/config.rs"
-find = "        Some(declared) => declared > limit,\n"
-replace = "        Some(declared) => declared >= limit,\n"
+find = "        DeclaredLength::Number(length) => length > limit as u64,\n"
+replace = "        DeclaredLength::Number(length) => length >= limit as u64,\n"

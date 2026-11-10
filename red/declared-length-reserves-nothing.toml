@@ -1,0 +1,9 @@
+about = "a request whose declared length is a Number is reserved no capacity for its body"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = ["tests::unit_specs::expect_the_capacity_of_a_declared_payload::to_reserves_the_declared_length"]
+
+[[edit]]
+file = "src/config.rs"
+find = "        DeclaredLength::Number(length) => usize::try_from(length).ok(),\n"
+replace = "        DeclaredLength::Number(_) => None,\n"

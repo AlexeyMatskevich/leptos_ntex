@@ -1,0 +1,12 @@
+about = "a request whose declared length is Absent or Unreadable is reserved the capacity of a declared length equal to the payload limit"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = [
+    "tests::unit_specs::expect_the_capacity_of_a_declared_payload::when_no_content_length_is_declared::to_reserves_nothing",
+    "tests::unit_specs::expect_the_capacity_of_a_declared_payload::when_the_content_length_is_not_a_number::to_reserves_nothing",
+]
+
+[[edit]]
+file = "src/config.rs"
+find = "        DeclaredLength::Absent | DeclaredLength::Unreadable => None,\n"
+replace = "        DeclaredLength::Absent | DeclaredLength::Unreadable => Some(limit),\n"

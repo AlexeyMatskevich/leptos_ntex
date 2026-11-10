@@ -308,25 +308,43 @@ pub(crate) fn server_fn_config(req: &HttpRequest) -> LeptosServerFnConfig {
 #[derive(Copy, Clone)]
 pub(crate) struct PayloadTooLarge;
 
-/// Returns true when the request declares a `Content-Length` that the
-/// preflight should reject up-front: either a parseable value exceeding
-/// `limit`, or a **present but malformed** declaration (non-numeric, or a
-/// number larger than `usize` can hold). The preflight avoids reading the
-/// body at all when the client tells us up-front that it is oversize.
+/// What a request declares as the length of its body; the classes are those
+/// of [`declared_length`].
+enum DeclaredLength {
+    Absent,
+    Number(u64),
+    Unreadable,
+}
+
+/// The [`DeclaredLength`] of `req`: `Absent` when `req` has no
+/// `Content-Length` field; `Number` when [`HeaderValue::to_str`] of the value
+/// that [`HeaderMap::get`] returns for it gives text that `u64::from_str`
+/// reads; `Unreadable` otherwise.
 ///
-/// A malformed declaration is treated as oversize on purpose: a value like
-/// `99999999999999999999999999` (beyond `usize::MAX`) or `abc` is a
-/// pathological/oversize claim, and accepting it as "no declaration" would
-/// only defer the rejection to the body-collection path. A genuinely absent
-/// header returns `false` — the streaming `collect_payload` check still
-/// bounds an unknown-length body.
-pub(crate) fn content_length_exceeds(req: &HttpRequest, limit: usize) -> bool {
-    let Some(raw) = req.headers().get(header::CONTENT_LENGTH) else {
-        return false;
+/// [`HeaderMap::get`]: ntex::http::HeaderMap::get
+/// [`HeaderValue::to_str`]: ntex::http::header::HeaderValue::to_str
+fn declared_length(req: &HttpRequest) -> DeclaredLength {
+    let Some(value) = req.headers().get(header::CONTENT_LENGTH) else {
+        return DeclaredLength::Absent;
     };
-    match raw.to_str().ok().and_then(|s| s.parse::<usize>().ok()) {
-        Some(declared) => declared > limit,
-        None => true,
+    match value
+        .to_str()
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+    {
+        Some(length) => DeclaredLength::Number(length),
+        None => DeclaredLength::Unreadable,
+    }
+}
+
+/// Whether the [`DeclaredLength`] of `req` exceeds `limit`: `false` for
+/// `Absent`, `length > limit` for `Number(length)`, and `true` for
+/// `Unreadable`.
+pub(crate) fn content_length_exceeds(req: &HttpRequest, limit: usize) -> bool {
+    match declared_length(req) {
+        DeclaredLength::Absent => false,
+        DeclaredLength::Number(length) => length > limit as u64,
+        DeclaredLength::Unreadable => true,
     }
 }
 
@@ -381,13 +399,23 @@ pub(crate) const INITIAL_PAYLOAD_CAPACITY_CAP: usize = 64 * 1024;
 /// `Content-Length` when it is plausible (present and within `limit`),
 /// clamped to [`INITIAL_PAYLOAD_CAPACITY_CAP`] so the declaration alone
 /// cannot reserve large allocations. An absent or over-limit declaration
-/// reserves nothing — the over-limit case is rejected by the preflight /
-/// streaming check anyway, so pre-sizing for it would only serve an attacker.
+/// reserves nothing.
 pub(crate) fn initial_payload_capacity(content_length: Option<usize>, limit: usize) -> usize {
     content_length
         .filter(|declared| *declared <= limit)
         .unwrap_or(0)
         .min(INITIAL_PAYLOAD_CAPACITY_CAP)
+}
+
+/// [`initial_payload_capacity`] under `limit` of the length of the
+/// [`DeclaredLength`] of `req` when it is a `Number` that `usize` holds, and
+/// of `None` otherwise.
+pub(crate) fn payload_capacity(req: &HttpRequest, limit: usize) -> usize {
+    let declared = match declared_length(req) {
+        DeclaredLength::Number(length) => usize::try_from(length).ok(),
+        DeclaredLength::Absent | DeclaredLength::Unreadable => None,
+    };
+    initial_payload_capacity(declared, limit)
 }
 
 /// Collects the full request body into memory, enforcing `limit` against
@@ -399,12 +427,7 @@ pub(crate) async fn collect_payload(
     mut payload: Payload,
     limit: usize,
 ) -> Result<SfBytes, io::Error> {
-    let declared = req
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<usize>().ok());
-    let mut buf = SfBytesMut::with_capacity(initial_payload_capacity(declared, limit));
+    let mut buf = SfBytesMut::with_capacity(payload_capacity(req, limit));
     while let Some(chunk) = payload.recv().await {
         let chunk = chunk.map_err(io::Error::other)?;
         if buf.len().saturating_add(chunk.len()) > limit {

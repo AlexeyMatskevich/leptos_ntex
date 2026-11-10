@@ -1,0 +1,12 @@
+about = "a Content-Length value with a plus sign before its digits is not read as a number"
+spec = "src/tests/unit_specs.rs"
+target = "lib"
+fails = ["tests::unit_specs::expect_the_preflight::when_the_number_carries_a_plus_sign::to_reads_the_number_after_the_sign"]
+
+[[edit]]
+file = "src/config.rs"
+find = "        .and_then(|text| text.parse::<u64>().ok())\n"
+replace = """
+        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|text| text.parse::<u64>().ok())
+"""
