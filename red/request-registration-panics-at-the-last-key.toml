@@ -1,0 +1,24 @@
+about = "a registration advances the next key of its scope with checked_add and expect, so the registration at usize::MAX panics"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::to_reads_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::to_lets_the_next_request_read_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request::to_reads_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request::to_leaves_the_held_request_reading_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request::to_still_reads_its_own_path_after_the_held_request_is_dropped",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request::to_lets_the_next_request_read_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_request_dropped_on_another_thread::to_reads_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_request_dropped_on_another_thread::to_leaves_that_request_to_the_collection",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_request_dropped_on_another_thread::to_lets_the_next_request_read_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_reads_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_leaves_the_held_request_reading_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_still_reads_its_own_path_after_the_held_request_is_dropped",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_leaves_the_request_dropped_elsewhere_to_the_collection",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_lets_the_next_request_read_its_own_path",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        registry.next.set(id.wrapping_add(1));\n"
+replace = "        registry\n            .next\n            .set(id.checked_add(1).expect(\"request identifiers exhausted\"));\n"

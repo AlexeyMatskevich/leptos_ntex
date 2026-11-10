@@ -1188,6 +1188,115 @@ fn bound_to_a_closed_scope() -> Result<(), RequestAccessError> {
     bind_to_scope(id, weak(&Recorder::new(false)))
 }
 
+/// The key from which a scope searches the key of the next registration.
+#[derive(Clone, Copy, Debug)]
+enum NextKey {
+    /// The key of the first registration of a new scope.
+    First,
+    /// `usize::MAX`.
+    Last,
+}
+
+/// The requests that hold keys of a scope, from its next key on, when a
+/// request registers there.
+#[derive(Clone, Copy, Debug)]
+enum Held {
+    Nothing,
+    /// A live request at the next key.
+    ALiveRequest,
+    /// A request at the next key whose handle was dropped on another
+    /// thread, which the scope has not collected.
+    ARequestDroppedElsewhere,
+    /// A live request at the next key and, at the key after it, a request
+    /// dropped on another thread.
+    ALiveRequestThenOneDroppedElsewhere,
+}
+
+/// Why a request gave no path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Failure {
+    /// Its registration panicked.
+    Panicked,
+    /// Its registration or its read returned this error.
+    Refused(RequestAccessError),
+}
+
+/// Registers a request for `path` in the scope current on this thread, a
+/// panic of the registration caught as [`Failure::Panicked`] without output.
+fn registered(path: &str) -> Result<Request, Failure> {
+    let native = ntex::web::test::TestRequest::with_uri(path).to_http_request();
+    crate::tests::support::panics::quiet(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Request::try_new(&native)))
+    })
+    .map_err(|_| Failure::Panicked)?
+    .map_err(Failure::Refused)
+}
+
+/// The path that `request` reads.
+fn path_of(request: &Result<Request, Failure>) -> Result<String, Failure> {
+    request
+        .as_ref()
+        .map_err(|failure| *failure)?
+        .with(|native| native.path().to_owned())
+        .map_err(Failure::Refused)
+}
+
+/// What the requests of a scope read after the request `/b` registered there.
+#[derive(Debug, PartialEq)]
+struct AfterARegistration {
+    /// What `/b` reads.
+    registered: Result<String, Failure>,
+    /// What the live request `/a` that the scope held reads; `None` without
+    /// one.
+    held: Option<Result<String, Failure>>,
+    /// What `/b` reads after `/a` was dropped on this thread; `None` without
+    /// `/a`.
+    after_the_held_request_dropped: Option<Result<String, Failure>>,
+    /// What the request `/c` registered after it reads.
+    next: Result<String, Failure>,
+    /// What `RequestScope::collect` reclaims after `/c` registered.
+    collected: usize,
+}
+
+/// What the requests of a new scope whose next key is `next` read after
+/// `/b` registered while the scope held `held`.
+fn after_a_registration(next: NextKey, held: Held) -> AfterARegistration {
+    let scope = RequestScope::new();
+    if let NextKey::Last = next {
+        scope.registry.next.set(usize::MAX);
+    }
+    let start = scope.registry.next.get();
+    let live = matches!(
+        held,
+        Held::ALiveRequest | Held::ALiveRequestThenOneDroppedElsewhere
+    )
+    .then(|| registered("/a"));
+    let elsewhere = matches!(
+        held,
+        Held::ARequestDroppedElsewhere | Held::ALiveRequestThenOneDroppedElsewhere
+    )
+    .then(|| registered("/z"));
+    if let Some(Ok(dropped)) = elsewhere {
+        on_a_thread(Box::new(move || drop(dropped)));
+    }
+    scope.registry.next.set(start);
+    let request = registered("/b");
+    let read = path_of(&request);
+    let held = live.as_ref().map(path_of);
+    let after_the_held_request_dropped = live.map(|live| {
+        drop(live);
+        path_of(&request)
+    });
+    let next = path_of(&registered("/c"));
+    AfterARegistration {
+        registered: read,
+        held,
+        after_the_held_request_dropped,
+        next,
+        collected: scope.collect(),
+    }
+}
+
 lets_expect! {
     expect(executor_scope_among(scopes)) as the_executor_scope {
         let scopes = Scopes::One;
@@ -1553,5 +1662,53 @@ lets_expect! {
 
     expect(bound_to_a_closed_scope()) as binding_to_a_closed_scope {
         to is_refused { equal(Err(RequestAccessError::Closed)) }
+    }
+
+    // A first registration in a scope that holds nothing reads its own
+    // path: `expect_creation::to_reads_owned_value` of
+    // tests/managed_request.rs.
+    expect(after_a_registration(next, held)) as a_request_registered_in_a_request_scope {
+        let next = NextKey::First;
+        let held = Held::ALiveRequest;
+        to leaves_the_held_request_reading_its_own_path { have(held) equal(Some(Ok("/a".to_owned()))) }
+        to still_reads_its_own_path_after_the_held_request_is_dropped { have(after_the_held_request_dropped) equal(Some(Ok("/b".to_owned()))) }
+        when the_scope_holds_a_request_dropped_on_another_thread {
+            let held = Held::ARequestDroppedElsewhere;
+            to leaves_that_request_to_the_collection { have(collected) equal(1) }
+        }
+        when the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread {
+            let held = Held::ALiveRequestThenOneDroppedElsewhere;
+            to leaves_the_held_request_reading_its_own_path { have(held) equal(Some(Ok("/a".to_owned()))) }
+            to still_reads_its_own_path_after_the_held_request_is_dropped { have(after_the_held_request_dropped) equal(Some(Ok("/b".to_owned()))) }
+            to leaves_the_request_dropped_elsewhere_to_the_collection { have(collected) equal(1) }
+        }
+
+        when the_next_key_of_the_scope_is_usize_max {
+            let next = NextKey::Last;
+            let held = Held::Nothing;
+            to reads_its_own_path { have(registered) equal(Ok("/b".to_owned())) }
+            to lets_the_next_request_read_its_own_path { have(next) equal(Ok("/c".to_owned())) }
+            when the_scope_holds_a_live_request {
+                let held = Held::ALiveRequest;
+                to reads_its_own_path { have(registered) equal(Ok("/b".to_owned())) }
+                to leaves_the_held_request_reading_its_own_path { have(held) equal(Some(Ok("/a".to_owned()))) }
+                to still_reads_its_own_path_after_the_held_request_is_dropped { have(after_the_held_request_dropped) equal(Some(Ok("/b".to_owned()))) }
+                to lets_the_next_request_read_its_own_path { have(next) equal(Ok("/c".to_owned())) }
+            }
+            when the_scope_holds_a_request_dropped_on_another_thread {
+                let held = Held::ARequestDroppedElsewhere;
+                to reads_its_own_path { have(registered) equal(Ok("/b".to_owned())) }
+                to leaves_that_request_to_the_collection { have(collected) equal(1) }
+                to lets_the_next_request_read_its_own_path { have(next) equal(Ok("/c".to_owned())) }
+            }
+            when the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread {
+                let held = Held::ALiveRequestThenOneDroppedElsewhere;
+                to reads_its_own_path { have(registered) equal(Ok("/b".to_owned())) }
+                to leaves_the_held_request_reading_its_own_path { have(held) equal(Some(Ok("/a".to_owned()))) }
+                to still_reads_its_own_path_after_the_held_request_is_dropped { have(after_the_held_request_dropped) equal(Some(Ok("/b".to_owned()))) }
+                to leaves_the_request_dropped_elsewhere_to_the_collection { have(collected) equal(1) }
+                to lets_the_next_request_read_its_own_path { have(next) equal(Ok("/c".to_owned())) }
+            }
+        }
     }
 }

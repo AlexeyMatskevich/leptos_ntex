@@ -4,7 +4,7 @@ use futures::task::AtomicWaker;
 use ntex::web::HttpRequest;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, hash_map},
     fmt,
     future::Future,
     pin::Pin,
@@ -95,7 +95,8 @@ impl Request {
     /// Registers a clone of a native request in `scope`, whichever scope is
     /// current on this thread, or, when `scope` is `None`, in the scope
     /// current on this thread; with the request, the [`ScopeOfLives`] of the
-    /// scope in which it registered it.
+    /// scope in which it registered it. The entry of the request takes a key
+    /// that no entry of that scope holds.
     ///
     /// # Errors
     ///
@@ -110,23 +111,26 @@ impl Request {
             Some(scope) => registry(scope.0).ok_or(RequestAccessError::Closed)?,
             None => current_registry().ok_or(RequestAccessError::MissingScope)?,
         };
-        let id = registry.next.get();
-        registry
-            .next
-            .set(id.checked_add(1).expect("request identifiers exhausted"));
+        let mut entries = registry.entries.borrow_mut();
+        let mut id = registry.next.get();
+        let slot = loop {
+            match entries.entry(id) {
+                hash_map::Entry::Vacant(slot) => break slot,
+                hash_map::Entry::Occupied(_) => id = id.wrapping_add(1),
+            }
+        };
+        registry.next.set(id.wrapping_add(1));
         let token = Arc::new(Token {
             scope: registry.id,
             id,
             origin: thread::current().id(),
             wake: registry.wake.clone(),
         });
-        registry.entries.borrow_mut().insert(
-            id,
-            Entry {
-                native: Rc::new(req.clone()),
-                token: Arc::downgrade(&token),
-            },
-        );
+        slot.insert(Entry {
+            native: Rc::new(req.clone()),
+            token: Arc::downgrade(&token),
+        });
+        drop(entries);
         Ok((Self(token), ScopeOfLives::of(&registry)))
     }
 
@@ -218,6 +222,8 @@ struct Entry {
 }
 struct Registry {
     id: usize,
+    /// The key from which [`Request::try_new_in`] searches the key of the
+    /// next entry.
     next: Cell<usize>,
     entries: RefCell<HashMap<usize, Entry>>,
     wake: Arc<RetirementWake>,

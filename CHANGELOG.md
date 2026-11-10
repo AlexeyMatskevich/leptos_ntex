@@ -324,6 +324,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Register a request with `Request::try_new` also in a request scope that has
+  already registered `usize::MAX` requests. In 0.8.0, that registration
+  panicked.
 - Give the `/` listing that `generate_route_list*` returns for an app without
   routes, and the listing of each path that it excludes, the runtime of the
   generator of the same call. In 0.8.0, these listings had a runtime other than

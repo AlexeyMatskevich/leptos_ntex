@@ -1,0 +1,22 @@
+about = "a registration removes the entry that holds the next key of its scope and takes that key, so it displaces a held request"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::to_leaves_the_held_request_reading_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::to_still_reads_its_own_path_after_the_held_request_is_dropped",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_scope_holds_a_request_dropped_on_another_thread::to_leaves_that_request_to_the_collection",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_leaves_the_held_request_reading_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_still_reads_its_own_path_after_the_held_request_is_dropped",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_leaves_the_request_dropped_elsewhere_to_the_collection",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request::to_leaves_the_held_request_reading_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request::to_still_reads_its_own_path_after_the_held_request_is_dropped",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_request_dropped_on_another_thread::to_leaves_that_request_to_the_collection",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_leaves_the_held_request_reading_its_own_path",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_still_reads_its_own_path_after_the_held_request_is_dropped",
+    "request::scope_specs::expect_a_request_registered_in_a_request_scope::when_the_next_key_of_the_scope_is_usize_max::when_the_scope_holds_a_live_request_and_after_it_one_dropped_on_another_thread::to_leaves_the_request_dropped_elsewhere_to_the_collection",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "                hash_map::Entry::Occupied(_) => id = id.wrapping_add(1),\n"
+replace = "                hash_map::Entry::Occupied(held) => drop(held.remove()),\n"
