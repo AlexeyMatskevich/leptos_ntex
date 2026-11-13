@@ -715,6 +715,9 @@ enum Ending {
     /// It panics with a [`Destructing`] whose destructor panics with its
     /// text.
     PanicsWithAPayloadThatPanics,
+    /// It panics with a [`Destructing`] that ends this way with one less, or
+    /// with its text at 0.
+    PanicsWithAChainOf(usize),
 }
 
 /// The payload of a panic whose destructor records the marker of the caller
@@ -738,6 +741,12 @@ impl Drop for Destructing {
                     text: self.text,
                 }))
             }
+            Ending::PanicsWithAChainOf(0) => std::panic::resume_unwind(Box::new(self.text)),
+            Ending::PanicsWithAChainOf(more) => std::panic::resume_unwind(Box::new(Destructing {
+                seen: self.seen.clone(),
+                ending: Ending::PanicsWithAChainOf(more - 1),
+                text: self.text,
+            })),
         }
     }
 }
@@ -1410,6 +1419,17 @@ lets_expect! {
             let text = "the destructor of the payload of a destructor fails";
             to destroys_both_payloads_under_the_owner_of_the_caller_and_returns {
                 equal(Dropped { markers: vec![Some(7), Some(7)], unwound: false, reports: vec![Boundary::Destructor] })
+            }
+        }
+        when its_destructor_panics_with_a_chain_of_payloads_longer_than_the_bound {
+            let ending = Ending::PanicsWithAChainOf(crate::payload::DESTRUCTIONS);
+            let text = "the destructor of the last payload of a long chain fails";
+            to destroys_the_payloads_up_to_the_bound_under_the_owner_of_the_caller_and_returns {
+                equal(Dropped {
+                    markers: vec![Some(7); crate::payload::DESTRUCTIONS],
+                    unwound: false,
+                    reports: vec![],
+                })
             }
         }
     }

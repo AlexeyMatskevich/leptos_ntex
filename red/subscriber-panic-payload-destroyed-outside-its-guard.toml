@@ -1,0 +1,11 @@
+about = "diag::attempt drops the payload of a panic of the subscriber after its panic guard, so a payload whose destructor panics lets that panic leave the creation, a poll or the drop of the future of a request"
+spec = "src/diag_specs.rs"
+target = "lib"
+fails = [
+    "diag::specs::expect_a_panic_of_the_subscriber_whose_payload_panics_as_it_is_destroyed::to_destroys_the_payloads_in_the_call_up_to_the_bound_and_leaves_the_future_as_a_text_payload_does",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "    match std::panic::catch_unwind(AssertUnwindSafe(f)) {\n        Ok(value) => Some(value),\n        Err(payload) => {\n            crate::payload::destroy(payload, || (), |_| ());\n            None\n        }\n    }\n"
+replace = "    std::panic::catch_unwind(AssertUnwindSafe(f)).ok()\n"

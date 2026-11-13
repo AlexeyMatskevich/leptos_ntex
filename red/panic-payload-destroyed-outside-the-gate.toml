@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "    let _app = crate::routes::walk_gate::app_run();\n    let _restore = std::panic::catch_unwind(RestoreOwner::capture).ok();\n"
-replace = "    let _restore = std::panic::catch_unwind(RestoreOwner::capture).ok();\n"
+find = "                    let app = crate::routes::walk_gate::app_run();\n                    let restore = std::panic::catch_unwind(RestoreOwner::capture).ok();\n                    (restore, app)\n"
+replace = "                    std::panic::catch_unwind(RestoreOwner::capture).ok()\n"

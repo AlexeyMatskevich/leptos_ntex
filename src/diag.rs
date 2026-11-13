@@ -72,9 +72,17 @@ fn emit(level: Level, message: impl FnOnce() -> String, to_stderr: bool) {
 }
 
 /// Runs `f` inside a panic guard: its value, or `None` when it panicked. The
-/// payload of the panic is dropped.
+/// payload of the panic is destroyed as [`crate::payload::destroy`] says,
+/// and neither that panic nor a panic of a destructor of a payload is
+/// reported: the sink of this module is what may have panicked.
 fn attempt<T>(f: impl FnOnce() -> T) -> Option<T> {
-    std::panic::catch_unwind(AssertUnwindSafe(f)).ok()
+    match std::panic::catch_unwind(AssertUnwindSafe(f)) {
+        Ok(value) => Some(value),
+        Err(payload) => {
+            crate::payload::destroy(payload, || (), |_| ());
+            None
+        }
+    }
 }
 
 /// `work`, the future of the request `req`, inside a span of the `tracing`

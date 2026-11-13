@@ -1,0 +1,11 @@
+about = "payload::destroy destroys one payload more than its bound while their destructors keep panicking, so diag::attempt destroys a payload of the subscriber that it should forget"
+spec = "src/diag_specs.rs"
+target = "lib"
+fails = [
+    "diag::specs::expect_a_panic_of_the_subscriber_whose_payload_panics_as_it_is_destroyed::to_destroys_the_payloads_in_the_call_up_to_the_bound_and_leaves_the_future_as_a_text_payload_does",
+]
+
+[[edit]]
+file = "src/payload.rs"
+find = "    for _ in 0..DESTRUCTIONS {\n"
+replace = "    for _ in 0..=DESTRUCTIONS {\n"

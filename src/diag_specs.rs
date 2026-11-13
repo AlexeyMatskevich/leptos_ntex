@@ -16,6 +16,14 @@ enum Failing {
     TryClose,
 }
 
+/// The callbacks that a subscriber can fail in.
+const FAILING_CALLBACKS: [Failing; 4] = [
+    Failing::NewSpan,
+    Failing::Enter,
+    Failing::Exit,
+    Failing::TryClose,
+];
+
 /// What happens to the future of [`request`], in order, after its creation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Events {
@@ -29,8 +37,54 @@ enum Events {
     /// then dropped.
     APollPanics,
     /// Polled to `Pending`, then dropped; the destructor of the work panics
-    /// with `work destructor panicked`.
+    /// with `work destructor panicked` unless the thread is unwinding, where
+    /// that panic would abort the process of the spec.
     TheDestructionPanics,
+}
+
+/// Every [`Events`].
+const EVERY_EVENTS: [Events; 5] = [
+    Events::PendingThenReady,
+    Events::DroppedBeforeItsFirstPoll,
+    Events::DroppedWhilePending,
+    Events::APollPanics,
+    Events::TheDestructionPanics,
+];
+
+/// The payload of the panic of the subscriber.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Thrown {
+    /// The text `the subscriber failed`.
+    Text,
+    /// A [`Chained`] of this length.
+    Chain(u32),
+}
+
+/// A payload whose destructor writes `drop payload <length>` into the
+/// journal and then panics with a `Chained` one shorter, or with the text
+/// `the subscriber failed` at length 1.
+struct Chained {
+    journal: Journal,
+    length: u32,
+}
+
+impl Drop for Chained {
+    fn drop(&mut self) {
+        write(&self.journal, format!("drop payload {}", self.length));
+        throw(&self.journal, self.length - 1);
+    }
+}
+
+/// Panics with the text `the subscriber failed` when `length` is 0, with a
+/// [`Chained`] of `length` otherwise.
+fn throw(journal: &Journal, length: u32) -> ! {
+    if length == 0 {
+        std::panic::resume_unwind(Box::new("the subscriber failed"))
+    }
+    std::panic::resume_unwind(Box::new(Chained {
+        journal: journal.clone(),
+        length,
+    }))
 }
 
 /// What happened, in order: the calls of the subscriber, with `!` after
@@ -56,11 +110,12 @@ impl tracing::field::Visit for Fields {
 }
 
 /// A subscriber of the thread of a leaf that writes its calls into the
-/// journal, and panics in the first call of `failing`. The panics of this
-/// module are resumed, so they print nothing.
+/// journal, and panics with `thrown` in the first call of `failing`. The
+/// panics of this module are resumed, so they print nothing.
 struct Recording {
     journal: Journal,
     failing: Failing,
+    thrown: Thrown,
     failed: AtomicBool,
 }
 
@@ -69,7 +124,13 @@ impl Recording {
         let fails = self.failing == callback && !self.failed.swap(true, Ordering::SeqCst);
         write(&self.journal, if fails { format!("{name}!") } else { name });
         if fails {
-            std::panic::resume_unwind(Box::new("the subscriber failed"));
+            throw(
+                &self.journal,
+                match self.thrown {
+                    Thrown::Text => 0,
+                    Thrown::Chain(length) => length,
+                },
+            );
         }
     }
 }
@@ -133,7 +194,7 @@ impl Future for Work {
 impl Drop for Work {
     fn drop(&mut self) {
         write(&self.journal, "drop work".to_owned());
-        if self.events == Events::TheDestructionPanics {
+        if self.events == Events::TheDestructionPanics && !std::thread::panicking() {
             std::panic::resume_unwind(Box::new("work destructor panicked"));
         }
     }
@@ -147,14 +208,21 @@ fn message(payload: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("a payload of another type")
 }
 
+/// Keeps a payload that the journal caught: the destructor of a
+/// [`Chained`] would panic out of the journal.
+fn keep(payload: Box<dyn std::any::Any + Send>) {
+    std::mem::forget(payload);
+}
+
 /// The journal of the future of [`request`] for `POST /a/b?c=d` around a
-/// [`Work`] that follows `events`, under a subscriber that panics in the
-/// first call of `failing`.
-fn journal(failing: Failing, events: Events) -> Vec<String> {
+/// [`Work`] that follows `events`, under a subscriber that panics with
+/// `thrown` in the first call of `failing`.
+fn journal(failing: Failing, events: Events, thrown: Thrown) -> Vec<String> {
     let journal = Journal::default();
     let _default = tracing::subscriber::set_default(Recording {
         journal: journal.clone(),
         failing,
+        thrown,
         failed: AtomicBool::new(false),
     });
     let req = ntex::web::test::TestRequest::with_uri("/a/b?c=d")
@@ -173,6 +241,7 @@ fn journal(failing: Failing, events: Events) -> Vec<String> {
                 &journal,
                 format!("-> creation panicked: {}", message(&*payload)),
             );
+            keep(payload);
             return journal.lock().unwrap().clone();
         }
     };
@@ -189,7 +258,11 @@ fn journal(failing: Failing, events: Events) -> Vec<String> {
             match polled {
                 Ok(Poll::Pending) => "-> pending".to_owned(),
                 Ok(Poll::Ready(value)) => format!("-> ready {value}"),
-                Err(payload) => format!("-> poll panicked: {}", message(&*payload)),
+                Err(payload) => {
+                    let line = format!("-> poll panicked: {}", message(&*payload));
+                    keep(payload);
+                    line
+                }
             },
         );
     }
@@ -198,7 +271,11 @@ fn journal(failing: Failing, events: Events) -> Vec<String> {
         &journal,
         match dropped {
             Ok(()) => "-> dropped".to_owned(),
-            Err(payload) => format!("-> drop panicked: {}", message(&*payload)),
+            Err(payload) => {
+                let line = format!("-> drop panicked: {}", message(&*payload));
+                keep(payload);
+                line
+            }
         },
     );
     journal.lock().unwrap().clone()
@@ -211,10 +288,47 @@ fn lines(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
 }
 
+/// Each cell of [`FAILING_CALLBACKS`], [`EVERY_EVENTS`] and `lengths` whose
+/// journal under a [`Thrown::Chain`] of that length is not its journal under
+/// [`Thrown::Text`] with `drop payload <length>` down to `drop payload 1`,
+/// but no more than [`crate::payload::DESTRUCTIONS`] such lines, right after
+/// the line of the call that panicked; with both journals.
+fn cells_where_a_chain_is_not_destroyed_in_place(
+    lengths: std::ops::RangeInclusive<u32>,
+) -> Vec<String> {
+    let mut cells = Vec::new();
+    for failing in FAILING_CALLBACKS {
+        for events in EVERY_EVENTS {
+            for length in lengths.clone() {
+                let mut expected = journal(failing, events, Thrown::Text);
+                let failed = expected
+                    .iter()
+                    .position(|line| line.ends_with('!'))
+                    .map_or(expected.len(), |at| at + 1);
+                expected.splice(
+                    failed..failed,
+                    (1..=length)
+                        .rev()
+                        .take(crate::payload::DESTRUCTIONS)
+                        .map(|n| format!("drop payload {n}")),
+                );
+                let chained = journal(failing, events, Thrown::Chain(length));
+                if chained != expected {
+                    cells.push(format!(
+                        "{failing:?} {events:?} Chain({length}): {chained:?} in place of {expected:?}"
+                    ));
+                }
+            }
+        }
+    }
+    cells
+}
+
 lets_expect::lets_expect! {
-    expect(journal(failing, events)) as the_future_of_a_request {
+    expect(journal(failing, events, thrown)) as the_future_of_a_request {
         let failing = Failing::Nothing;
         let events = Events::PendingThenReady;
+        let thrown = Thrown::Text;
 
         to runs_each_poll_and_the_destruction_of_the_work_inside_the_span_then_closes_it {
             equal(lines(&[
@@ -320,6 +434,13 @@ lets_expect::lets_expect! {
                     ]))
                 }
             }
+        }
+    }
+
+    expect(cells_where_a_chain_is_not_destroyed_in_place(lengths)) as a_panic_of_the_subscriber_whose_payload_panics_as_it_is_destroyed {
+        let lengths = 1..=crate::payload::DESTRUCTIONS as u32 + 2;
+        to destroys_the_payloads_in_the_call_up_to_the_bound_and_leaves_the_future_as_a_text_payload_does {
+            equal(Vec::<String>::new())
         }
     }
 }

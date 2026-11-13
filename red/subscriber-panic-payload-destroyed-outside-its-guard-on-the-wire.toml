@@ -1,0 +1,14 @@
+about = "diag::attempt drops the payload of a panic of the subscriber after its panic guard, so a payload whose destructor panics leaves the request that the page route or handle_response_inner answers without a response"
+spec = "tests/diagnostic_sink_failure.rs"
+target = "diagnostic_sink_failure"
+fails = [
+    "with_a_tracing_subscriber::expect_the_missing_scope_report_under_a_panic_whose_payload_panics_as_it_is_destroyed::to_still_answers_both_requests_with_500",
+    "with_a_tracing_subscriber::expect_the_missing_scope_report_under_a_panic_whose_payload_panics_as_it_is_destroyed::when_the_payload_of_that_destructor_panics_too::to_still_answers_both_requests_with_500",
+    "with_a_tracing_subscriber::expect_the_span_of_a_request_under_a_panic_whose_payload_panics_as_it_is_destroyed::to_lets_the_page_route_answer_both_requests_under_each_failing_call",
+    "with_a_tracing_subscriber::expect_the_span_of_a_request_under_a_panic_whose_payload_panics_as_it_is_destroyed::when_the_payload_of_that_destructor_panics_too::to_lets_the_page_route_answer_both_requests_under_each_failing_call",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "    match std::panic::catch_unwind(AssertUnwindSafe(f)) {\n        Ok(value) => Some(value),\n        Err(payload) => {\n            crate::payload::destroy(payload, || (), |_| ());\n            None\n        }\n    }\n"
+replace = "    std::panic::catch_unwind(AssertUnwindSafe(f)).ok()\n"

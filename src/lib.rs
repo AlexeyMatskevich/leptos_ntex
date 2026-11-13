@@ -13,6 +13,7 @@ mod fs_boundary;
 pub mod leptos_routes;
 mod owner;
 mod path;
+mod payload;
 mod platform;
 pub mod render;
 mod representation;

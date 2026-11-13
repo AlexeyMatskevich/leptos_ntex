@@ -1,0 +1,11 @@
+about = "payload::destroy destroys one payload more than its bound while their destructors keep panicking, so dropping a caught panic destroys a payload that it should forget"
+spec = "src/owner_specs.rs"
+target = "lib"
+fails = [
+    "owner::specs::expect_the_payload_of_a_caught_panic_as_it_is_dropped::when_its_destructor_panics_with_a_chain_of_payloads_longer_than_the_bound::to_destroys_the_payloads_up_to_the_bound_under_the_owner_of_the_caller_and_returns",
+]
+
+[[edit]]
+file = "src/payload.rs"
+find = "    for _ in 0..DESTRUCTIONS {\n"
+replace = "    for _ in 0..=DESTRUCTIONS {\n"

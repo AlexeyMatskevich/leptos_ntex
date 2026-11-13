@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/owner.rs"
-find = "        let mut payload = self.0.take();\n        while let Some(destroyed) = payload.take() {\n            if let Err(next) = destroy_payload(destroyed) {\n                report_panic(Boundary::Destructor, &*next);\n                payload = Some(next);\n            }\n        }\n"
+find = "        if let Some(payload) = self.0.take() {\n            crate::payload::destroy(\n                payload,\n                || {\n                    let app = crate::routes::walk_gate::app_run();\n                    let restore = std::panic::catch_unwind(RestoreOwner::capture).ok();\n                    (restore, app)\n                },\n                |next| report_panic(Boundary::Destructor, next),\n            );\n        }\n"
 replace = "        drop(self.0.take());\n"

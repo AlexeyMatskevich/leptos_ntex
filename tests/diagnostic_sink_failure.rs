@@ -2,7 +2,7 @@
 //! that made a report finishes with the same outcome when a write to stderr
 //! fails or the `tracing` subscriber panics; a start that answers requests
 //! finishes with the same outcome when the subscriber panics in a call for
-//! the span of a request.
+//! the span of a request, also with a payload whose destructor panics.
 //!
 //! Every observation runs in a fresh child process, since the reports about
 //! the process configuration are made at most once per process, and a stderr
@@ -30,6 +30,9 @@ use std::{
 
 const CHILD_START: &str = "LEPTOS_NTEX_DIAG_START";
 const CHILD_SINK: &str = "LEPTOS_NTEX_DIAG_SINK";
+/// The length of the chain of payloads that a panicking subscriber panics
+/// with; `0` for a text payload.
+const CHILD_CHAIN: &str = "LEPTOS_NTEX_DIAG_CHAIN";
 const OUTCOME: &str = "outcome: ";
 const EVENT: &str = "event: ";
 /// The line that the child writes on stderr once the start has returned.
@@ -105,6 +108,16 @@ enum Sink {
     PanickingInTryClose,
 }
 
+/// The sinks that panic in a call that the span of a request makes.
+#[cfg(feature = "tracing")]
+const SPAN_CALL_SINKS: [Sink; 5] = [
+    Sink::PanickingInEnabled,
+    Sink::PanickingInNewSpan,
+    Sink::PanickingInEnter,
+    Sink::PanickingInExit,
+    Sink::PanickingInTryClose,
+];
+
 #[derive(Debug, PartialEq)]
 struct Observation {
     /// Report lines on stderr, each cut after the report's opening words.
@@ -135,6 +148,13 @@ fn report_openings(text: &str) -> Vec<String> {
 }
 
 fn observe(start: Start, sink: Sink) -> Observation {
+    observe_with_chain(start, sink, 0)
+}
+
+/// [`observe`] with a subscriber that panics with a chain of `chain`
+/// payloads, each of which panics in its destructor with the next one; the
+/// last panics with a text.
+fn observe_with_chain(start: Start, sink: Sink, chain: u32) -> Observation {
     if std::env::var_os(CHILD_START).is_some() {
         child();
     }
@@ -146,6 +166,7 @@ fn observe(start: Start, sink: Sink) -> Observation {
         .args(["--exact", &leaf, "--nocapture", "--test-threads=1"])
         .env(CHILD_START, format!("{start:?}"))
         .env(CHILD_SINK, format!("{sink:?}"))
+        .env(CHILD_CHAIN, chain.to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -199,16 +220,20 @@ fn observe(start: Start, sink: Sink) -> Observation {
 fn child() -> ! {
     let start = std::env::var(CHILD_START).unwrap();
     let sink = std::env::var(CHILD_SINK).unwrap();
+    #[cfg(feature = "tracing")]
+    let chain: u32 = std::env::var(CHILD_CHAIN).unwrap().parse().unwrap();
     let mut line = String::new();
     std::io::stdin()
         .lock()
         .read_line(&mut line)
         .expect("wait for the parent");
-    // A technical deadline for a broken child, not a synchronization point.
+    // A technical deadline for a broken child, not a synchronization point;
+    // a start that panics drops `finished` and ends the child at once.
     let (finished, finished_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
-        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-            finished_rx.recv_timeout(std::time::Duration::from_secs(60))
+        if finished_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .is_err()
         {
             std::process::exit(2);
         }
@@ -216,19 +241,19 @@ fn child() -> ! {
     match sink.as_str() {
         "Unobserved" | "FailedWriteToStderr" => {}
         #[cfg(feature = "tracing")]
-        "RecordingSubscriber" => recording::install(None),
+        "RecordingSubscriber" => recording::install(None, chain),
         #[cfg(feature = "tracing")]
-        "PanickingSubscriber" => recording::install(Some("event")),
+        "PanickingSubscriber" => recording::install(Some("event"), chain),
         #[cfg(feature = "tracing")]
-        "PanickingInEnabled" => recording::install(Some("enabled")),
+        "PanickingInEnabled" => recording::install(Some("enabled"), chain),
         #[cfg(feature = "tracing")]
-        "PanickingInNewSpan" => recording::install(Some("new_span")),
+        "PanickingInNewSpan" => recording::install(Some("new_span"), chain),
         #[cfg(feature = "tracing")]
-        "PanickingInEnter" => recording::install(Some("enter")),
+        "PanickingInEnter" => recording::install(Some("enter"), chain),
         #[cfg(feature = "tracing")]
-        "PanickingInExit" => recording::install(Some("exit")),
+        "PanickingInExit" => recording::install(Some("exit"), chain),
         #[cfg(feature = "tracing")]
-        "PanickingInTryClose" => recording::install(Some("try_close")),
+        "PanickingInTryClose" => recording::install(Some("try_close"), chain),
         other => panic!("this spec has no sink named {other}"),
     }
     let outcome = match start.as_str() {
@@ -457,6 +482,9 @@ mod recording {
         /// The callback that panics: `event` for every event, the others for
         /// a target of the adapter.
         panics: Option<&'static str>,
+        /// The length of the chain of payloads it panics with; `0` for a
+        /// text payload.
+        chain: u32,
         /// Whether the target of each span is of the adapter, by its id less
         /// one.
         spans: Mutex<Vec<bool>>,
@@ -466,7 +494,7 @@ mod recording {
         /// Panics when `callback` panics and `of_the_adapter` holds.
         fn fail(&self, callback: &str, of_the_adapter: bool) {
             if of_the_adapter && self.panics == Some(callback) {
-                panic!("the tracing subscriber failed");
+                throw(self.chain);
             }
         }
 
@@ -474,6 +502,24 @@ mod recording {
         fn of_the_adapter(&self, id: &span::Id) -> bool {
             self.spans.lock().unwrap()[id.into_u64() as usize - 1]
         }
+    }
+
+    /// A payload whose destructor panics with the next payload of its chain.
+    struct Chained(u32);
+
+    impl Drop for Chained {
+        fn drop(&mut self) {
+            throw(self.0 - 1);
+        }
+    }
+
+    /// Panics with a text when `chain` is 0, with a [`Chained`] of `chain`
+    /// otherwise.
+    fn throw(chain: u32) -> ! {
+        if chain == 0 {
+            panic!("the tracing subscriber failed");
+        }
+        std::panic::panic_any(Chained(chain))
     }
 
     fn of_the_adapter(metadata: &Metadata<'_>) -> bool {
@@ -530,9 +576,10 @@ mod recording {
         }
     }
 
-    pub(super) fn install(panics: Option<&'static str>) {
+    pub(super) fn install(panics: Option<&'static str>, chain: u32) {
         tracing::subscriber::set_global_default(Recording {
             panics,
+            chain,
             spans: Mutex::new(Vec::new()),
         })
         .expect("the child installs the only subscriber");
@@ -653,6 +700,26 @@ mod without_tracing {
 mod with_a_tracing_subscriber {
     use super::*;
 
+    /// `<sink>: <outcome>` of the page route under each of
+    /// [`SPAN_CALL_SINKS`] with a chain of `chain` payloads.
+    fn page_route_outcomes(chain: u32) -> Vec<String> {
+        SPAN_CALL_SINKS
+            .iter()
+            .map(|&sink| {
+                let outcome = observe_with_chain(Start::PageRoute, sink, chain).outcome;
+                format!("{sink:?}: {outcome:?}")
+            })
+            .collect()
+    }
+
+    /// `<sink>: Some("200 200")` for each of [`SPAN_CALL_SINKS`].
+    fn both_requests_answered_under_each_sink() -> Vec<String> {
+        SPAN_CALL_SINKS
+            .iter()
+            .map(|sink| format!("{sink:?}: Some(\"200 200\")"))
+            .collect()
+    }
+
     lets_expect! {
         expect(observe(start, sink)) as the_missing_scope_report {
             let start = Start::PageHandler;
@@ -756,6 +823,40 @@ mod with_a_tracing_subscriber {
                 let sink = Sink::PanickingInTryClose;
                 to lets_the_page_route_answer_both_requests {
                     have(outcome) equal(Some("200 200".to_owned()))
+                }
+            }
+        }
+
+        expect(page_route_outcomes(chain)) as the_span_of_a_request_under_a_panic_whose_payload_panics_as_it_is_destroyed {
+            let chain = 1;
+
+            to lets_the_page_route_answer_both_requests_under_each_failing_call {
+                equal(both_requests_answered_under_each_sink())
+            }
+            when the_payload_of_that_destructor_panics_too {
+                let chain = 2;
+                to lets_the_page_route_answer_both_requests_under_each_failing_call {
+                    equal(both_requests_answered_under_each_sink())
+                }
+            }
+        }
+
+        expect(observe_with_chain(Start::PageHandler, Sink::PanickingSubscriber, chain)) as the_missing_scope_report_under_a_panic_whose_payload_panics_as_it_is_destroyed {
+            let chain = 1;
+
+            to still_answers_both_requests_with_500 {
+                have(outcome) equal(Some("500 500".to_owned()))
+            }
+            to is_written_to_stderr_once {
+                have(stderr) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
+            }
+            when the_payload_of_that_destructor_panics_too {
+                let chain = 2;
+                to still_answers_both_requests_with_500 {
+                    have(outcome) equal(Some("500 500".to_owned()))
+                }
+                to is_written_to_stderr_once {
+                    have(stderr) equal(vec!["error: leptos_ntex cannot serve requests".to_owned()])
                 }
             }
         }
