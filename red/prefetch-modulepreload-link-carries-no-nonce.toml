@@ -1,0 +1,21 @@
+about = "the modulepreload link of the script that the split manifest names has no nonce attribute"
+spec = "src/tests/rendering.rs"
+target = "lib"
+fails = [
+    "tests::rendering::expect_the_modulepreload_link_of_a_lazy_route::to_carries_the_nonce_of_the_page",
+    "tests::rendering::expect_the_modulepreload_link_of_a_lazy_route::when_the_application_replaced_the_nonce_of_the_page::to_carries_the_nonce_of_the_page",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = """
+                    let nonce = leptos::nonce::use_nonce();
+"""
+replace = """
+                    let _nonce = leptos::nonce::use_nonce();
+"""
+
+[[edit]]
+file = "src/response.rs"
+find = '''crossorigin="anonymous" {..} nonce=nonce/>'''
+replace = '''crossorigin="anonymous"/>'''

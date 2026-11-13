@@ -453,8 +453,31 @@ fn poison<T: 'static>(value: &ArcStoredValue<T>) {
     }));
 }
 
-fn prepare_prefetch_state(registry: PrefetchRegistry, manifest: SplitManifest) {
-    provide_context(leptos::nonce::Nonce::from_value(FIXTURE_NONCE));
+/// Where the nonce of the page comes from.
+#[derive(Clone, Copy)]
+enum PageNonce {
+    /// The adapter provides it.
+    OfTheAdapter,
+    /// The application provides [`FIXTURE_NONCE`] in place of it.
+    OfTheApplication,
+}
+
+/// The nonce that application code read on the Owner of the page.
+type ReadNonce = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+
+fn prepare_prefetch_state(
+    registry: PrefetchRegistry,
+    manifest: SplitManifest,
+    nonce: PageNonce,
+    read_nonce: &ReadNonce,
+) {
+    match nonce {
+        PageNonce::OfTheAdapter => {}
+        PageNonce::OfTheApplication => {
+            provide_context(leptos::nonce::Nonce::from_value(FIXTURE_NONCE));
+        }
+    }
+    *read_nonce.lock().unwrap() = leptos::nonce::use_nonce().map(|n| n.to_string());
     let prefetches = use_context::<leptos::PrefetchLazyFn>()
         .expect("the page pipeline provides the prefetch registry before the app runs");
     match registry {
@@ -496,14 +519,37 @@ fn prepare_prefetch_state(registry: PrefetchRegistry, manifest: SplitManifest) {
     }
 }
 
-/// Renders `/` through the page pipeline, returning the page or the message
-/// of a panic that escaped the render.
+/// Renders `/` through the page pipeline, in which the application provides
+/// [`FIXTURE_NONCE`], returning the page or the message of a panic that
+/// escaped the render.
 fn prefetch_page(registry: PrefetchRegistry, manifest: SplitManifest) -> Result<Page, String> {
+    prefetch_page_with(registry, manifest, PageNonce::OfTheApplication).map(|(page, _)| page)
+}
+
+/// Renders `/` through the page pipeline, with a lazy route requested for
+/// prefetch and a split manifest that lists its modules, returning the page
+/// with the nonce that application code read, or the message of a panic.
+fn prefetch_page_with_nonce(nonce: PageNonce) -> Result<(Page, Option<String>), String> {
+    prefetch_page_with(
+        PrefetchRegistry::NamesTheLazyRoute,
+        SplitManifest::ListsTheLazyRoute,
+        nonce,
+    )
+}
+
+fn prefetch_page_with(
+    registry: PrefetchRegistry,
+    manifest: SplitManifest,
+    nonce: PageNonce,
+) -> Result<(Page, Option<String>), String> {
+    let read_nonce = ReadNonce::default();
+    let read = std::sync::Arc::clone(&read_nonce);
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_ntex(async move {
             let route = ntex::web::get().to(move |req: ntex::web::HttpRequest| {
+                let read = std::sync::Arc::clone(&read);
                 crate::handle_response_inner(
-                    move || prepare_prefetch_state(registry, manifest),
+                    move || prepare_prefetch_state(registry, manifest, nonce, &read),
                     unit_shell,
                     req,
                     ntex::http::Payload::None,
@@ -526,6 +572,7 @@ fn prefetch_page(registry: PrefetchRegistry, manifest: SplitManifest) -> Result<
             }
         })
     }))
+    .map(|page| (page, read_nonce.lock().unwrap().take()))
     .map_err(|panic| {
         panic
             .downcast_ref::<String>()
@@ -580,7 +627,7 @@ lets_expect! {
                 }
                 to preloads_the_split_script_as_a_module_with_anonymous_cors {
                     render_without_panic(
-                        "<link crossorigin=\"anonymous\" href=\"/pkg/__wasm_split.js\" rel=\"modulepreload\">"
+                        "<link crossorigin=\"anonymous\" href=\"/pkg/__wasm_split.js\" rel=\"modulepreload\""
                     )
                 }
                 to writes_the_nonce_of_the_page_into_no_crossorigin_attribute {
@@ -602,6 +649,52 @@ lets_expect! {
             when a_writer_panicked_while_holding_it {
                 let registry = PrefetchRegistry::Poisoned;
                 to still_renders_the_page { render_without_panic("Leptos over ntex") }
+            }
+        }
+    }
+}
+
+/// Renders the page with a modulepreload link of the split script whose
+/// `nonce` attribute is the nonce that application code read, which is not
+/// empty.
+fn preload_the_split_script_with_the_nonce_read_by_the_app()
+-> impl Fn(&Result<(Page, Option<String>), String>) -> AssertionResult {
+    move |outcome| match outcome {
+        Ok((_, None)) => Err(AssertionError::new(vec![
+            "application code read no nonce of the page".to_string(),
+        ])),
+        Ok((_, Some(nonce))) if nonce.is_empty() => Err(AssertionError::new(vec![
+            "application code read an empty nonce of the page".to_string(),
+        ])),
+        Ok((page, Some(nonce))) => {
+            let link = format!(
+                "<link crossorigin=\"anonymous\" href=\"/pkg/__wasm_split.js\" rel=\"modulepreload\" nonce=\"{nonce}\">"
+            );
+            if page.html.contains(&link) {
+                Ok(())
+            } else {
+                Err(AssertionError::new(vec![format!(
+                    "missing {link:?} in body {:?}",
+                    page.html
+                )]))
+            }
+        }
+        Err(message) => Err(AssertionError::new(vec![format!(
+            "rendering panicked: {message:?}"
+        )])),
+    }
+}
+
+lets_expect! {
+    expect(prefetch_page_with_nonce(nonce)) as the_modulepreload_link_of_a_lazy_route {
+        let nonce = PageNonce::OfTheAdapter;
+        to carries_the_nonce_of_the_page {
+            preload_the_split_script_with_the_nonce_read_by_the_app()
+        }
+        when the_application_replaced_the_nonce_of_the_page {
+            let nonce = PageNonce::OfTheApplication;
+            to carries_the_nonce_of_the_page {
+                preload_the_split_script_with_the_nonce_read_by_the_app()
             }
         }
     }

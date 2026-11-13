@@ -8,9 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/response.rs"
-find = """
-href=format!("{pkg_path}/{wasm_split_file}") crossorigin="anonymous"/>
-"""
-replace = """
-href=format!("{pkg_path}/{wasm_split_file}") crossorigin=use_nonce().map(|n| n.to_string()).unwrap_or_default()/>
-"""
+find = '''href=format!("{pkg_path}/{wasm_split_file}") crossorigin="anonymous" {..} nonce=nonce/>'''
+replace = '''href=format!("{pkg_path}/{wasm_split_file}") crossorigin=use_nonce().map(|n| n.to_string()).unwrap_or_default() {..} nonce=nonce/>'''

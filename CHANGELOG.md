@@ -362,6 +362,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for its lazy routes: the `preload` link of each module and the
   `modulepreload` link of the script that the split manifest names. 0.8.0
   wrote the nonce of the page from `use_nonce()` into that attribute.
+- Write the nonce of the page, as `use_nonce()` returns it, into the `nonce`
+  attribute of the `modulepreload` link that a page registers for its lazy
+  routes, so that a Content Security Policy whose `script-src` allows scripts
+  by nonce allows the preload. In a build with `--cfg erase_components`,
+  `leptos_meta` 0.8.6 drops the attribute. 0.8.0 wrote no `nonce` attribute.
 - Keep a failed write to stderr and, when panics unwind, a panicking `tracing`
   subscriber from turning the report about a missing request scope or the
   warning about a foreign executor into a panic. 0.8.0 emitted each inside a
