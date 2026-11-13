@@ -10,7 +10,7 @@ use leptos_router::{
     ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode,
     static_routes::RegenerationFn,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::environment::{AppContext, Environment};
@@ -48,6 +48,15 @@ pub(crate) struct NtexPattern {
     alias: Option<String>,
 }
 
+/// A pattern of [`NtexPattern::literals`]: the path first in byte order
+/// among the paths that have it, and the other paths that have it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LiteralRoute<'a> {
+    pub(crate) pattern: NtexPattern,
+    pub(crate) path: &'a str,
+    pub(crate) others: Vec<&'a str>,
+}
+
 /// A piece of the primary pattern that [`NtexPattern::from_segments`]
 /// writes.
 enum Piece<'a> {
@@ -65,9 +74,9 @@ impl NtexPattern {
     /// [`takes_nothing`] does not hold for a segment after its first wildcard.
     ///
     /// The primary pattern is the path that [`NtexRouteListing::path`]
-    /// describes, in which a static segment is written as its text, or as
-    /// the regex that `path` describes for a part of it, with a `/` before
-    /// a non-empty text that does not begin with one, a parameter as
+    /// describes, in which each part of the text of a static segment is
+    /// written as `path` describes, with a `/` before a non-empty text that
+    /// does not begin with one, a parameter as
     /// `/{name}`, and the first wildcard as `/{name}*`, with the segments
     /// after it left out. An empty pattern is `/`.
     ///
@@ -104,6 +113,31 @@ impl NtexPattern {
             primary: written(&pieces),
             alias: None,
         }
+    }
+
+    /// One [`LiteralRoute`] for each pattern of [`NtexPattern::literal`] of
+    /// the paths of `paths`, in the byte order of their paths; the result
+    /// does not depend on the order of `paths`.
+    pub(crate) fn literals<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<LiteralRoute<'a>> {
+        let mut routes: Vec<LiteralRoute<'a>> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for path in paths.into_iter().collect::<BTreeSet<_>>() {
+            let pattern = Self::literal(path);
+            match at.entry(pattern.primary.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    routes[*entry.get()].others.push(path);
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(routes.len());
+                    routes.push(LiteralRoute {
+                        pattern,
+                        path,
+                        others: Vec::new(),
+                    });
+                }
+            }
+        }
+        routes
     }
 
     /// The pattern of a tail match named `name`, written as
@@ -216,22 +250,59 @@ fn written(pieces: &[Piece<'_>]) -> String {
     for (at, piece) in pieces.iter().enumerate() {
         match piece {
             Piece::Slash => pattern.push('/'),
-            Piece::Text(text) if text.contains('{') || (at == last && text.ends_with('*')) => {
-                pattern.push_str("{_:");
-                for c in text.chars() {
-                    if c.is_ascii_alphanumeric() || !c.is_ascii() {
-                        pattern.push(c);
-                    } else {
-                        pattern.push_str(&format!("\\x{:02X}", u32::from(c)));
+            Piece::Text(text) => match compared(text) {
+                None => pattern.push_str("{_:$x}"),
+                Some(text) if text.contains(['{', '/']) || (at == last && text.ends_with('*')) => {
+                    pattern.push_str("{_:");
+                    for c in text.chars() {
+                        if c.is_ascii_alphanumeric() || !c.is_ascii() {
+                            pattern.push(c);
+                        } else {
+                            pattern.push_str(&format!("\\x{:02X}", u32::from(c)));
+                        }
                     }
+                    pattern.push('}');
                 }
-                pattern.push('}');
-            }
-            Piece::Text(text) => pattern.push_str(text),
+                Some(text) => pattern.push_str(&text),
+            },
             Piece::Dynamic(dynamic) => pattern.push_str(dynamic),
         }
     }
     pattern
+}
+
+/// The text with which ntex-router compares a segment of a request path
+/// spelled as `part`, or `None` when that text is not UTF-8.
+///
+/// It is the rule of `requote` of ntex-router 1.1.0: from the left, a `%`
+/// with the two bytes after it is the byte that they write when both are hex
+/// digits, and those three bytes otherwise; a `%` with fewer bytes after it
+/// stays.
+fn compared(part: &str) -> Option<String> {
+    let hex = |byte: u8| {
+        char::from(byte)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
+    let mut out = Vec::with_capacity(part.len());
+    let mut rest = part.as_bytes();
+    loop {
+        match rest {
+            [b'%', high, low, tail @ ..] => {
+                match (hex(*high), hex(*low)) {
+                    (Some(high), Some(low)) => out.push((high << 4) | low),
+                    _ => out.extend_from_slice(&rest[..3]),
+                }
+                rest = tail;
+            }
+            [byte, tail @ ..] => {
+                out.push(*byte);
+                rest = tail;
+            }
+            [] => break,
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The pattern `pattern` of [`NtexPattern::from_segments`], `/` when it is
@@ -382,9 +453,14 @@ impl NtexRouteListing {
     /// neither `_` nor a character of `char::is_alphabetic` (`:post-id` is
     /// `{post_id}`, `:1st` is `{_1st}`, and an empty name is `{_}`), and in
     /// which each part that the `/` divide the text of a static segment into
-    /// is a parameter `{_:<regex>}` whose regex matches that part alone when
-    /// the part holds `{`, or when it ends the path and ends with `*`. For a
-    /// listing of [`NtexRouteListing::new`], it is the path given there.
+    /// is the text with which ntex-router 1.1.0 compares a segment of a
+    /// request path spelled as that part. That text is written as it is, or
+    /// as a parameter `{_:<regex>}` whose regex matches it alone when it
+    /// holds `{` or `/`, or when it ends the path and ends with `*`; a part
+    /// whose text is not UTF-8 is a parameter whose regex matches nothing.
+    /// The route of
+    /// the static segment `a%20b` is `/a b`. For a listing of
+    /// [`NtexRouteListing::new`], it is the path given there.
     pub fn path(&self) -> &str {
         self.pattern.primary()
     }

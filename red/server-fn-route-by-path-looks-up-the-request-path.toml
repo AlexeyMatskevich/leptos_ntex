@@ -5,5 +5,5 @@ fails = ["tests::server_fn_http::expect_a_function_registered_by_path_inside_a_s
 
 [[edit]]
 file = "src/leptos_routes.rs"
-find = "                        ServerFnKey::Registered(path),\n"
-replace = "                        ServerFnKey::RequestPath,\n"
+find = "                    ServerFnKey::Registered(route.path),\n"
+replace = "                    ServerFnKey::RequestPath,\n"

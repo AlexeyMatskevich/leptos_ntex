@@ -2,7 +2,7 @@
 //! for the path of a Leptos route, and the names that `ResourceDef::new` of
 //! ntex-router reads.
 
-use super::{NtexPattern, PathSegment, listing_patterns};
+use super::{LiteralRoute, NtexPattern, PathSegment, compared, listing_patterns};
 use crate::tests::support::characters::{Position, characters, spelled};
 use leptos_router::{
     MatchNestedRoutes, NestedRoute, OptionalParamSegment, ParamSegment, PossibleRouteMatch,
@@ -565,14 +565,19 @@ fn literal_texts(place: Place) -> Vec<String> {
     characters()
         .into_iter()
         .flat_map(|c| Position::ALL.map(|at| spelled(c, at)))
-        .map(|text| match place {
-            Place::Alone => format!("/{text}"),
-            Place::AfterASegment => format!("/p/{text}"),
-            Place::BeforeASegment => format!("/{text}/p"),
-            Place::BeforeATrailingSlash => format!("/{text}/"),
-            Place::WithoutALeadingSlash => text,
-        })
+        .map(|text| placed(place, text))
         .collect()
+}
+
+/// The path of `place` for `text`.
+fn placed(place: Place, text: String) -> String {
+    match place {
+        Place::Alone => format!("/{text}"),
+        Place::AfterASegment => format!("/p/{text}"),
+        Place::BeforeASegment => format!("/{text}/p"),
+        Place::BeforeATrailingSlash => format!("/{text}/"),
+        Place::WithoutALeadingSlash => text,
+    }
 }
 
 /// The request paths of [`misread_literals`] around `path`: `path`, `path`
@@ -690,5 +695,409 @@ lets_expect! {
             ]);
             to are_none { equal(Vec::<String>::new()) }
         }
+    }
+}
+
+/// Each text of at most `length` characters of `alphabet`.
+fn texts_over(alphabet: &[char], length: usize) -> Vec<String> {
+    let mut texts = vec![String::new()];
+    let mut last = vec![String::new()];
+    for _ in 0..length {
+        last = last
+            .iter()
+            .flat_map(|text| alphabet.iter().map(move |c| format!("{text}{c}")))
+            .collect();
+        texts.extend(last.iter().cloned());
+    }
+    texts
+}
+
+/// Each text of `texts` for which [`compared`] gives a text other than
+/// `unquote` of the `Uri` of ntex-router, with both. A text for which
+/// `compared` gives `None` is left out: `unquote` builds its `String` with
+/// `from_utf8_unchecked`.
+fn readings_unlike_those_of_ntex_router(texts: Vec<String>) -> Vec<String> {
+    texts
+        .into_iter()
+        .filter_map(|text| {
+            let ours = compared(&text)?;
+            let theirs = <ntex::http::Uri as ntex::router::ResourcePath>::unquote(&text);
+            (ours != theirs).then(|| format!("{text:?}: {ours:?}, ntex-router: {theirs:?}"))
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(readings_unlike_those_of_ntex_router(texts_over(&['%', '4', '1', 'C', '3', 'A', '9', 'z'], 6))) as the_texts_of_up_to_six_characters_of_hex_digits_and_percent_signs_read_unlike_ntex_router {
+        to are_none { equal(Vec::<String>::new()) }
+    }
+
+    expect(compared(part)) as the_text_with_which_ntex_router_compares_a_segment {
+        let part = "a%20b";
+
+        to has_the_byte_of_each_triple { equal(Some("a b".to_owned())) }
+
+        when two_triples_write_a_character_beyond_ascii {
+            let part = "caf%C3%A9";
+            to has_that_character { equal(Some("café".to_owned())) }
+        }
+        when a_triple_writes_a_slash_with_lowercase_hex_digits {
+            let part = "a%2fb";
+            to has_the_slash { equal(Some("a/b".to_owned())) }
+        }
+        when a_triple_writes_a_percent_sign {
+            let part = "a%2541";
+            to has_the_percent_sign_before_the_rest { equal(Some("a%41".to_owned())) }
+        }
+        when a_percent_sign_stands_before_a_triple {
+            let part = "%%41";
+            to keeps_the_three_bytes_from_the_first_percent_sign { equal(Some("%%41".to_owned())) }
+        }
+        when two_bytes_after_a_percent_sign_are_not_hex_digits {
+            let part = "a%zz";
+            to keeps_them { equal(Some("a%zz".to_owned())) }
+        }
+        when a_percent_sign_has_fewer_than_two_bytes_after_it {
+            let part = "a%4";
+            to keeps_them { equal(Some("a%4".to_owned())) }
+        }
+        when a_triple_writes_a_byte_that_begins_no_character {
+            let part = "n%FF";
+            to is_none { equal(None) }
+        }
+        when the_triples_write_a_part_of_a_character {
+            let part = "n%C3";
+            to is_none { equal(None) }
+        }
+    }
+}
+
+/// A text of [`misread_encoded_literals`], with the request paths that the
+/// patterns of [`NtexPattern::literal`] of it take, and those that they do
+/// not take.
+#[derive(Clone, Debug)]
+struct Encoded {
+    text: String,
+    taken: Vec<String>,
+    refused: Vec<String>,
+}
+
+/// The [`Encoded`] of `text`, `taken` and `refused`.
+fn encoded(text: &str, taken: &[&str], refused: &[&str]) -> Encoded {
+    Encoded {
+        text: text.to_owned(),
+        taken: owned(taken),
+        refused: owned(refused),
+    }
+}
+
+/// The octets of the table of [`octet_texts`].
+#[derive(Clone, Copy, Debug)]
+enum Octets {
+    /// `0x00` to `0x7F`, each of which ntex-router reads as a character.
+    Ascii,
+    /// `0x80` to `0xFF`, none of which begins or ends a character alone.
+    BeyondAscii,
+}
+
+/// For each octet of `octets`, written as `%XX` with uppercase hex digits
+/// and, when they differ, with lowercase ones, at each position
+/// ([`Position`]) among letters, the path of `place` of that text.
+///
+/// An octet of [`Octets::Ascii`] is taken at its own path, and at that path
+/// with the octet in place of its `%XX` when a request path can hold it and
+/// it is neither `/` nor `%`, and not at the [`probes`] around its own path,
+/// at that path with `%25` in place of its `%`, or with `/` in place of the
+/// `%XX` of `/`.
+/// A path of an octet of [`Octets::BeyondAscii`] takes no probe around that
+/// path with `%25` in place of its `%`.
+fn octet_texts(place: Place, octets: Octets) -> Vec<Encoded> {
+    let octets = match octets {
+        Octets::Ascii => 0x00..=0x7F,
+        Octets::BeyondAscii => 0x80..=0xFF,
+    };
+    octets
+        .flat_map(|octet: u8| {
+            let mut triples = vec![format!("%{octet:02X}")];
+            if format!("{octet:02x}") != format!("{octet:02X}") {
+                triples.push(format!("%{octet:02x}"));
+            }
+            triples.into_iter().flat_map(move |triple| {
+                Position::ALL.map(|at| {
+                    let text = match at {
+                        Position::First => format!("{triple}a"),
+                        Position::Middle => format!("a{triple}b"),
+                        Position::Last => format!("a{triple}"),
+                    };
+                    (octet, triple.clone(), placed(place, text))
+                })
+            })
+        })
+        .map(|(octet, triple, text)| {
+            let path = if text.starts_with('/') {
+                text.clone()
+            } else {
+                format!("/{text}")
+            };
+            let doubled = path.replace('%', "%25");
+            if !octet.is_ascii() {
+                return Encoded {
+                    text,
+                    taken: Vec::new(),
+                    refused: probes(&doubled),
+                };
+            }
+            let mut taken = vec![path.clone()];
+            let raw = path.replace(&triple, &char::from(octet).to_string());
+            if octet != b'/'
+                && octet != b'%'
+                && ntex::http::Uri::try_from(raw.as_str()).is_ok_and(|uri| uri.path() == raw)
+            {
+                taken.push(raw);
+            }
+            let mut refused: Vec<String> = probes(&path)
+                .into_iter()
+                .filter(|probe| !taken.contains(probe))
+                .collect();
+            refused.push(doubled);
+            if octet == b'/' {
+                refused.push(path.replace(&triple, "/"));
+            }
+            Encoded {
+                text,
+                taken,
+                refused,
+            }
+        })
+        .collect()
+}
+
+/// For each case of `cases`, the panic of `ResourceDef::new` of ntex-router
+/// on the patterns of [`NtexPattern::literal`] of its text, or each request
+/// path of the case at which a router of those patterns alone, reading the
+/// path as the `Uri` of a request, disagrees with the case, takes it with a
+/// parameter not named `_`, or that `Uri` does not parse.
+fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
+    cases
+        .into_iter()
+        .flat_map(|case| {
+            let Encoded {
+                text,
+                taken,
+                refused,
+            } = case;
+            let patterns = NtexPattern::literal(&text).patterns();
+            let read = crate::tests::support::panics::quiet(|| {
+                std::panic::catch_unwind(|| ntex::router::ResourceDef::new(patterns.clone()))
+            });
+            let Ok(definition) = read else {
+                return vec![format!("{text:?}: ResourceDef::new panics on {patterns:?}")];
+            };
+            let mut router = ntex::router::Router::<()>::builder();
+            router.rdef(definition, ());
+            let router = router.build();
+            let expected = taken
+                .into_iter()
+                .map(|probe| (probe, true))
+                .chain(refused.into_iter().map(|probe| (probe, false)));
+            expected
+                .filter_map(|(probe, expected)| {
+                    let Ok(uri) = ntex::http::Uri::try_from(probe.as_str()) else {
+                        return Some(format!("{text:?} {probe:?}: Uri does not parse it"));
+                    };
+                    let mut matched = ntex::router::Path::new(uri);
+                    let taken = router.recognize(&mut matched).is_some();
+                    let names: Vec<&str> = matched.iter().map(|(name, _)| name).collect();
+                    if taken && names.iter().any(|name| *name != "_") {
+                        return Some(format!(
+                            "{text:?} {probe:?}: {patterns:?} gives the parameters {names:?}"
+                        ));
+                    }
+                    (taken != expected)
+                        .then(|| format!("{text:?} {probe:?}: {patterns:?} takes it: {taken}"))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(misread_encoded_literals(octet_texts(place, octets))) as the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes {
+        let place = Place::Alone;
+        let octets = Octets::Ascii;
+
+        to are_its_own_and_its_spellings { equal(Vec::<String>::new()) }
+
+        when the_triple_is_in_a_segment_after_another {
+            let place = Place::AfterASegment;
+            to are_its_own_and_its_spellings { equal(Vec::<String>::new()) }
+        }
+        when the_triple_is_in_a_segment_before_another {
+            let place = Place::BeforeASegment;
+            to are_its_own_and_its_spellings { equal(Vec::<String>::new()) }
+        }
+        when the_triple_is_in_a_segment_before_a_trailing_slash {
+            let place = Place::BeforeATrailingSlash;
+            to are_its_own_and_its_spellings { equal(Vec::<String>::new()) }
+        }
+        when the_path_does_not_begin_with_a_slash {
+            let place = Place::WithoutALeadingSlash;
+            to are_its_own_and_its_spellings_after_a_slash { equal(Vec::<String>::new()) }
+        }
+
+        when the_octet_is_beyond_ascii {
+            let octets = Octets::BeyondAscii;
+
+            to are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign { equal(Vec::<String>::new()) }
+
+            when the_triple_is_in_a_segment_after_another {
+                let place = Place::AfterASegment;
+                to are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign { equal(Vec::<String>::new()) }
+            }
+            when the_triple_is_in_a_segment_before_another {
+                let place = Place::BeforeASegment;
+                to are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign { equal(Vec::<String>::new()) }
+            }
+            when the_triple_is_in_a_segment_before_a_trailing_slash {
+                let place = Place::BeforeATrailingSlash;
+                to are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign { equal(Vec::<String>::new()) }
+            }
+            when the_path_does_not_begin_with_a_slash {
+                let place = Place::WithoutALeadingSlash;
+                to are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign { equal(Vec::<String>::new()) }
+            }
+        }
+    }
+
+    expect(misread_encoded_literals(cases)) as the_request_paths_that_the_pattern_of_a_literal_path_with_percent_signs_takes {
+        let cases = vec![
+            encoded("/a%2520b", &["/a%2520b"], &["/a%20b", "/a%252520b", "/a%2520bx", "/a%2520"]),
+            encoded("/caf%C3%A9", &["/caf%C3%A9", "/caf%c3%a9"], &["/caf%25C3%25A9", "/cafe", "/caf%C3%A9x"]),
+            encoded("/a%7Bb%0Ac", &["/a%7Bb%0Ac"], &["/a%257Bb%250Ac", "/a%7Bb", "/a%7Bb%0Acx", "/ax"]),
+            encoded("/%2F%7B%2A", &["/%2F%7B%2A"], &["/%252F%257B%252A", "//%7B%2A", "/%2F%7B", "/%2F%7B%2Ax"]),
+            encoded("/x%2A", &["/x%2A"], &["/x%252A", "/xy", "/x", "/x%2Ay"]),
+            encoded("/x%2A/", &["/x%2A/"], &["/x%252A/", "/x%2A", "/xy/"]),
+        ];
+
+        to are_its_own_and_its_spellings { equal(Vec::<String>::new()) }
+
+        when a_percent_sign_of_the_path_begins_no_triple {
+            let cases = vec![
+                encoded("/a%", &["/a%", "/a%25"], &["/a", "/a%x", "/a%/x"]),
+                encoded("/a%4", &["/a%4", "/a%254"], &["/a%40", "/a%4x", "/a"]),
+                encoded("/a%zz", &["/a%zz", "/a%25zz"], &["/a%z", "/a%zzx"]),
+                encoded("/a%%41", &["/a%%41", "/a%25%2541"], &["/a%A", "/a%25A", "/a%%4"]),
+                encoded("/a%4%41", &["/a%4%41", "/a%254%2541"], &["/a%4A", "/a%4%4"]),
+            ];
+            to are_its_own_and_its_spellings { equal(Vec::<String>::new()) }
+        }
+        when the_triples_of_the_path_write_bytes_that_are_not_utf8 {
+            let cases = vec![
+                encoded("/n%FF", &[], &["/n%25FF", "/n%25ff", "/n", "/n%25FFx"]),
+                encoded("/n%C3", &[], &["/n%25C3", "/n"]),
+                encoded("/n%C3%28", &[], &["/n%25C3%2528", "/n(", "/n%2528"]),
+            ];
+            to are_none { equal(Vec::<String>::new()) }
+        }
+    }
+}
+
+/// The [`LiteralRoute`] of the pattern `pattern` at `path`, with `others`.
+fn literal_route<'a>(pattern: &str, path: &'a str, others: &[&'a str]) -> LiteralRoute<'a> {
+    LiteralRoute {
+        pattern: NtexPattern::verbatim(pattern.to_owned()),
+        path,
+        others: others.to_vec(),
+    }
+}
+
+/// Each pair of different texts of `texts`, as the paths `/api/<text>`, in
+/// either order, for which [`NtexPattern::literals`] gives other than one
+/// route at the path first in byte order, with the other path, when
+/// [`NtexPattern::literal`] of the two paths are equal, and a route at each
+/// path, in byte order, when they are not; with what it gives.
+fn routes_unlike_their_patterns(texts: Vec<String>) -> Vec<String> {
+    let paths: Vec<String> = texts.iter().map(|text| format!("/api/{text}")).collect();
+    let mut unlike = Vec::new();
+    for (at, one) in paths.iter().enumerate() {
+        for other in &paths[at + 1..] {
+            let (low, high) = if one < other {
+                (one.as_str(), other.as_str())
+            } else {
+                (other.as_str(), one.as_str())
+            };
+            let expected = if NtexPattern::literal(low) == NtexPattern::literal(high) {
+                vec![LiteralRoute {
+                    pattern: NtexPattern::literal(low),
+                    path: low,
+                    others: vec![high],
+                }]
+            } else {
+                [low, high]
+                    .into_iter()
+                    .map(|path| LiteralRoute {
+                        pattern: NtexPattern::literal(path),
+                        path,
+                        others: Vec::new(),
+                    })
+                    .collect()
+            };
+            for pair in [
+                [one.as_str(), other.as_str()],
+                [other.as_str(), one.as_str()],
+            ] {
+                let routes = NtexPattern::literals(pair);
+                if routes != expected {
+                    unlike.push(format!("{pair:?}: {routes:?}"));
+                }
+            }
+        }
+    }
+    unlike
+}
+
+lets_expect! {
+    expect(NtexPattern::literals(paths.iter().copied())) as the_routes_of_the_paths_of_server_functions {
+        let paths: Vec<&str> = vec!["/api/a%41", "/api/aA"];
+
+        to are_one_route_at_the_path_first_in_byte_order {
+            equal(vec![literal_route("/api/aA", "/api/a%41", &["/api/aA"])])
+        }
+
+        when the_path_first_in_byte_order_comes_last {
+            let paths: Vec<&str> = vec!["/api/aA", "/api/a%41"];
+            to are_one_route_at_the_path_first_in_byte_order {
+                equal(vec![literal_route("/api/aA", "/api/a%41", &["/api/aA"])])
+            }
+        }
+        when the_paths_are_not_utf8_after_percent_decoding {
+            let paths: Vec<&str> = vec!["/api/n%FF", "/api/m%FE"];
+            to are_one_route_at_the_path_first_in_byte_order {
+                equal(vec![literal_route("/api/{_:$x}", "/api/m%FE", &["/api/n%FF"])])
+            }
+        }
+        when the_same_path_comes_twice {
+            let paths: Vec<&str> = vec!["/api/a", "/api/a"];
+            to are_one_route_without_other_paths {
+                equal(vec![literal_route("/api/a", "/api/a", &[])])
+            }
+        }
+        when the_paths_have_different_patterns {
+            let paths: Vec<&str> = vec!["/api/b", "/api/a%20b"];
+            to are_a_route_at_each_path_in_byte_order {
+                equal(vec![
+                    literal_route("/api/a b", "/api/a%20b", &[]),
+                    literal_route("/api/b", "/api/b", &[]),
+                ])
+            }
+        }
+        when there_are_no_paths {
+            let paths: Vec<&str> = Vec::new();
+            to are_none { equal(Vec::<LiteralRoute<'_>>::new()) }
+        }
+    }
+
+    expect(routes_unlike_their_patterns(texts_over(&['%', '4', '1', 'A'], 4))) as the_routes_of_each_pair_of_paths_of_up_to_four_characters_of_hex_digits_and_percent_signs {
+        to are_one_for_each_pattern_at_the_path_first_in_byte_order { equal(Vec::<String>::new()) }
     }
 }

@@ -40,17 +40,26 @@ use crate::static_routes::handle_static_route;
 /// request, so it also serves that path below the prefix of a scope. Each
 /// path of these routes is a path that [`server_fn_paths`] returned when the
 /// routes were registered: a function registered later at another path has
-/// no route of these. The pattern of such a route is its path, with a `/`
+/// no route of these. A path that is equal to the
+/// [`path`](NtexRouteListing::path) of an excluded listing has no route of
+/// these: an exclusion names a function by its path as [`server_fn_paths`]
+/// returns it, `/api/a%20b`, and not by the pattern of its route. The
+/// pattern of such a route is its path, with a `/`
 /// before a non-empty path that does not begin with one, in which each part
-/// that the `/` of the path divide it into is a parameter `{_:<regex>}`
-/// whose regex matches that part alone when the part holds `{`, or when it
-/// ends the path and ends with `*`: no character of that path is read in the
-/// grammar of the patterns of ntex-router. The route takes every method of its path. A route that
-/// the application registers with `App::route` for another method at that
-/// path, or at the pattern that puts a parameter (`{name}`) or a tail match
-/// (`{tail}*`) in place of the last segment of that path, is reached by a
-/// request to that path when the application registers it before these
-/// routes, and not when it registers it after them.
+/// that the `/` of the path divide it into is written as
+/// [`NtexRouteListing::path`](crate::NtexRouteListing::path) says for a part
+/// of the text of a static segment: no character of that path is read in the
+/// grammar of the patterns of ntex-router. The route of the path
+/// `/api/a%20b` thus takes `/api/a%20b` and not `/api/a%2520b`, and a route
+/// whose path has a part that is not UTF-8 after that reading takes no
+/// request. Paths whose patterns are equal have one route, that of the path
+/// first in byte order, and the registration reports them as an error. The
+/// route takes every method of its path. A route that the application
+/// registers with `App::route` for another method at that path, or at the
+/// pattern that puts a parameter (`{name}`) or a tail match (`{tail}*`) in
+/// place of the last segment of that path, is reached by a request to that
+/// path when the application registers it before these routes, and not when
+/// it registers it after them.
 ///
 /// # Panics
 ///
@@ -177,18 +186,33 @@ fn mount<IV, Err>(
             .map(NtexRouteListing::path)
             .collect::<HashSet<_>>();
 
-        let mut mounted = HashSet::new();
-        for (path, _) in server_fn_paths() {
-            if !excluded.contains(path) && mounted.insert(path) {
-                cfg.service(crate::entry::resource(
-                    &NtexPattern::literal(path),
-                    vec![server_fn_route(
-                        ServerFnKey::Registered(path),
-                        additional_context.clone(),
-                    )],
-                    Unlisted::MethodNotAllowed,
-                ));
+        let functions = server_fn_paths()
+            .map(|(path, _)| path)
+            .filter(|path| !excluded.contains(path));
+        for route in NtexPattern::literals(functions) {
+            if !route.others.is_empty() {
+                crate::diag::report(crate::diag::Level::Error, || {
+                    let paths = std::iter::once(route.path)
+                        .chain(route.others.iter().copied())
+                        .map(|path| format!("`{path}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "the paths of server functions {paths} have one route pattern `{}`; \
+                         its route serves the function of `{}`",
+                        route.pattern.primary(),
+                        route.path,
+                    )
+                });
             }
+            cfg.service(crate::entry::resource(
+                &route.pattern,
+                vec![server_fn_route(
+                    ServerFnKey::Registered(route.path),
+                    additional_context.clone(),
+                )],
+                Unlisted::MethodNotAllowed,
+            ));
         }
 
         for listing in paths.iter().filter(|p| !p.exclude) {

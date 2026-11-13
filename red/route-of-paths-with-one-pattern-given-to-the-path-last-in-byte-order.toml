@@ -1,0 +1,15 @@
+about = "NtexPattern::literals gives the route of paths with one pattern to the path last in byte order"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_routes_of_the_paths_of_server_functions::to_are_one_route_at_the_path_first_in_byte_order",
+    "routes::pattern_specs::expect_the_routes_of_the_paths_of_server_functions::when_the_path_first_in_byte_order_comes_last::to_are_one_route_at_the_path_first_in_byte_order",
+    "routes::pattern_specs::expect_the_routes_of_the_paths_of_server_functions::when_the_paths_are_not_utf8_after_percent_decoding::to_are_one_route_at_the_path_first_in_byte_order",
+    "routes::pattern_specs::expect_the_routes_of_the_paths_of_server_functions::when_the_paths_have_different_patterns::to_are_a_route_at_each_path_in_byte_order",
+    "routes::pattern_specs::expect_the_routes_of_each_pair_of_paths_of_up_to_four_characters_of_hex_digits_and_percent_signs::to_are_one_for_each_pattern_at_the_path_first_in_byte_order",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        for path in paths.into_iter().collect::<BTreeSet<_>>() {\n"
+replace = "        for path in paths.into_iter().collect::<BTreeSet<_>>().into_iter().rev() {\n"

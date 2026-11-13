@@ -1,0 +1,11 @@
+about = "the path of a listing writes a static text whose %2F decodes to / as text, so the / divides the pattern into two segments"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_static_segment_with_percent_encoded_octets::to_are_the_urls_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                Some(text) if text.contains(['{', '/']) || (at == last && text.ends_with('*')) => {\n"
+replace = "                Some(text) if text.contains('{') || (at == last && text.ends_with('*')) => {\n"

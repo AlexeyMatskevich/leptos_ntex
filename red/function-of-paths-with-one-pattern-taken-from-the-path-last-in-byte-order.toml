@@ -1,0 +1,11 @@
+about = "the route of server functions whose paths have one pattern serves the function of the path last in byte order"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_to_the_paths_of_server_functions::when_two_functions_have_paths_that_are_equal_after_percent_decoding::to_are_those_of_the_function_of_the_path_first_in_byte_order",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        for path in paths.into_iter().collect::<BTreeSet<_>>() {\n"
+replace = "        for path in paths.into_iter().collect::<BTreeSet<_>>().into_iter().rev() {\n"

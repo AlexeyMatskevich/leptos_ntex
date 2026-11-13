@@ -1,0 +1,15 @@
+about = "NtexPattern::literal writes a part whose %2F decodes to / as text, so the / divides the pattern into two segments"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_triple_is_in_a_segment_after_another::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_triple_is_in_a_segment_before_another::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_triple_is_in_a_segment_before_a_trailing_slash::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_path_does_not_begin_with_a_slash::to_are_its_own_and_its_spellings_after_a_slash",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                Some(text) if text.contains(['{', '/']) || (at == last && text.ends_with('*')) => {\n"
+replace = "                Some(text) if text.contains('{') || (at == last && text.ends_with('*')) => {\n"

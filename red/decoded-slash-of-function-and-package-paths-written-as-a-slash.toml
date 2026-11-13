@@ -1,0 +1,14 @@
+about = "the path of a server function or the package directory whose %2F decodes to / is written as text, so the / divides the pattern into two segments"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_to_the_paths_of_server_functions::when_the_paths_are_paths_of_functions_with_percent_signs::to_are_those_of_the_function_of_each_path",
+    "expect_the_answers_to_the_paths_of_server_functions::when_the_paths_spell_the_paths_of_functions_with_percent_signs_otherwise::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_holds_percent_encoded_octets::to_are_those_of_the_package_scope_for_a_file_below_it",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_holds_percent_encoded_octets::when_the_path_is_the_directory_itself::to_are_those_of_the_package_scope",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                Some(text) if text.contains(['{', '/']) || (at == last && text.ends_with('*')) => {\n"
+replace = "                Some(text) if text.contains('{') || (at == last && text.ends_with('*')) => {\n"

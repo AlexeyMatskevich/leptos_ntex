@@ -1,7 +1,7 @@
 //! The request paths that the route of a server function and the scope of
 //! `site_pkg_dir_service` take when the path of the function or the
 //! directory of the scope holds characters of the grammar of the patterns of
-//! ntex-router.
+//! ntex-router or percent-encoded octets.
 //!
 //! The server functions of this target are its own: the registry of server
 //! functions is shared by the whole process, and `LeptosRoutes` registers a
@@ -105,6 +105,9 @@ enum Directories {
     /// Names that the grammar of ntex-router reads as a parameter, a tail
     /// match or a regex, and a plain name.
     InTheGrammarOfPatterns,
+    /// Names with `%` and two hex digits, whose request paths are sent as
+    /// they are written rather than percent-encoded.
+    PercentEncoded,
 }
 
 /// A request path of [`package_answers`] for the path `/<directory>`, the
@@ -122,19 +125,25 @@ enum Probe {
     AnotherLastCharacter,
     /// `/<directory>/app.js` without the last character of the directory.
     AShorterName,
+    /// `/<directory>/app.js` with `%25` in place of each `%`.
+    AFileWithEachPercentSignEncoded,
 }
 
 /// The answers of an application with the package scope of each directory
 /// of `directories` under a site root without files, and a default service,
 /// to a `GET` of the path of `probe`, with that path percent-encoded
-/// ([`percent_encoded`]), each after the directory and the path.
-fn package_answers(directories: Directories, probe: Probe) -> Vec<(String, Answer)> {
-    let directories = match directories {
+/// ([`percent_encoded`]) unless `table` is [`Directories::PercentEncoded`],
+/// each after the directory and the path.
+fn package_answers(table: Directories, probe: Probe) -> Vec<(String, Answer)> {
+    let directories = match table {
         Directories::OfEachCharacter => characters()
             .into_iter()
             .flat_map(|c| Position::ALL.map(|at| spelled(c, at)))
             .collect::<Vec<_>>(),
         Directories::InTheGrammarOfPatterns => ["{x}", "a.c*", "{x}*", "a*", "a{b", "pkg"]
+            .map(str::to_owned)
+            .to_vec(),
+        Directories::PercentEncoded => ["a%20b", "a%2Fb", "a%25b", "a%7Bb", "caf%C3%A9s"]
             .map(str::to_owned)
             .to_vec(),
     };
@@ -150,13 +159,19 @@ fn package_answers(directories: Directories, probe: Probe) -> Vec<(String, Answe
                 Probe::ALongerName => format!("{path}x/app.js"),
                 Probe::AnotherLastCharacter => format!("{}{other}/app.js", &path[..last]),
                 Probe::AShorterName => format!("{}/app.js", &path[..last]),
+                Probe::AFileWithEachPercentSignEncoded => {
+                    format!("{path}/app.js").replace('%', "%25")
+                }
             };
             let options = LeptosOptions::builder()
                 .output_name("literal_paths")
                 .site_root("/nonexistent-site-root-of-literal-paths")
                 .site_pkg_dir(directory.as_str())
                 .build();
-            let uri = percent_encoded(&path);
+            let uri = match table {
+                Directories::PercentEncoded => path.clone(),
+                _ => percent_encoded(&path),
+            };
             let answer = built(
                 async move {
                     test::init_service(
@@ -232,13 +247,50 @@ lets_expect! {
                 to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
             }
         }
+
+        when the_directory_holds_percent_encoded_octets {
+            let directories = Directories::PercentEncoded;
+
+            to are_those_of_the_package_scope_for_a_file_below_it { each_answered_by(Answer::PackageScope) }
+
+            when the_path_is_the_directory_itself {
+                let probe = Probe::TheDirectory;
+                to are_those_of_the_package_scope { each_answered_by(Answer::PackageScope) }
+            }
+            when the_path_names_a_directory_with_a_character_more {
+                let probe = Probe::ALongerName;
+                to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+            }
+            when the_path_names_a_directory_with_another_last_character {
+                let probe = Probe::AnotherLastCharacter;
+                to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+            }
+            when the_path_names_a_directory_without_its_last_character {
+                let probe = Probe::AShorterName;
+                to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+            }
+            when the_path_writes_each_percent_sign_of_the_directory_as_percent_25 {
+                let probe = Probe::AFileWithEachPercentSignEncoded;
+                to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+            }
+        }
     }
+}
+
+/// How [`served_file`] writes the path of its request.
+#[derive(Clone, Copy, Debug)]
+enum Spelling {
+    /// Percent-encoded ([`percent_encoded`]).
+    EachByteEncoded,
+    /// As the path is written.
+    AsWritten,
 }
 
 /// The status and the body of the answer of the package scope of the
 /// directory `directory`, which holds the file `app.js`, to a `GET` of that
-/// file, or the message of the panic of its registration.
-fn served_file(directory: &'static str) -> Result<(u16, String), String> {
+/// file spelled as `spelling` says, or the message of the panic of its
+/// registration.
+fn served_file(directory: &'static str, spelling: Spelling) -> Result<(u16, String), String> {
     let root = support::root::TempRoot::new("literal_paths");
     std::fs::create_dir(root.join(directory)).expect("the directory is created");
     std::fs::write(root.join(directory).join("app.js"), "served();").expect("the file is written");
@@ -250,7 +302,11 @@ fn served_file(directory: &'static str) -> Result<(u16, String), String> {
     built(
         async move { test::init_service(App::new().service(site_pkg_dir_service(&options))).await },
         move |app| async move {
-            let uri = percent_encoded(&format!("/{directory}/app.js"));
+            let path = format!("/{directory}/app.js");
+            let uri = match spelling {
+                Spelling::EachByteEncoded => percent_encoded(&path),
+                Spelling::AsWritten => path,
+            };
             let response =
                 test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
             let status = response.status().as_u16();
@@ -261,8 +317,13 @@ fn served_file(directory: &'static str) -> Result<(u16, String), String> {
 }
 
 lets_expect! {
-    expect(served_file(directory)) as the_answer_for_a_file_of_a_package_directory_whose_name_holds_a_brace {
+    expect(served_file(directory, Spelling::EachByteEncoded)) as the_answer_for_a_file_of_a_package_directory_whose_name_holds_a_brace {
         let directory = "a{b";
+        to is_the_file { equal(Ok((200, "served();".to_owned()))) }
+    }
+
+    expect(served_file(directory, Spelling::AsWritten)) as the_answer_for_a_file_of_a_package_directory_whose_name_holds_a_percent_encoded_space_to_its_path_as_written {
+        let directory = "a%20b";
         to is_the_file { equal(Ok((200, "served();".to_owned()))) }
     }
 }
@@ -297,22 +358,90 @@ async fn without_a_leading_slash() -> Result<String, ServerFnError> {
     Ok("bare".to_owned())
 }
 
+#[server(name = EncodedSpace, prefix = "/literal-paths", endpoint = "a%20b", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_space() -> Result<String, ServerFnError> {
+    Ok("a%20b".to_owned())
+}
+
+#[server(name = EncodedSlash, prefix = "/literal-paths", endpoint = "s%2Fd", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_slash() -> Result<String, ServerFnError> {
+    Ok("s%2Fd".to_owned())
+}
+
+#[server(name = EncodedPercentSign, prefix = "/literal-paths", endpoint = "p%25q", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_percent_sign() -> Result<String, ServerFnError> {
+    Ok("p%25q".to_owned())
+}
+
+#[server(name = EncodedBrace, prefix = "/literal-paths", endpoint = "b%7Bc", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_brace() -> Result<String, ServerFnError> {
+    Ok("b%7Bc".to_owned())
+}
+
+#[server(name = EncodedLastStar, prefix = "/literal-paths", endpoint = "t%2A", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_last_star() -> Result<String, ServerFnError> {
+    Ok("t%2A".to_owned())
+}
+
+#[server(name = EncodedBeyondAscii, prefix = "/literal-paths", endpoint = "caf%C3%A9", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_beyond_ascii() -> Result<String, ServerFnError> {
+    Ok("caf%C3%A9".to_owned())
+}
+
+#[server(name = LastPercentSign, prefix = "/literal-paths", endpoint = "i%", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn last_percent_sign() -> Result<String, ServerFnError> {
+    Ok("i%".to_owned())
+}
+
+#[server(name = EncodedNonUtf8, prefix = "/literal-paths", endpoint = "n%FF", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_non_utf8() -> Result<String, ServerFnError> {
+    Ok("n%FF".to_owned())
+}
+
+#[server(name = EncodedLetter, prefix = "/literal-paths", endpoint = "c%41", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_letter() -> Result<String, ServerFnError> {
+    Ok("c%41".to_owned())
+}
+
+#[server(name = DecodedLetter, prefix = "/literal-paths", endpoint = "cA", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn decoded_letter() -> Result<String, ServerFnError> {
+    Ok("cA".to_owned())
+}
+
 /// The answers of an application with the routes of `leptos_routes` for the
-/// server functions of this target, and a default service, to a `POST`
+/// server functions of this target and for the listings of an app without
+/// routes that exclude `excluded`, and a default service, to a `POST`
 /// without arguments of each path of `paths`, spelled with `{` as `%7B` and
 /// `}` as `%7D`.
-fn function_answers(paths: &'static [&'static str]) -> Vec<(String, Answer)> {
+fn function_answers(
+    paths: &'static [&'static str],
+    excluded: &'static [&'static str],
+) -> Vec<(String, Answer)> {
     register_explicit::<TailStar>();
     register_explicit::<DotStar>();
     register_explicit::<BracedSegment>();
     register_explicit::<OpenBrace>();
     register_explicit::<BracedTail>();
     register_explicit::<WithoutALeadingSlash>();
+    register_explicit::<EncodedSpace>();
+    register_explicit::<EncodedSlash>();
+    register_explicit::<EncodedPercentSign>();
+    register_explicit::<EncodedBrace>();
+    register_explicit::<EncodedLastStar>();
+    register_explicit::<EncodedBeyondAscii>();
+    register_explicit::<LastPercentSign>();
+    register_explicit::<EncodedNonUtf8>();
+    register_explicit::<EncodedLetter>();
+    register_explicit::<DecodedLetter>();
     let answers = built(
-        async {
+        async move {
+            let listings = adapter::generate_route_list_with_exclusions(
+                || (),
+                Some(excluded.iter().map(|path| (*path).to_owned()).collect()),
+            );
             test::init_service(
                 App::new()
-                    .leptos_routes(Vec::new(), || ())
+                    .leptos_routes(listings, || ())
                     .default_service(ntex::web::to(|| async { HttpResponse::Ok().body(DEFAULT) })),
             )
             .await
@@ -359,7 +488,8 @@ fn function_answered(answers: &[(&str, &str)]) -> Vec<(String, Answer)> {
 }
 
 lets_expect! {
-    expect(function_answers(paths)) as the_answers_to_the_paths_of_server_functions {
+    expect(function_answers(paths, excluded)) as the_answers_to_the_paths_of_server_functions {
+        let excluded: &[&str] = &[];
         let paths: &[&str] = &[
             "/literal-paths/tail*",
             "/literal-paths/dot.s*",
@@ -395,6 +525,136 @@ lets_expect! {
                 "/literal-paths/x",
             ];
             to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+        }
+
+        when the_paths_are_paths_of_functions_with_percent_signs {
+            let paths: &[&str] = &[
+                "/literal-paths/a%20b",
+                "/literal-paths/s%2Fd",
+                "/literal-paths/p%25q",
+                "/literal-paths/b%7Bc",
+                "/literal-paths/t%2A",
+                "/literal-paths/caf%C3%A9",
+                "/literal-paths/i%",
+            ];
+            to are_those_of_the_function_of_each_path {
+                equal(function_answered(&[
+                    ("/literal-paths/a%20b", "\"a%20b\""),
+                    ("/literal-paths/s%2Fd", "\"s%2Fd\""),
+                    ("/literal-paths/p%25q", "\"p%25q\""),
+                    ("/literal-paths/b%7Bc", "\"b%7Bc\""),
+                    ("/literal-paths/t%2A", "\"t%2A\""),
+                    ("/literal-paths/caf%C3%A9", "\"caf%C3%A9\""),
+                    ("/literal-paths/i%", "\"i%\""),
+                ]))
+            }
+        }
+        when the_paths_spell_the_paths_of_functions_with_percent_signs_otherwise {
+            let paths: &[&str] = &[
+                "/literal-paths/a%2520b",
+                "/literal-paths/s/d",
+                "/literal-paths/s%252Fd",
+                "/literal-paths/p%2525q",
+                "/literal-paths/t%252A",
+                "/literal-paths/n%25FF",
+            ];
+            to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+        }
+        when two_functions_have_paths_that_are_equal_after_percent_decoding {
+            let paths: &[&str] = &["/literal-paths/c%41", "/literal-paths/cA"];
+            to are_those_of_the_function_of_the_path_first_in_byte_order {
+                equal(function_answered(&[
+                    ("/literal-paths/c%41", "\"c%41\""),
+                    ("/literal-paths/cA", "\"c%41\""),
+                ]))
+            }
+        }
+        when the_paths_of_the_functions_are_excluded_as_they_are_written {
+            let excluded: &[&str] = &[
+                "/literal-paths/tail*",
+                "/literal-paths/dot.s*",
+                "/literal-paths/seg{x}",
+                "/literal-paths/open{",
+                "/literal-paths/{rest}*",
+                "literal-paths/bare",
+                "/literal-paths/a%20b",
+                "/literal-paths/s%2Fd",
+                "/literal-paths/p%25q",
+                "/literal-paths/b%7Bc",
+                "/literal-paths/t%2A",
+                "/literal-paths/caf%C3%A9",
+                "/literal-paths/i%",
+                "/literal-paths/n%FF",
+                "/literal-paths/c%41",
+                "/literal-paths/cA",
+            ];
+            let paths: &[&str] = &[
+                "/literal-paths/tail*",
+                "/literal-paths/dot.s*",
+                "/literal-paths/seg{x}",
+                "/literal-paths/open{",
+                "/literal-paths/{rest}*",
+                "/literal-paths/bare",
+                "/literal-paths/a%20b",
+                "/literal-paths/s%2Fd",
+                "/literal-paths/p%25q",
+                "/literal-paths/b%7Bc",
+                "/literal-paths/t%2A",
+                "/literal-paths/caf%C3%A9",
+                "/literal-paths/i%",
+                "/literal-paths/c%41",
+                "/literal-paths/cA",
+            ];
+            to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+        }
+        when the_paths_of_the_functions_are_excluded_in_other_spellings {
+            let excluded: &[&str] = &[
+                "/literal-paths/{_:tail\\x2A}",
+                "/literal-paths/{_:dot\\x2Es\\x2A}",
+                "/literal-paths/{_:seg\\x7Bx\\x7D}",
+                "/literal-paths/{_:open\\x7B}",
+                "/literal-paths/{_:\\x7Brest\\x7D\\x2A}",
+                "/literal-paths/bare",
+                "/literal-paths/a b",
+                "/literal-paths/s/d",
+                "/literal-paths/{_:s\\x2Fd}",
+                "/literal-paths/p%q",
+                "/literal-paths/b{c",
+                "/literal-paths/{_:b\\x7Bc}",
+                "/literal-paths/t*",
+                "/literal-paths/{_:t\\x2A}",
+                "/literal-paths/café",
+            ];
+            let paths: &[&str] = &[
+                "/literal-paths/tail*",
+                "/literal-paths/dot.s*",
+                "/literal-paths/seg{x}",
+                "/literal-paths/open{",
+                "/literal-paths/{rest}*",
+                "/literal-paths/bare",
+                "/literal-paths/a%20b",
+                "/literal-paths/s%2Fd",
+                "/literal-paths/p%25q",
+                "/literal-paths/b%7Bc",
+                "/literal-paths/t%2A",
+                "/literal-paths/caf%C3%A9",
+            ];
+            to are_those_of_the_function_of_each_path {
+                equal(function_answered(&[
+                    ("/literal-paths/tail*", "\"tail*\""),
+                    ("/literal-paths/dot.s*", "\"dot.s*\""),
+                    ("/literal-paths/seg{x}", "\"seg{x}\""),
+                    ("/literal-paths/open{", "\"open{\""),
+                    ("/literal-paths/{rest}*", "\"{rest}*\""),
+                    ("/literal-paths/bare", "\"bare\""),
+                    ("/literal-paths/a%20b", "\"a%20b\""),
+                    ("/literal-paths/s%2Fd", "\"s%2Fd\""),
+                    ("/literal-paths/p%25q", "\"p%25q\""),
+                    ("/literal-paths/b%7Bc", "\"b%7Bc\""),
+                    ("/literal-paths/t%2A", "\"t%2A\""),
+                    ("/literal-paths/caf%C3%A9", "\"caf%C3%A9\""),
+                ]))
+            }
         }
     }
 }

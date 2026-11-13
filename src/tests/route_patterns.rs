@@ -4,10 +4,11 @@
 //! The forms of [`Form`] are routes of one segment after a static `/p`, or of
 //! one static segment, whose name or text is taken from the characters that
 //! a path holds without percent-encoding ([`PATH_CHARACTERS`]) in three
-//! positions ([`spellings`]), the forms of a wildcard after a static segment
-//! and before each segment of [`After`], and a wildcard at the root. A path
-//! with a trailing slash after a static segment, a percent-encoded path and a
-//! route with `//` are outside these tables.
+//! positions ([`spellings`]), static segments whose texts hold
+//! percent-encoded octets ([`ENCODED_TEXTS`]), the forms of a wildcard after
+//! a static segment and before each segment of [`After`], and a wildcard at
+//! the root. A path with a trailing slash after a static segment and a route
+//! with `//` are outside these tables.
 //!
 //! The URLs that the Leptos router matches are read from the same app behind
 //! one route at `/{tail}*` that renders it ([`matched_by_leptos`]); the URLs
@@ -32,6 +33,10 @@ use std::sync::Arc;
 const PATH_CHARACTERS: [char; 17] = [
     '-', '.', '_', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@',
 ];
+
+/// Texts of static segments with percent-encoded octets, each in the
+/// canonical spelling of a path, outside which a page is not rendered.
+const ENCODED_TEXTS: [&str; 3] = ["a%20b", "caf%C3%A9", "a%2Fb"];
 
 /// What the page of a route renders.
 const PAGE: &str = "ROUTE-MARKER";
@@ -398,6 +403,10 @@ lets_expect! {
             let form = Form::Param("");
             to is_an_underscore { equal(vec!["/p/{_}".to_owned()]) }
         }
+        when the_route_is_a_static_segment_with_a_percent_encoded_space {
+            let form = Form::Static("a%20b");
+            to is_the_text_with_the_space { equal(vec!["/a b".to_owned()]) }
+        }
         when the_route_is_a_wildcard_with_an_empty_name {
             let form = Form::Wildcard("");
             to is_an_underscore_as_a_tail_match { equal(vec!["/p/{_}*".to_owned()]) }
@@ -449,6 +458,10 @@ lets_expect! {
         }
         when the_route_is_a_static_segment {
             let forms = texts().into_iter().map(Form::Static).collect::<Vec<_>>();
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when the_route_is_a_static_segment_with_percent_encoded_octets {
+            let forms = ENCODED_TEXTS.map(Form::Static).to_vec();
             to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
         }
         when the_route_is_a_wildcard_before_another_segment {

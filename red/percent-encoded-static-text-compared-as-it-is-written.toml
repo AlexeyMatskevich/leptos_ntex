@@ -1,0 +1,28 @@
+about = "NtexPattern::literal writes a part with %XX as it is written, which ntex-router compares with the percent-decoded segment of a request"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_triple_is_in_a_segment_after_another::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_triple_is_in_a_segment_before_another::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_triple_is_in_a_segment_before_a_trailing_slash::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_path_does_not_begin_with_a_slash::to_are_its_own_and_its_spellings_after_a_slash",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_octet_is_beyond_ascii::to_are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_octet_is_beyond_ascii::when_the_triple_is_in_a_segment_after_another::to_are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_octet_is_beyond_ascii::when_the_triple_is_in_a_segment_before_another::to_are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_octet_is_beyond_ascii::when_the_triple_is_in_a_segment_before_a_trailing_slash::to_are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_a_percent_encoded_octet_takes::when_the_octet_is_beyond_ascii::when_the_path_does_not_begin_with_a_slash::to_are_not_the_paths_around_its_spelling_with_an_encoded_percent_sign",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_percent_signs_takes::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_percent_signs_takes::when_the_triples_of_the_path_write_bytes_that_are_not_utf8::to_are_none",
+    "routes::pattern_specs::expect_the_text_with_which_ntex_router_compares_a_segment::to_has_the_byte_of_each_triple",
+    "routes::pattern_specs::expect_the_text_with_which_ntex_router_compares_a_segment::when_two_triples_write_a_character_beyond_ascii::to_has_that_character",
+    "routes::pattern_specs::expect_the_text_with_which_ntex_router_compares_a_segment::when_a_triple_writes_a_slash_with_lowercase_hex_digits::to_has_the_slash",
+    "routes::pattern_specs::expect_the_text_with_which_ntex_router_compares_a_segment::when_a_triple_writes_a_percent_sign::to_has_the_percent_sign_before_the_rest",
+    "routes::pattern_specs::expect_the_text_with_which_ntex_router_compares_a_segment::when_a_triple_writes_a_byte_that_begins_no_character::to_is_none",
+    "routes::pattern_specs::expect_the_text_with_which_ntex_router_compares_a_segment::when_the_triples_write_a_part_of_a_character::to_is_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    String::from_utf8(out).ok()\n"
+replace = "    drop(out);\n    Some(part.to_owned())\n"

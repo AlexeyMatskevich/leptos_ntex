@@ -1,0 +1,12 @@
+about = "an exclusion is compared with the pattern of the route of a server function, not with the path of the function"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_to_the_paths_of_server_functions::when_the_paths_of_the_functions_are_excluded_as_they_are_written::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_of_server_functions::when_the_paths_of_the_functions_are_excluded_in_other_spellings::to_are_those_of_the_function_of_each_path",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "            .filter(|path| !excluded.contains(path));\n"
+replace = "            .filter(|path| !excluded.contains(NtexPattern::literal(path).primary()));\n"

@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "            Piece::Text(text) if text.contains('{') || (at == last && text.ends_with('*')) => {\n"
-replace = "            Piece::Text(text) if !text.is_empty() || at == last => {\n"
+find = "                Some(text) if text.contains(['{', '/']) || (at == last && text.ends_with('*')) => {\n"
+replace = "                Some(text) if !text.is_empty() || at == last => {\n"

@@ -1,0 +1,12 @@
+about = "the path of a listing writes a static text with %XX as it is written, which ntex-router compares with the percent-decoded segment of a request"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_the_route_is_a_static_segment_with_a_percent_encoded_space::to_is_the_text_with_the_space",
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_static_segment_with_percent_encoded_octets::to_are_the_urls_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    String::from_utf8(out).ok()\n"
+replace = "    drop(out);\n    Some(part.to_owned())\n"

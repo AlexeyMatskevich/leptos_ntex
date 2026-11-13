@@ -1,0 +1,14 @@
+about = "NtexPattern::literals gives a route to each path rather than to each pattern"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_routes_of_the_paths_of_server_functions::to_are_one_route_at_the_path_first_in_byte_order",
+    "routes::pattern_specs::expect_the_routes_of_the_paths_of_server_functions::when_the_path_first_in_byte_order_comes_last::to_are_one_route_at_the_path_first_in_byte_order",
+    "routes::pattern_specs::expect_the_routes_of_the_paths_of_server_functions::when_the_paths_are_not_utf8_after_percent_decoding::to_are_one_route_at_the_path_first_in_byte_order",
+    "routes::pattern_specs::expect_the_routes_of_each_pair_of_paths_of_up_to_four_characters_of_hex_digits_and_percent_signs::to_are_one_for_each_pattern_at_the_path_first_in_byte_order",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            match at.entry(pattern.primary.clone()) {\n"
+replace = "            match at.entry(path.to_owned()) {\n"

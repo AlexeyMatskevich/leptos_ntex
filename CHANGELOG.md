@@ -291,6 +291,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   segment, and a `{` without its `}` there panicked the registration.
   Migration: pass as an argument of the function a value that its
   `endpoint` took as a parameter.
+- Write the path of a server function, `site_pkg_dir` and the text of a
+  static segment of a route into their patterns percent-decoded, as the
+  rustdoc of `NtexRouteListing::path` gives; server functions whose paths
+  have one pattern, `/api/a%41` and `/api/aA`, share the route of the path
+  first in byte order. In 0.8.0, the function of `endpoint = "a%20b"`
+  answered `/api/a%2520b` and not `/api/a%20b`.
+  Migration: name an excluded route of the app as `NtexRouteListing::path`
+  returns it, `/a b` for the route `/a%20b`; an exclusion still names a
+  server function by its path, `/api/a%20b`.
 
 ### Security
 
