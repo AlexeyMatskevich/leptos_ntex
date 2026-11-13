@@ -494,7 +494,8 @@ fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Vec<Report> {
                 error @ (StaticPolicyError::Storage(_)
                 | StaticPolicyError::AlreadyStarted
                 | StaticPolicyError::ConflictingPolicy
-                | StaticPolicyError::Render(_)),
+                | StaticPolicyError::Render(_)
+                | StaticPolicyError::UnlistedRoute),
             ..
         }) => Some(Report::Failed {
             path: path.clone(),

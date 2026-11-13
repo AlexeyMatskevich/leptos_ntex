@@ -126,9 +126,9 @@ pub use response::NtexServerResponse;
 ///
 /// The calls of `try_generate` into the application outside the render of a
 /// page run under one reactive Owner, in a scope for its call of the
-/// `additional_context` callback and in a scope for each static route, in
-/// which the paths of the route are resolved and the generation of each of
-/// them starts. When the scope of the call of the callback stops during that
+/// `additional_context` callback and in a scope for each static route whose
+/// paths it resolves, in which it resolves them and starts the generation of
+/// each of them. When the scope of the call of the callback stops during that
 /// call, `try_generate` resolves the paths of no route and lists each static
 /// route among its failures; a stop of that scope after the call stops no
 /// route. While `try_generate` runs, a stop of the scope of a route makes it

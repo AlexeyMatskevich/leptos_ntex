@@ -8,7 +8,7 @@
 use leptos::IntoView;
 use leptos_router::{
     ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode,
-    static_routes::RegenerationFn,
+    static_routes::{RegenerationFn, ResolvedStaticPath},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -341,7 +341,7 @@ pub(crate) struct Unlisted(pub(crate) String);
 /// The patterns of the listings of the route whose path is `segments`,
 /// one for each expansion of its optional parameters that has patterns, or
 /// [`Unlisted`] when none has them; `Ok` is never empty.
-pub(crate) fn listing_patterns(segments: Vec<PathSegment>) -> Result<Vec<NtexPattern>, Unlisted> {
+fn listing_patterns(segments: Vec<PathSegment>) -> Result<Vec<NtexPattern>, Unlisted> {
     let patterns: Vec<NtexPattern> = segments
         .expand_optionals()
         .iter()
@@ -351,6 +351,42 @@ pub(crate) fn listing_patterns(segments: Vec<PathSegment>) -> Result<Vec<NtexPat
         Err(Unlisted(format!("{segments:?}")))
     } else {
         Ok(patterns)
+    }
+}
+
+/// A route of the app with the patterns of its listings, which the walk
+/// lists and whose static paths `try_generate` resolves.
+pub(crate) struct ListedRoute {
+    route: RouteListing,
+    patterns: Vec<NtexPattern>,
+}
+
+impl ListedRoute {
+    /// `route` with the patterns of its listings, or [`Unlisted`] when it has
+    /// none.
+    pub(crate) fn of(route: RouteListing) -> Result<Self, Unlisted> {
+        let patterns = listing_patterns(route.path().to_vec())?;
+        Ok(Self { route, patterns })
+    }
+
+    /// The route.
+    pub(crate) fn route(&self) -> &RouteListing {
+        &self.route
+    }
+
+    /// The patterns of the listings of the route; never empty.
+    pub(crate) fn patterns(&self) -> &[NtexPattern] {
+        &self.patterns
+    }
+
+    /// The static paths that the prerendered parameters of the route resolve
+    /// to, or `None` when the route is not static.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the one place that resolves the static paths of a route"
+    )]
+    pub(crate) async fn into_static_paths(self) -> Option<Vec<ResolvedStaticPath>> {
+        self.route.into_static_paths().await
     }
 }
 
@@ -370,8 +406,8 @@ trait IntoRouteListing {
 
 impl IntoRouteListing for RouteListing {
     fn into_route_listing(self) -> Vec<Listed> {
-        let patterns = match listing_patterns(self.path().to_vec()) {
-            Ok(patterns) => patterns,
+        let listed = match ListedRoute::of(self) {
+            Ok(listed) => listed,
             Err(Unlisted(name)) => {
                 crate::diag::report(crate::diag::Level::Warn, || {
                     format!(
@@ -380,16 +416,18 @@ impl IntoRouteListing for RouteListing {
                          and the adapter writes a wildcard as the end of a pattern"
                     )
                 });
-                Vec::new()
+                return Vec::new();
             }
         };
-        patterns
-            .into_iter()
+        let route = listed.route();
+        listed
+            .patterns()
+            .iter()
             .map(|pattern| Listed {
-                pattern,
-                mode: self.mode().clone(),
-                methods: self.methods().collect(),
-                regenerate: self.regenerate().into(),
+                pattern: pattern.clone(),
+                mode: route.mode().clone(),
+                methods: route.methods().collect(),
+                regenerate: route.regenerate().into(),
                 exclude: false,
             })
             .collect()
@@ -612,7 +650,7 @@ where
 }
 
 /// Like [`generate_route_list`] but also returns a [`StaticRouteGenerator`]
-/// for building prerendered HTML files for every [`SsrMode::Static`] route.
+/// for building prerendered HTML files for [`SsrMode::Static`] routes.
 pub fn generate_route_list_with_ssg<IV>(
     app_fn: impl Fn() -> IV + 'static + Send + Clone,
 ) -> (Vec<NtexRouteListing>, StaticRouteGenerator)
@@ -640,8 +678,8 @@ where
 /// Exclusions affect only the returned route **listings** (which paths get
 /// registered as handlers): an excluded path is marked `exclude` so you can
 /// mount a custom handler there. They do **not** narrow the
-/// [`StaticRouteGenerator`]: it still prerenders every
-/// `SsrMode::Static` route, including excluded ones. This mirrors the
+/// [`StaticRouteGenerator`]: it prerenders excluded `SsrMode::Static`
+/// routes too. This mirrors the
 /// reference `leptos_axum`/`leptos_actix` adapters; build the generator from a
 /// filtered app if you need SSG to skip a route.
 pub fn generate_route_list_with_exclusions_and_ssg<IV>(
@@ -917,4 +955,4 @@ mod path_event_specs;
 
 #[cfg(test)]
 #[path = "routes/pattern_specs.rs"]
-mod pattern_specs;
+pub(crate) mod pattern_specs;

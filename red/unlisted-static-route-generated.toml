@@ -1,0 +1,11 @@
+about = "try_generate resolves the paths of a static route without a listing and renders its pages"
+spec = "src/tests/static_route_forms.rs"
+target = "lib"
+fails = [
+    "tests::static_route_forms::expect_the_static_routes_whose_generation_disagrees_with_their_listings::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        let patterns = listing_patterns(route.path().to_vec())?;\n"
+replace = "        let patterns = listing_patterns(route.path().to_vec()).unwrap_or_default();\n"

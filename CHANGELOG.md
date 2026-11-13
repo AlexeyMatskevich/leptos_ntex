@@ -300,6 +300,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: name an excluded route of the app as `NtexRouteListing::path`
   returns it, `/a b` for the route `/a%20b`; an exclusion still names a
   server function by its path, `/api/a%20b`.
+- List a static route whose path has a required parameter, or a static
+  segment with a text, after a wildcard among the failures of
+  `StaticRouteGenerator::try_generate`, with the new variant
+  `StaticPolicyError::UnlistedRoute`, as the rustdoc of `try_generate` gives.
+  In 0.8.0, `try_generate` called the `prerender_params` of such a route and
+  rendered the paths that they resolved to.
 
 ### Security
 

@@ -903,8 +903,8 @@ enum GenerationStart {
     Started(Option<StaticRoutePolicy>),
 }
 
-/// Allows generating prerendered static HTML for every [`SsrMode::Static`](leptos_router::SsrMode)
-/// route in the application.
+/// Allows generating prerendered static HTML for the [`SsrMode::Static`](leptos_router::SsrMode)
+/// routes of the application, as [`try_generate`](Self::try_generate) gives.
 ///
 /// Produced by [`generate_route_list_with_ssg`](crate::generate_route_list_with_ssg).
 /// To regenerate the pages for which the documentation of
@@ -1097,14 +1097,25 @@ impl StaticRouteGenerator {
                             if route.static_route().is_none() {
                                 continue;
                             }
-                            let regenerate = route.regenerate().to_vec();
-                            let template = route.path().to_vec();
+                            let listed = match crate::routes::ListedRoute::of(route) {
+                                Ok(listed) => listed,
+                                Err(crate::routes::Unlisted(name)) => {
+                                    failures.push((name, StaticPolicyError::UnlistedRoute));
+                                    continue;
+                                }
+                            };
+                            let regenerate = listed.route().regenerate().to_vec();
+                            let names: Vec<String> = listed
+                                .patterns()
+                                .iter()
+                                .map(|pattern| pattern.primary().to_owned())
+                                .collect();
                             // The paths of the route are resolved, and its
                             // pages started, in a branch of the life, which a
                             // panic there stops alone.
                             let route_life = life.branch();
                             let resolved = match context {
-                                Ok(()) => route_life.work(route.into_static_paths()).await,
+                                Ok(()) => route_life.work(listed.into_static_paths()).await,
                                 Err(cause) => Err(cause),
                             };
                             let paths = match resolved {
@@ -1112,13 +1123,6 @@ impl StaticRouteGenerator {
                                 Ok(None) => continue,
                                 Err(cause) => {
                                     let error = paths_stopped(cause);
-                                    let names = match crate::routes::listing_patterns(template) {
-                                        Ok(patterns) => patterns
-                                            .iter()
-                                            .map(|pattern| pattern.primary().to_owned())
-                                            .collect(),
-                                        Err(crate::routes::Unlisted(name)) => vec![name],
-                                    };
                                     failures.extend(
                                         names.into_iter().map(|name| (name, error.clone())),
                                     );
@@ -1219,7 +1223,9 @@ impl StaticRouteGenerator {
     }
 
     /// Renders the static paths that the prerendered parameters of each static
-    /// route resolve to into the site root and returns typed partial failures.
+    /// route resolve to into the site root and returns typed partial failures;
+    /// a route that [`StaticPolicyError::UnlistedRoute`] describes has no paths
+    /// resolved.
     ///
     /// The pages of these paths that are already stored are rendered again
     /// too. When the render of a page of a route that declares regeneration
@@ -1266,8 +1272,11 @@ impl StaticRouteGenerator {
     /// # Errors
     ///
     /// Returns [`StaticGenerationError`] when one or more paths have an error;
-    /// its [`failures`](StaticGenerationError::failures) lists them. A
-    /// resolved path that cannot name the file of a static page, such as one
+    /// its [`failures`](StaticGenerationError::failures) lists them. A static
+    /// route whose path has a required parameter, or a static segment with a
+    /// text, after a wildcard is listed with
+    /// [`StaticPolicyError::UnlistedRoute`], and its `prerender_params` are
+    /// not called. A resolved path that cannot name the file of a static page, such as one
     /// whose last segment is `index`, is listed without being rendered or
     /// published; its error does not say what makes the path invalid. A
     /// resolved path for which the lookup of the names of its page file below

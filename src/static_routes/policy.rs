@@ -113,6 +113,10 @@ pub enum StaticPolicyError {
     ConflictingPolicy,
     /// Rendering or runtime execution failed.
     Render(String),
+    /// The adapter writes no listing for the path of the static route: it
+    /// has a required parameter, or a static segment with a text, after a
+    /// wildcard. The paths of the route are not resolved.
+    UnlistedRoute,
 }
 
 impl StaticPolicyError {
@@ -122,7 +126,10 @@ impl StaticPolicyError {
         match self {
             Self::Storage(error) => error.is_capacity(),
             Self::WorkCapacity { .. } => true,
-            Self::AlreadyStarted | Self::ConflictingPolicy | Self::Render(_) => false,
+            Self::AlreadyStarted
+            | Self::ConflictingPolicy
+            | Self::Render(_)
+            | Self::UnlistedRoute => false,
         }
     }
 }
@@ -136,6 +143,10 @@ impl fmt::Display for StaticPolicyError {
             Self::AlreadyStarted => f.write_str("static runtime has already started"),
             Self::ConflictingPolicy => f.write_str("static runtime already has a different policy"),
             Self::Render(error) => f.write_str(error),
+            Self::UnlistedRoute => f.write_str(
+                "the adapter writes no listing for the route path: it has a required parameter, \
+                 or a static segment with a text, after a wildcard",
+            ),
         }
     }
 }

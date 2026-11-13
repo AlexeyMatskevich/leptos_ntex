@@ -17,9 +17,6 @@
 //!   only static routes.
 //! - A request in a scope of the calls of `try_generate` into the
 //!   application: these scopes exist only while `try_generate` runs.
-//! - [`Scope::ContextOfTryGenerateWithAnUnlistedRoute`]: a task that the
-//!   callback spawns does not stop the resolution of the paths of a route, as
-//!   [`Scope::ContextOfTryGenerate`] shows.
 //!
 //! A second subject is a panic of the application code of each scope of
 //! static generation above itself, [`Origin::ThePlaceItself`]. Pruned for
@@ -97,7 +94,6 @@ use super::*;
 use crate::owner::{Boundary, journal::reports_of};
 use crate::register_leptos_routes;
 use leptos_router::static_routes::StaticParamsMap;
-use leptos_router::{StaticSegment, WildcardSegment};
 use lets_expect::*;
 use ntex::web::{App as NtexApp, test};
 use server_fn::server::Server;
@@ -125,9 +121,6 @@ enum Scope {
     /// a static route with an optional parameter, whose paths are then not
     /// resolved.
     ContextOfTryGenerate,
-    /// The same call, for an app whose only route is the static route
-    /// `/u/*rest/edit`, which has no listing.
-    ContextOfTryGenerateWithAnUnlistedRoute,
     /// The `prerender_params` of a static route, for `try_generate`, which
     /// resolve one path and spawn the task, which panics once the page of
     /// that path renders.
@@ -388,22 +381,6 @@ fn ContextAppWithAnOptionalParameter() -> impl IntoView {
     }
 }
 
-/// The app of [`Scope::ContextOfTryGenerateWithAnUnlistedRoute`].
-#[component]
-fn ContextAppWithAnUnlistedRoute() -> impl IntoView {
-    view! {
-        <Router>
-            <Routes fallback=|| "missing">
-                <Route
-                    path=(StaticSegment("u"), WildcardSegment("rest"), StaticSegment("edit"))
-                    ssr=SsrMode::Static(StaticRoute::new())
-                    view=|| "u"
-                />
-            </Routes>
-        </Router>
-    }
-}
-
 /// The wait for the entry of a row: a quarter of the step deadline, so
 /// that an entry that does not end leaves the run within its limit.
 fn wait() -> Duration {
@@ -490,9 +467,6 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
                 view! { <ContextAppWithAnOptionalParameter /> }.into_any()
             }
             Scope::ContextOfTryGenerate => view! { <ContextApp /> }.into_any(),
-            Scope::ContextOfTryGenerateWithAnUnlistedRoute => {
-                view! { <ContextAppWithAnUnlistedRoute /> }.into_any()
-            }
             Scope::RouteOfTryGenerateWhileItsPageRenders
             | Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders => view! {
                 <RenderingParamsApp origin payload=panicking.clone() rendering=rendering.clone() />
@@ -512,7 +486,7 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
             }
         };
         let (routes, generator) = match scope {
-            Scope::ContextOfTryGenerate | Scope::ContextOfTryGenerateWithAnUnlistedRoute => {
+            Scope::ContextOfTryGenerate => {
                 crate::generate_route_list_with_exclusions_and_ssg_and_context(
                     app_fn.clone(),
                     None,
@@ -521,10 +495,7 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
             }
             _ => crate::generate_route_list_with_ssg(app_fn.clone()),
         };
-        if matches!(
-            scope,
-            Scope::ContextOfTryGenerate | Scope::ContextOfTryGenerateWithAnUnlistedRoute
-        ) {
+        if matches!(scope, Scope::ContextOfTryGenerate) {
             *armed.lock().unwrap() = Some(armed_payload);
         }
         let generator = if matches!(
@@ -566,7 +537,6 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
             Scope::StaticPageOfTryGenerate
             | Scope::CallsOfTryGenerate
             | Scope::ContextOfTryGenerate
-            | Scope::ContextOfTryGenerateWithAnUnlistedRoute
             | Scope::RouteOfTryGenerateWhileItsPageRenders
             | Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders => {
                 ended_within(generation_of(generator, &options)).await
@@ -623,13 +593,6 @@ const RENDER_OF_S: (&str, &str) = ("/s", "application code panicked while render
 
 /// The failure of the route `/g/:slug`, whose paths were not resolved.
 const PATHS_OF_G: (&str, &str) = ("/g/{slug}", NOT_RESOLVED);
-
-/// The failure of the route `/u/*rest/edit`, which has no listing, named
-/// by the segments of its path.
-const PATHS_OF_U: (&str, &str) = (
-    r#"[Static(""), Static("u"), Splat("rest"), Static("edit")]"#,
-    NOT_RESOLVED,
-);
 
 /// The failure of the path `/h/x`, whose generation `try_generate` did not
 /// wait for.
@@ -765,12 +728,6 @@ lets_expect! {
                     ended: generated(0, &[("/c", NOT_RESOLVED), ("/o", NOT_RESOLVED), ("/o/{slug}", NOT_RESOLVED)]),
                     reports: vec![Boundary::Life],
                 })
-            }
-        }
-        when it_is_the_context_callback_of_try_generate_for_an_app_whose_only_route_has_no_listing {
-            let scope = Scope::ContextOfTryGenerateWithAnUnlistedRoute;
-            to lists_the_route_by_the_segments_of_its_path_among_the_failures_and_is_reported_once_by_the_life_of_the_call {
-                equal(Outcome { ended: generated(0, &[PATHS_OF_U]), reports: vec![Boundary::Life] })
             }
         }
     }

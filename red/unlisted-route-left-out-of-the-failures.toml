@@ -1,11 +1,11 @@
 about = "try_generate lists no failure for a static route without a listing whose paths it did not resolve"
-spec = "src/tests/task_panic_scope.rs"
+spec = "src/tests/static_route_forms.rs"
 target = "lib"
 fails = [
-    "tests::task_panic_scope::expect_a_panic_of_the_application_code_of_a_scope_of_static_generation_itself::when_it_is_the_context_callback_of_try_generate_for_an_app_whose_only_route_has_no_listing::to_lists_the_route_by_the_segments_of_its_path_among_the_failures_and_is_reported_once_by_the_life_of_the_call",
+    "tests::static_route_forms::expect_the_static_routes_whose_generation_disagrees_with_their_listings::to_are_none",
 ]
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                                        Err(crate::routes::Unlisted(name)) => vec![name],\n"
-replace = "                                        Err(crate::routes::Unlisted(_)) => Vec::new(),\n"
+find = "                                    failures.push((name, StaticPolicyError::UnlistedRoute));\n"
+replace = "                                    let _ = name;\n"

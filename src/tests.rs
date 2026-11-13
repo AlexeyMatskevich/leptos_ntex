@@ -787,6 +787,7 @@ mod response_options;
 mod route_patterns;
 mod route_walks;
 mod server_fn_http;
+mod static_route_forms;
 mod static_routes;
 mod system_lifetime;
 mod task_ownership;

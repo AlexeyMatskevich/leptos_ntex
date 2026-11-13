@@ -329,11 +329,11 @@ lets_expect! {
 }
 
 /// A segment of the route paths of [`disagreements`].
-type Segment = Arc<dyn PossibleRouteMatch + Send + Sync>;
+pub(crate) type Segment = Arc<dyn PossibleRouteMatch + Send + Sync>;
 
 /// The segments before the wildcard of a route of [`disagreements`]: none,
 /// a static segment, a parameter and an optional parameter.
-fn prefixes() -> Vec<Segment> {
+pub(crate) fn prefixes() -> Vec<Segment> {
     vec![
         Arc::new(()),
         Arc::new(StaticSegment("a")),
@@ -356,7 +356,7 @@ fn followers() -> Vec<Segment> {
 }
 
 /// Each sequence of at most two of [`followers`], as a pair padded with `()`.
-fn sequences() -> Vec<(Segment, Segment)> {
+pub(crate) fn sequences() -> Vec<(Segment, Segment)> {
     let unit = || Arc::new(()) as Segment;
     let pairs = followers().into_iter().flat_map(|first| {
         followers()
