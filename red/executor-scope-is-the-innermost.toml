@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/request.rs"
-find = "                .iter()\n                .find_map(Weak::upgrade)\n                .map(|scope| ScopeId(scope.id))\n"
-replace = "                .iter()\n                .rev()\n                .find_map(Weak::upgrade)\n                .map(|scope| ScopeId(scope.id))\n"
+find = "                .iter()\n                .find_map(Weak::upgrade)\n                .map(|scope| scope.id)\n"
+replace = "                .iter()\n                .rev()\n                .find_map(Weak::upgrade)\n                .map(|scope| scope.id)\n"

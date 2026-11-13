@@ -1,0 +1,14 @@
+about = "the identity of a scope has to fit 32 bits, so opening a scope after 2^32 openings panics"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_a_request_scope_opened_inside_another::when_the_process_has_opened_more_scopes_than_32_bits_count::to_opens",
+    "request::scope_specs::expect_a_request_scope_opened_inside_another::when_the_process_has_opened_more_scopes_than_32_bits_count::to_has_an_identity_of_its_own",
+    "request::scope_specs::expect_a_request_scope_opened_inside_another::when_the_process_has_opened_more_scopes_than_32_bits_count::to_lets_its_request_read_its_own_path",
+    "request::scope_specs::expect_a_request_scope_opened_inside_another::when_the_process_has_opened_more_scopes_than_32_bits_count::to_closes_its_request_when_it_closes",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    let id = ScopeId(NEXT_SCOPE.fetch_add(1, Ordering::Relaxed));\n"
+replace = "    let id = ScopeId(u64::from(\n        u32::try_from(NEXT_SCOPE.fetch_add(1, Ordering::Relaxed))\n            .expect(\"request scope identifiers exhausted\"),\n    ));\n"

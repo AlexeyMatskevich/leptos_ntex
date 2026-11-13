@@ -11,7 +11,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc, Weak as SyncWeak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll},
     thread::{self, ThreadId},
@@ -21,7 +21,9 @@ thread_local! {
     // Weak entries never own native requests during TLS destruction.
     static SCOPES: RefCell<Vec<Weak<Registry>>> = const { RefCell::new(Vec::new()) };
 }
-static NEXT_SCOPE: AtomicUsize = AtomicUsize::new(1);
+/// The identity of the next scope: 64 bits wide on every target, as the keys
+/// of lives in [`crate::owner`] are.
+static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
 
 /// A request cannot be created or accessed in the current execution scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,7 +110,7 @@ impl Request {
         req: &HttpRequest,
     ) -> Result<(Self, ScopeOfLives), RequestAccessError> {
         let registry = match scope {
-            Some(scope) => registry(scope.0).ok_or(RequestAccessError::Closed)?,
+            Some(scope) => registry(scope).ok_or(RequestAccessError::Closed)?,
             None => current_registry().ok_or(RequestAccessError::MissingScope)?,
         };
         let mut entries = registry.entries.borrow_mut();
@@ -178,21 +180,21 @@ impl Request {
 impl Request {
     /// The scope this request is registered in.
     pub(crate) fn scope(&self) -> ScopeId {
-        ScopeId(self.0.scope)
+        self.0.scope
     }
 }
 
 impl fmt::Debug for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Request")
-            .field("scope", &self.0.scope)
+            .field("scope", &self.0.scope.0)
             .field("origin", &self.0.origin)
             .finish_non_exhaustive()
     }
 }
 
 struct Token {
-    scope: usize,
+    scope: ScopeId,
     id: usize,
     origin: ThreadId,
     wake: Arc<RetirementWake>,
@@ -221,7 +223,7 @@ struct Entry {
     token: SyncWeak<Token>,
 }
 struct Registry {
-    id: usize,
+    id: ScopeId,
     /// The key from which [`Request::try_new_in`] searches the key of the
     /// next entry.
     next: Cell<usize>,
@@ -259,7 +261,7 @@ fn current_registry() -> Option<Rc<Registry>> {
         .ok()
         .flatten()
 }
-fn registry(id: usize) -> Option<Rc<Registry>> {
+fn registry(id: ScopeId) -> Option<Rc<Registry>> {
     SCOPES
         .try_with(|scopes| {
             scopes
@@ -274,7 +276,7 @@ fn registry(id: usize) -> Option<Rc<Registry>> {
 
 /// The identity of one [`RequestScope`], unique in the process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ScopeId(usize);
+pub(crate) struct ScopeId(u64);
 
 /// A request scope as a life of the adapter that belongs to it holds it:
 /// its identity, and the [`Teardown`] with which it closed, which
@@ -290,7 +292,7 @@ pub(crate) struct ScopeOfLives {
 impl ScopeOfLives {
     fn of(registry: &Registry) -> Self {
         Self {
-            id: ScopeId(registry.id),
+            id: registry.id,
             teardown: registry.teardown.clone(),
         }
     }
@@ -372,7 +374,7 @@ pub(crate) fn executor_scope() -> Result<ScopeId, RequestAccessError> {
                 .borrow()
                 .iter()
                 .find_map(Weak::upgrade)
-                .map(|scope| ScopeId(scope.id))
+                .map(|scope| scope.id)
         })
         .ok()
         .flatten()
@@ -393,7 +395,7 @@ pub(crate) fn bind_to_scope(
     scope: ScopeId,
     bound: SyncWeak<dyn ScopeBound>,
 ) -> Result<(), RequestAccessError> {
-    let registry = registry(scope.0).ok_or(RequestAccessError::Closed)?;
+    let registry = registry(scope).ok_or(RequestAccessError::Closed)?;
     let mut values = registry.bound.borrow_mut();
     if !values.iter().any(|value| value.ptr_eq(&bound)) {
         values.push(bound);
@@ -636,7 +638,7 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
             .retain(|scope| scope.as_ptr() != Rc::as_ptr(registry))
     });
     registry.wake.waker.take();
-    let scope = ScopeId(registry.id);
+    let scope = registry.id;
     let bound = std::mem::take(&mut *registry.bound.borrow_mut());
     let entries = std::mem::take(&mut *registry.entries.borrow_mut());
     let mut steps: Vec<Box<dyn FnOnce()>> = bound
@@ -793,17 +795,7 @@ impl RequestScope {
 
 /// Opens a scope on this thread, making it current until it is closed.
 fn open() -> Rc<Registry> {
-    let mut current = NEXT_SCOPE.load(Ordering::Relaxed);
-    let id = loop {
-        let next = current
-            .checked_add(1)
-            .expect("request scope identifiers exhausted");
-        match NEXT_SCOPE.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
-        {
-            Ok(id) => break id,
-            Err(actual) => current = actual,
-        }
-    };
+    let id = ScopeId(NEXT_SCOPE.fetch_add(1, Ordering::Relaxed));
     let registry = Rc::new(Registry {
         id,
         next: Cell::new(0),
@@ -827,7 +819,7 @@ fn open() -> Rc<Registry> {
 impl RequestScope {
     /// The identity of this scope.
     pub(crate) fn id(&self) -> ScopeId {
-        ScopeId(self.registry.id)
+        self.registry.id
     }
 
     /// This scope as a life of the adapter that belongs to it holds it.
@@ -843,7 +835,7 @@ impl Default for RequestScope {
 impl fmt::Debug for RequestScope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RequestScope")
-            .field("id", &self.registry.id)
+            .field("id", &self.registry.id.0)
             .finish_non_exhaustive()
     }
 }

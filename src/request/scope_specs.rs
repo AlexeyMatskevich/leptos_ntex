@@ -33,7 +33,7 @@ fn executor_scope_among(scopes: Scopes) -> Result<&'static str, RequestAccessErr
         drop(outer.take());
     }
     let found = executor_scope()?;
-    let id = |scope: &Option<RequestScope>| scope.as_ref().map(|scope| ScopeId(scope.registry.id));
+    let id = |scope: &Option<RequestScope>| scope.as_ref().map(|scope| scope.registry.id);
     Ok(if Some(found) == id(&outer) {
         "outer"
     } else if Some(found) == id(&inner) {
@@ -115,10 +115,8 @@ fn told_when_the_scope_closes(binding: Binding) -> Told {
     let recorder = Recorder::new(false);
     let panicking = Recorder::new(true);
     let scope = match binding {
-        Binding::ToANestedScope => ScopeId(inner.registry.id),
-        Binding::Once | Binding::Twice | Binding::AfterAPanickingValue => {
-            ScopeId(outer.registry.id)
-        }
+        Binding::ToANestedScope => inner.registry.id,
+        Binding::Once | Binding::Twice | Binding::AfterAPanickingValue => outer.registry.id,
     };
     if let Binding::AfterAPanickingValue = binding {
         bind_to_scope(scope, weak(&panicking)).unwrap();
@@ -792,7 +790,7 @@ fn entries_after_a_drop_elsewhere(next: Next) -> usize {
                 let request =
                     Request::try_new(&ntex::web::test::TestRequest::get().to_http_request())
                         .unwrap();
-                let entries = || registry(scope.0).unwrap().entries.borrow().len();
+                let entries = || registry(scope).unwrap().entries.borrow().len();
                 assert_eq!(entries(), 1, "the request is registered in the scope");
                 on_a_thread(Box::new(move || drop(request)));
                 yield_once().await;
@@ -1183,7 +1181,7 @@ const EACH_ENDED: [Reborn; 12] = [
 /// Binds a value to a scope that has closed.
 fn bound_to_a_closed_scope() -> Result<(), RequestAccessError> {
     let scope = RequestScope::new();
-    let id = ScopeId(scope.registry.id);
+    let id = scope.registry.id;
     drop(scope);
     bind_to_scope(id, weak(&Recorder::new(false)))
 }
@@ -1294,6 +1292,68 @@ fn after_a_registration(next: NextKey, held: Held) -> AfterARegistration {
         after_the_held_request_dropped,
         next,
         collected: scope.collect(),
+    }
+}
+
+/// How many scopes the process has opened before a scope opens.
+#[derive(Clone, Copy, Debug)]
+enum Openings {
+    /// As many as the process has opened so far.
+    SoFar,
+    /// At least `2^32`, more than an identity of 32 bits counts.
+    MoreThanThirtyTwoBitsCount,
+}
+
+/// Opens a scope on this thread, a panic of the opening caught as
+/// [`Failure::Panicked`] without output.
+fn opened() -> Result<RequestScope, Failure> {
+    crate::tests::support::panics::quiet(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(RequestScope::new))
+    })
+    .map_err(|_| Failure::Panicked)
+}
+
+/// What a scope opened inside another, in which `/a` is registered, does.
+#[derive(Debug, PartialEq)]
+struct AfterAnOpening {
+    /// Whether the scope opened.
+    opened: Result<(), Failure>,
+    /// Whether its identity differs from that of the other scope.
+    told_apart: Result<bool, Failure>,
+    /// What `/b`, registered in it, reads while it is open.
+    registered: Result<String, Failure>,
+    /// What `/b` reads after the scope closed.
+    after_it_closed: Result<String, Failure>,
+    /// What `/a` reads after the scope closed.
+    held: Result<String, Failure>,
+}
+
+/// What a scope opened inside another does after the process made
+/// `openings`.
+fn opened_after(openings: Openings) -> AfterAnOpening {
+    let other = opened();
+    let held = registered("/a");
+    if let Openings::MoreThanThirtyTwoBitsCount = openings {
+        // Only forward: the leaves of this binary share the counter.
+        NEXT_SCOPE.fetch_max(1_u64 << 32, Ordering::Relaxed);
+    }
+    let scope = opened();
+    let told_apart = match (&other, &scope) {
+        (Ok(other), Ok(scope)) => Ok(other.id() != scope.id()),
+        (Err(failure), _) | (_, Err(failure)) => Err(*failure),
+    };
+    let request = match &scope {
+        Ok(_) => registered("/b"),
+        Err(failure) => Err(*failure),
+    };
+    let registered = path_of(&request);
+    let opened = scope.map(drop);
+    AfterAnOpening {
+        opened,
+        told_apart,
+        registered,
+        after_it_closed: path_of(&request),
+        held: path_of(&held),
     }
 }
 
@@ -1709,6 +1769,23 @@ lets_expect! {
                 to leaves_the_request_dropped_elsewhere_to_the_collection { have(collected) equal(1) }
                 to lets_the_next_request_read_its_own_path { have(next) equal(Ok("/c".to_owned())) }
             }
+        }
+    }
+
+    expect(opened_after(openings)) as a_request_scope_opened_inside_another {
+        let openings = Openings::SoFar;
+        to opens { have(opened) equal(Ok(())) }
+        to has_an_identity_of_its_own { have(told_apart) equal(Ok(true)) }
+        to lets_its_request_read_its_own_path { have(registered) equal(Ok("/b".to_owned())) }
+        to closes_its_request_when_it_closes { have(after_it_closed) equal(Err(Failure::Refused(RequestAccessError::Closed))) }
+        to leaves_the_request_of_the_other_scope_reading_its_own_path { have(held) equal(Ok("/a".to_owned())) }
+        when the_process_has_opened_more_scopes_than_32_bits_count {
+            let openings = Openings::MoreThanThirtyTwoBitsCount;
+            to opens { have(opened) equal(Ok(())) }
+            to has_an_identity_of_its_own { have(told_apart) equal(Ok(true)) }
+            to lets_its_request_read_its_own_path { have(registered) equal(Ok("/b".to_owned())) }
+            to closes_its_request_when_it_closes { have(after_it_closed) equal(Err(Failure::Refused(RequestAccessError::Closed))) }
+            to leaves_the_request_of_the_other_scope_reading_its_own_path { have(held) equal(Ok("/a".to_owned())) }
         }
     }
 }
