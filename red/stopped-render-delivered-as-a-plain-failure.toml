@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "    Failure::stopped(\n        StaticPolicyError::Render(format!(\"{cause} while rendering {}\", route.as_str())),\n        cause,\n    )\n"
-replace = "    Failure::from(StaticPolicyError::Render(format!(\n        \"{cause} while rendering {}\",\n        route.as_str()\n    )))\n"
+find = "    Failure::stopped(\n        StaticPolicyError::stopped(cause, || {\n            format!(\n                \"application code panicked while rendering {}\",\n                route.as_str()\n            )\n        }),\n        cause,\n    )\n"
+replace = "    Failure::from(StaticPolicyError::stopped(cause, || {\n        format!(\n            \"application code panicked while rendering {}\",\n            route.as_str()\n        )\n    }))\n"

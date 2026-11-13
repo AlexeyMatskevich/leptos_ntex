@@ -1,0 +1,11 @@
+about = "a resolved static path that cannot name the file of a page is refused with StaticPolicyError::Render"
+spec = "src/static_routes/report_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::report_specs::expect_a_path_that_is_never_admitted::to_fails_as_an_invalid_path",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            NotAdmitted::InvalidPath => StaticPolicyError::InvalidPath,\n"
+replace = "            NotAdmitted::InvalidPath => {\n                StaticPolicyError::Render(\"invalid static route path\".to_owned())\n            }\n"

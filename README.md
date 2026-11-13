@@ -448,8 +448,9 @@ answer a path whose last segment is `index`, which would share the file of the
 path that ends with `/`, or a path with a segment ending in `.html` before its
 last segment, which would need a directory at the name of the file of another
 page, with `404` without rendering it; `try_generate` returns such a resolved
-path among its failures without publishing it, with an error that does not say
-what makes the path invalid. `file_and_error_handler`,
+path among its failures without publishing it, with
+`StaticPolicyError::InvalidPath`, an error that does not say what makes the
+path invalid. `file_and_error_handler`,
 `file_and_error_handler_with_context` and `site_pkg_dir_service` find no file
 to serve at a path whose file has a metadata record under its name in the
 metadata directory beside it, as `/x.html` and `/x/index.html` of the

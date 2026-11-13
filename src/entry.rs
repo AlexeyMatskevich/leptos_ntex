@@ -591,19 +591,10 @@ pub(crate) fn work_without_scope(error: &RequestAccessError) {
 #[derive(Debug)]
 pub(crate) enum NotEntered {
     /// The route of the page is not a target of a request.
-    Target(crate::synthetic::InvalidTarget),
+    Target,
     /// The request could not be registered in the scope that owns the
     /// render.
     Scope(RequestAccessError),
-}
-
-impl std::fmt::Display for NotEntered {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Target(target) => target.fmt(f),
-            Self::Scope(error) => error.fmt(f),
-        }
-    }
 }
 
 /// The request that a static render of `route` observes, which
@@ -626,7 +617,8 @@ pub(crate) fn enter_synthetic(
     owner: ScopeId,
     route: &RoutePath,
 ) -> Result<(Request, ScopeOfLives, crate::render::PageUrl), NotEntered> {
-    let synthetic = crate::synthetic::static_render_request(route).map_err(NotEntered::Target)?;
+    let synthetic =
+        crate::synthetic::static_render_request(route).map_err(|_| NotEntered::Target)?;
     let url = crate::render::PageUrl::new(route, synthetic.query_string());
     let (request, scope) =
         Request::try_new_in(Some(owner), &synthetic).map_err(NotEntered::Scope)?;

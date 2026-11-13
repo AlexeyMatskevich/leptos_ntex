@@ -1,0 +1,11 @@
+about = "a static render whose route is not the target of a request fails with StaticPolicyError::Render"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_the_error_of_a_render_whose_request_was_not_entered::when_the_route_is_not_the_target_of_a_request::to_is_an_invalid_path",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            crate::entry::NotEntered::Target => Self::InvalidPath,\n"
+replace = "            crate::entry::NotEntered::Target => Self::Render(\"the route is not a URI\".to_owned()),\n"

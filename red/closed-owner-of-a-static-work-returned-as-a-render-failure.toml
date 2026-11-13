@@ -1,0 +1,14 @@
+about = "the callers still waiting on a static work whose request scope closed get a text as StaticPolicyError::Render"
+spec = "src/static_routes/work_cell_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work::specs::expect_the_error_of_a_work_for_the_callers_that_wait_when_it_ends::to_is_the_close_of_the_request_scope_when_its_owner_closed_and_a_render_failure_otherwise",
+    "static_routes::work::specs::expect_a_static_work::when_fresh::when_the_owner_scope_closes::to_answers_the_creator_with_an_error",
+    "static_routes::work::specs::expect_a_static_work::when_rendering::when_the_owner_scope_closes::to_answers_the_creator_with_an_error",
+    "static_routes::work::specs::expect_a_static_work::when_awaiting_a_slot_for_startup::when_the_owner_scope_closes::to_answers_the_creator_with_an_error",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "            Self::OwnerStopped => StaticPolicyError::Request(RequestAccessError::Closed),\n"
+replace = "            Self::OwnerStopped => render(\"static generation ended with the request scope that ran it\"),\n"

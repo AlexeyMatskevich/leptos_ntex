@@ -5,5 +5,5 @@ fails = ["static_routes::report_specs::expect_a_path_that_is_never_admitted::to_
 
 [[edit]]
 file = "src/static_routes/work.rs"
-find = "        NotAdmitted::InvalidPath => Some(Report::Failed {\n            path: path.clone(),\n            error: invalid_path(),\n        }),\n"
+find = "        NotAdmitted::InvalidPath => Some(Report::Failed {\n            path: path.clone(),\n            error: StaticPolicyError::InvalidPath,\n        }),\n"
 replace = "        NotAdmitted::InvalidPath => None,\n"

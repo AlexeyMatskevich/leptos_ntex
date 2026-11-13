@@ -1,0 +1,12 @@
+about = "a static caller refused for a missing request scope gets the text of the scope error as StaticPolicyError::Render"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_cache_misses_without_a_request_scope::to_are_each_refused_for_the_missing_scope",
+    "static_routes::work_owner_specs::expect_cache_misses_without_a_request_scope_while_a_work_pool_is_used_up::to_are_each_refused_for_the_missing_scope",
+]
+
+[[edit]]
+file = "src/static_routes/work.rs"
+find = "                crate::entry::work_without_scope(&error);\n                StaticPolicyError::Request(error)\n"
+replace = "                crate::entry::work_without_scope(&error);\n                StaticPolicyError::Render(error.to_string())\n"

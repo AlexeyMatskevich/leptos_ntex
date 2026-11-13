@@ -1,0 +1,13 @@
+about = "a static render whose request the scope that owns it refuses gets the text of the scope error as StaticPolicyError::Render"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_the_error_of_a_render_whose_request_was_not_entered::when_the_owner_has_no_scope::to_is_the_error_of_the_scope",
+    "static_routes::policy::specs::expect_the_error_of_a_render_whose_request_was_not_entered::when_the_owner_is_on_another_thread::to_is_the_error_of_the_scope",
+    "static_routes::policy::specs::expect_the_error_of_a_render_whose_request_was_not_entered::when_the_owner_is_closed::to_is_the_error_of_the_scope",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            crate::entry::NotEntered::Scope(error) => Self::Request(error),\n"
+replace = "            crate::entry::NotEntered::Scope(error) => Self::Render(error.to_string()),\n"

@@ -1,0 +1,12 @@
+about = "static work whose life the close of its request scope stopped gets the text of the stop as StaticPolicyError::Render"
+spec = "src/static_routes/work_owner_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::work_owner_specs::expect_the_error_of_static_work_whose_life_stopped::to_is_the_close_of_the_request_scope_for_its_close_and_a_render_failure_for_a_panic",
+    "static_routes::work_owner_specs::expect_the_render_of_a_page_whose_request_scope_closes::when_it_is_polled_after_the_close::to_fails_as_the_close_of_its_request_scope",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            crate::owner::Stopped::ScopeClosed => Self::Request(RequestAccessError::Closed),\n"
+replace = "            crate::owner::Stopped::ScopeClosed => Self::Render(panicked()),\n"

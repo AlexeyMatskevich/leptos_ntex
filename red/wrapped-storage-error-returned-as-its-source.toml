@@ -1,0 +1,12 @@
+about = "the source of StaticPolicyError::Storage is the storage error whose text the variant prints"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_the_chain_of_a_static_error::to_repeats_no_text",
+    "static_routes::policy::specs::expect_the_chain_of_an_io_error_of_the_storage::to_is_the_text_of_the_wrapped_error_then_its_cause",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            Self::Storage(error) => error.source(),\n"
+replace = "            Self::Storage(error) => Some(error),\n"

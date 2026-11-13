@@ -1570,7 +1570,7 @@ lets_expect! {
         let used_up = UsedUp::Nothing;
 
         to are_each_refused_for_the_missing_scope {
-            have(mut answers.iter()) all(match_pattern!(Err(StaticPolicyError::Render(_))))
+            have(mut answers.iter()) all(match_pattern!(Err(StaticPolicyError::Request(RequestAccessError::MissingScope))))
         }
         to start_no_generation { have(started) equal(0) }
         to adds_no_line_per_miss { have(reports) equal(Vec::<String>::new()) }
@@ -1578,7 +1578,7 @@ lets_expect! {
 
     expect(misses_without_a_scope_per_used_up_pool()) as cache_misses_without_a_request_scope_while_a_work_pool_is_used_up {
         to are_each_refused_for_the_missing_scope {
-            have(mut answers.iter()) all(match_pattern!((_, Err(StaticPolicyError::Render(_)))))
+            have(mut answers.iter()) all(match_pattern!((_, Err(StaticPolicyError::Request(RequestAccessError::MissingScope)))))
         }
         to start_no_generation { have(mut started.iter()) all(match_pattern!((_, 0))) }
     }
@@ -1597,9 +1597,9 @@ enum AfterTheClose {
 /// The runs of an `on_cleanup` hook that the `additional_context` callback
 /// of the render of a page registers, counted once the request scope that
 /// owns the render closed while the render waited for a `Suspend` that never
-/// resolves; and, when `after` polls the render then, the text of its
+/// resolves; and, when `after` polls the render then, the error of its
 /// failure, or `None` while it waits.
-fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<String>) {
+fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<StaticPolicyError>) {
     crate::tests::run_ntex(async move {
         // The precondition of the render, as `entry::process` says.
         crate::entry::process();
@@ -1634,7 +1634,7 @@ fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<String>) 
         let next = match after {
             AfterTheClose::Dropped => None,
             AfterTheClose::Polled => match render.as_mut().poll(&mut cx) {
-                Poll::Ready(Err(failure)) => Some(failure.to_string()),
+                Poll::Ready(Err(failure)) => Some(failure.error),
                 Poll::Ready(Ok(_)) => panic!("the page of the fixture waits for its Suspend"),
                 Poll::Pending => None,
             },
@@ -1646,12 +1646,61 @@ fn a_render_whose_scope_closes(after: AfterTheClose) -> (usize, Option<String>) 
 lets_expect! {
     expect(a_render_whose_scope_closes(after)) as the_render_of_a_page_whose_request_scope_closes {
         let after = AfterTheClose::Dropped;
-        to runs_its_hooks_at_the_close { equal((1, None)) }
+        to runs_its_hooks_at_the_close { match_pattern!((1, None)) }
         when it_is_polled_after_the_close {
             let after = AfterTheClose::Polled;
             to fails_as_the_close_of_its_request_scope {
-                equal((1, Some("the request scope closed while rendering /pages/held".to_owned())))
+                match_pattern!((1, Some(StaticPolicyError::Request(RequestAccessError::Closed))))
             }
         }
     }
+
+    expect(errors_of_each_stop()) as the_error_of_static_work_whose_life_stopped {
+        to is_the_close_of_the_request_scope_for_its_close_and_a_render_failure_for_a_panic {
+            equal(vec![
+                (Stopped::Panicked, vec![
+                    r#"Render("application code panicked while rendering /pages/held")"#.to_owned(),
+                    r#"Render("try_generate did not wait for the generation of /pages/held: application code panicked in a reactive scope of its calls into the application")"#.to_owned(),
+                    r#"Render("the paths of the route were not resolved: application code panicked in a reactive scope of the calls of try_generate into the application")"#.to_owned(),
+                ]),
+                (Stopped::ScopeClosed, vec![
+                    "Request(Closed)".to_owned(),
+                    "Request(Closed)".to_owned(),
+                    "Request(Closed)".to_owned(),
+                ]),
+            ])
+        }
+    }
+}
+
+/// Each cause that stops a life. The match has no default arm, so that a new
+/// cause does not compile until it is here.
+fn stops() -> Vec<Stopped> {
+    [Stopped::Panicked, Stopped::ScopeClosed]
+        .into_iter()
+        .inspect(|cause| match cause {
+            Stopped::Panicked | Stopped::ScopeClosed => {}
+        })
+        .collect()
+}
+
+/// For each of [`stops`], the errors, as `Debug` writes them, of a render of
+/// [`PAGE`], of its generation by `try_generate` and of the paths of a route
+/// that the stop ends.
+fn errors_of_each_stop() -> Vec<(Stopped, Vec<String>)> {
+    stops()
+        .into_iter()
+        .map(|cause| {
+            let route = RoutePath::canonical(PAGE).unwrap();
+            let errors = [
+                render_stopped(&route, cause).error,
+                generation_stopped(PAGE, cause),
+                paths_stopped(cause),
+            ];
+            (
+                cause,
+                errors.iter().map(|error| format!("{error:?}")).collect(),
+            )
+        })
+        .collect()
 }

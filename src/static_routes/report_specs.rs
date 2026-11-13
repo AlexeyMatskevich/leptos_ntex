@@ -509,20 +509,38 @@ fn docs() -> impl IntoView {
     }
 }
 
+/// What `try_generate` over [`docs`] left.
+#[derive(Debug)]
+struct NeverAdmitted {
+    /// Each failed path, with its error as `Debug` writes it.
+    failures: Vec<(String, String)>,
+    /// The lines of the static runtime afterwards.
+    reports: Vec<String>,
+}
+
 /// `try_generate` over [`docs`], whose path `/docs/index` cannot name the
-/// file of a static page; the lines of the static runtime afterwards.
-async fn never_admitted() -> Vec<String> {
+/// file of a static page.
+async fn never_admitted() -> NeverAdmitted {
     let root = crate::tests::temp_site_root("static_reports_never_admitted");
     let (routes, generator) = crate::generate_route_list_with_ssg(docs);
     let reports =
         crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
-    let failed = generator
+    let failures = generator
         .try_generate(&options(&root))
         .await
         .err()
-        .map(|error| error.failures().len());
-    assert_eq!(failed, Some(1), "one path fails");
-    reports.notes()
+        .map(|error| {
+            error
+                .failures()
+                .iter()
+                .map(|(path, error)| (path.clone(), format!("{error:?}")))
+                .collect()
+        })
+        .unwrap_or_default();
+    NeverAdmitted {
+        failures,
+        reports: reports.notes(),
+    }
 }
 
 /// A cache miss of [`PAGE`], served by an app function that renders it
@@ -774,7 +792,8 @@ lets_expect! {
     }
 
     expect(run(never_admitted())) as a_path_that_is_never_admitted {
-        to is_reported_with_its_path { equal(vec![NEVER_ADMITTED.to_owned()]) }
+        to fails_as_an_invalid_path { have(failures) equal(vec![("/docs/index".to_owned(), "InvalidPath".to_owned())]) }
+        to is_reported_with_its_path { have(reports) equal(vec![NEVER_ADMITTED.to_owned()]) }
     }
 
     expect(run(error_render_at_startup(left, look))) as an_error_render_of_a_path_of_try_generate {

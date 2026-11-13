@@ -59,6 +59,10 @@ impl StaticStorageLimits {
 }
 
 /// A failure of the storage of static pages.
+///
+/// The `Display` of [`Io`](Self::Io) writes the text of its `io::Error`, and
+/// its `source` is the `source` of that error; matching the variant gives the
+/// `io::Error`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum StaticStorageError {
@@ -144,8 +148,16 @@ impl fmt::Display for StaticStorageError {
 impl std::error::Error for StaticStorageError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(error) => Some(&**error),
-            _ => None,
+            Self::Io(error) => error.source(),
+            Self::Busy
+            | Self::LimitExceeded { .. }
+            | Self::PolicyMismatch
+            | Self::BindingRequired
+            | Self::InvalidPolicy
+            | Self::UnsupportedRoot
+            | Self::UnsupportedPlatform
+            | Self::Overflow
+            | Self::MetadataTooLarge { .. } => None,
         }
     }
 }

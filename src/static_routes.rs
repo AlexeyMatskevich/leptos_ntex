@@ -187,7 +187,12 @@ impl std::fmt::Display for Failure {
 /// rendered and read.
 fn render_stopped(route: &RoutePath, cause: Stopped) -> Failure {
     Failure::stopped(
-        StaticPolicyError::Render(format!("{cause} while rendering {}", route.as_str())),
+        StaticPolicyError::stopped(cause, || {
+            format!(
+                "application code panicked while rendering {}",
+                route.as_str()
+            )
+        }),
         cause,
     )
 }
@@ -196,9 +201,11 @@ fn render_stopped(route: &RoutePath, cause: Stopped) -> Failure {
 /// branch of the life of its calls into the application in which that
 /// generation started stopped before that generation returned to it.
 fn generation_stopped(path: &str, cause: Stopped) -> StaticPolicyError {
-    StaticPolicyError::Render(format!(
-        "try_generate did not wait for the generation of {path}: {cause} in a reactive scope of its calls into the application"
-    ))
+    StaticPolicyError::stopped(cause, || {
+        format!(
+            "try_generate did not wait for the generation of {path}: application code panicked in a reactive scope of its calls into the application"
+        )
+    })
 }
 
 /// The error of each path of a static route whose paths `try_generate` did
@@ -206,9 +213,9 @@ fn generation_stopped(path: &str, cause: Stopped) -> StaticPolicyError {
 /// in its call of the `additional_context` callback, or the branch of that
 /// life for the route stopped.
 fn paths_stopped(cause: Stopped) -> StaticPolicyError {
-    StaticPolicyError::Render(format!(
-        "the paths of the route were not resolved: {cause} in a reactive scope of the calls of try_generate into the application"
-    ))
+    StaticPolicyError::stopped(cause, || {
+        "the paths of the route were not resolved: application code panicked in a reactive scope of the calls of try_generate into the application".to_owned()
+    })
 }
 
 // A render request is distinct from the subscription that may trigger later
@@ -1001,8 +1008,7 @@ impl StaticRouteGenerator {
         // The synthetic request is registered in the scope that owns the
         // generation, not in a scope opened after it, so closing such a scope
         // does not close the request while the generation renders.
-        let (request, scope, url) = crate::entry::enter_synthetic(owner, &route)
-            .map_err(|refusal| StaticPolicyError::Render(refusal.to_string()))?;
+        let (request, scope, url) = crate::entry::enter_synthetic(owner, &route)?;
         let environment = Environment::Page {
             url,
             request,
@@ -1277,8 +1283,9 @@ impl StaticRouteGenerator {
     /// text, after a wildcard is listed with
     /// [`StaticPolicyError::UnlistedRoute`], and its `prerender_params` are
     /// not called. A resolved path that cannot name the file of a static page, such as one
-    /// whose last segment is `index`, is listed without being rendered or
-    /// published; its error does not say what makes the path invalid. A
+    /// whose last segment is `index`, is listed with
+    /// [`StaticPolicyError::InvalidPath`], without being rendered or
+    /// published; the error does not say what makes the path invalid. A
     /// resolved path for which the lookup of the names of its page file below
     /// the site root fails with [`std::io::ErrorKind::InvalidFilename`] is
     /// listed with the error of that lookup, without being rendered or
@@ -1994,12 +2001,6 @@ impl std::fmt::Display for Incomplete {
 }
 
 impl std::error::Error for Incomplete {}
-
-impl From<Incomplete> for StaticPolicyError {
-    fn from(incomplete: Incomplete) -> Self {
-        Self::Render(incomplete.to_string())
-    }
-}
 
 pub(crate) fn handle_static_route<IV, Err>(
     method: leptos_router::Method,

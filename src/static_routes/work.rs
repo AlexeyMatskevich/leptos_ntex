@@ -348,15 +348,15 @@ impl Ended {
     /// The failure callers still waiting on the work receive: stopped by a
     /// panic for [`Ended::TaskPanicked`].
     fn error(self) -> Failure {
-        let error = StaticPolicyError::Render(
-            match self {
-                Self::Finished => "static generation ended",
-                Self::TaskPanicked | Self::TaskLost => "static render task ended before completion",
-                Self::Fault => "static generation was interrupted",
-                Self::OwnerStopped => "static generation ended with the request scope that ran it",
+        let render = |message: &str| StaticPolicyError::Render(message.to_owned());
+        let error = match self {
+            Self::Finished => render("static generation ended"),
+            Self::TaskPanicked | Self::TaskLost => {
+                render("static render task ended before completion")
             }
-            .to_owned(),
-        );
+            Self::Fault => render("static generation was interrupted"),
+            Self::OwnerStopped => StaticPolicyError::Request(RequestAccessError::Closed),
+        };
         match self {
             Self::TaskPanicked => Failure::stopped(error, crate::owner::Stopped::Panicked),
             Self::Finished | Self::TaskLost | Self::Fault | Self::OwnerStopped => error.into(),
@@ -495,7 +495,10 @@ fn reports_for(path: &Arc<str>, rendered: &Rendered) -> Vec<Report> {
                 | StaticPolicyError::AlreadyStarted
                 | StaticPolicyError::ConflictingPolicy
                 | StaticPolicyError::Render(_)
-                | StaticPolicyError::UnlistedRoute),
+                | StaticPolicyError::UnlistedRoute
+                | StaticPolicyError::Request(_)
+                | StaticPolicyError::Blocking { .. }
+                | StaticPolicyError::InvalidPath),
             ..
         }) => Some(Report::Failed {
             path: path.clone(),
@@ -592,7 +595,7 @@ fn admission_report(path: &Arc<str>, refusal: &NotAdmitted) -> Option<Report> {
     match refusal {
         NotAdmitted::InvalidPath => Some(Report::Failed {
             path: path.clone(),
-            error: invalid_path(),
+            error: StaticPolicyError::InvalidPath,
         }),
         NotAdmitted::Fault(error) => Some(Report::Failed {
             path: path.clone(),
@@ -601,10 +604,6 @@ fn admission_report(path: &Arc<str>, refusal: &NotAdmitted) -> Option<Report> {
         NotAdmitted::NoScope(_) => None,
         NotAdmitted::Capacity(refusal) => refusal.report(),
     }
-}
-
-fn invalid_path() -> StaticPolicyError {
-    StaticPolicyError::Render("invalid static route path".to_owned())
 }
 
 impl StaticRuntime {
@@ -616,11 +615,11 @@ impl StaticRuntime {
             self.emit(&report);
         }
         match refusal {
-            NotAdmitted::InvalidPath => invalid_path(),
+            NotAdmitted::InvalidPath => StaticPolicyError::InvalidPath,
             NotAdmitted::Fault(error) => error,
             NotAdmitted::NoScope(error) => {
                 crate::entry::work_without_scope(&error);
-                StaticPolicyError::Render(error.to_string())
+                StaticPolicyError::Request(error)
             }
             NotAdmitted::Capacity(refusal) => refusal.error(),
         }
@@ -1333,9 +1332,11 @@ pub(super) struct StaticCaller {
 impl Future for StaticCaller {
     type Output = StaticResult;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<StaticResult> {
-        Pin::new(&mut self.get_mut().result)
-            .poll(cx)
-            .map(|result| result.unwrap_or_else(|_| Err("static render was cancelled".into())))
+        Pin::new(&mut self.get_mut().result).poll(cx).map(|result| {
+            result.unwrap_or_else(|_| {
+                Err(StaticPolicyError::Render("static render was cancelled".to_owned()).into())
+            })
+        })
     }
 }
 

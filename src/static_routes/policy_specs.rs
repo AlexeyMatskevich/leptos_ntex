@@ -369,6 +369,8 @@ enum Opening {
     Opened,
     /// An error, by its message.
     Refused(String),
+    /// [`StaticPolicyError::Blocking`] of a step, with its message.
+    Incomplete(&'static str, String),
     /// A panic that unwound out of the call that awaits the future.
     Unwound,
 }
@@ -419,7 +421,12 @@ fn opening(awaited: Awaited, installation: Installation) -> (Opening, Ran) {
         StaticRoutePolicy::open(&path, StaticStorageLimits::new(), StaticWorkLimits::new())
             .await
             .map_or_else(
-                |error| Opening::Refused(error.to_string()),
+                |error| match error {
+                    StaticPolicyError::Blocking { step } => {
+                        Opening::Incomplete(step, error.to_string())
+                    }
+                    error => Opening::Refused(error.to_string()),
+                },
                 |_| Opening::Opened,
             )
     };
@@ -776,25 +783,241 @@ mod route_list {
     }
 }
 
-fn error_chain() -> (bool, bool, bool) {
-    let error = StaticPolicyError::Storage(StaticStorageError::from(std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        "controlled storage denial",
-    )));
-    let storage = std::error::Error::source(&error);
-    let original = storage
-        .and_then(std::error::Error::source)
-        .and_then(|source| source.downcast_ref::<std::io::Error>());
-    (
-        storage.is_some_and(|source| source.is::<StaticStorageError>()),
-        original.is_some_and(|source| source.kind() == std::io::ErrorKind::PermissionDenied),
-        original.is_some_and(|source| source.to_string() == "controlled storage denial"),
-    )
+/// An error with a cause of its own, which an `io::Error` can wrap.
+#[derive(Debug)]
+struct Layered;
+impl fmt::Display for Layered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the layer failed")
+    }
 }
+impl std::error::Error for Layered {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&LayerCause)
+    }
+}
+/// The cause of [`Layered`].
+#[derive(Debug)]
+struct LayerCause;
+impl fmt::Display for LayerCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the cause of the layer")
+    }
+}
+impl std::error::Error for LayerCause {}
+
+/// An `io::Error` of each form: of a kind, of an OS code, with a message,
+/// and wrapping an error with a cause of its own.
+fn io_errors() -> Vec<io::Error> {
+    vec![
+        io::Error::from(io::ErrorKind::PermissionDenied),
+        io::Error::from_raw_os_error(2),
+        io::Error::new(io::ErrorKind::PermissionDenied, "controlled storage denial"),
+        io::Error::other(Layered),
+    ]
+}
+
+/// A value of each variant of [`StaticStorageError`], and of `Io` with each
+/// of [`io_errors`]. The match has no default arm, so that a new variant
+/// does not compile until it has a value here.
+fn storage_errors() -> Vec<StaticStorageError> {
+    [
+        StaticStorageError::Busy,
+        StaticStorageError::LimitExceeded {
+            resource: "bytes",
+            limit: 8,
+            required: 9,
+        },
+        StaticStorageError::PolicyMismatch,
+        StaticStorageError::BindingRequired,
+        StaticStorageError::InvalidPolicy,
+        StaticStorageError::UnsupportedRoot,
+        StaticStorageError::UnsupportedPlatform,
+        StaticStorageError::Io(Arc::new(io::Error::from(io::ErrorKind::NotFound))),
+        StaticStorageError::Overflow,
+        StaticStorageError::MetadataTooLarge {
+            limit: 4,
+            required: 5,
+        },
+    ]
+    .into_iter()
+    .flat_map(|error| match error {
+        StaticStorageError::Io(_) => io_errors()
+            .into_iter()
+            .map(StaticStorageError::from)
+            .collect(),
+        StaticStorageError::Busy
+        | StaticStorageError::LimitExceeded { .. }
+        | StaticStorageError::PolicyMismatch
+        | StaticStorageError::BindingRequired
+        | StaticStorageError::InvalidPolicy
+        | StaticStorageError::UnsupportedRoot
+        | StaticStorageError::UnsupportedPlatform
+        | StaticStorageError::Overflow
+        | StaticStorageError::MetadataTooLarge { .. } => vec![error],
+    })
+    .collect()
+}
+
+/// A value of each variant of [`StaticPolicyError`]: `Storage` with each of
+/// [`storage_errors`], `Request` with each `RequestAccessError`, and
+/// `Blocking` with each step of the adapter that gives it. The match has no
+/// default arm, so that a new variant does not compile until it has a value
+/// here.
+fn policy_errors() -> Vec<StaticPolicyError> {
+    [
+        StaticPolicyError::Storage(StaticStorageError::Busy),
+        StaticPolicyError::WorkCapacity {
+            resource: "renders",
+            limit: 1,
+        },
+        StaticPolicyError::AlreadyStarted,
+        StaticPolicyError::ConflictingPolicy,
+        StaticPolicyError::Render("the render failed".to_owned()),
+        StaticPolicyError::UnlistedRoute,
+        StaticPolicyError::Request(RequestAccessError::MissingScope),
+        StaticPolicyError::Blocking {
+            step: "static work key lookup",
+        },
+        StaticPolicyError::InvalidPath,
+    ]
+    .into_iter()
+    .flat_map(|error| match error {
+        StaticPolicyError::Storage(_) => storage_errors()
+            .into_iter()
+            .map(StaticPolicyError::Storage)
+            .collect(),
+        StaticPolicyError::Request(_) => [
+            RequestAccessError::MissingScope,
+            RequestAccessError::WrongThread,
+            RequestAccessError::Closed,
+        ]
+        .into_iter()
+        .map(StaticPolicyError::Request)
+        .collect(),
+        StaticPolicyError::Blocking { .. } => [
+            "static work key lookup",
+            "static page publication",
+            "static policy installation",
+        ]
+        .into_iter()
+        .map(|step| StaticPolicyError::Blocking { step })
+        .collect(),
+        StaticPolicyError::WorkCapacity { .. }
+        | StaticPolicyError::AlreadyStarted
+        | StaticPolicyError::ConflictingPolicy
+        | StaticPolicyError::Render(_)
+        | StaticPolicyError::UnlistedRoute
+        | StaticPolicyError::InvalidPath => vec![error],
+    })
+    .collect()
+}
+
+/// The text of `error`, then the text of each error of its chain of
+/// `source`.
+fn chain(error: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    std::iter::successors(Some(error), |error| error.source())
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The errors, as `Debug` writes them, whose chain has one text twice.
+fn repeating<E: std::error::Error + 'static>(errors: Vec<E>) -> Vec<String> {
+    errors
+        .iter()
+        .filter(|error| {
+            let texts = chain(*error);
+            texts
+                .iter()
+                .enumerate()
+                .any(|(at, text)| texts[..at].contains(text))
+        })
+        .map(|error| format!("{error:?}"))
+        .collect()
+}
+
+/// The kind and the text of the `io::Error` of `error`, which matching its
+/// variants gives.
+fn io_error_of(error: &StaticPolicyError) -> Option<(io::ErrorKind, String)> {
+    match error {
+        StaticPolicyError::Storage(StaticStorageError::Io(error)) => {
+            Some((error.kind(), error.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Why the request of a static render was not entered.
+#[derive(Clone, Copy)]
+enum NotEntered {
+    /// The owner of the render gave this error.
+    Scope(RequestAccessError),
+    /// The route of the page is not a target of a request.
+    Target,
+}
+
+/// The error of a static render whose request was not entered as
+/// `refusal` says.
+fn not_entered(refusal: NotEntered) -> StaticPolicyError {
+    match refusal {
+        NotEntered::Scope(error) => crate::entry::NotEntered::Scope(error).into(),
+        NotEntered::Target => crate::entry::NotEntered::Target.into(),
+    }
+}
+
 lets_expect! {
-    expect(error_chain()) as static_policy_error {
-        when storage_io_fails {
-            to preserves_the_original_io_cause { equal((true, true, true)) }
+    expect(not_entered(refusal)) as the_error_of_a_render_whose_request_was_not_entered {
+        when the_owner_has_no_scope {
+            let refusal = NotEntered::Scope(RequestAccessError::MissingScope);
+            to is_the_error_of_the_scope {
+                match_pattern!(StaticPolicyError::Request(RequestAccessError::MissingScope))
+            }
+        }
+        when the_owner_is_on_another_thread {
+            let refusal = NotEntered::Scope(RequestAccessError::WrongThread);
+            to is_the_error_of_the_scope {
+                match_pattern!(StaticPolicyError::Request(RequestAccessError::WrongThread))
+            }
+        }
+        when the_owner_is_closed {
+            let refusal = NotEntered::Scope(RequestAccessError::Closed);
+            to is_the_error_of_the_scope {
+                match_pattern!(StaticPolicyError::Request(RequestAccessError::Closed))
+            }
+        }
+        when the_route_is_not_the_target_of_a_request {
+            let refusal = NotEntered::Target;
+            to is_an_invalid_path { match_pattern!(StaticPolicyError::InvalidPath) }
+        }
+    }
+
+    expect(repeating(errors)) as the_chain_of_a_static_error {
+        let errors = policy_errors();
+
+        to repeats_no_text { equal(Vec::<String>::new()) }
+
+        when it_is_an_error_of_the_storage {
+            let errors = storage_errors();
+            to repeats_no_text { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(chain(&error)) as the_chain_of_an_io_error_of_the_storage {
+        let error = StaticPolicyError::Storage(StaticStorageError::from(io::Error::other(Layered)));
+
+        to is_the_text_of_the_wrapped_error_then_its_cause {
+            equal(vec!["the layer failed".to_owned(), "the cause of the layer".to_owned()])
+        }
+    }
+
+    expect(io_error_of(&error)) as the_io_error_of_the_storage {
+        let error = StaticPolicyError::Storage(StaticStorageError::from(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "controlled storage denial",
+        )));
+
+        to keeps_its_kind_and_its_text {
+            equal(Some((io::ErrorKind::PermissionDenied, "controlled storage denial".to_owned())))
         }
     }
 }
@@ -817,7 +1040,7 @@ lets_expect! {
             when the_installation_panics {
                 let installation = Installation::Panics;
                 to returns_an_error_that_names_the_installation {
-                    equal((Opening::Refused(PANICKED.to_string()), Ran::OnAnotherThread))
+                    equal((Opening::Incomplete("static policy installation", PANICKED.to_string()), Ran::OnAnotherThread))
                 }
             }
         }
@@ -835,7 +1058,7 @@ lets_expect! {
             when the_installation_panics {
                 let installation = Installation::Panics;
                 to returns_an_error_that_names_the_installation {
-                    equal((Opening::Refused(PANICKED.to_string()), Ran::OnThePollingThread))
+                    equal((Opening::Incomplete("static policy installation", PANICKED.to_string()), Ran::OnThePollingThread))
                 }
             }
         }

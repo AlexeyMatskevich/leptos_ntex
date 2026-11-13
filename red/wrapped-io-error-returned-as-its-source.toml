@@ -1,0 +1,13 @@
+about = "the source of StaticStorageError::Io is the io::Error whose text the variant prints"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_the_chain_of_a_static_error::to_repeats_no_text",
+    "static_routes::policy::specs::expect_the_chain_of_a_static_error::when_it_is_an_error_of_the_storage::to_repeats_no_text",
+    "static_routes::policy::specs::expect_the_chain_of_an_io_error_of_the_storage::to_is_the_text_of_the_wrapped_error_then_its_cause",
+]
+
+[[edit]]
+file = "src/static_routes/storage.rs"
+find = "            Self::Io(error) => error.source(),\n"
+replace = "            Self::Io(error) => Some(&**error),\n"

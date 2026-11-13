@@ -6,4 +6,4 @@ fails = ["static_routes::waiter_registration_contract::expect_static_subscriptio
 [[edit]]
 file = "src/static_routes/work.rs"
 find = "            open.streams.ended();\n            out.wake_task = true;\n"
-replace = "            open.streams.ended();\n            if !open.streams.any_live() {\n                open.callers.deliver(&Err(\"static generation ended\".into()), out);\n            }\n            out.wake_task = true;\n"
+replace = "            open.streams.ended();\n            if !open.streams.any_live() {\n                open.callers.deliver(&Err(StaticPolicyError::Render(\"static generation ended\".to_owned()).into()), out);\n            }\n            out.wake_task = true;\n"

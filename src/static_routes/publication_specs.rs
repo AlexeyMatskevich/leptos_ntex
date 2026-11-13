@@ -1135,7 +1135,9 @@ mod steps {
             Err(StaticPolicyError::Storage(StaticStorageError::Io(error))) => {
                 Outcome::Failed(error.kind())
             }
-            Err(StaticPolicyError::Render(_)) => Outcome::Incomplete,
+            Err(StaticPolicyError::Blocking {
+                step: "static page publication",
+            }) => Outcome::Incomplete,
             Err(error) => panic!("the publication failed with {error}"),
         }
     }

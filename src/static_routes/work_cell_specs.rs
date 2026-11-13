@@ -81,7 +81,9 @@ fn callbacks(capture: Capture) -> RenderCallbacks {
     RenderCallbacks {
         render: Box::new(move |_| {
             let _capture = &capture;
-            Box::pin(async { Err("the cell does not render".into()) })
+            Box::pin(async {
+                Err(StaticPolicyError::Render("the cell does not render".to_owned()).into())
+            })
         }),
     }
 }
@@ -1361,9 +1363,9 @@ enum Refused {
 fn refusal_report(refused: Refused) -> Option<String> {
     let refusal = match refused {
         Refused::InvalidPath => NotAdmitted::InvalidPath,
-        Refused::Fault => NotAdmitted::Fault(StaticPolicyError::Render(
-            "static work key lookup did not complete".to_owned(),
-        )),
+        Refused::Fault => NotAdmitted::Fault(StaticPolicyError::Blocking {
+            step: "static work key lookup",
+        }),
         Refused::NoScope => NotAdmitted::NoScope(RequestAccessError::MissingScope),
         Refused::Capacity { opens_episode } => {
             let policy = futures::executor::block_on(StaticRoutePolicy::open(
@@ -1384,7 +1386,7 @@ fn refusal_report(refused: Refused) -> Option<String> {
 }
 
 const LOST: &str = "static render task ended before completion";
-const OWNER_STOPPED: &str = "static generation ended with the request scope that ran it";
+const OWNER_STOPPED: &str = "request scope is closed";
 
 lets_expect! {
     expect(after(pool, standing, event)) as a_static_work {
@@ -1982,7 +1984,7 @@ lets_expect! {
         }
         when blocking_work_before_admission_failed {
             let refused = Refused::Fault;
-            to reports_the_path { equal(Some("static generation of /cell failed: static work key lookup did not complete".to_owned())) }
+            to reports_the_path { equal(Some("static generation of /cell failed: static work key lookup did not complete: its blocking task panicked or its thread pool stopped".to_owned())) }
         }
         when no_request_scope_is_open {
             let refused = Refused::NoScope;
@@ -1997,4 +1999,46 @@ lets_expect! {
             to reports_nothing { equal(None) }
         }
     }
+
+    expect(errors_of_each_end()) as the_error_of_a_work_for_the_callers_that_wait_when_it_ends {
+        to is_the_close_of_the_request_scope_when_its_owner_closed_and_a_render_failure_otherwise {
+            equal(vec![
+                (Ended::Finished, r#"Render("static generation ended")"#.to_owned()),
+                (Ended::TaskPanicked, r#"Render("static render task ended before completion")"#.to_owned()),
+                (Ended::TaskLost, r#"Render("static render task ended before completion")"#.to_owned()),
+                (Ended::Fault, r#"Render("static generation was interrupted")"#.to_owned()),
+                (Ended::OwnerStopped, "Request(Closed)".to_owned()),
+            ])
+        }
+    }
+}
+
+/// Each way a work ends. The match has no default arm, so that a new way does
+/// not compile until it is here.
+fn ends() -> Vec<Ended> {
+    [
+        Ended::Finished,
+        Ended::TaskPanicked,
+        Ended::TaskLost,
+        Ended::Fault,
+        Ended::OwnerStopped,
+    ]
+    .into_iter()
+    .inspect(|ended| match ended {
+        Ended::Finished
+        | Ended::TaskPanicked
+        | Ended::TaskLost
+        | Ended::Fault
+        | Ended::OwnerStopped => {}
+    })
+    .collect()
+}
+
+/// For each of [`ends`], the error, as `Debug` writes it, that the callers
+/// still waiting on the work receive.
+fn errors_of_each_end() -> Vec<(Ended, String)> {
+    ends()
+        .into_iter()
+        .map(|ended| (ended, format!("{:?}", ended.error().error)))
+        .collect()
 }

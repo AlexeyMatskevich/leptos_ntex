@@ -2,6 +2,7 @@
 
 use super::{StaticRuntime, blocking, storage, work::Report};
 use crate::fs_boundary::{RootKey, SiteRoot};
+use crate::request::RequestAccessError;
 use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
@@ -94,6 +95,9 @@ impl StaticWorkLimits {
 }
 
 /// A static policy could not be installed or a static operation was refused.
+///
+/// The `Display` of a variant that wraps an error writes the text of that
+/// error, and its `source` is the `source` of that error.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum StaticPolicyError {
@@ -111,12 +115,26 @@ pub enum StaticPolicyError {
     AlreadyStarted,
     /// A runtime is already bound to a different handle.
     ConflictingPolicy,
-    /// Rendering or runtime execution failed.
+    /// The static generation of a page, or the resolution of the paths of a
+    /// route, gave the caller no outcome; the text is the message of the
+    /// error.
     Render(String),
     /// The adapter writes no listing for the path of the static route: it
     /// has a required parameter, or a static segment with a text, after a
     /// wildcard. The paths of the route are not resolved.
     UnlistedRoute,
+    /// A request scope was not available to the static work;
+    /// [`RequestAccessError`] gives which.
+    Request(RequestAccessError),
+    /// A blocking step of the adapter did not complete: its blocking task
+    /// panicked or its thread pool stopped.
+    Blocking {
+        /// The step, as the message names it.
+        step: &'static str,
+    },
+    /// The resolved path cannot name the file of a static page, or is not
+    /// the target of a request.
+    InvalidPath,
 }
 
 impl StaticPolicyError {
@@ -129,10 +147,36 @@ impl StaticPolicyError {
             Self::AlreadyStarted
             | Self::ConflictingPolicy
             | Self::Render(_)
-            | Self::UnlistedRoute => false,
+            | Self::UnlistedRoute
+            | Self::Request(_)
+            | Self::Blocking { .. }
+            | Self::InvalidPath => false,
         }
     }
 }
+/// A [`StaticPolicyError`] converts from a [`StaticStorageError`]:
+///
+/// ```no_run
+/// use leptos_ntex_unofficial::{StaticPolicyError, StaticStorageError};
+/// let _error: StaticPolicyError = StaticStorageError::Busy.into();
+/// ```
+///
+/// and not from a `&str`:
+///
+/// ```compile_fail
+/// use leptos_ntex_unofficial::{StaticPolicyError, StaticStorageError};
+/// let _error: StaticPolicyError = "text".into();
+/// ```
+///
+/// or a `String`:
+///
+/// ```compile_fail
+/// use leptos_ntex_unofficial::{StaticPolicyError, StaticStorageError};
+/// let _error: StaticPolicyError = String::from("text").into();
+/// ```
+#[cfg(doctest)]
+pub struct PolicyErrorConversions;
+
 impl fmt::Display for StaticPolicyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -147,30 +191,56 @@ impl fmt::Display for StaticPolicyError {
                 "the adapter writes no listing for the route path: it has a required parameter, \
                  or a static segment with a text, after a wildcard",
             ),
+            Self::Request(error) => error.fmt(f),
+            Self::Blocking { step } => super::Incomplete { step }.fmt(f),
+            Self::InvalidPath => f.write_str("invalid static route path"),
         }
     }
 }
 impl std::error::Error for StaticPolicyError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Storage(error) => Some(error),
-            _ => None,
+            Self::Storage(error) => error.source(),
+            Self::Request(error) => error.source(),
+            Self::WorkCapacity { .. }
+            | Self::AlreadyStarted
+            | Self::ConflictingPolicy
+            | Self::Render(_)
+            | Self::UnlistedRoute
+            | Self::Blocking { .. }
+            | Self::InvalidPath => None,
         }
-    }
-}
-impl From<String> for StaticPolicyError {
-    fn from(value: String) -> Self {
-        Self::Render(value)
-    }
-}
-impl From<&str> for StaticPolicyError {
-    fn from(value: &str) -> Self {
-        Self::Render(value.to_owned())
     }
 }
 impl From<StaticStorageError> for StaticPolicyError {
     fn from(value: StaticStorageError) -> Self {
         Self::Storage(value)
+    }
+}
+impl From<super::Incomplete> for StaticPolicyError {
+    fn from(incomplete: super::Incomplete) -> Self {
+        Self::Blocking {
+            step: incomplete.step,
+        }
+    }
+}
+impl StaticPolicyError {
+    /// The error of static work that `cause` stopped: [`Self::Request`] with
+    /// [`RequestAccessError::Closed`] for a closed scope, and [`Self::Render`]
+    /// with the message of the place that `panicked` gives for a panic.
+    pub(crate) fn stopped(cause: crate::owner::Stopped, panicked: impl FnOnce() -> String) -> Self {
+        match cause {
+            crate::owner::Stopped::ScopeClosed => Self::Request(RequestAccessError::Closed),
+            crate::owner::Stopped::Panicked => Self::Render(panicked()),
+        }
+    }
+}
+impl From<crate::entry::NotEntered> for StaticPolicyError {
+    fn from(refusal: crate::entry::NotEntered) -> Self {
+        match refusal {
+            crate::entry::NotEntered::Scope(error) => Self::Request(error),
+            crate::entry::NotEntered::Target => Self::InvalidPath,
+        }
     }
 }
 
@@ -220,7 +290,7 @@ impl StaticRoutePolicy {
     /// [`StaticPolicyError::AlreadyStarted`] while a runtime of this process
     /// that started generating into the site root of `root` without a policy
     /// lives; [`StaticPolicyError::Storage`] with the error of the storage;
-    /// and [`StaticPolicyError::Render`] with the message `static policy
+    /// and [`StaticPolicyError::Blocking`] with the message `static policy
     /// installation did not complete: its blocking task panicked or its thread
     /// pool stopped` when a panic unwinds out of the installation, inside a
     /// running ntex System and where no ntex System runs.

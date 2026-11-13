@@ -306,6 +306,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StaticPolicyError::UnlistedRoute`, as the rustdoc of `try_generate` gives.
   In 0.8.0, `try_generate` called the `prerender_params` of such a route and
   rendered the paths that they resolved to.
+- Return static work that has no request scope, or that the close of its
+  request scope stops, as `StaticPolicyError::Request`, an incomplete
+  blocking step as `StaticPolicyError::Blocking`, and a resolved path that
+  cannot name the file of a static page as `StaticPolicyError::InvalidPath`.
+  `StaticPolicyError` no longer converts from `String` or `&str`, and its
+  `Storage` and `StaticStorageError::Io` return the `source()` of the
+  wrapped error. 0.8.0 returned the step and the path as `Render`, and the
+  wrapped error from `source()`.
+  Migration: match the new variants, write `StaticPolicyError::Render(text)`
+  for `text.into()`, and match `StaticStorageError::Io` for the `io::Error`.
 
 ### Security
 
@@ -476,7 +486,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before it takes any capacity that the `StaticWorkLimits` of its policy
   bound, whatever of that capacity is left, so a cache miss is answered
   with `500` and a page of `try_generate` fails with
-  `StaticPolicyError::Render`. 0.8.0 refused such a caller with
+  `StaticPolicyError::Request`. 0.8.0 refused such a caller with
   `StaticPolicyError::WorkCapacity`, and a cache miss with `503`, when its
   policy had no waiting unit left for it, when its route declared
   regeneration and fewer stream units were left than its regeneration
@@ -1368,7 +1378,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the message of `BlockingError` of `ntex-rt`, which ntex-rt 3.17.2 also
   returns for a blocking task that panicked.
 - Return a panic that unwinds out of the installation that
-  `StaticRoutePolicy::open` runs as `StaticPolicyError::Render` with a
+  `StaticRoutePolicy::open` runs as `StaticPolicyError::Blocking` with a
   message that names the installation, given in the rustdoc of
   `StaticRoutePolicy::open`, inside a running ntex System and where none
   runs. Where no ntex System was running, 0.8.0 ran the
