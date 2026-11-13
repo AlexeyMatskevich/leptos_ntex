@@ -323,8 +323,11 @@ once and reject `..`, hidden names, separators and control characters;
 `.well-known` is allowed only as the directory in the first segment below the
 site root. The actual opens are relative to directory capabilities:
 canonicalization alone is not an authorization check across a concurrent path
-replacement. On Unix, nonblocking opens followed by regular-file checks
-prevent a FIFO from parking a blocking worker indefinitely.
+replacement. On Unix, a file is opened nonblocking and accepted only when the
+opened descriptor is a regular file, and the path that a symlink below the site
+root stands for is read from the status of names and the contents of links,
+so a FIFO at the requested name or behind a symlink does not park a blocking
+worker.
 
 The adapter, not `NamedFile`, evaluates the conditional and range fields of a
 request for a stored file; the rustdoc of `decide` in `src/representation.rs`

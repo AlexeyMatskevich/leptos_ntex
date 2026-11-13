@@ -848,6 +848,133 @@ fn read_through(site: &Path, prefix: &str, lookup: Lookup) -> Result<String, Fau
     }
 }
 
+/// What `target` is in a site root `site` that holds the regular files `x`
+/// and `folder/x`. A device is not among them: making one takes a
+/// privilege that the tests do not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotAFile {
+    /// A FIFO without a writer.
+    Fifo,
+    /// A socket.
+    Socket,
+    /// A directory.
+    Directory,
+}
+
+/// How the symlink `x.br` leads to `target`, and the path that names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leading {
+    /// `x.br` is a symlink to `target`; the path is `x.br`.
+    Relative,
+    /// `x.br` is a symlink to the path of the site root, a separator and
+    /// `target`; the path is `x.br`.
+    Absolute,
+    /// `x.br` is a symlink to `second`, a symlink to `target`; the path is
+    /// `x.br`.
+    Chain,
+    /// `folder/x.br` is a symlink to `../target`, and `alias` a symlink to
+    /// `folder`; the path is `alias/x.br`.
+    BehindADirectorySymlink,
+}
+
+/// The lookup that the path of a [`Leading`] is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Through {
+    /// [`Directory::locate`] of the path.
+    Locate,
+    /// [`Directory::sibling`] `br` of the file that [`Directory::locate`]
+    /// finds for the path without its `.br`.
+    Sibling,
+}
+
+/// A [`Leading`] and a [`Through`] whose lookup is not refused, and its
+/// outcome.
+type Unrefused = (Leading, Through, Result<PathBuf, Fault>);
+
+/// Each [`Leading`] and [`Through`] whose lookup of a symlink to `target` is
+/// not refused, with the path below the root that it finds or the class of
+/// its fault.
+fn unrefused_lookups(target: NotAFile) -> Vec<Unrefused> {
+    let leadings = [
+        Leading::Relative,
+        Leading::Absolute,
+        Leading::Chain,
+        Leading::BehindADirectorySymlink,
+    ];
+    leadings
+        .into_iter()
+        .flat_map(|leading| [Through::Locate, Through::Sibling].map(|through| (leading, through)))
+        .filter_map(|(leading, through)| {
+            let outcome = through_a_symlink_to(target, leading, through);
+            (outcome != Err(Fault::Refused)).then_some((leading, through, outcome))
+        })
+        .collect()
+}
+
+/// The path below the root that `through` finds for the symlink that
+/// `leading` makes to `target`, or the class of its fault.
+fn through_a_symlink_to(
+    target: NotAFile,
+    leading: Leading,
+    through: Through,
+) -> Result<PathBuf, Fault> {
+    use std::os::unix::fs::symlink;
+    let parent = temp_site_root("not_a_file");
+    let site = parent.join("site");
+    fs::create_dir_all(site.join("folder")).expect("the directory of the site");
+    fs::write(site.join("x"), "X").expect("a file of the site");
+    fs::write(site.join("folder/x"), "X").expect("a file of the site");
+    let _listener = match target {
+        NotAFile::Fifo => {
+            make_fifo(&site.join("target"));
+            None
+        }
+        NotAFile::Socket => Some(
+            std::os::unix::net::UnixListener::bind(site.join("target"))
+                .expect("the socket of the site"),
+        ),
+        NotAFile::Directory => {
+            fs::create_dir(site.join("target")).expect("the directory of the site");
+            None
+        }
+    };
+    let link = |target: &Path, name: &str| {
+        symlink(target, site.join(name)).expect("a symlink of the site");
+    };
+    let path = match leading {
+        Leading::Relative => {
+            link(Path::new("target"), "x.br");
+            "x.br"
+        }
+        Leading::Absolute => {
+            link(&site.join("target"), "x.br");
+            "x.br"
+        }
+        Leading::Chain => {
+            link(Path::new("second"), "x.br");
+            link(Path::new("target"), "second");
+            "x.br"
+        }
+        Leading::BehindADirectorySymlink => {
+            link(Path::new("../target"), "folder/x.br");
+            link(Path::new("folder"), "alias");
+            "alias/x.br"
+        }
+    };
+    let path = match through {
+        Through::Locate => path,
+        Through::Sibling => path.strip_suffix(".br").expect("the path ends in .br"),
+    };
+    let root = SiteRoot::existing(&site).expect("the site root resolves");
+    let asset = crate::path::AssetPath::parse(path, 0).expect("an accepted path");
+    let located = root.directory().locate(asset.relative()).map_err(class)?;
+    let located = match through {
+        Through::Locate => located,
+        Through::Sibling => root.directory().sibling(&located, "br").map_err(class)?,
+    };
+    Ok(located.entry)
+}
+
 /// How the target of the symlink of a fixture that names a path below the
 /// site root in either writing is written.
 #[derive(Clone, Copy, Debug)]
@@ -2556,6 +2683,11 @@ lets_expect! {
         when a_directory_replaced_the_file { let since = Since::ReplacedByADirectory; to is_refused { equal(Err(Fault::Refused)) } }
         when a_fifo_replaced_the_file { let since = Since::ReplacedByAFifo; to is_refused_without_waiting_for_a_writer { equal(Err(Fault::Refused)) } }
         when the_file_was_removed { let since = Since::Removed; to is_absent { equal(Err(Fault::Absent)) } }
+    }
+    expect(unrefused_lookups(target)) as a_symlink_below_the_root_to_what_is_not_a_regular_file {
+        when it_leads_to_a_fifo { let target = NotAFile::Fifo; to is_refused_however_it_leads_there_and_is_looked_up { equal(Vec::<Unrefused>::new()) } }
+        when it_leads_to_a_socket { let target = NotAFile::Socket; to is_refused_however_it_leads_there_and_is_looked_up { equal(Vec::<Unrefused>::new()) } }
+        when it_leads_to_a_directory { let target = NotAFile::Directory; to is_refused_however_it_leads_there_and_is_looked_up { equal(Vec::<Unrefused>::new()) } }
     }
 }
 

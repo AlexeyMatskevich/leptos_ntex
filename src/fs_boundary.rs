@@ -36,7 +36,7 @@ pub(crate) struct SiteRoot {
     directory: Directory,
 }
 
-/// The number of symlinks that [`Directory::resolved`] follows for one
+/// The number of symlinks that [`Directory::traced`] follows for one
 /// path.
 const LINKS: usize = 40;
 
@@ -609,7 +609,7 @@ impl Directory {
 }
 
 /// The steps that run at a path below the root of a [`Directory`] and the
-/// paths that [`Directory::resolved`] makes for them.
+/// paths that [`Directory::traced`] makes for them.
 mod beneath {
     use super::{Directory, LINKS, escape, escapes};
     use cap_std::fs::{Dir, Metadata};
@@ -655,15 +655,10 @@ mod beneath {
             })
         }
 
-        /// [`Dir::canonicalize`] of the capability of the root at `path`, a
-        /// path at which a step of [`Directory::below`] has reached what it
-        /// names.
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "the canonical path names what a step at the same path reached"
-        )]
+        /// The path that [`Directory::traced`] gives for `path`, a path at
+        /// which a step of [`Directory::below`] has reached what it names.
         fn named(&self, path: &Path) -> io::Result<PathBuf> {
-            self.dir.canonicalize(path)
+            self.traced(path).map(|(names, _)| names)
         }
 
         /// `step` at `path`, a path below the root; when it fails with an
@@ -677,10 +672,19 @@ mod beneath {
             }
         }
 
+        /// The path that [`Directory::traced`] gives for `path`, followed by
+        /// the text of the [`End`] that it gives.
+        fn resolved(&self, path: &Path) -> io::Result<PathBuf> {
+            let (resolved, end) = self.traced(path)?;
+            let mut resolved = resolved.into_os_string();
+            resolved.push(end.text());
+            Ok(resolved.into())
+        }
+
         /// The path below the root, without symlinks, that `path` names in
-        /// the directory of the root, `.` for the root, followed by the text
-        /// of the strongest [`End`] of `path` and of the targets that stand
-        /// in the place of its last component.
+        /// the directory of the root, `.` for the root, and the strongest
+        /// [`End`] of `path` and of the targets that stand in the place of
+        /// its last component.
         ///
         /// From the root, each component of `path` is looked up through the
         /// capability without following it, below the names that the
@@ -698,7 +702,7 @@ mod beneath {
         /// a prefix among the components, give an error for which
         /// [`escapes`] holds, and more than [`LINKS`] symlinks give the error
         /// of [`crate::platform::too_many_links`]. Blocking I/O.
-        fn resolved(&self, path: &Path) -> io::Result<PathBuf> {
+        fn traced(&self, path: &Path) -> io::Result<(PathBuf, End)> {
             let mut names = Vec::new();
             push_names(&mut names, path)?;
             let mut end = End::of(path);
@@ -735,9 +739,7 @@ mod beneath {
             if resolved.as_os_str().is_empty() {
                 resolved.push(".");
             }
-            let mut resolved = resolved.into_os_string();
-            resolved.push(end.text());
-            Ok(resolved.into())
+            Ok((resolved, end))
         }
 
         /// The names of `target` after the longest spelling of the root that
@@ -755,7 +757,7 @@ mod beneath {
         }
     }
 
-    /// A component of a path that [`Directory::resolved`] looks up.
+    /// A component of a path that [`Directory::traced`] looks up.
     enum Name {
         Normal(OsString),
         Current,

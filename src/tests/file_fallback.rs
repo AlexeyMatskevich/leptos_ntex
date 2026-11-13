@@ -2570,6 +2570,8 @@ mod lookup {
         WithoutReadPermission,
         /// A symlink to `go.html`, the file of the published page `go`.
         LinkToAPage,
+        /// A symlink to `pipe`, a FIFO without a writer.
+        LinkToAFifo,
     }
 
     /// What `hello.txt.gz` is next to `hello.txt` in a row of
@@ -2643,6 +2645,9 @@ mod lookup {
         OverlongName,
         /// The request names `folder`.
         Directory,
+        /// The request names `link.js`, a symlink to `pipe`, a FIFO without a
+        /// writer.
+        LinkToAFifo,
         /// The request names `hello.txt`, and the served directory does not
         /// exist.
         NoServedDirectory,
@@ -2753,13 +2758,19 @@ mod lookup {
             | Storage::BelowARegularFile
             | Storage::OverlongName
             | Storage::Directory
+            | Storage::LinkToAFifo
             | Storage::NoServedDirectory
             | Storage::InADirectoryWithoutPermissions
             | Storage::FileWithoutPermissions
             | Storage::ServedDirectoryInADirectoryWithoutPermissions
             | Storage::BlockingTaskPanics
             | Storage::RefusedCoding
-            | Storage::Br(Sibling::Absent | Sibling::Directory | Sibling::WithoutReadPermission)
+            | Storage::Br(
+                Sibling::Absent
+                | Sibling::Directory
+                | Sibling::WithoutReadPermission
+                | Sibling::LinkToAFifo,
+            )
             | Storage::DirectoryAtTheNameOfTheRecord
             | Storage::DanglingLinkAtTheNameOfTheRecord
             | Storage::FileAtTheNameOfTheMetadataDirectory(_) => &[],
@@ -2785,6 +2796,18 @@ mod lookup {
         fn drop(&mut self) {
             let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
         }
+    }
+
+    /// Makes a FIFO at `path`.
+    fn make_fifo(path: &Path) {
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .unwrap()
+                .success(),
+            "FIFO fixture must be created"
+        );
     }
 
     /// Takes every permission from `path`; the guard gives them back.
@@ -2845,6 +2868,11 @@ mod lookup {
             Storage::BelowARegularFile => "hello.txt/below",
             Storage::OverlongName => &overlong,
             Storage::Directory => "folder",
+            Storage::LinkToAFifo => {
+                make_fifo(&served.join("pipe"));
+                std::os::unix::fs::symlink("pipe", served.join("link.js")).unwrap();
+                "link.js"
+            }
             Storage::InADirectoryWithoutPermissions => {
                 std::fs::create_dir(served.join("locked")).unwrap();
                 std::fs::write(served.join("locked/hello.txt"), "world!").unwrap();
@@ -2885,6 +2913,10 @@ mod lookup {
                     }
                     Sibling::LinkToAPage => {
                         std::os::unix::fs::symlink("go.html", served.join("app.js.br")).unwrap();
+                    }
+                    Sibling::LinkToAFifo => {
+                        make_fifo(&served.join("pipe"));
+                        std::os::unix::fs::symlink("pipe", served.join("app.js.br")).unwrap();
                     }
                 }
                 "app.js"
@@ -3169,6 +3201,10 @@ mod lookup {
                 let storage = Storage::Directory;
                 to renders_the_shell { equal(shell()) }
             }
+            when the_name_is_a_symlink_to_a_fifo {
+                let storage = Storage::LinkToAFifo;
+                to renders_the_shell { equal(shell()) }
+            }
             when the_served_directory_does_not_exist {
                 let storage = Storage::NoServedDirectory;
                 to renders_the_shell { equal(shell()) }
@@ -3222,6 +3258,10 @@ mod lookup {
                 }
                 when the_br_sibling_is_a_symlink_to_the_file_of_a_published_page {
                     let storage = Storage::Br(Sibling::LinkToAPage);
+                    to serves_the_gzip_sibling { equal(in_context(gzip())) }
+                }
+                when the_br_sibling_is_a_symlink_to_a_fifo {
+                    let storage = Storage::Br(Sibling::LinkToAFifo);
                     to serves_the_gzip_sibling { equal(in_context(gzip())) }
                 }
             }
