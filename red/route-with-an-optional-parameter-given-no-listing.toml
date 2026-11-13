@@ -1,0 +1,12 @@
+about = "a route whose path has an optional parameter gets no listing, so that its listings never take a path that the Leptos router does not match"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_disagreements_of_the_patterns_of_a_route_with_an_optional_parameter_and_the_leptos_router::to_are_none",
+    "routes::pattern_specs::expect_the_disagreements_of_the_patterns_of_a_route_with_an_optional_parameter_and_the_leptos_router::when_a_parent_route_holds_the_optional_parameter_and_the_segments_before_its_child::to_are_in_both_directions",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    if patterns.is_empty() {\n        Err(Unlisted(format!(\"{segments:?}\")))\n"
+replace = "    if patterns.is_empty()\n        || segments\n            .iter()\n            .any(|segment| matches!(segment, PathSegment::OptionalParam(_)))\n    {\n        Err(Unlisted(format!(\"{segments:?}\")))\n"

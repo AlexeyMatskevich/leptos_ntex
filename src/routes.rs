@@ -375,9 +375,9 @@ impl IntoRouteListing for RouteListing {
             Err(Unlisted(name)) => {
                 crate::diag::report(crate::diag::Level::Warn, || {
                     format!(
-                        "no route is registered for the route path {name}: its wildcard takes \
-                         the rest of a request path, and a segment after the wildcard needs a \
-                         part of it"
+                        "no route is registered for the route path {name}: the path has a \
+                         required parameter, or a static segment with a text, after a wildcard, \
+                         and the adapter writes a wildcard as the end of a pattern"
                     )
                 });
                 Vec::new()
@@ -484,6 +484,12 @@ impl NtexRouteListing {
 /// text, after a wildcard has no listing, and the walk reports it with a
 /// warning: a `tracing` event with the target `leptos_ntex_unofficial::diag`
 /// with the `tracing` feature, a line on stderr without it.
+///
+/// `leptos_router` gives the walk the segments of a route and of the routes
+/// that it is nested in as one path, and the listings of the route are
+/// written from that path, as those of one route with these segments: the
+/// Leptos router can match a route nested in a route with an optional
+/// parameter at other paths than it matches that one route.
 ///
 /// The app is walked in a reactive scope of its own: a new root reactive
 /// Owner with a shared context for server rendering, and the Owners nested in

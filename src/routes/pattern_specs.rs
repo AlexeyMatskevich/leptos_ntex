@@ -9,7 +9,8 @@ use leptos_router::{
     RouteDefs, StaticSegment, WildcardSegment,
 };
 use lets_expect::lets_expect;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 /// Whether `ResourceDef::new` of ntex-router reads `pattern` without a
@@ -403,11 +404,12 @@ enum Nesting {
     ParentHoldsTheFirstSegmentAfterTheWildcard,
 }
 
-/// Each path of `paths` at which the Leptos router matches `routes` and no
-/// pattern of [`listing_patterns`] of the routes that `routes` generates
-/// takes it in ntex-router, or such a pattern takes it and the Leptos router
-/// does not match it.
-fn disagreements_of<C: MatchNestedRoutes>(routes: RouteDefs<C>, paths: &[String]) -> Vec<String> {
+/// The paths of the routes that `routes` generates, and a router of
+/// ntex-router with a resource at each pattern of [`listing_patterns`] of
+/// them.
+fn listing_router<C: MatchNestedRoutes>(
+    routes: &RouteDefs<C>,
+) -> (Vec<Vec<PathSegment>>, ntex::router::Router<()>) {
     let (_, generated) = routes.generate_routes();
     let segments = generated
         .into_iter()
@@ -421,7 +423,15 @@ fn disagreements_of<C: MatchNestedRoutes>(routes: RouteDefs<C>, paths: &[String]
     {
         router.rdef(ntex::router::ResourceDef::new(pattern.patterns()), ());
     }
-    let router = router.build();
+    (segments, router.build())
+}
+
+/// Each path of `paths` at which the Leptos router matches `routes` and no
+/// pattern of [`listing_patterns`] of the routes that `routes` generates
+/// takes it in ntex-router, or such a pattern takes it and the Leptos router
+/// does not match it.
+fn disagreements_of<C: MatchNestedRoutes>(routes: RouteDefs<C>, paths: &[String]) -> Vec<String> {
+    let (segments, router) = listing_router(&routes);
     paths
         .iter()
         .filter_map(|path| {
@@ -443,10 +453,11 @@ fn disagreements_of<C: MatchNestedRoutes>(routes: RouteDefs<C>, paths: &[String]
 /// [`prefixes`], a wildcard and a sequence of [`sequences`], held as
 /// `nesting` says.
 ///
-/// A parent route with an optional segment is left out: the Leptos router
-/// then matches its child again against the whole path, and the segments
-/// that such a route generates are those of one route at which it matches
-/// other paths.
+/// A parent route with an optional segment is left out: where its child does
+/// not match the rest of the path, the Leptos router matches the child again
+/// against the whole path, and the segments that such a route generates are
+/// those of one route that it can match at other paths
+/// ([`optional_parent_directions`]).
 fn disagreements(nesting: Nesting) -> Vec<String> {
     let paths = request_paths();
     let wildcard = || Arc::new(WildcardSegment("w")) as Segment;
@@ -513,6 +524,133 @@ lets_expect! {
         when a_parent_route_ends_with_the_first_segment_after_the_wildcard_and_its_child_holds_the_second_one {
             let nesting = Nesting::ParentHoldsTheFirstSegmentAfterTheWildcard;
             to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+    }
+}
+
+/// A way in which the patterns of the listings of a route and the Leptos
+/// router disagree on a request path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Direction {
+    /// The Leptos router matches the route, and no pattern takes the path.
+    OnlyTheRouter,
+    /// A pattern takes the path, and the Leptos router does not match the
+    /// route.
+    OnlyAPattern,
+}
+
+/// The directions in which the patterns of [`listing_router`] of `routes`
+/// and the Leptos router disagree on the paths of `paths`; a path at which
+/// the Leptos router panics is left out.
+fn directions_of<C: MatchNestedRoutes>(
+    routes: RouteDefs<C>,
+    paths: &[String],
+) -> BTreeSet<Direction> {
+    let (_, router) = listing_router(&routes);
+    paths
+        .iter()
+        .filter_map(|path| {
+            let matched = crate::tests::support::panics::quiet(|| {
+                std::panic::catch_unwind(AssertUnwindSafe(|| routes.match_route(path).is_some()))
+            })
+            .ok()?;
+            let taken = router
+                .recognize(&mut ntex::router::Path::new(path.as_str()))
+                .is_some();
+            match (matched, taken) {
+                (true, false) => Some(Direction::OnlyTheRouter),
+                (false, true) => Some(Direction::OnlyAPattern),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// How a route of [`optional_parent_directions`] holds its segments.
+#[derive(Clone, Copy, Debug)]
+enum OptionalCut {
+    /// One route holds all of them.
+    OneRoute,
+    /// A parent route holds the optional parameter and the segments around
+    /// it, and its child the last segment.
+    ParentHoldsTheOptionalParameter,
+}
+
+/// The segments around the optional parameter of a route of
+/// [`optional_parent_directions`]: none, a static segment, a parameter and a
+/// wildcard.
+fn neighbours() -> Vec<Segment> {
+    vec![
+        Arc::new(()),
+        Arc::new(StaticSegment("a")),
+        Arc::new(ParamSegment("x")),
+        Arc::new(WildcardSegment("w")),
+    ]
+}
+
+/// The last segment of a route of [`optional_parent_directions`].
+fn last_segments() -> Vec<Segment> {
+    vec![
+        Arc::new(StaticSegment("b")),
+        Arc::new(ParamSegment("y")),
+        Arc::new(WildcardSegment("v")),
+    ]
+}
+
+/// [`directions_of`] of the paths of [`request_paths`] other than those
+/// with a trailing slash after a segment, for each route of a segment of
+/// [`neighbours`], the optional parameter `o`, a segment of [`neighbours`]
+/// and a segment of [`last_segments`], held as `cut` says.
+///
+/// A path with a trailing slash is left out because the Leptos router
+/// matches the route `(a, b)` at `/a/b/`, which its pattern does not take.
+/// A route holds one optional parameter: the listings of the one route
+/// `(o?, a, p?)` already take `/a/k`, which the Leptos router does not match.
+fn optional_parent_directions(cut: OptionalCut) -> BTreeSet<Direction> {
+    let paths: Vec<String> = request_paths()
+        .into_iter()
+        .filter(|path| path == "/" || !path.ends_with('/'))
+        .collect();
+    let optional = || Arc::new(OptionalParamSegment("o")) as Segment;
+    neighbours()
+        .into_iter()
+        .flat_map(|before| {
+            neighbours()
+                .into_iter()
+                .map(move |after| (before.clone(), after))
+        })
+        .flat_map(|(before, after)| {
+            last_segments()
+                .into_iter()
+                .map(move |last| (before.clone(), after.clone(), last))
+        })
+        .flat_map(|(before, after, last)| match cut {
+            OptionalCut::OneRoute => directions_of(
+                RouteDefs::new(NestedRoute::new((before, optional(), after, last), ())),
+                &paths,
+            ),
+            OptionalCut::ParentHoldsTheOptionalParameter => directions_of(
+                RouteDefs::new(
+                    NestedRoute::new((before, optional(), after), ())
+                        .child(NestedRoute::new(last, ())),
+                ),
+                &paths,
+            ),
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(optional_parent_directions(cut)) as the_disagreements_of_the_patterns_of_a_route_with_an_optional_parameter_and_the_leptos_router {
+        let cut = OptionalCut::OneRoute;
+
+        to are_none { equal(BTreeSet::<Direction>::new()) }
+
+        when a_parent_route_holds_the_optional_parameter_and_the_segments_before_its_child {
+            let cut = OptionalCut::ParentHoldsTheOptionalParameter;
+            to are_in_both_directions {
+                equal(BTreeSet::from([Direction::OnlyTheRouter, Direction::OnlyAPattern]))
+            }
         }
     }
 }
