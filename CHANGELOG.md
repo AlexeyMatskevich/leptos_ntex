@@ -283,6 +283,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the path before a wildcard of a listing to receive the requests whose
   method that listing lists, register it before `leptos_routes*` or
   exclude that path.
+- Register the route of a server function at the path of the function, and
+  the scope of `site_pkg_dir_service` at `site_pkg_dir`, as text, as the
+  rustdoc of `LeptosRoutes` and of `site_pkg_dir_service` gives. In 0.8.0,
+  the function of `endpoint = "files*"` also answered `/api/filesX` and
+  `/api/files/a/b`, `{x}` in an `endpoint` or in `site_pkg_dir` took any
+  segment, and a `{` without its `}` there panicked the registration.
+  Migration: pass as an argument of the function a value that its
+  `endpoint` took as a parameter.
 
 ### Security
 

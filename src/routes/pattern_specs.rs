@@ -3,6 +3,7 @@
 //! ntex-router reads.
 
 use super::{NtexPattern, PathSegment, listing_patterns};
+use crate::tests::support::characters::{Position, characters, spelled};
 use leptos_router::{
     MatchNestedRoutes, NestedRoute, OptionalParamSegment, ParamSegment, PossibleRouteMatch,
     RouteDefs, StaticSegment, WildcardSegment,
@@ -10,32 +11,6 @@ use leptos_router::{
 use lets_expect::lets_expect;
 use std::collections::HashSet;
 use std::sync::Arc;
-
-/// Where a character stands in a name or a text of the tables.
-#[derive(Clone, Copy, Debug)]
-enum Position {
-    First,
-    Middle,
-    Last,
-}
-
-/// `c` at `position` among other letters.
-fn spelled(c: char, position: Position) -> String {
-    match position {
-        Position::First => format!("{c}a"),
-        Position::Middle => format!("a{c}b"),
-        Position::Last => format!("a{c}"),
-    }
-}
-
-/// The characters outside ASCII of the tables: a letter, a superscript
-/// digit, an Arabic-Indic digit, a combining accent and a currency sign.
-const BEYOND_ASCII: [char; 5] = ['é', '²', '٣', '\u{301}', '€'];
-
-/// Each character of ASCII and of [`BEYOND_ASCII`].
-fn characters() -> Vec<char> {
-    (0u8..=0x7F).map(char::from).chain(BEYOND_ASCII).collect()
-}
 
 /// Whether `ResourceDef::new` of ntex-router reads `pattern` without a
 /// panic.
@@ -565,6 +540,155 @@ lets_expect! {
         when another_listing_names_the_wildcard_itself {
             let claimed: &[&str] = &["/files/{rest}*"];
             to keep_both { equal(owned(&["/files/{rest}*", "/files"])) }
+        }
+    }
+}
+
+/// Where [`literal_texts`] writes the text of a character.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// `/<text>`.
+    Alone,
+    /// `/p/<text>`.
+    AfterASegment,
+    /// `/<text>/p`.
+    BeforeASegment,
+    /// `/<text>/`.
+    BeforeATrailingSlash,
+    /// `<text>`, without a `/` before it.
+    WithoutALeadingSlash,
+}
+
+/// The path of `place` for each character of [`characters`] at each
+/// position ([`spelled`]).
+fn literal_texts(place: Place) -> Vec<String> {
+    characters()
+        .into_iter()
+        .flat_map(|c| Position::ALL.map(|at| spelled(c, at)))
+        .map(|text| match place {
+            Place::Alone => format!("/{text}"),
+            Place::AfterASegment => format!("/p/{text}"),
+            Place::BeforeASegment => format!("/{text}/p"),
+            Place::BeforeATrailingSlash => format!("/{text}/"),
+            Place::WithoutALeadingSlash => text,
+        })
+        .collect()
+}
+
+/// The request paths of [`misread_literals`] around `path`: `path`, `path`
+/// with `x` or `/` or `/x` after it, `path` without its last character,
+/// with `x` in place of its last character and in place of the character
+/// after its leading `/`, and three paths of other segments.
+fn probes(path: &str) -> Vec<String> {
+    let mut probes = vec![
+        path.to_owned(),
+        format!("{path}x"),
+        format!("{path}/"),
+        format!("{path}/x"),
+        "/p/x".to_owned(),
+        "/x/p".to_owned(),
+        "/".to_owned(),
+    ];
+    if let Some((last, _)) = path.char_indices().last() {
+        probes.push(path[..last].to_owned());
+        probes.push(format!("{}x", &path[..last]));
+    }
+    if let Some(rest) = path.strip_prefix('/')
+        && let Some(first) = rest.chars().next()
+    {
+        probes.push(format!("/x{}", &rest[first.len_utf8()..]));
+    }
+    probes
+}
+
+/// For each text of `texts`, the panic of `ResourceDef::new` of ntex-router
+/// on the patterns of [`NtexPattern::literal`] of it, or each probe of
+/// [`probes`] around the path of the text at which a router of those
+/// patterns alone disagrees with the equality of the probe and that path.
+/// The path of a text is the text when it is empty or begins with `/`, and
+/// the text after a `/` otherwise. `Path<&str>` of ntex-router takes a
+/// probe as it is, without percent-decoding. The probe that is the path
+/// also disagrees when its match has a parameter not named `_`, or a number
+/// of parameters other than that of the parts that the `/` of the path
+/// divide it into and that hold `{`, or that end the path and end with `*`.
+fn misread_literals(texts: Vec<String>) -> Vec<String> {
+    texts
+        .into_iter()
+        .flat_map(|text| {
+            let patterns = NtexPattern::literal(&text).patterns();
+            let read = crate::tests::support::panics::quiet(|| {
+                std::panic::catch_unwind(|| ntex::router::ResourceDef::new(patterns.clone()))
+            });
+            let Ok(definition) = read else {
+                return vec![format!("{text:?}: ResourceDef::new panics on {patterns:?}")];
+            };
+            let path = if text.is_empty() || text.starts_with('/') {
+                text.clone()
+            } else {
+                format!("/{text}")
+            };
+            let mut router = ntex::router::Router::<()>::builder();
+            router.rdef(definition, ());
+            let router = router.build();
+            let parts: Vec<&str> = path.split('/').collect();
+            let parameters = parts
+                .iter()
+                .enumerate()
+                .filter(|(at, part)| {
+                    part.contains('{') || (*at == parts.len() - 1 && part.ends_with('*'))
+                })
+                .count();
+            probes(&path)
+                .into_iter()
+                .filter_map(|probe| {
+                    let mut matched = ntex::router::Path::new(probe.as_str());
+                    let taken = router.recognize(&mut matched).is_some();
+                    let names: Vec<&str> = matched.iter().map(|(name, _)| name).collect();
+                    if taken
+                        && probe == path
+                        && (names.len() != parameters || names.iter().any(|name| *name != "_"))
+                    {
+                        return Some(format!(
+                            "{text:?} {probe:?}: {patterns:?} gives the parameters {names:?}"
+                        ));
+                    }
+                    (taken != (probe == path))
+                        .then(|| format!("{text:?} {probe:?}: {patterns:?} takes it: {taken}"))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(misread_literals(texts)) as the_request_paths_that_the_pattern_of_a_literal_path_takes_other_than_that_path {
+        let texts = literal_texts(Place::Alone);
+
+        to are_none { equal(Vec::<String>::new()) }
+
+        when the_character_is_in_a_segment_after_another {
+            let texts = literal_texts(Place::AfterASegment);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_character_is_in_a_segment_before_another {
+            let texts = literal_texts(Place::BeforeASegment);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_character_is_in_a_segment_before_a_trailing_slash {
+            let texts = literal_texts(Place::BeforeATrailingSlash);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_path_does_not_begin_with_a_slash {
+            let texts = literal_texts(Place::WithoutALeadingSlash);
+            to are_none_for_the_path_after_a_slash { equal(Vec::<String>::new()) }
+        }
+        when the_path_has_other_forms {
+            let texts = owned(&[
+                "", "/", "//", "/a//b", "/a//", "/{", "/}", "/{}", "/{a}", "/{a}*", "/{a:.*}",
+                "/*", "/a*", "/a.c*", "/{{", "/x{y}z*",
+                "/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{",
+            ]);
+            to are_none { equal(Vec::<String>::new()) }
         }
     }
 }

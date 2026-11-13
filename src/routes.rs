@@ -38,7 +38,9 @@ pub struct NtexRouteListing {
 /// describes, when the value has one.
 ///
 /// A value is made by [`NtexPattern::from_segments`], from the path of a
-/// Leptos route, or by [`NtexPattern::verbatim`], from a pattern written in
+/// Leptos route, by [`NtexPattern::literal`], from a path, by
+/// [`NtexPattern::tail_match`], from the name of a tail match, or by
+/// [`NtexPattern::verbatim`], from a pattern that the application wrote in
 /// the grammar of ntex-router.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NtexPattern {
@@ -75,25 +77,47 @@ impl NtexPattern {
         let (mut before, wildcard) = pieces(segments);
         let Some((name, after)) = wildcard else {
             return Some(Self {
-                primary: written(&before),
+                primary: rooted(written(&before)),
                 alias: None,
             });
         };
         if !after.iter().all(takes_nothing) {
             return None;
         }
-        let alias = written(&before);
+        let alias = rooted(written(&before));
         before.push(Piece::Slash);
-        before.push(Piece::Dynamic(format!("{{{}}}*", ntex_name(name))));
+        before.push(tail(name));
         Some(Self {
             primary: written(&before),
             alias: (alias != "/").then_some(alias),
         })
     }
 
-    /// The pattern `pattern`, which ntex-router reads in its own grammar,
-    /// without an alias.
-    pub(crate) fn verbatim(pattern: String) -> Self {
+    /// The pattern that takes the path `text` alone, without an alias: the
+    /// text of `text` written as [`NtexPattern::from_segments`] writes a
+    /// static segment, so that no character of it is read as the grammar of
+    /// ntex-router. An empty `text` gives the empty pattern.
+    pub(crate) fn literal(text: &str) -> Self {
+        let mut pieces = Vec::new();
+        text_pieces(text, &mut pieces);
+        Self {
+            primary: written(&pieces),
+            alias: None,
+        }
+    }
+
+    /// The pattern of a tail match named `name`, written as
+    /// [`NtexPattern::from_segments`] writes a wildcard, without an alias.
+    pub(crate) fn tail_match(name: &str) -> Self {
+        Self {
+            primary: written(&[Piece::Slash, tail(name)]),
+            alias: None,
+        }
+    }
+
+    /// The pattern `pattern`, which the application wrote in the grammar of
+    /// ntex-router, without an alias.
+    fn verbatim(pattern: String) -> Self {
         Self {
             primary: pattern,
             alias: None,
@@ -133,17 +157,7 @@ fn pieces(segments: &[PathSegment]) -> (Vec<Piece<'_>>, Option<(&str, &[PathSegm
         let name = match segment {
             PathSegment::Unit => continue,
             PathSegment::Static(text) => {
-                if !text.is_empty() && !text.starts_with('/') {
-                    pieces.push(Piece::Slash);
-                }
-                for (at, part) in text.split('/').enumerate() {
-                    if at > 0 {
-                        pieces.push(Piece::Slash);
-                    }
-                    if !part.is_empty() {
-                        pieces.push(Piece::Text(part));
-                    }
-                }
+                text_pieces(text, &mut pieces);
                 continue;
             }
             PathSegment::Splat(name) => {
@@ -165,6 +179,26 @@ fn pieces(segments: &[PathSegment]) -> (Vec<Piece<'_>>, Option<(&str, &[PathSegm
     (pieces, None)
 }
 
+/// Pushes to `pieces` the pieces of the static text `text`.
+fn text_pieces<'a>(text: &'a str, pieces: &mut Vec<Piece<'a>>) {
+    if !text.is_empty() && !text.starts_with('/') {
+        pieces.push(Piece::Slash);
+    }
+    for (at, part) in text.split('/').enumerate() {
+        if at > 0 {
+            pieces.push(Piece::Slash);
+        }
+        if !part.is_empty() {
+            pieces.push(Piece::Text(part));
+        }
+    }
+}
+
+/// The piece of a tail match named `name`.
+fn tail(name: &str) -> Piece<'static> {
+    Piece::Dynamic(format!("{{{}}}*", ntex_name(name)))
+}
+
 /// Whether the Leptos router matches `segment` against the empty rest of a
 /// path, which a wildcard before it leaves.
 fn takes_nothing(segment: &PathSegment) -> bool {
@@ -175,7 +209,7 @@ fn takes_nothing(segment: &PathSegment) -> bool {
     }
 }
 
-/// The text of `pieces`, `/` when it is empty.
+/// The text of `pieces`.
 fn written(pieces: &[Piece<'_>]) -> String {
     let last = pieces.len().saturating_sub(1);
     let mut pattern = String::new();
@@ -197,10 +231,17 @@ fn written(pieces: &[Piece<'_>]) -> String {
             Piece::Dynamic(dynamic) => pattern.push_str(dynamic),
         }
     }
-    if pattern.is_empty() {
-        pattern.push('/');
-    }
     pattern
+}
+
+/// The pattern `pattern` of [`NtexPattern::from_segments`], `/` when it is
+/// empty.
+fn rooted(pattern: String) -> String {
+    if pattern.is_empty() {
+        "/".to_owned()
+    } else {
+        pattern
+    }
 }
 
 /// The name under which ntex-router reads the parameter or wildcard named
@@ -340,10 +381,10 @@ impl NtexRouteListing {
     /// replaced by `_`, and with `_` before a name that then begins with
     /// neither `_` nor a character of `char::is_alphabetic` (`:post-id` is
     /// `{post_id}`, `:1st` is `{_1st}`, and an empty name is `{_}`), and in
-    /// which a part of a static segment between two `/` that holds `{`, or
-    /// that ends the path and ends with `*`, is a parameter `{_:<regex>}`
-    /// whose regex matches that part alone. For a listing of
-    /// [`NtexRouteListing::new`], it is the path given there.
+    /// which each part that the `/` divide the text of a static segment into
+    /// is a parameter `{_:<regex>}` whose regex matches that part alone when
+    /// the part holds `{`, or when it ends the path and ends with `*`. For a
+    /// listing of [`NtexRouteListing::new`], it is the path given there.
     pub fn path(&self) -> &str {
         self.pattern.primary()
     }
@@ -680,7 +721,7 @@ where
         // custom handler.
         let mut routes = if routes.is_empty() {
             vec![Listed {
-                pattern: NtexPattern::verbatim("/".to_owned()),
+                pattern: NtexPattern::literal("/"),
                 mode: Default::default(),
                 methods: vec![Method::Get],
                 regenerate: Vec::new(),

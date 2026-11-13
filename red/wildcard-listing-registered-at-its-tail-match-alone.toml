@@ -12,4 +12,4 @@ fails = [
 [[edit]]
 file = "src/leptos_routes.rs"
 find = "                &listing.pattern.unclaimed(&claimed),\n"
-replace = "                &NtexPattern::verbatim(listing.path().to_owned()).unclaimed(&claimed),\n"
+replace = "                &listing.pattern.unclaimed(&listing.pattern.patterns().iter().map(String::as_str).collect()),\n"

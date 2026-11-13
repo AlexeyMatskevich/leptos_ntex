@@ -9,6 +9,7 @@
 
 use super::adapter;
 
+pub mod characters;
 pub mod collection;
 pub mod gate;
 pub mod http;

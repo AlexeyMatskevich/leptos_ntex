@@ -40,7 +40,12 @@ use crate::static_routes::handle_static_route;
 /// request, so it also serves that path below the prefix of a scope. Each
 /// path of these routes is a path that [`server_fn_paths`] returned when the
 /// routes were registered: a function registered later at another path has
-/// no route of these. The route takes every method of its path. A route that
+/// no route of these. The pattern of such a route is its path, with a `/`
+/// before a non-empty path that does not begin with one, in which each part
+/// that the `/` of the path divide it into is a parameter `{_:<regex>}`
+/// whose regex matches that part alone when the part holds `{`, or when it
+/// ends the path and ends with `*`: no character of that path is read in the
+/// grammar of the patterns of ntex-router. The route takes every method of its path. A route that
 /// the application registers with `App::route` for another method at that
 /// path, or at the pattern that puts a parameter (`{name}`) or a tail match
 /// (`{tail}*`) in place of the last segment of that path, is reached by a
@@ -176,7 +181,7 @@ fn mount<IV, Err>(
         for (path, _) in server_fn_paths() {
             if !excluded.contains(path) && mounted.insert(path) {
                 cfg.service(crate::entry::resource(
-                    &NtexPattern::verbatim(path.to_owned()),
+                    &NtexPattern::literal(path),
                     vec![server_fn_route(
                         ServerFnKey::Registered(path),
                         additional_context.clone(),

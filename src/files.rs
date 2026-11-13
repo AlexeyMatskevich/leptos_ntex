@@ -74,8 +74,11 @@ use crate::routes::NtexPattern;
 ///
 /// The routes of the scope take a request of every method whose path matched
 /// a resource of the scope: a tail match of the path after the name of the
-/// served directory, or the empty pattern after that name. The route of the
-/// empty pattern answers `GET` and `HEAD` with `404 Not Found`. The handlers
+/// served directory, or the empty pattern after that name. That name is
+/// `options.site_pkg_dir` without a `/` at either end, and the pattern of
+/// the scope is that name after a `/`, written as
+/// [`LeptosRoutes`](crate::LeptosRoutes) says for the path of a server
+/// function. The route of the empty pattern answers `GET` and `HEAD` with `404 Not Found`. The handlers
 /// of the routes answer a request whose method is neither `GET` nor `HEAD`
 /// with `405 Method Not Allowed` and the field `Allow: GET, HEAD`. The
 /// rustdoc of
@@ -101,7 +104,7 @@ where
     // The served directory, which the first request that resolves it keeps
     // for the requests after it.
     let canon_root: Arc<DirectoryCell> = Arc::default();
-    let scope = crate::entry::scope(&NtexPattern::verbatim(prefix));
+    let scope = crate::entry::scope(&NtexPattern::literal(&prefix));
     let route = crate::entry::plain_route::<Err, _, _, _>(
         crate::entry::Methods::GetAndHead,
         move |req: HttpRequest, ()| {
@@ -127,12 +130,12 @@ where
     );
     scope
         .service(crate::entry::resource(
-            &NtexPattern::verbatim(format!("/{{{PACKAGE_TAIL}}}*")),
+            &NtexPattern::tail_match(PACKAGE_TAIL),
             vec![route],
             crate::entry::Unlisted::MethodNotAllowed,
         ))
         .service(crate::entry::resource(
-            &NtexPattern::verbatim(String::new()),
+            &NtexPattern::literal(""),
             vec![directory],
             crate::entry::Unlisted::MethodNotAllowed,
         ))

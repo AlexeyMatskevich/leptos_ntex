@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "                if !text.is_empty() && !text.starts_with('/') {\n"
-replace = "                if text.is_empty() || !text.is_empty() {\n"
+find = "    if !text.is_empty() && !text.starts_with('/') {\n"
+replace = "    if text.is_empty() || !text.is_empty() {\n"

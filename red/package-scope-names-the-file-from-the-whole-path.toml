@@ -15,11 +15,6 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    let scope = crate::entry::scope(&NtexPattern::verbatim(prefix));"
-replace = "    let scope = crate::entry::scope(&NtexPattern::verbatim(prefix.clone()));"
-
-[[edit]]
-file = "src/files.rs"
 find = """
             let canon_root = canon_root.clone();
             async move {

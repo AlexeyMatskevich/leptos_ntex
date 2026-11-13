@@ -362,7 +362,7 @@ async fn resource_answers(
             HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).finish()
         }))
         .service(crate::entry::resource(
-            &crate::routes::NtexPattern::verbatim("/resource".to_owned()),
+            &crate::routes::NtexPattern::literal("/resource"),
             routes,
             unlisted,
         ))
@@ -432,7 +432,7 @@ async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize, upgrade: bo
     let (app, path) = match refuser {
         Refuser::AResource => (
             app.service(crate::entry::resource(
-                &crate::routes::NtexPattern::verbatim("/resource".to_owned()),
+                &crate::routes::NtexPattern::literal("/resource"),
                 vec![answering(Methods::GetAndHead)],
                 Unlisted::MethodNotAllowed,
             )),

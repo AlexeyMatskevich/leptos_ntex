@@ -1,0 +1,29 @@
+about = "NtexPattern::literal hands its text to ntex-router as a pattern, so a { in it panics and a last part that ends with * takes other paths"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_takes_other_than_that_path::to_are_none",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_takes_other_than_that_path::when_the_character_is_in_a_segment_after_another::to_are_none",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_takes_other_than_that_path::when_the_character_is_in_a_segment_before_a_trailing_slash::to_are_none",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_takes_other_than_that_path::when_the_character_is_in_a_segment_before_another::to_are_none",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_takes_other_than_that_path::when_the_path_does_not_begin_with_a_slash::to_are_none_for_the_path_after_a_slash",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_takes_other_than_that_path::when_the_path_has_other_forms::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = """
+    pub(crate) fn literal(text: &str) -> Self {
+        let mut pieces = Vec::new();
+        text_pieces(text, &mut pieces);
+        Self {
+            primary: written(&pieces),
+            alias: None,
+        }
+    }
+"""
+replace = """
+    pub(crate) fn literal(text: &str) -> Self {
+        Self::verbatim(text.to_owned())
+    }
+"""

@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "    if pattern.is_empty() {\n        pattern.push('/');\n    }\n"
-replace = ""
+find = "    if pattern.is_empty() {\n        \"/\".to_owned()\n    } else {\n        pattern\n    }\n"
+replace = "    pattern\n"

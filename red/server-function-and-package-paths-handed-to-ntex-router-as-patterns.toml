@@ -1,0 +1,36 @@
+about = "the path of a server function and the directory of the package scope go to ntex-router as patterns, so a { in them panics, {x} takes any segment and a last * takes longer names"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answer_for_a_file_of_a_package_directory_whose_name_holds_a_brace::to_is_the_file",
+    "expect_the_answers_to_the_paths_around_the_package_directory::to_are_those_of_the_package_scope_for_a_file_below_it",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_is_written_in_the_grammar_of_patterns::to_are_those_of_the_package_scope_for_a_file_below_it",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_is_written_in_the_grammar_of_patterns::when_the_path_is_the_directory_itself::to_are_those_of_the_package_scope",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_is_written_in_the_grammar_of_patterns::when_the_path_names_a_directory_with_a_character_more::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_is_written_in_the_grammar_of_patterns::when_the_path_names_a_directory_with_another_last_character::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_is_written_in_the_grammar_of_patterns::when_the_path_names_a_directory_without_its_last_character::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_path_is_the_directory_itself::to_are_those_of_the_package_scope",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_path_names_a_directory_with_a_character_more::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_path_names_a_directory_with_another_last_character::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_path_names_a_directory_without_its_last_character::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_of_server_functions::to_are_those_of_the_function_of_each_path",
+    "expect_the_answers_to_the_paths_of_server_functions::when_the_paths_are_other_paths_that_the_grammar_of_patterns_would_take::to_are_those_of_the_default_service",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = """
+    pub(crate) fn literal(text: &str) -> Self {
+        let mut pieces = Vec::new();
+        text_pieces(text, &mut pieces);
+        Self {
+            primary: written(&pieces),
+            alias: None,
+        }
+    }
+"""
+replace = """
+    pub(crate) fn literal(text: &str) -> Self {
+        Self::verbatim(text.to_owned())
+    }
+"""
