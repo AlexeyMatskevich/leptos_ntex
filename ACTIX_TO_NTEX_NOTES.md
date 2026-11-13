@@ -162,21 +162,10 @@ not stylistic:
   needs explicit collection of foreign retirements while it remains open.
   Native clones deliberately extracted by the application retain their own
   origin-thread lifetime requirements.
-- **Executor bridge.** ntex supports three runtimes (`tokio`, `compio`, the
-  default `neon`) and `any_spawner` knows about none of them. `NtexExecutor`
-  implements `any_spawner::CustomExecutor` by delegating `spawn` / `spawn_local`
-  to `ntex::rt::spawn`, which abstracts all three backends and keeps the spawned
-  task on the same arbiter that handles the request. The tasks of the route walk
-  that the rustdoc of `generate_route_list` defines are the exception, as it
-  says. `tests/executor_clean_start.rs` checks that each public name of the
-  classes `Start` and `ApplicationRoute` of `tests/support/surface.rs` installs
-  `NtexExecutor`, and the rustdoc of `try_init_executor` says what repeated
-  calls of that helper do; it lets apps that mix runtimes fail fast at startup
-  with `ExecutorError::AlreadySet`. Installation does not check whether the
-  caller is currently inside a compatible runtime. When another executor was
-  installed first, `try_init_executor` returns that error; `entry::process` in
-  `src/entry.rs` says when the adapter warns about another executor, and the
-  header of `src/diag.rs` says where the diagnostics of the adapter go.
+- **Executor bridge.** `NtexExecutor` is the `any_spawner::CustomExecutor` of
+  the adapter: its rustdoc describes it, the rustdoc of `try_init_executor`
+  says what installing it returns, and the section "Runtime and context" of
+  the README says what the installation does not check.
 
 ## State threading
 

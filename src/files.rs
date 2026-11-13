@@ -42,10 +42,12 @@ use crate::routes::NtexPattern;
 /// # }
 /// ```
 ///
-/// For a `GET` or `HEAD` request whose `Accept-Encoding` gives `identity` no
-/// explicit weight, the `.br` / `.gz` siblings of a file that it allows are
-/// looked for. `ntex-files` gives the media type of a file by its extension,
-/// and [`ntex_files::NamedFile`] streams its bytes; the adapter evaluates the
+/// For a `GET` or `HEAD` request, the adapter looks for a `.br` or `.gz`
+/// sibling of a file only when `Accept-Encoding` allows the coding of that
+/// sibling, and it passes over a sibling whose coding has a smaller weight in
+/// that field than `identity`, when the field lists `identity`. `ntex-files`
+/// gives the media type of a file by its extension, and
+/// [`ntex_files::NamedFile`] streams its bytes; the adapter evaluates the
 /// conditional and range header fields of the request against the `ETag`,
 /// the `Last-Modified` and the length that it reads from the file, in one
 /// read, when it opens it.
@@ -246,9 +248,9 @@ struct AcceptedEncodings {
     /// Effective q-weight the client gave `gzip` (same rules as `br`).
     gzip: Option<Qvalue>,
     identity: bool,
-    /// Adapter policy: an explicit identity weight competes with compressed
-    /// codings. An unspecified weight leaves identity as a fallback, unless
-    /// the wildcard excludes it with `*;q=0`.
+    /// The weight of `identity` when `Accept-Encoding` lists it, and `None`
+    /// when it does not: the `*` wildcard gives it none. [`chosen_sibling`]
+    /// says what the weight decides.
     identity_q: Option<Qvalue>,
 }
 
@@ -521,7 +523,7 @@ fn found(representation: io::Result<Representation>) -> Asset {
 /// under `root` for `accepted_encodings`.
 ///
 /// The siblings come in the order of [`precompressed_preference`], other
-/// than a sibling whose weight is below an explicit weight of `identity`.
+/// than a sibling whose weight is below the weight of a listed `identity`.
 /// The first sibling that [`opened_for_response`] opens is the lookup, or
 /// [`Asset::Failed`] with an error of [`Representation::of_file`]. A
 /// sibling for which [`Directory::sibling`] gives [`OpenFault::Absent`] or

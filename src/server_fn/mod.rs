@@ -24,9 +24,12 @@ pub use registry::{get_server_fn_service, register_explicit, server_fn_paths};
 pub use request::NtexRequest;
 pub use response::NtexServerResponse;
 
-/// `any_spawner::CustomExecutor` impl that spawns tasks on `ntex::rt`, other
-/// than the tasks of the route walk that the documentation of
-/// [`generate_route_list`](crate::generate_route_list) defines.
+/// The `any_spawner::CustomExecutor` impl of the adapter.
+///
+/// It spawns on `ntex::rt` neither a task of the route walk that the
+/// documentation of [`generate_route_list`](crate::generate_route_list)
+/// defines, nor a task that the documentation of
+/// [`RequestScope`](crate::RequestScope) says is destroyed without being run.
 ///
 /// The tasks that it spawns on `ntex::rt` run on whatever ntex runtime the
 /// app was compiled against (tokio / compio / default neon), so Suspense work
@@ -35,13 +38,11 @@ pub use response::NtexServerResponse;
 ///
 /// Installed automatically from [`generate_route_list`](crate::generate_route_list)
 /// and friends. Installation itself does not require a running arbiter;
-/// spawning work does require an active ntex runtime, except for the tasks of
-/// the route walk that the documentation of
-/// [`generate_route_list`](crate::generate_route_list) defines.
+/// spawning a task on `ntex::rt` does require an active ntex runtime.
 ///
-/// Any other task spawned through it is not tied to the request that spawned
-/// it and may run after the response of that request ended.
-/// The adapter polls the task without making a reactive Owner current; a
+/// A task that it spawns on `ntex::rt` is not tied to the request that
+/// spawned it and may run after the response of that request ended.
+/// The adapter makes no reactive Owner current in a poll of the task; a
 /// future that makes its own Owner current when it is polled, as the future
 /// of `leptos::task::spawn` does, runs under that Owner.
 ///

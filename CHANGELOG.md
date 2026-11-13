@@ -1508,11 +1508,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   thread because the last `Request` handle of it was dropped on another
   thread: the root future goes on to its end. In 0.8.0 the panic left the
   root future of the runtime.
-- Run a task that `leptos::task::spawn_local` starts, and a task that
-  `Server::spawn` of `NtexServerFnBackend` starts outside the reactive scopes
-  in which the adapter runs application code, other than a task of the route
-  walk that the documentation of `generate_route_list` defines, without a
-  current reactive Owner. In 0.8.0 such a task ran under the Owner that was
+- Make no reactive Owner current in a poll of a task that
+  `leptos::task::spawn_local` starts, or of a task that `Server::spawn` of
+  `NtexServerFnBackend` starts outside the reactive scopes in which the adapter
+  runs application code. In 0.8.0 such a task ran under the Owner that was
   current on its thread when it was polled. A future that makes its own Owner
   current when it is polled, as the future of `leptos::task::spawn` does,
   still runs under that Owner.
