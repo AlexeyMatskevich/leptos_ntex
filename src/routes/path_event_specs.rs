@@ -1,7 +1,7 @@
 //! The events that the conversion of route path segments to the patterns of
 //! ntex-router emits.
 
-use super::{NtexPattern, PathSegment};
+use super::{IntoRouteListing, Method, NtexPattern, PathSegment, RouteListing, SsrMode};
 use lets_expect::lets_expect;
 use std::sync::{Arc, Mutex};
 
@@ -34,18 +34,31 @@ impl tracing::Subscriber for Recording {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// The events that the conversion of `segments` emits on this thread.
+/// The events that `work` emits on this thread.
 ///
 /// The recording is read through the shared vector rather than by taking
 /// the vector out of its `Arc`: while another thread registers a callsite,
 /// `tracing_core` briefly holds every registered dispatcher, this one
 /// included.
-fn events_of(segments: Vec<PathSegment>) -> Vec<String> {
+fn recorded(work: impl FnOnce()) -> Vec<String> {
     let events = Arc::new(Mutex::new(Vec::new()));
-    tracing::subscriber::with_default(Recording(events.clone()), || {
-        NtexPattern::from_segments(&segments);
-    });
+    tracing::subscriber::with_default(Recording(events.clone()), work);
     std::mem::take(&mut *events.lock().unwrap())
+}
+
+/// The events that the conversion of `segments` emits on this thread.
+fn events_of(segments: Vec<PathSegment>) -> Vec<String> {
+    recorded(|| {
+        NtexPattern::from_segments(&segments);
+    })
+}
+
+/// The events that the listings of the route whose path is `segments` emit
+/// on this thread.
+fn listing_events_of(segments: Vec<PathSegment>) -> Vec<String> {
+    recorded(|| {
+        RouteListing::new(segments, SsrMode::default(), [Method::Get], []).into_route_listing();
+    })
 }
 
 lets_expect! {
@@ -66,6 +79,40 @@ lets_expect! {
             ];
             to are_one_error_of_the_diagnostics_of_the_adapter {
                 equal(vec!["ERROR leptos_ntex_unofficial::diag".to_owned()])
+            }
+        }
+    }
+}
+
+lets_expect! {
+    expect(listing_events_of(segments)) as the_events_of_the_listings_of_a_route {
+        let segments = vec![
+            PathSegment::Static("files".into()),
+            PathSegment::Splat("rest".into()),
+        ];
+
+        to are_none {
+            equal(Vec::<String>::new())
+        }
+
+        when a_static_segment_with_text_follows_the_wildcard {
+            let segments = vec![
+                PathSegment::Static("files".into()),
+                PathSegment::Splat("rest".into()),
+                PathSegment::Static("edit".into()),
+            ];
+            to are_one_warning_of_the_diagnostics_of_the_adapter {
+                equal(vec!["WARN leptos_ntex_unofficial::diag".to_owned()])
+            }
+        }
+        when an_optional_parameter_follows_the_wildcard {
+            let segments = vec![
+                PathSegment::Static("files".into()),
+                PathSegment::Splat("rest".into()),
+                PathSegment::OptionalParam("id".into()),
+            ];
+            to are_none {
+                equal(Vec::<String>::new())
             }
         }
     }

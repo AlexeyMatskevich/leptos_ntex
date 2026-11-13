@@ -1,0 +1,12 @@
+about = "a route with a parameter after its wildcard is listed as a tail match, though the Leptos router matches the route at none of the URLs that the leaves ask"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_wildcard_before_another_segment::to_are_the_urls_that_the_leptos_router_matches",
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_child_of_a_route_that_ends_with_a_wildcard::to_are_the_urls_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        PathSegment::Param(_) => false,\n"
+replace = "        PathSegment::Param(_) => true,\n"

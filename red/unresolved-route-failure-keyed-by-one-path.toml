@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes.rs"
-find = "                                        crate::routes::listing_patterns(template).into_iter().map(\n"
-replace = "                                        crate::routes::listing_patterns(template).into_iter().take(1).map(\n"
+find = "                                            .iter()\n                                            .map(|pattern| pattern.primary().to_owned())\n"
+replace = "                                            .iter()\n                                            .take(1)\n                                            .map(|pattern| pattern.primary().to_owned())\n"

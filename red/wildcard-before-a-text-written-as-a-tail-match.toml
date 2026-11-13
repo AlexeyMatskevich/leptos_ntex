@@ -1,0 +1,14 @@
+about = "a route with a static segment with a text after its wildcard is listed as a tail match, so its page takes the requests that the application registers after it under the wildcard"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_wildcard_before_another_segment::to_are_the_urls_that_the_leptos_router_matches",
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_child_of_a_route_that_ends_with_a_wildcard::to_are_the_urls_that_the_leptos_router_matches",
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_a_static_segment_with_text_follows_the_wildcard_of_the_route::to_are_none",
+    "tests::route_patterns::expect_the_answer_at_a_path_of_the_application_that_a_wildcard_before_a_text_spans::to_is_the_route_of_the_application",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        PathSegment::Static(text) => text.is_empty(),\n"
+replace = "        PathSegment::Static(text) => text.is_empty() || !text.starts_with('/'),\n"

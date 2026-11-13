@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "        let alias = written(pieces(&segments[..at]));\n        Self {\n            primary: written(primary),\n            alias: (alias != \"/\").then_some(alias),\n        }\n"
-replace = "        let primary = written(primary);\n        let alias = primary\n            .rsplit_once('/')\n            .map_or(String::new(), |(before, _)| before.to_owned());\n        Self {\n            alias: (!alias.is_empty()).then_some(alias),\n            primary,\n        }\n"
+find = "        let alias = written(&before);\n        before.push(Piece::Slash);\n        before.push(Piece::Dynamic(format!(\"{{{}}}*\", ntex_name(name))));\n        Some(Self {\n            primary: written(&before),\n            alias: (alias != \"/\").then_some(alias),\n        })\n"
+replace = "        before.push(Piece::Slash);\n        before.push(Piece::Dynamic(format!(\"{{{}}}*\", ntex_name(name))));\n        let primary = written(&before);\n        let alias = primary\n            .rsplit_once('/')\n            .map_or(String::new(), |(before, _)| before.to_owned());\n        Some(Self {\n            alias: (!alias.is_empty()).then_some(alias),\n            primary,\n        })\n"

@@ -1,0 +1,11 @@
+about = "the listing of a route whose path has no patterns reports nothing"
+spec = "src/routes/path_event_specs.rs"
+target = "lib"
+fails = [
+    "routes::path_event_specs::expect_the_events_of_the_listings_of_a_route::when_a_static_segment_with_text_follows_the_wildcard::to_are_one_warning_of_the_diagnostics_of_the_adapter",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                crate::diag::report(crate::diag::Level::Warn, || {\n                    format!(\n                        \"no route is registered"
+replace = "                let _ = (crate::diag::Level::Warn, || {\n                    format!(\n                        \"no route is registered"

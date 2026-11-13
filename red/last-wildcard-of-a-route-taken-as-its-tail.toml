@@ -1,0 +1,15 @@
+about = "NtexPattern::from_segments writes a wildcard that another wildcard follows as a parameter, so the patterns of a route with two wildcards do not take the path before the first one"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_another_wildcard_follows_the_wildcard::to_are_the_first_as_a_tail_match_and_the_path_before_it",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::to_are_the_paths_that_the_leptos_router_matches",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::when_a_parent_route_ends_with_the_wildcard_and_its_child_holds_the_segments_after_it::to_are_the_paths_that_the_leptos_router_matches",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::when_a_parent_route_holds_the_segments_before_the_wildcard_and_its_child_the_wildcard_and_the_segments_after_it::to_are_the_paths_that_the_leptos_router_matches",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::when_a_parent_route_ends_with_the_first_segment_after_the_wildcard_and_its_child_holds_the_second_one::to_are_the_paths_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            PathSegment::Splat(name) => {\n                return (pieces, Some((name.as_ref(), &segments[at + 1..])));\n            }\n"
+replace = "            PathSegment::Splat(name)\n                if segments[at + 1..]\n                    .iter()\n                    .any(|later| matches!(later, PathSegment::Splat(_))) =>\n            {\n                name\n            }\n            PathSegment::Splat(name) => {\n                return (pieces, Some((name.as_ref(), &segments[at + 1..])));\n            }\n"

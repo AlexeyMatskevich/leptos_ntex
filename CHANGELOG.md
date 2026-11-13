@@ -324,6 +324,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Write the first wildcard of a route as the tail match of the path of its
+  listing, and give no listing to a route whose path has a required
+  parameter, or a static segment with a text, after a wildcard, as the
+  rustdoc of `generate_route_list` gives. In 0.8.0, the listing of the route
+  `(files, *rest, edit)` was `/files/{rest}*/edit` and served
+  `/files/a*/edit`, and that of the route `(files, *a, *b)` was
+  `/files/{a}*/{b}*`.
 - Copy into a buffer of its length each chunk of the body that the stream
   returned by `try_into_stream` of `NtexRequest` yields. In 0.8.0, an item of
   that stream could share the allocation of a larger `ntex::util::BytesMut`

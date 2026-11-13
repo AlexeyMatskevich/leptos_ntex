@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "            .filter(|(at, _)| {\n                segments[at + 1..]"
-replace = "            .filter(|(at, _)| {\n                !pieces(&segments[..*at]).is_empty() && segments[at + 1..]"
+find = "        if !after.iter().all(takes_nothing) {\n            return None;\n        }\n"
+replace = "        if !after.iter().all(takes_nothing) {\n            return None;\n        }\n        if before.is_empty() {\n            before.push(Piece::Slash);\n            before.push(Piece::Dynamic(format!(\"{{{}}}\", ntex_name(name))));\n            return Some(Self {\n                primary: written(&before),\n                alias: None,\n            });\n        }\n"

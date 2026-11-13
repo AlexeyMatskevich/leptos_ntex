@@ -59,49 +59,36 @@ enum Piece<'a> {
 
 impl NtexPattern {
     /// The patterns of a route whose path is `segments`, after the
-    /// expansion of its optional parameters.
+    /// expansion of its optional parameters, or `None` when
+    /// [`takes_nothing`] does not hold for a segment after its first wildcard.
     ///
     /// The primary pattern is the path that [`NtexRouteListing::path`]
     /// describes, in which a static segment is written as its text, or as
     /// the regex that `path` describes for a part of it, with a `/` before
     /// a non-empty text that does not begin with one, a parameter as
-    /// `/{name}`, and the last wildcard of `segments`, when only `Unit` and
-    /// empty static segments follow it, as `/{name}*`, with the segments
-    /// after it left out. Another wildcard is written as a parameter, and an
-    /// empty pattern is `/`.
+    /// `/{name}`, and the first wildcard as `/{name}*`, with the segments
+    /// after it left out. An empty pattern is `/`.
     ///
-    /// The alias is the pattern of the segments before that last wildcard,
+    /// The alias is the pattern of the segments before the first wildcard,
     /// written in the same way, when it is not `/`.
-    pub(crate) fn from_segments(segments: &[PathSegment]) -> Self {
-        let tail = segments
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(at, segment)| match segment {
-                PathSegment::Splat(name) => Some((at, name)),
-                _ => None,
-            })
-            .filter(|(at, _)| {
-                segments[at + 1..].iter().all(|segment| match segment {
-                    PathSegment::Unit => true,
-                    PathSegment::Static(text) => text.is_empty(),
-                    _ => false,
-                })
-            });
-        let Some((at, name)) = tail else {
-            return Self {
-                primary: written(pieces(segments)),
+    pub(crate) fn from_segments(segments: &[PathSegment]) -> Option<Self> {
+        let (mut before, wildcard) = pieces(segments);
+        let Some((name, after)) = wildcard else {
+            return Some(Self {
+                primary: written(&before),
                 alias: None,
-            };
+            });
         };
-        let mut primary = pieces(&segments[..at]);
-        primary.push(Piece::Slash);
-        primary.push(Piece::Dynamic(format!("{{{}}}*", ntex_name(name))));
-        let alias = written(pieces(&segments[..at]));
-        Self {
-            primary: written(primary),
-            alias: (alias != "/").then_some(alias),
+        if !after.iter().all(takes_nothing) {
+            return None;
         }
+        let alias = written(&before);
+        before.push(Piece::Slash);
+        before.push(Piece::Dynamic(format!("{{{}}}*", ntex_name(name))));
+        Some(Self {
+            primary: written(&before),
+            alias: (alias != "/").then_some(alias),
+        })
     }
 
     /// The pattern `pattern`, which ntex-router reads in its own grammar,
@@ -137,11 +124,12 @@ impl NtexPattern {
     }
 }
 
-/// The pieces of the pattern of `segments`, each wildcard written as a
-/// parameter, as [`NtexPattern::from_segments`] describes them.
-fn pieces(segments: &[PathSegment]) -> Vec<Piece<'_>> {
+/// The pieces of the pattern of the segments of `segments` before its first
+/// wildcard, as [`NtexPattern::from_segments`] describes them, and the name
+/// of that wildcard with the segments after it.
+fn pieces(segments: &[PathSegment]) -> (Vec<Piece<'_>>, Option<(&str, &[PathSegment])>) {
     let mut pieces = Vec::new();
-    for segment in segments {
+    for (at, segment) in segments.iter().enumerate() {
         let name = match segment {
             PathSegment::Unit => continue,
             PathSegment::Static(text) => {
@@ -158,7 +146,10 @@ fn pieces(segments: &[PathSegment]) -> Vec<Piece<'_>> {
                 }
                 continue;
             }
-            PathSegment::Param(name) | PathSegment::Splat(name) => name,
+            PathSegment::Splat(name) => {
+                return (pieces, Some((name.as_ref(), &segments[at + 1..])));
+            }
+            PathSegment::Param(name) => name,
             PathSegment::OptionalParam(name) => {
                 crate::diag::report(crate::diag::Level::Error, || {
                     "a route path still had an optional parameter after its \
@@ -171,14 +162,24 @@ fn pieces(segments: &[PathSegment]) -> Vec<Piece<'_>> {
         pieces.push(Piece::Slash);
         pieces.push(Piece::Dynamic(format!("{{{}}}", ntex_name(name))));
     }
-    pieces
+    (pieces, None)
+}
+
+/// Whether the Leptos router matches `segment` against the empty rest of a
+/// path, which a wildcard before it leaves.
+fn takes_nothing(segment: &PathSegment) -> bool {
+    match segment {
+        PathSegment::Unit | PathSegment::OptionalParam(_) | PathSegment::Splat(_) => true,
+        PathSegment::Static(text) => text.is_empty(),
+        PathSegment::Param(_) => false,
+    }
 }
 
 /// The text of `pieces`, `/` when it is empty.
-fn written(pieces: Vec<Piece<'_>>) -> String {
+fn written(pieces: &[Piece<'_>]) -> String {
     let last = pieces.len().saturating_sub(1);
     let mut pattern = String::new();
-    for (at, piece) in pieces.into_iter().enumerate() {
+    for (at, piece) in pieces.iter().enumerate() {
         match piece {
             Piece::Slash => pattern.push('/'),
             Piece::Text(text) if text.contains('{') || (at == last && text.ends_with('*')) => {
@@ -193,7 +194,7 @@ fn written(pieces: Vec<Piece<'_>>) -> String {
                 pattern.push('}');
             }
             Piece::Text(text) => pattern.push_str(text),
-            Piece::Dynamic(dynamic) => pattern.push_str(&dynamic),
+            Piece::Dynamic(dynamic) => pattern.push_str(dynamic),
         }
     }
     if pattern.is_empty() {
@@ -221,14 +222,24 @@ fn ntex_name(name: &str) -> String {
     }
 }
 
+/// A route of the app that has no listing, named by the text that `Debug`
+/// gives for the segments of its path.
+pub(crate) struct Unlisted(pub(crate) String);
+
 /// The patterns of the listings of the route whose path is `segments`,
-/// one for each expansion of its optional parameters.
-pub(crate) fn listing_patterns(segments: Vec<PathSegment>) -> Vec<NtexPattern> {
-    segments
+/// one for each expansion of its optional parameters that has patterns, or
+/// [`Unlisted`] when none has them; `Ok` is never empty.
+pub(crate) fn listing_patterns(segments: Vec<PathSegment>) -> Result<Vec<NtexPattern>, Unlisted> {
+    let patterns: Vec<NtexPattern> = segments
         .expand_optionals()
         .iter()
-        .map(|path| NtexPattern::from_segments(path))
-        .collect()
+        .filter_map(|path| NtexPattern::from_segments(path))
+        .collect();
+    if patterns.is_empty() {
+        Err(Unlisted(format!("{segments:?}")))
+    } else {
+        Ok(patterns)
+    }
 }
 
 /// A listing of a route walk before it takes the runtime of its call in
@@ -247,7 +258,20 @@ trait IntoRouteListing {
 
 impl IntoRouteListing for RouteListing {
     fn into_route_listing(self) -> Vec<Listed> {
-        listing_patterns(self.path().to_vec())
+        let patterns = match listing_patterns(self.path().to_vec()) {
+            Ok(patterns) => patterns,
+            Err(Unlisted(name)) => {
+                crate::diag::report(crate::diag::Level::Warn, || {
+                    format!(
+                        "no route is registered for the route path {name}: its wildcard takes \
+                         the rest of a request path, and a segment after the wildcard needs a \
+                         part of it"
+                    )
+                });
+                Vec::new()
+            }
+        };
+        patterns
             .into_iter()
             .map(|pattern| Listed {
                 pattern,
@@ -309,8 +333,9 @@ impl NtexRouteListing {
     /// [`generate_route_list_with_exclusions`] names to leave the route out.
     ///
     /// For a listing that a `generate_route_list*` function returns for a
-    /// route of the app, it is the path of the route, in which the name of
-    /// each parameter and wildcard is the name in the route with each
+    /// route of the app, it is the path of the route up to its first
+    /// wildcard, that wildcard included, in which the name of each parameter
+    /// and of that wildcard is the name in the route with each
     /// character other than `_` and those of `char::is_alphanumeric`
     /// replaced by `_`, and with `_` before a name that then begins with
     /// neither `_` nor a character of `char::is_alphabetic` (`:post-id` is
@@ -337,6 +362,11 @@ impl NtexRouteListing {
 /// Walks the Leptos router tree and returns a list of routes that can be
 /// registered with ntex using [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes)
 /// or [`register_leptos_routes`](crate::register_leptos_routes).
+///
+/// A route whose path has a required parameter, or a static segment with a
+/// text, after a wildcard has no listing, and the walk reports it with a
+/// warning: a `tracing` event with the target `leptos_ntex_unofficial::diag`
+/// with the `tracing` feature, a line on stderr without it.
 ///
 /// The app is walked in a reactive scope of its own: a new root reactive
 /// Owner with a shared context for server rendering, and the Owners nested in
@@ -643,11 +673,7 @@ where
             (routes, generator)
         });
 
-        let routes = routes
-            .into_inner()
-            .into_iter()
-            .flat_map(IntoRouteListing::into_route_listing)
-            .collect::<Vec<_>>();
+        let routes = routes.into_inner();
 
         // An app without routes still serves the shell at `/`. Exclusions apply to
         // that synthetic listing too, so an excluded `/` leaves the root to a
@@ -662,6 +688,9 @@ where
             }]
         } else {
             routes
+                .into_iter()
+                .flat_map(IntoRouteListing::into_route_listing)
+                .collect()
         };
 
         if let Some(excluded_routes) = &excluded_routes {

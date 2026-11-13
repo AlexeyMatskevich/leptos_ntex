@@ -4,10 +4,10 @@
 //! The forms of [`Form`] are routes of one segment after a static `/p`, or of
 //! one static segment, whose name or text is taken from the characters that
 //! a path holds without percent-encoding ([`PATH_CHARACTERS`]) in three
-//! positions ([`spellings`]), and the forms of a wildcard after a static
-//! segment and before a slash, and at the root. A path with a trailing slash
-//! after a static segment, a percent-encoded path and a route with `//` are
-//! outside these tables.
+//! positions ([`spellings`]), the forms of a wildcard after a static segment
+//! and before each segment of [`After`], and a wildcard at the root. A path
+//! with a trailing slash after a static segment, a percent-encoded path and a
+//! route with `//` are outside these tables.
 //!
 //! The URLs that the Leptos router matches are read from the same app behind
 //! one route at `/{tail}*` that renders it ([`matched_by_leptos`]); the URLs
@@ -18,13 +18,14 @@ use crate::LeptosRoutes;
 use leptos::config::LeptosOptions;
 use leptos::prelude::*;
 use leptos_router::{
-    Method as Listed, ParamSegment, StaticSegment, WildcardSegment,
-    components::{Route, Router, Routes},
+    Method as Listed, ParamSegment, PossibleRouteMatch, StaticSegment, WildcardSegment,
+    components::{Outlet, ParentRoute, Route, Router, Routes},
     path,
 };
 use lets_expect::*;
 use ntex::http::{Method, header};
 use ntex::web::{App, HttpResponse, test};
+use std::sync::Arc;
 
 /// The characters that a segment of a path holds without percent-encoding,
 /// other than letters and digits.
@@ -51,12 +52,9 @@ enum Form {
     Wildcard(&'static str),
     /// `StaticSegment(text)`.
     Static(&'static str),
-    /// `(StaticSegment("files"), WildcardSegment("rest"), StaticSegment("/"))`,
-    /// a form whose route the Leptos router matches at none of the URLs of
-    /// [`urls`].
-    WildcardBeforeASlash,
-    /// `(StaticSegment("files"), WildcardSegment("rest"), StaticSegment(""))`.
-    WildcardBeforeAnEmptySegment,
+    /// `(StaticSegment("files"), WildcardSegment("rest"), after)`, in one
+    /// route or in a parent route `path!("/files/*rest")` and its child.
+    WildcardBefore(After, Nesting),
     /// `path!("/*any")`.
     RootWildcard,
     /// `path!("/files/*rest")`.
@@ -90,15 +88,17 @@ fn app(form: Form) -> impl Fn() -> AnyView + Clone + Send + 'static {
                 </Routes></Router>
             }
             .into_any(),
-            Form::WildcardBeforeASlash => view! {
+            Form::WildcardBefore(after, Nesting::OneRoute) => view! {
                 <Router><Routes fallback>
-                    <Route path=(StaticSegment("files"), WildcardSegment("rest"), StaticSegment("/")) view=page/>
+                    <Route path=(StaticSegment("files"), WildcardSegment("rest"), after.segment()) view=page/>
                 </Routes></Router>
             }
             .into_any(),
-            Form::WildcardBeforeAnEmptySegment => view! {
+            Form::WildcardBefore(after, Nesting::ParentAndChild) => view! {
                 <Router><Routes fallback>
-                    <Route path=(StaticSegment("files"), WildcardSegment("rest"), StaticSegment("")) view=page/>
+                    <ParentRoute path=path!("/files/*rest") view=Outlet>
+                        <Route path=after.segment() view=page/>
+                    </ParentRoute>
                 </Routes></Router>
             }
             .into_any(),
@@ -123,6 +123,51 @@ fn app(form: Form) -> impl Fn() -> AnyView + Clone + Send + 'static {
             .into_any(),
         }
     }
+}
+
+/// The segment after the wildcard of [`Form::WildcardBefore`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    /// `StaticSegment("edit")`.
+    Text,
+    /// `StaticSegment("/")`.
+    Slash,
+    /// `StaticSegment("")`.
+    Empty,
+    /// `ParamSegment("id")`.
+    Param,
+    /// `WildcardSegment("more")`.
+    Wildcard,
+}
+
+impl After {
+    const ALL: [Self; 5] = [
+        Self::Text,
+        Self::Slash,
+        Self::Empty,
+        Self::Param,
+        Self::Wildcard,
+    ];
+
+    /// The segment that this value names.
+    fn segment(self) -> Arc<dyn PossibleRouteMatch + Send + Sync> {
+        match self {
+            Self::Text => Arc::new(StaticSegment("edit")),
+            Self::Slash => Arc::new(StaticSegment("/")),
+            Self::Empty => Arc::new(StaticSegment("")),
+            Self::Param => Arc::new(ParamSegment("id")),
+            Self::Wildcard => Arc::new(WildcardSegment("more")),
+        }
+    }
+}
+
+/// Where [`Form::WildcardBefore`] holds the segment after its wildcard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nesting {
+    /// In the route of the wildcard.
+    OneRoute,
+    /// In a child of the route of the wildcard.
+    ParentAndChild,
 }
 
 /// `c` before, inside and after other letters, as a `&'static str` each.
@@ -161,6 +206,8 @@ enum Url {
     DeepTail,
     /// A URL that differs from the route in its last segment.
     Sibling,
+    /// A path of one to three segments of `files`, `v` and `edit`.
+    Composed,
 }
 
 /// The URLs asked of `form`.
@@ -182,10 +229,26 @@ fn urls(form: Form) -> Vec<(Url, String)> {
             (Url::Exact, format!("/{text}")),
             (Url::Sibling, format!("/{text}x")),
         ],
-        Form::WildcardBeforeASlash
-        | Form::WildcardBeforeAnEmptySegment
-        | Form::FilesWildcard
-        | Form::PrefixAndWildcard => vec![
+        Form::WildcardBefore(..) => {
+            let mut paths = vec![String::new()];
+            let mut urls = Vec::new();
+            for _ in 0..3 {
+                paths = paths
+                    .iter()
+                    .flat_map(|path| {
+                        ["files", "v", "edit"].map(|segment| format!("{path}/{segment}"))
+                    })
+                    .collect();
+                urls.extend(paths.iter().flat_map(|path| {
+                    [
+                        (Url::Composed, path.clone()),
+                        (Url::Composed, format!("{path}/")),
+                    ]
+                }));
+            }
+            urls
+        }
+        Form::FilesWildcard | Form::PrefixAndWildcard => vec![
             (Url::Exact, "/files/v".to_owned()),
             (Url::EmptyTailWithoutASlash, "/files".to_owned()),
             (Url::EmptyTailWithASlash, "/files/".to_owned()),
@@ -339,6 +402,14 @@ lets_expect! {
             let form = Form::Wildcard("");
             to is_an_underscore_as_a_tail_match { equal(vec!["/p/{_}*".to_owned()]) }
         }
+        when a_static_segment_with_text_follows_the_wildcard_of_the_route {
+            let form = Form::WildcardBefore(After::Text, Nesting::OneRoute);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when another_wildcard_follows_the_wildcard_of_the_route {
+            let form = Form::WildcardBefore(After::Wildcard, Nesting::OneRoute);
+            to is_the_first_wildcard_as_a_tail_match { equal(vec!["/files/{rest}*".to_owned()]) }
+        }
     }
 
     expect(active_paths(Form::Param("post-id"), excluded)) as the_listings_left_by_an_exclusion {
@@ -380,12 +451,12 @@ lets_expect! {
             let forms = texts().into_iter().map(Form::Static).collect::<Vec<_>>();
             to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
         }
-        when the_route_is_a_wildcard_before_a_slash {
-            let forms = vec![Form::WildcardBeforeASlash];
+        when the_route_is_a_wildcard_before_another_segment {
+            let forms = After::ALL.map(|after| Form::WildcardBefore(after, Nesting::OneRoute)).to_vec();
             to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
         }
-        when the_route_is_a_wildcard_before_an_empty_segment {
-            let forms = vec![Form::WildcardBeforeAnEmptySegment];
+        when the_route_is_a_child_of_a_route_that_ends_with_a_wildcard {
+            let forms = After::ALL.map(|after| Form::WildcardBefore(after, Nesting::ParentAndChild)).to_vec();
             to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
         }
         when the_route_is_a_wildcard_at_the_root {
@@ -488,6 +559,30 @@ async fn answer_at_the_prefix(
     }
 }
 
+/// What answers `GET /files/a/edit` with the listings of the route
+/// `(StaticSegment("files"), WildcardSegment("rest"), StaticSegment("edit"))`
+/// and a route of the application at that path registered after them.
+async fn answer_after_a_wildcard_before_a_text() -> Answer {
+    let form = Form::WildcardBefore(After::Text, Nesting::OneRoute);
+    let listings = crate::generate_route_list(app(form));
+    let app = test::init_service(App::new().leptos_routes(listings, app(form)).route(
+        "/files/a/edit",
+        ntex::web::get().to(|| async { HttpResponse::Ok().body(OWN) }),
+    ))
+    .await;
+    let request = test::TestRequest::with_uri("/files/a/edit").to_request();
+    let response = test::call_service(&app, request).await;
+    let status = response.status().as_u16();
+    let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+    if body == OWN {
+        Answer::OwnRoute
+    } else if body.contains(PAGE) {
+        Answer::Page
+    } else {
+        Answer::Other(status, body)
+    }
+}
+
 /// The status, the `Allow` field and what answered `method /files` with the
 /// listings of [`Form::FilesWildcard`], for `GET`, and the route of
 /// `file_and_error_handler` at `/{tail}*` registered after them, in a site
@@ -578,6 +673,10 @@ lets_expect! {
                 }
             }
         }
+    }
+
+    expect(crate::tests::run_ntex(answer_after_a_wildcard_before_a_text())) as the_answer_at_a_path_of_the_application_that_a_wildcard_before_a_text_spans {
+        to is_the_route_of_the_application { equal(Answer::OwnRoute) }
     }
 
     expect(crate::tests::run_ntex(answer_beside_the_file_fallback(method, file))) as the_answer_at_the_prefix_of_a_wildcard_beside_the_file_fallback {

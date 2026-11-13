@@ -1,0 +1,15 @@
+about = "NtexPattern::from_segments takes a parameter after a wildcard for a segment that the Leptos router matches against an empty rest of a path, so the route is written as a tail match"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_parameter_follows_the_wildcard::to_are_none",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::to_are_the_paths_that_the_leptos_router_matches",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::when_a_parent_route_ends_with_the_wildcard_and_its_child_holds_the_segments_after_it::to_are_the_paths_that_the_leptos_router_matches",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::when_a_parent_route_holds_the_segments_before_the_wildcard_and_its_child_the_wildcard_and_the_segments_after_it::to_are_the_paths_that_the_leptos_router_matches",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::when_a_parent_route_ends_with_the_first_segment_after_the_wildcard_and_its_child_holds_the_second_one::to_are_the_paths_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        PathSegment::Param(_) => false,\n"
+replace = "        PathSegment::Param(_) => true,\n"

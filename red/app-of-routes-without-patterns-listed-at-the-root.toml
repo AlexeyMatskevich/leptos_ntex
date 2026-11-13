@@ -1,0 +1,16 @@
+about = "a route walk asks whether the app has routes after their translation into listings, so an app whose routes have no patterns is listed at `/`"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_path_of_the_listing_of_a_route::when_a_static_segment_with_text_follows_the_wildcard_of_the_route::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        let routes = routes.into_inner();\n"
+replace = "        let routes = routes\n            .into_inner()\n            .into_iter()\n            .flat_map(IntoRouteListing::into_route_listing)\n            .collect::<Vec<_>>();\n"
+
+[[edit]]
+file = "src/routes.rs"
+find = "            routes\n                .into_iter()\n                .flat_map(IntoRouteListing::into_route_listing)\n                .collect()\n"
+replace = "            routes\n"

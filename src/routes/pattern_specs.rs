@@ -2,9 +2,14 @@
 //! for the path of a Leptos route, and the names that `ResourceDef::new` of
 //! ntex-router reads.
 
-use super::{NtexPattern, PathSegment};
+use super::{NtexPattern, PathSegment, listing_patterns};
+use leptos_router::{
+    MatchNestedRoutes, NestedRoute, OptionalParamSegment, ParamSegment, PossibleRouteMatch,
+    RouteDefs, StaticSegment, WildcardSegment,
+};
 use lets_expect::lets_expect;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Where a character stands in a name or a text of the tables.
 #[derive(Clone, Copy, Debug)]
@@ -138,7 +143,7 @@ fn unread(paths: Vec<Vec<PathSegment>>) -> Vec<String> {
     paths
         .into_iter()
         .filter_map(|segments| {
-            let patterns = NtexPattern::from_segments(&segments).patterns();
+            let patterns = patterns(segments.clone());
             (!patterns.iter().all(|pattern| read(pattern.as_str())))
                 .then(|| format!("{segments:?}: {patterns:?}"))
         })
@@ -207,9 +212,9 @@ lets_expect! {
 }
 
 /// [`NtexPattern::patterns`] of [`NtexPattern::from_segments`] of
-/// `segments`.
+/// `segments`, none when it gives no patterns.
 fn patterns(segments: Vec<PathSegment>) -> Vec<String> {
-    NtexPattern::from_segments(&segments).patterns()
+    NtexPattern::from_segments(&segments).map_or_else(Vec::new, |pattern| pattern.patterns())
 }
 
 /// Each of `expected` as a `String`.
@@ -330,15 +335,209 @@ lets_expect! {
         }
         when a_slash_follows_the_wildcard {
             let segments = vec![s("files"), splat("rest"), s("/")];
-            to write_the_wildcard_as_a_parameter { equal(owned(&["/files/{rest}/"])) }
+            to are_none { equal(Vec::<String>::new()) }
         }
-        when a_static_segment_follows_the_wildcard {
-            let segments = vec![splat("a"), s("b")];
-            to write_the_wildcard_as_a_parameter { equal(owned(&["/{a}/b"])) }
+        when a_static_segment_with_text_follows_the_wildcard {
+            let segments = vec![s("files"), splat("rest"), s("edit")];
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when a_parameter_follows_the_wildcard {
+            let segments = vec![s("files"), splat("rest"), param("id")];
+            to are_none { equal(Vec::<String>::new()) }
         }
         when another_wildcard_follows_the_wildcard {
-            let segments = vec![splat("a"), splat("b")];
-            to write_the_first_as_a_parameter { equal(owned(&["/{a}/{b}*", "/{a}"])) }
+            let segments = vec![s("files"), splat("a"), splat("b")];
+            to are_the_first_as_a_tail_match_and_the_path_before_it { equal(owned(&["/files/{a}*", "/files"])) }
+        }
+    }
+}
+
+/// A segment of the route paths of [`disagreements`].
+type Segment = Arc<dyn PossibleRouteMatch + Send + Sync>;
+
+/// The segments before the wildcard of a route of [`disagreements`]: none,
+/// a static segment, a parameter and an optional parameter.
+fn prefixes() -> Vec<Segment> {
+    vec![
+        Arc::new(()),
+        Arc::new(StaticSegment("a")),
+        Arc::new(ParamSegment("x")),
+        Arc::new(OptionalParamSegment("o")),
+    ]
+}
+
+/// The segments after the wildcard of a route of [`disagreements`].
+fn followers() -> Vec<Segment> {
+    vec![
+        Arc::new(StaticSegment("b")),
+        Arc::new(StaticSegment("")),
+        Arc::new(StaticSegment("/")),
+        Arc::new(ParamSegment("y")),
+        Arc::new(OptionalParamSegment("z")),
+        Arc::new(WildcardSegment("v")),
+        Arc::new(()),
+    ]
+}
+
+/// Each sequence of at most two of [`followers`], as a pair padded with `()`.
+fn sequences() -> Vec<(Segment, Segment)> {
+    let unit = || Arc::new(()) as Segment;
+    let pairs = followers().into_iter().flat_map(|first| {
+        followers()
+            .into_iter()
+            .map(move |second| (first.clone(), second))
+    });
+    std::iter::once((unit(), unit()))
+        .chain(followers().into_iter().map(|first| (first, unit())))
+        .chain(pairs)
+        .collect()
+}
+
+/// `/` and each path of one to four segments of `a`, `b` and `k`, with and
+/// without a trailing slash.
+fn request_paths() -> Vec<String> {
+    let mut paths = vec![String::new()];
+    let mut all = vec!["/".to_owned()];
+    for _ in 0..4 {
+        paths = paths
+            .iter()
+            .flat_map(|path| ["a", "b", "k"].map(|segment| format!("{path}/{segment}")))
+            .collect();
+        all.extend(
+            paths
+                .iter()
+                .flat_map(|path| [path.clone(), format!("{path}/")]),
+        );
+    }
+    all
+}
+
+/// How a route of [`disagreements`] holds its segments.
+#[derive(Clone, Copy, Debug)]
+enum Nesting {
+    /// One route holds the prefix, the wildcard and the segments after it.
+    OneRoute,
+    /// A parent route holds the prefix, and its child the wildcard and the
+    /// segments after it.
+    ParentHoldsThePrefix,
+    /// A parent route holds the prefix and the wildcard, and its child the
+    /// segments after it.
+    ParentHoldsTheWildcard,
+    /// A parent route holds the prefix, the wildcard and the first segment
+    /// after it, and its child the second one.
+    ParentHoldsTheFirstSegmentAfterTheWildcard,
+}
+
+/// Each path of `paths` at which the Leptos router matches `routes` and no
+/// pattern of [`listing_patterns`] of the routes that `routes` generates
+/// takes it in ntex-router, or such a pattern takes it and the Leptos router
+/// does not match it.
+fn disagreements_of<C: MatchNestedRoutes>(routes: RouteDefs<C>, paths: &[String]) -> Vec<String> {
+    let (_, generated) = routes.generate_routes();
+    let segments = generated
+        .into_iter()
+        .map(|route| route.segments)
+        .collect::<Vec<_>>();
+    let mut router = ntex::router::Router::<()>::builder();
+    for pattern in segments
+        .iter()
+        .cloned()
+        .flat_map(|segments| listing_patterns(segments).unwrap_or_default())
+    {
+        router.rdef(ntex::router::ResourceDef::new(pattern.patterns()), ());
+    }
+    let router = router.build();
+    paths
+        .iter()
+        .filter_map(|path| {
+            let matched = routes.match_route(path).is_some();
+            let taken = router
+                .recognize(&mut ntex::router::Path::new(path.as_str()))
+                .is_some();
+            (matched != taken).then(|| {
+                format!(
+                    "{segments:?} {path}: the Leptos router matches it: {matched}, a pattern \
+                     takes it: {taken}"
+                )
+            })
+        })
+        .collect()
+}
+
+/// [`disagreements_of`] of [`request_paths`] for each route of a prefix of
+/// [`prefixes`], a wildcard and a sequence of [`sequences`], held as
+/// `nesting` says.
+///
+/// A parent route with an optional segment is left out: the Leptos router
+/// then matches its child again against the whole path, and the segments
+/// that such a route generates are those of one route at which it matches
+/// other paths.
+fn disagreements(nesting: Nesting) -> Vec<String> {
+    let paths = request_paths();
+    let wildcard = || Arc::new(WildcardSegment("w")) as Segment;
+    prefixes()
+        .into_iter()
+        .flat_map(|prefix| {
+            sequences()
+                .into_iter()
+                .map(move |after| (prefix.clone(), after))
+        })
+        .flat_map(|(prefix, (first, second))| match nesting {
+            Nesting::OneRoute => disagreements_of(
+                RouteDefs::new(NestedRoute::new((prefix, wildcard(), first, second), ())),
+                &paths,
+            ),
+            Nesting::ParentHoldsThePrefix if prefix.optional() => Vec::new(),
+            Nesting::ParentHoldsThePrefix => disagreements_of(
+                RouteDefs::new(
+                    NestedRoute::new(prefix, ())
+                        .child(NestedRoute::new((wildcard(), first, second), ())),
+                ),
+                &paths,
+            ),
+            Nesting::ParentHoldsTheWildcard if (prefix.clone(), wildcard()).optional() => {
+                Vec::new()
+            }
+            Nesting::ParentHoldsTheWildcard => disagreements_of(
+                RouteDefs::new(
+                    NestedRoute::new((prefix, wildcard()), ())
+                        .child(NestedRoute::new((first, second), ())),
+                ),
+                &paths,
+            ),
+            Nesting::ParentHoldsTheFirstSegmentAfterTheWildcard
+                if (prefix.clone(), wildcard(), first.clone()).optional() =>
+            {
+                Vec::new()
+            }
+            Nesting::ParentHoldsTheFirstSegmentAfterTheWildcard => disagreements_of(
+                RouteDefs::new(
+                    NestedRoute::new((prefix, wildcard(), first), ())
+                        .child(NestedRoute::new(second, ())),
+                ),
+                &paths,
+            ),
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(disagreements(nesting)) as the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take {
+        let nesting = Nesting::OneRoute;
+
+        to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+
+        when a_parent_route_holds_the_segments_before_the_wildcard_and_its_child_the_wildcard_and_the_segments_after_it {
+            let nesting = Nesting::ParentHoldsThePrefix;
+            to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when a_parent_route_ends_with_the_wildcard_and_its_child_holds_the_segments_after_it {
+            let nesting = Nesting::ParentHoldsTheWildcard;
+            to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when a_parent_route_ends_with_the_first_segment_after_the_wildcard_and_its_child_holds_the_second_one {
+            let nesting = Nesting::ParentHoldsTheFirstSegmentAfterTheWildcard;
+            to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
         }
     }
 }
@@ -348,6 +547,7 @@ lets_expect! {
 fn unclaimed(claimed: &[&str]) -> Vec<String> {
     let claimed: HashSet<&str> = claimed.iter().copied().collect();
     NtexPattern::from_segments(&[s("files"), splat("rest")])
+        .expect("a route that ends with a wildcard has patterns")
         .unclaimed(&claimed)
         .patterns()
 }

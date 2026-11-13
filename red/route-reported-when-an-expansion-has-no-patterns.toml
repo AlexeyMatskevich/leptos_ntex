@@ -1,0 +1,11 @@
+about = "the listing of a route reports it when one expansion of its optional parameters has no patterns, also when another one has"
+spec = "src/routes/path_event_specs.rs"
+target = "lib"
+fails = [
+    "routes::path_event_specs::expect_the_events_of_the_listings_of_a_route::when_an_optional_parameter_follows_the_wildcard::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            Ok(patterns) => patterns,\n            Err(Unlisted(name)) => {\n"
+replace = "            Ok(patterns) if patterns.len() < self.path().to_vec().expand_optionals().len() => {\n                crate::diag::report(crate::diag::Level::Warn, || \"an expansion has no patterns\".to_owned());\n                patterns\n            }\n            Ok(patterns) => patterns,\n            Err(Unlisted(name)) => {\n"

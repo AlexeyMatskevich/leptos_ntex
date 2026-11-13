@@ -962,7 +962,9 @@ impl StaticGenerationError {
     /// Typed failures, each a path paired with its [`StaticPolicyError`]. The
     /// path is a resolved static path or, for a static route whose paths were
     /// not resolved, each path of the route as
-    /// [`NtexRouteListing::path`](crate::NtexRouteListing::path) gives it.
+    /// [`NtexRouteListing::path`](crate::NtexRouteListing::path) gives it, or
+    /// the segments of its path as `Debug` writes them when the route has no
+    /// listing.
     pub fn failures(&self) -> &[(String, StaticPolicyError)] {
         &self.failures
     }
@@ -1110,10 +1112,15 @@ impl StaticRouteGenerator {
                                 Ok(None) => continue,
                                 Err(cause) => {
                                     let error = paths_stopped(cause);
+                                    let names = match crate::routes::listing_patterns(template) {
+                                        Ok(patterns) => patterns
+                                            .iter()
+                                            .map(|pattern| pattern.primary().to_owned())
+                                            .collect(),
+                                        Err(crate::routes::Unlisted(name)) => vec![name],
+                                    };
                                     failures.extend(
-                                        crate::routes::listing_patterns(template).into_iter().map(
-                                            |pattern| (pattern.primary().to_owned(), error.clone()),
-                                        ),
+                                        names.into_iter().map(|name| (name, error.clone())),
                                     );
                                     continue;
                                 }
