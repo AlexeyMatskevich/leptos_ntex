@@ -3,7 +3,6 @@
 
 use super::*;
 use lets_expect::*;
-use send_wrapper::SendWrapper;
 use std::sync::Mutex;
 
 /// The request scopes open on the thread.
@@ -530,24 +529,58 @@ impl Drop for AnnouncesTheEndOfItsHook {
     }
 }
 
-/// A bound value that, when it is told that its scope closed, sends
-/// [`Event::HolderTold`], drops the handle of a life that it keeps, then
-/// sends [`Event::HandleDropped`]. The scope tells it on the thread of the
-/// scope, where the life was created.
-struct DropsItsLife(Mutex<Option<KeptLife>>);
+/// The handles of lives that the [`DropsItsLife`] values of a thread keep,
+/// by their keys.
+type Kept = RefCell<Vec<(u64, crate::owner::Life)>>;
 
-/// The handle of a life that [`DropsItsLife`] keeps, and where it sends
-/// its events.
-type KeptLife = (
-    SendWrapper<crate::owner::Life>,
-    std::sync::mpsc::Sender<Event>,
-);
+thread_local! {
+    /// The [`Kept`] of this thread. The slot holds a leaked cell and so has no
+    /// destructor: it can be read while the thread destroys its thread-local
+    /// values.
+    static KEPT: Cell<Option<&'static Kept>> = const { Cell::new(None) };
+}
+
+/// The key of the next handle that [`keep`] puts in [`KEPT`].
+static NEXT_KEPT: AtomicU64 = AtomicU64::new(0);
+
+/// The cell of [`KEPT`] on this thread.
+fn kept_here() -> &'static Kept {
+    KEPT.with(|slot| match slot.get() {
+        Some(kept) => kept,
+        None => {
+            let kept: &'static Kept = Box::leak(Box::default());
+            slot.set(Some(kept));
+            kept
+        }
+    })
+}
+
+/// Puts `life` in [`KEPT`] on this thread; its key there.
+fn keep(life: crate::owner::Life) -> u64 {
+    let key = NEXT_KEPT.fetch_add(1, Ordering::Relaxed);
+    kept_here().borrow_mut().push((key, life));
+    key
+}
+
+/// A bound value that, when it is told that its scope closed, sends
+/// [`Event::HolderTold`], drops the handle of a life that it keeps in
+/// [`KEPT`], then sends [`Event::HandleDropped`]. The scope tells it on the
+/// thread of the scope, where the life was created.
+struct DropsItsLife(Mutex<Option<(u64, std::sync::mpsc::Sender<Event>)>>);
 
 impl ScopeBound for DropsItsLife {
     fn scope_closed(&self, _: ScopeId, _: ScopeEnd, _: Teardown) {
         let kept = self.0.lock().unwrap().take();
-        if let Some((life, sent)) = kept {
+        if let Some((key, sent)) = kept {
             let _ = sent.send(Event::HolderTold);
+            let life = {
+                let mut kept = kept_here().borrow_mut();
+                let at = kept
+                    .iter()
+                    .position(|(kept, _)| *kept == key)
+                    .expect("the scope tells its bound values on its own thread");
+                kept.swap_remove(at).1
+            };
             drop(life);
             let _ = sent.send(Event::HandleDropped);
         }
@@ -625,10 +658,7 @@ fn live(sent: std::sync::mpsc::Sender<Event>, lives: u8, holder: Holder) -> Run 
                 first_polls.push(first_poll);
             }
             Holder::HandleDroppedAsTheScopeCloses => {
-                let drops = Arc::new(DropsItsLife(Mutex::new(Some((
-                    SendWrapper::new(held),
-                    sent.clone(),
-                )))));
+                let drops = Arc::new(DropsItsLife(Mutex::new(Some((keep(held), sent.clone())))));
                 bind_to_scope(scope, Arc::downgrade(&drops) as SyncWeak<dyn ScopeBound>).unwrap();
                 std::mem::forget(drops);
             }

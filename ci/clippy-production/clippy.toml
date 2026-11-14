@@ -3,6 +3,8 @@ disallowed-types = [
     { path = "leptos::nonce::Nonce", reason = "the library makes no nonce of its own and converts none: environment::Environment::provide in src/environment.rs provides the nonce of a page, and response::render_page in src/response.rs passes it on as use_nonce returns it" },
     { path = "tracing::Span", reason = "the library opens the span of a request with diag::request in src/diag.rs" },
     { path = "tracing::Dispatch", reason = "the library opens the span of a request with diag::request in src/diag.rs" },
+    { path = "send_wrapper::SendWrapper", reason = "the library wraps no value that is not Send in a Send type; a value of a request scope moves between threads as a request::Affine in src/request.rs" },
+    { path = "reactive_graph::send_wrapper_ext::SendOption", reason = "the library wraps no value that is not Send in a Send type; a value of a request scope moves between threads as a request::Affine in src/request.rs" },
 ]
 disallowed-methods = [
     { path = "ntex::web::Route::to", reason = "the library binds a handler with entry::route or entry::plain_route in src/entry.rs" },

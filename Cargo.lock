@@ -1265,7 +1265,6 @@ dependencies = [
  "pulldown-cmark",
  "rustix",
  "semver",
- "send_wrapper",
  "serde",
  "serde_json",
  "server_fn",

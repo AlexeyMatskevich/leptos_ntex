@@ -54,7 +54,6 @@ ntex = "~3.12.3"
 ntex-files = "~3.2.0"
 percent-encoding = "2.3.2"
 or_poisoned = "0.1.0"
-send_wrapper = { version = "0.6.0", features = ["futures"] }
 serde_json = "1.0.151"
 sha2 = "0.10.9"
 server_fn = { version = "0.8.13", features = ["ssr"] }

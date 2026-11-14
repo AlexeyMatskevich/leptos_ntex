@@ -11,7 +11,6 @@ use leptos_meta::ServerMetaContext;
 use leptos_router::{Method, SsrMode};
 use ntex::http::StatusCode;
 use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
-use send_wrapper::SendWrapper;
 
 use crate::entry::{Admission, Bound, Entered, Methods, Refusal, Reply, Selector};
 use crate::environment::{AppContext, Environment, PageMethod, RouteMethod};
@@ -193,17 +192,8 @@ where
 /// does not leave the drop, and the reactive Owner that was current where the
 /// drop began is current again after it.
 ///
-/// # Panics
-///
-/// The returned future captures the non-[`Send`] ntex [`HttpRequest`] inside a
-/// [`SendWrapper`]. Although the future's *type* is `Send` (so it composes
-/// with `Send`-bounded combinators), it must be **polled and dropped on the
-/// thread that created it** — the ntex worker handling the request. Polling or
-/// dropping it on another thread panics. In particular, do **not**
-/// `tokio::spawn` it or move it onto a foreign runtime's thread pool, despite
-/// the `Send` type that the `leptos_axum::handle_response_inner` shape invites.
-/// The managed [`Request`](crate::Request) context can be moved independently; that does not
-/// make this future's captured native request transferable.
+/// The returned future is not [`Send`], so code that requires `Send` of it,
+/// such as `tokio::spawn`, does not compile.
 #[allow(clippy::type_complexity)]
 pub fn handle_response_inner<IV>(
     additional_context: impl FnOnce() + 'static + Send,
@@ -215,28 +205,78 @@ pub fn handle_response_inner<IV>(
         BoxedFnOnce<PinnedStream<String>>,
         bool,
     ) -> PinnedFuture<PinnedStream<String>>,
-) -> PinnedFuture<HttpResponse>
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = HttpResponse>>>
 where
     IV: IntoView + 'static,
 {
     crate::entry::process();
     let body = crate::entry::RequestBody::of_route(&req, payload);
-    Box::pin(SendWrapper::new(crate::entry::serve(
-        req,
-        body,
-        move |req, ()| {
-            page(
-                crate::entry::enter(&req),
-                app_fn,
-                AppContext::new(additional_context),
-                stream_builder,
-                PageMethod::UNROUTED,
-                ResponseOptions::default(),
-                std::convert::identity,
-            )
-        },
-    )))
+    Box::pin(crate::entry::serve(req, body, move |req, ()| {
+        page(
+            crate::entry::enter(&req),
+            app_fn,
+            AppContext::new(additional_context),
+            stream_builder,
+            PageMethod::UNROUTED,
+            ResponseOptions::default(),
+            std::convert::identity,
+        )
+    }))
 }
+
+/// The future that [`handle_response_inner`] returns can be passed on:
+///
+/// ```no_run
+/// use futures::{StreamExt, stream::once};
+/// use leptos::prelude::*;
+/// use leptos_integration_utils::PinnedStream;
+/// use leptos_ntex_unofficial::handle_response_inner;
+/// use ntex::web::{HttpRequest, types::Payload};
+///
+/// #[component]
+/// fn App() -> impl IntoView {
+///     view! { <p>"Hello"</p> }
+/// }
+///
+/// fn takes<T>(_: T) {}
+///
+/// fn page(req: HttpRequest, payload: Payload) {
+///     takes(handle_response_inner(|| {}, App, req, payload.into_inner(), |app, chunks, _| {
+///         Box::pin(async move {
+///             let app = app.to_html_stream_in_order().collect::<String>().await;
+///             Box::pin(once(async move { app }).chain(chunks())) as PinnedStream<String>
+///         })
+///     }));
+/// }
+/// ```
+///
+/// but not where `Send` is required:
+///
+/// ```compile_fail
+/// use futures::{StreamExt, stream::once};
+/// use leptos::prelude::*;
+/// use leptos_integration_utils::PinnedStream;
+/// use leptos_ntex_unofficial::handle_response_inner;
+/// use ntex::web::{HttpRequest, types::Payload};
+///
+/// #[component]
+/// fn App() -> impl IntoView {
+///     view! { <p>"Hello"</p> }
+/// }
+///
+/// fn takes<T: Send>(_: T) {}
+///
+/// fn page(req: HttpRequest, payload: Payload) {
+///     takes(handle_response_inner(|| {}, App, req, payload.into_inner(), |app, chunks, _| {
+///         Box::pin(async move {
+///             let app = app.to_html_stream_in_order().collect::<String>().await;
+///             Box::pin(once(async move { app }).chain(chunks())) as PinnedStream<String>
+///         })
+///     }));
+/// }
+/// ```
+#[cfg(doctest)]
+pub struct ResponseFutureSend;
 
 /// The reply of the page that `app_fn` renders for the request that
 /// `entered` admitted, in the [`Environment::Page`] of that request with

@@ -59,8 +59,9 @@ does; all of them adapted to ntex types:
   request into its server-fn form plus a cloned head.
 - **`handle_response_inner(...)`.** Public low-level entry point for
   running the SSR pipeline on a single request (returns
-  `PinnedFuture<HttpResponse>`), so it can be embedded in custom
-  route handlers.
+  `Pin<Box<dyn Future<Output = HttpResponse>>>`, which is not `Send`,
+  where leptos_axum returns a `PinnedFuture`), so it can be embedded in
+  custom route handlers.
 - **Filesystem I/O on the static path.** Lookup, digest verification and
   publication run on `ntex::rt::spawn_blocking`; ntex-files streams file contents
   through its blocking executor.
@@ -142,8 +143,7 @@ not stylistic:
   - `Request` stores a transferable token; a local `RequestScope` owns the native request.
   - `NtexRequest` and `NtexServerResponse` hold a handle to a value of the
     request scope, as `Request` does.
-  - `handle_response_inner()` wraps its async body in `SendWrapper`
-    because `PinnedFuture<HttpResponse>` requires `Send`.
+  - `handle_response_inner()` returns a future that is not `Send`.
 - **Managed request lifetime.** Inside a running ntex System the adapter opens
   a local request scope on a thread itself, as the rustdoc of `RequestScope`
   says; `RequestRuntime<DefaultRuntime>` opens one outside each worker's runtime
@@ -416,7 +416,6 @@ islands-router = ["leptos/islands-router", "dep:tachys", "tachys/islands"]
   native request's `Deref` API. Inside a running ntex System the adapter manages
   that lifetime and retirement collection itself, and `RequestRuntime` is
   optional; manual scopes cover threads without a System.
-  Other `SendWrapper` values still require origin-thread polling and destruction.
 - `leptos_server` 0.8.7 keeps the flag that suppresses the loading of
   resources during a route walk in one static of the process. The rustdoc of
   `generate_route_list` says which calls, polls and destructions of

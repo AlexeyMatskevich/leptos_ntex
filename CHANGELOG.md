@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- Return `Pin<Box<dyn Future<Output = HttpResponse>>>`, which is not `Send`,
+  from `handle_response_inner`: code that requires `Send` of the future, such
+  as `tokio::spawn`, no longer compiles. With 0.8.0 the future had a `Send`
+  type, and polling it on another thread panicked.
+  The `send_wrapper` dependency is removed.
+  Migration: await the future on the thread that calls `handle_response_inner`,
+  and name its type as above where code names it.
 - Require `T: 'static` of `extract` and `extract_with_err`.
   Migration: extract a type that owns its data.
 - Make the fields of `NtexRequest` and `NtexServerResponse` private, and keep
