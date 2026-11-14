@@ -1,0 +1,11 @@
+about = "the reader of the body of a server function request keeps the request after the end of the body, so a stream read to its end still holds the request and its body"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "server_fn_values::expect_a_stream_of_a_request_read_to_its_end_on_its_origin::to_releases_the_request_and_its_body_while_it_lives",
+]
+
+[[edit]]
+file = "src/server_fn/request.rs"
+find = "            Some(Err(_)) | None => self.native = None,\n"
+replace = "            Some(Err(_)) | None => {}\n"

@@ -2738,3 +2738,176 @@ lets_expect! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The future of the outermost service of a server function that cannot read
+// its request, for a request that carries its connection.
+// ---------------------------------------------------------------------------
+
+/// A service whose future waits at its first poll and, at its second, sets
+/// `finished` and returns a response.
+struct AnswersAtItsSecondPoll {
+    finished: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for AnswersAtItsSecondPoll {
+    fn run(
+        &mut self,
+        _: NtexRequest,
+        _: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+        let finished = self.finished.clone();
+        let mut waited = false;
+        Box::pin(std::future::poll_fn(move |cx| {
+            if !std::mem::replace(&mut waited, true) {
+                cx.waker().wake_by_ref();
+                return std::task::Poll::Pending;
+            }
+            finished.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::task::Poll::Ready(NtexServerResponse::of(
+                ntex::web::HttpResponse::Ok().finish(),
+            ))
+        }))
+    }
+}
+
+/// Where the handler of [`upgrading_unable_to_read`] polls the future of the
+/// service.
+#[derive(Clone, Copy)]
+enum PollPlace {
+    /// On another thread, while the scope of the request is open.
+    AnotherThread,
+    /// On the thread of the request, after the scope of the request closed.
+    ItsThreadAfterTheScopeClosed,
+}
+
+/// What the handler of [`upgrading_unable_to_read`] saw: whether the request
+/// was marked deferred while the future of the service lived, whether the
+/// future of the inner service returned its response, what the future of the
+/// service gave, as the take of its response on the thread of the request
+/// gives it, and whether the request was still marked deferred after a
+/// collection or the close of its scope.
+type SeenOfTheService = (bool, bool, String, bool);
+
+/// The future of a service polled to its end with a waker that does nothing,
+/// at most four times, or `None` when it is still pending.
+fn polled_to_its_end(
+    mut run: std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>>,
+) -> Option<NtexServerResponse> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    (0..4).find_map(|_| match run.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(response) => Some(response),
+        std::task::Poll::Pending => None,
+    })
+}
+
+/// The handler of [`upgrading_unable_to_read`]: in a `RequestScope` of its
+/// own, it runs `Upgrading` around [`AnswersAtItsSecondPoll`] for the request
+/// and polls the future of that service at `place`.
+async fn polls_the_service_where_it_cannot_read(
+    place: PollPlace,
+    seen: Arc<Mutex<Option<SeenOfTheService>>>,
+    req: ntex::web::HttpRequest,
+    payload: ntex::web::types::Payload,
+) -> ntex::web::HttpResponse {
+    let scope = crate::RequestScope::new();
+    let probe = req.clone();
+    let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut service =
+        crate::server_fn::websocket::Upgrading::around(server_fn::middleware::BoxedService::new(
+            |_| bytes::Bytes::new(),
+            AnswersAtItsSecondPoll {
+                finished: finished.clone(),
+            },
+        ));
+    let run = service.run(NtexRequest::from((req, payload.into_inner())));
+    let deferred = crate::server_fn::websocket::deferred(&probe);
+    let answer = match place {
+        PollPlace::AnotherThread => {
+            let answer = std::thread::spawn(move || {
+                support::panics::quiet(|| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                        polled_to_its_end(run)
+                    }))
+                })
+            })
+            .join()
+            .expect("the thread of the poll returns");
+            scope.collect();
+            answer
+        }
+        PollPlace::ItsThreadAfterTheScopeClosed => {
+            drop(scope);
+            support::panics::quiet(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                    polled_to_its_end(run)
+                }))
+            })
+        }
+    };
+    let outcome = match answer {
+        Ok(Some(response)) => match response.try_take() {
+            Ok(native) => format!("Ok({})", native.status().as_u16()),
+            Err(error) => format!("Err({error:?})"),
+        },
+        Ok(None) => "pending".to_owned(),
+        Err(_) => "panicked".to_owned(),
+    };
+    let after = crate::server_fn::websocket::deferred(&probe);
+    *seen.lock().unwrap() = Some((
+        deferred,
+        finished.load(std::sync::atomic::Ordering::SeqCst),
+        outcome,
+        after,
+    ));
+    ntex::web::HttpResponse::Ok().finish()
+}
+
+/// What the handler of a handshake saw of the future of `Upgrading` that it
+/// polled at `place`.
+fn upgrading_unable_to_read(place: PollPlace) -> Option<SeenOfTheService> {
+    support::runtime::run(move || async move {
+        use support::wire::{self, Framing, MemoryPeer, Version};
+        let seen = Arc::new(Mutex::new(None));
+        let handler_seen = seen.clone();
+        let mut peer = MemoryPeer::serve(NtexApp::new().route(
+            "/api/{tail}*",
+            ntex::web::get().to(
+                move |req: ntex::web::HttpRequest, payload: ntex::web::types::Payload| {
+                    polls_the_service_where_it_cannot_read(
+                        place,
+                        handler_seen.clone(),
+                        req,
+                        payload,
+                    )
+                },
+            ),
+        ))
+        .await;
+        let call = support::ws::handshake("/api/elsewhere");
+        peer.send(&wire::request(
+            &call,
+            Version::Http11,
+            Framing::ContentLength,
+        ));
+        let _ = peer.response(&call).await;
+        seen.lock().unwrap().take()
+    })
+}
+
+lets_expect! {
+    expect(upgrading_unable_to_read(place)) as the_future_of_the_outermost_service_of_a_handshake_that_cannot_read_its_request {
+        when polled_on_another_thread {
+            let place = PollPlace::AnotherThread;
+            to lets_the_function_finish_gives_an_unavailable_response_and_releases_its_claim_at_the_collection {
+                equal(Some((true, true, "Err(WrongThread)".to_owned(), false)))
+            }
+        }
+        when polled_on_its_thread_after_the_scope_closed {
+            let place = PollPlace::ItsThreadAfterTheScopeClosed;
+            to lets_the_function_finish_gives_an_unavailable_response_and_releases_its_claim_at_the_close {
+                equal(Some((true, true, "Err(Closed)".to_owned(), false)))
+            }
+        }
+    }
+}

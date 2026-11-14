@@ -1791,14 +1791,15 @@ lets_expect! {
 }
 
 /// Which access to a value of a scope runs inside the callback of another
-/// access to it: a read through [`Affine::with`] or a change through
-/// [`Affine::with_mut`].
+/// access to it: a read through [`Affine::with`], a change through
+/// [`Affine::with_mut`] or a poll through [`Affine::poll_mut`].
 #[derive(Clone, Copy, Debug)]
 enum Nesting {
     ReadInRead,
     ChangeInRead,
     ReadInChange,
     ChangeInChange,
+    PollInPoll,
 }
 
 /// What the inner access of `nesting` gives to the outer one, as text, or
@@ -1813,15 +1814,19 @@ fn nested_access(nesting: Nesting) -> String {
             *number
         })
     };
+    let poll = |value: &Affine<u32>| value.poll_mut(|number| Poll::Ready(*number));
     let nested = crate::tests::support::panics::quiet(|| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match nesting {
-            Nesting::ReadInRead => value.with(|_| read(&value)),
-            Nesting::ChangeInRead => value.with(|_| change(&value)),
-            Nesting::ReadInChange => value.with_mut(|_| read(&value)),
-            Nesting::ChangeInChange => value.with_mut(|_| change(&value)),
+            Nesting::ReadInRead => format!("{:?}", value.with(|_| read(&value))),
+            Nesting::ChangeInRead => format!("{:?}", value.with(|_| change(&value))),
+            Nesting::ReadInChange => format!("{:?}", value.with_mut(|_| read(&value))),
+            Nesting::ChangeInChange => format!("{:?}", value.with_mut(|_| change(&value))),
+            Nesting::PollInPoll => {
+                format!("{:?}", value.poll_mut(|_| Poll::Ready(poll(&value))))
+            }
         }))
     });
-    nested.map_or_else(|_| "panicked".to_owned(), |nested| format!("{nested:?}"))
+    nested.unwrap_or_else(|_| "panicked".to_owned())
 }
 
 /// What `try_take` of a value of a scope returns, and the entries left in
@@ -1850,6 +1855,10 @@ lets_expect! {
         when it_changes_inside_a_change {
             let nesting = Nesting::ChangeInChange;
             to is_refused_as_in_use { equal("Ok(Err(InUse))".to_owned()) }
+        }
+        when it_polls_inside_a_poll {
+            let nesting = Nesting::PollInPoll;
+            to is_refused_as_in_use { equal("Ready(Ok(Ready(Err(InUse))))".to_owned()) }
         }
     }
 

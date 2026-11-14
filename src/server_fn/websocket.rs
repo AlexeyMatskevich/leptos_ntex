@@ -16,7 +16,6 @@ use ntex::{
     ws::{self, CloseCode, CloseReason, Frame, Item, Message},
 };
 use or_poisoned::OrPoisoned;
-use send_wrapper::SendWrapper;
 use server_fn::{
     error::{FromServerFnError, ServerFnErrorErr},
     middleware::{BoxedService, Service},
@@ -359,6 +358,12 @@ impl Drop for Settlement {
     }
 }
 
+/// Whether `request` is marked [`Deferred`].
+#[cfg(test)]
+pub(crate) fn deferred(request: &HttpRequest) -> bool {
+    request.extensions().contains::<Deferred>()
+}
+
 impl Upgrade {
     /// The upgrade of `request` for a function whose input error type is
     /// `I`, and the ends of the channels of its connection that the function
@@ -479,10 +484,11 @@ where
 /// [`Deferred`] by an [`Upgrading`] whose service runs this one, runs through
 /// the inner service as it is, so the [`Upgrade`] that its response may carry
 /// goes on to the services around it. Otherwise the request is marked
-/// [`Deferred`] while it runs, and its connection is watched: when ntex
-/// reports the connection disconnected before the inner service returns, the
-/// future of the inner service is dropped, with the [`Upgrade`] that its
-/// response may already carry. Otherwise the response of the inner service
+/// [`Deferred`] while it runs, and its connection is watched until a poll
+/// cannot read the watch: when ntex reports the connection disconnected
+/// before the inner service returns and the watch is still read, the future
+/// of the inner service is dropped, with the [`Upgrade`] that its response
+/// may already carry. Otherwise the response of the inner service
 /// goes to [`settle`].
 pub(crate) struct Upgrading(BoxedService<NtexRequest, NtexServerResponse>);
 
@@ -514,21 +520,36 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
         let Some(gone) = carried_connection(&request).map(IoRef::on_disconnect) else {
             return self.0.run(req);
         };
-        let settlement = Settlement::claim(request);
+        // The watch of the connection and the claim live in the request
+        // scope beside the request.
+        let claim = match req.beside(move |_| (gone, Settlement::claim(request))) {
+            Ok(claim) => claim,
+            Err(error) => return super::response::unreadable(error),
+        };
         let run = self.0.run(req);
-        Box::pin(SendWrapper::new(async move {
-            match futures::future::select(run, gone).await {
-                futures::future::Either::Left((response, _)) => settle(response, &settlement.0),
-                futures::future::Either::Right(((), run)) => {
+        Box::pin(async move {
+            let gone = poll_fn(|cx| claim.poll_mut(|(gone, _)| gone.poll_ready(cx)));
+            let response = match futures::future::select(run, gone).await {
+                futures::future::Either::Left((response, _)) => response,
+                // A watch that cannot be read stops watching, and the
+                // function goes on.
+                futures::future::Either::Right((Err(_), run)) => run.await,
+                futures::future::Either::Right((Ok(()), run)) => {
                     // The function, its middleware and the response they may
                     // hold, with its upgrade, are dropped here, in the
                     // context of the request.
                     drop(run);
-                    settlement.0.extensions_mut().insert(Departed);
-                    NtexServerResponse::of(HttpResponse::new(StatusCode::OK))
+                    return claim
+                        .with(|(_, settlement)| {
+                            settlement.0.extensions_mut().insert(Departed);
+                            NtexServerResponse::of(HttpResponse::new(StatusCode::OK))
+                        })
+                        .unwrap_or_else(NtexServerResponse::unavailable);
                 }
-            }
-        }))
+            };
+            let answered = claim.with(|(_, settlement)| settle(response, &settlement.0));
+            answered.unwrap_or_else(NtexServerResponse::unavailable)
+        })
     }
 }
 

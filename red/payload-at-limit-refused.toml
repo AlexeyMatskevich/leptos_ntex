@@ -4,6 +4,6 @@ target = "lib"
 fails = ["tests::server_fn_http::expect_buffered_payload::when_size_equals_limit::to_accept_inclusive_limit"]
 
 [[edit]]
-file = "src/config.rs"
-find = "if buf.len().saturating_add(chunk.len()) > limit {"
-replace = "if buf.len().saturating_add(chunk.len()) >= limit {"
+file = "src/server_fn/request.rs"
+find = "Some(Ok(chunk)) if seen.saturating_add(chunk.len()) > limit => {"
+replace = "Some(Ok(chunk)) if seen.saturating_add(chunk.len()) >= limit => {"

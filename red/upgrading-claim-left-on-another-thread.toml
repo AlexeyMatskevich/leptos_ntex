@@ -1,0 +1,11 @@
+about = "the outermost service of a server function leaks its claim on the upgrade when its future cannot read the request, so the request stays marked deferred after the collection of its scope"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_the_future_of_the_outermost_service_of_a_handshake_that_cannot_read_its_request::when_polled_on_another_thread::to_lets_the_function_finish_gives_an_unavailable_response_and_releases_its_claim_at_the_collection",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "            let answered = claim.with(|(_, settlement)| settle(response, &settlement.0));\n"
+replace = "            let answered = claim.with(|(_, settlement)| settle(response, &settlement.0));\n            if answered.is_err() {\n                std::mem::forget(claim);\n            }\n"

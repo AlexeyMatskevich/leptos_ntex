@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = "            NtexServerResponse::of(terminating(&request, response))\n"
-replace = "            NtexServerResponse::of(if crate::entry::is_panic_answer(&response) {\n                terminating(&request, response)\n            } else {\n                response\n            })\n"
+find = "                NtexServerResponse::of(terminating(request, response))\n"
+replace = "                NtexServerResponse::of(if crate::entry::is_panic_answer(&response) {\n                    terminating(request, response)\n                } else {\n                    response\n                })\n"

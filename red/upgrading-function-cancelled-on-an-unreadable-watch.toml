@@ -1,0 +1,12 @@
+about = "the outermost service of a server function drops the future of the function when it cannot read the watch of the connection, instead of letting the function finish"
+spec = "src/tests/websocket.rs"
+target = "lib"
+fails = [
+    "tests::websocket::expect_the_future_of_the_outermost_service_of_a_handshake_that_cannot_read_its_request::when_polled_on_another_thread::to_lets_the_function_finish_gives_an_unavailable_response_and_releases_its_claim_at_the_collection",
+    "tests::websocket::expect_the_future_of_the_outermost_service_of_a_handshake_that_cannot_read_its_request::when_polled_on_its_thread_after_the_scope_closed::to_lets_the_function_finish_gives_an_unavailable_response_and_releases_its_claim_at_the_close",
+]
+
+[[edit]]
+file = "src/server_fn/websocket.rs"
+find = "                futures::future::Either::Right((Err(_), run)) => run.await,\n"
+replace = "                futures::future::Either::Right((Err(error), run)) => {\n                    drop(run);\n                    return NtexServerResponse::unavailable(error);\n                }\n"

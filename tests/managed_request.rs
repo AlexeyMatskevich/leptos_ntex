@@ -693,21 +693,32 @@ mod fallible_runner {
     }
 }
 
-/// The request and the response of a server function as values of a request
-/// scope.
+/// The values of a server function that hold values of a request scope: its
+/// request and response, the futures and the stream of its input, the future
+/// of `extract`, and the futures of its service and of the service inside its
+/// middleware.
 ///
-/// The space: each value with each operation that applies to it, at each
-/// place, with its scope open or closed. The places where a dropped value
-/// would end the process, a drop while another thread unwinds and a drop in
-/// a thread-local destructor of another thread, run in a fresh child process
-/// each: the parent re-executes this binary with the role
-/// [`process_role`] and the name of the case.
+/// The space: each value with each operation that applies to it, before its
+/// first poll or while a poll on its origin waits, at each place, in a
+/// `RequestScope` that is open or closed, and in the open scope that the
+/// adapter opens on the thread of an ntex System, which is collected when the
+/// next `NtexRequest` is created there. That scope does not close inside the
+/// System, so it has no closed cells. The places where a dropped value would
+/// end the process, a drop while another thread unwinds and a drop in a
+/// thread-local destructor of another thread, run in a fresh child process
+/// each: the parent re-executes this binary with the role [`process_role`]
+/// and the name of the case.
 mod server_fn_values {
     use super::*;
+    use futures::{FutureExt, Stream};
+    use leptos::prelude::{Owner, provide_context};
     use leptos_ntex_unofficial::{NtexRequest, NtexServerResponse, generate_request_and_parts};
-    use ntex::http::header;
+    use ntex::http::{Payload, error::PayloadError, header};
+    use ntex::util::Bytes as NBytes;
     use server_fn::{
-        error::ServerFnError,
+        ServerFn,
+        error::{FromServerFnError, ServerFnError, ServerFnErrorErr},
+        middleware::{BoxedService, Layer, Service},
         request::Req,
         response::{Res, TryRes},
     };
@@ -715,12 +726,14 @@ mod server_fn_values {
 
     const _: fn() = || {
         fn transferable<T: Send + Sync>() {}
+        fn sendable<T: Send>(_: &T) {}
         transferable::<NtexRequest>();
         transferable::<NtexServerResponse>();
+        sendable(&adapter::extract::<PathAfterAWait>());
     };
 
-    /// A value of the native request or response that records the thread
-    /// of its destructor.
+    /// A value of the native request, of its body or of the response that
+    /// records the thread of its destructor.
     struct Recorded(Seen);
     impl Drop for Recorded {
         fn drop(&mut self) {
@@ -728,22 +741,172 @@ mod server_fn_values {
         }
     }
 
+    /// The body of a request: it waits once, then gives `body` and ends.
+    struct Body {
+        _recorded: Recorded,
+        polls: u8,
+    }
+    impl Stream for Body {
+        type Item = Result<NBytes, PayloadError>;
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.polls += 1;
+            match self.polls {
+                1 => {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+                2 => Poll::Ready(Some(Ok(NBytes::from_static(b"body")))),
+                _ => Poll::Ready(None),
+            }
+        }
+    }
+
+    /// A future that waits once.
+    #[derive(Default)]
+    struct YieldOnce(bool);
+    impl Future for YieldOnce {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if std::mem::replace(&mut self.0, true) {
+                Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    /// An extractor that waits once and gives the path of the request.
+    struct PathAfterAWait(String);
+    impl<Err> ntex::web::FromRequest<Err> for PathAfterAWait {
+        type Error = std::convert::Infallible;
+        async fn from_request(
+            req: &ntex::web::HttpRequest,
+            _: &mut Payload,
+        ) -> Result<Self, Self::Error> {
+            let path = req.path().to_owned();
+            YieldOnce::default().await;
+            Ok(Self(path))
+        }
+    }
+
+    type Answer = Pin<Box<dyn Future<Output = NtexServerResponse> + Send>>;
+
+    thread_local! {
+        static STASHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    static STASHED: Mutex<Option<Answer>> = Mutex::new(None);
+
+    /// The middleware of [`function::Answers`]: while [`STASHING`] is set on
+    /// the thread of a run, it puts the future of the service inside it into
+    /// [`STASHED`] and returns a future that never completes.
+    struct Stash;
+    struct Stashing(BoxedService<NtexRequest, NtexServerResponse>);
+    impl Layer<NtexRequest, NtexServerResponse> for Stash {
+        fn layer(
+            &self,
+            inner: BoxedService<NtexRequest, NtexServerResponse>,
+        ) -> BoxedService<NtexRequest, NtexServerResponse> {
+            BoxedService::new(inner.ser, Stashing(inner))
+        }
+    }
+    impl Service<NtexRequest, NtexServerResponse> for Stashing {
+        fn run(&mut self, req: NtexRequest, _: fn(ServerFnErrorErr) -> bytes::Bytes) -> Answer {
+            let inner = self.0.run(req);
+            if STASHING.with(std::cell::Cell::get) {
+                *STASHED.lock().unwrap() = Some(inner);
+                Box::pin(std::future::pending())
+            } else {
+                inner
+            }
+        }
+    }
+
+    mod function {
+        use super::{Stash, YieldOnce};
+        use leptos::prelude::*;
+        use leptos_ntex_unofficial as adapter;
+        use server_fn::codec::GetUrl;
+
+        #[server(name = Answers, prefix = "/managed", endpoint = "answers", input = GetUrl, server = adapter::NtexServerFnBackend)]
+        #[middleware(Stash)]
+        pub async fn answers() -> Result<String, ServerFnError> {
+            YieldOnce::default().await;
+            Ok("answer".to_owned())
+        }
+    }
+
+    /// The service of [`function::Answers`].
+    fn service() -> BoxedService<NtexRequest, NtexServerResponse> {
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        REGISTERED.call_once(adapter::register_explicit::<function::Answers>);
+        adapter::get_server_fn_service(function::Answers::PATH, &ntex::http::Method::GET)
+            .expect("the function is registered")
+    }
+
     /// The value of a request scope that a cell works on.
     #[derive(Clone, Copy, Debug)]
     enum Value {
         Request,
         Response,
+        /// The future of `try_into_bytes`.
+        InputBytes,
+        /// The future of `try_into_string`.
+        InputString,
+        /// The stream of `try_into_stream`.
+        InputStream,
+        /// The future of `try_into_websocket`, for a request without a
+        /// handshake.
+        WebSocketUpgrade,
+        /// The future of `extract` of [`PathAfterAWait`], in an Owner whose
+        /// context holds the `Request`.
+        Extract,
+        /// The future of the service of `get_server_fn_service`.
+        Service,
+        /// The future of the service that the middleware of the function gets.
+        InnerService,
     }
 
     /// A value made for a cell.
     enum Made {
         Request(NtexRequest),
         Response(NtexServerResponse),
+        /// A future whose output is described where it completes.
+        Future(Pin<Box<dyn Future<Output = String> + Send>>),
+        /// A future whose response is taken on the origin thread.
+        Answer(Answer),
+        Stream(Pin<Box<dyn Stream<Item = Result<bytes::Bytes, bytes::Bytes>> + Send>>),
     }
 
+    /// The marker of a successful upgrade.
+    #[derive(Debug)]
+    struct Upgraded;
+
+    /// `result` as text.
+    fn described<T: std::fmt::Debug, E: std::fmt::Debug>(result: Result<T, E>) -> String {
+        match result {
+            Ok(value) => format!("Ok({value:?})"),
+            Err(error) => format!("Err({error:?})"),
+        }
+    }
+
+    /// A request to `uri` whose native request and body record their
+    /// destructors in `seen`.
+    fn with_body(uri: &str, seen: &Seen) -> NtexRequest {
+        let (native, _) = TestRequest::with_uri(uri).to_http_parts();
+        native.extensions_mut().insert(Recorded(seen.clone()));
+        let body = Payload::from_stream(Body {
+            _recorded: Recorded(seen.clone()),
+            polls: 0,
+        });
+        NtexRequest::try_new(native, body).unwrap()
+    }
+
+    type E = ServerFnError;
+
     impl Made {
-        /// A value of `value` whose native value records its destructor in
-        /// `seen`, registered in the scope current on this thread.
+        /// A value of `value` whose native values record their destructors
+        /// in `seen`, registered in the scope current on this thread.
         fn of(value: Value, seen: &Seen) -> Self {
             match value {
                 Value::Request => {
@@ -760,7 +923,80 @@ mod server_fn_values {
                     native.extensions_mut().insert(Recorded(seen.clone()));
                     Self::Response(NtexServerResponse::try_new(native).unwrap())
                 }
+                Value::InputBytes => {
+                    let read = <NtexRequest as Req<E>>::try_into_bytes(with_body("/managed", seen));
+                    Self::Future(Box::pin(read.map(|read| {
+                        described(read.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+                    })))
+                }
+                Value::InputString => {
+                    let read =
+                        <NtexRequest as Req<E>>::try_into_string(with_body("/managed", seen));
+                    Self::Future(Box::pin(read.map(described)))
+                }
+                Value::InputStream => Self::Stream(Box::pin(
+                    <NtexRequest as Req<E>>::try_into_stream(with_body("/managed", seen))
+                        .expect("the stream of a request on its origin"),
+                )),
+                Value::WebSocketUpgrade => {
+                    let upgrade =
+                        <NtexRequest as Req<E>>::try_into_websocket(with_body("/managed", seen));
+                    Self::Future(Box::pin(
+                        upgrade.map(|upgrade| described(upgrade.map(|_| Upgraded))),
+                    ))
+                }
+                Value::Extract => Self::Future(Box::pin(
+                    adapter::extract::<PathAfterAWait>()
+                        .map(|extracted| described(extracted.map(|path| path.0))),
+                )),
+                Value::Service => {
+                    Self::Answer(service().run(with_body(function::Answers::PATH, seen)))
+                }
+                Value::InnerService => {
+                    STASHING.with(|stashing| stashing.set(true));
+                    drop(service().run(with_body(function::Answers::PATH, seen)));
+                    STASHING.with(|stashing| stashing.set(false));
+                    Self::Answer(STASHED.lock().unwrap().take().expect("the middleware ran"))
+                }
             }
+        }
+
+        /// Polls a future or a stream once, and returns whether it waits.
+        fn wait(&mut self) -> bool {
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            match self {
+                Self::Future(future) => future.as_mut().poll(&mut cx).is_pending(),
+                Self::Answer(future) => future.as_mut().poll(&mut cx).is_pending(),
+                Self::Stream(stream) => stream.as_mut().poll_next(&mut cx).is_pending(),
+                Self::Request(_) | Self::Response(_) => false,
+            }
+        }
+    }
+
+    /// The Owner of a value of `value` whose context holds the `Request` of
+    /// a native request that records its destructor in `seen`, when it needs
+    /// one.
+    fn fixture(value: Value, seen: &Seen) -> Option<Owner> {
+        matches!(value, Value::Extract).then(|| {
+            let native = TestRequest::with_uri("/managed").to_http_request();
+            native.extensions_mut().insert(Recorded(seen.clone()));
+            let owner = Owner::new();
+            owner.with(|| provide_context(Request::new(&native)));
+            owner
+        })
+    }
+
+    /// The number of the values that [`Made::of`] and [`fixture`] give a
+    /// [`Recorded`] for `value`.
+    fn planted(value: Value) -> usize {
+        match value {
+            Value::Request | Value::Response | Value::Extract => 1,
+            Value::InputBytes
+            | Value::InputString
+            | Value::InputStream
+            | Value::WebSocketUpgrade
+            | Value::Service
+            | Value::InnerService => 2,
         }
     }
 
@@ -777,8 +1013,22 @@ mod server_fn_values {
         /// `Res::content_type` of `text/html`, then `try_take` on the origin
         /// thread.
         ContentTypeThenTake,
+        /// Polls a future to its end, a response of a service then taken on
+        /// the origin thread, or reads a stream to its end.
+        Poll,
+        /// Reads the `size_hint` of a stream, then drops it.
+        SizeHint,
         /// Drops it.
         Drop,
+    }
+
+    /// How far the value has come on its origin before the operation.
+    #[derive(Clone, Copy, Debug)]
+    enum Progress {
+        /// Not polled.
+        Fresh,
+        /// Polled once on its origin, where it waits.
+        Waiting,
     }
 
     /// The thread of the operation.
@@ -795,47 +1045,105 @@ mod server_fn_values {
         Closed,
     }
 
+    /// The scope that holds the value.
+    #[derive(Clone, Copy, Debug)]
+    enum ScopeKind {
+        /// A `RequestScope`, collected by `RequestScope::collect`.
+        Manual,
+        /// The scope that the adapter opens on the thread of an ntex System,
+        /// collected when the next `NtexRequest` is created there.
+        Adapter,
+    }
+
     #[derive(Clone, Copy, Debug)]
     struct Cell {
         value: Value,
+        progress: Progress,
         operation: Operation,
         place: Place,
         scope: ScopeState,
+        kind: ScopeKind,
     }
 
-    /// The value with each operation that applies to it.
-    const OPERATIONS: [(Value, Operation); 7] = [
-        (Value::Request, Operation::Read),
-        (Value::Request, Operation::TryTake),
-        (Value::Request, Operation::Drop),
-        (Value::Response, Operation::TryTake),
-        (Value::Response, Operation::RedirectThenTake),
-        (Value::Response, Operation::ContentTypeThenTake),
-        (Value::Response, Operation::Drop),
+    /// The value with each operation that applies to it, and each progress
+    /// it can have then: a request, a response and an upgrade future do not
+    /// wait on their origin.
+    const OPERATIONS: [(Value, Operation, Progress); 35] = [
+        (Value::Request, Operation::Read, Progress::Fresh),
+        (Value::Request, Operation::TryTake, Progress::Fresh),
+        (Value::Request, Operation::Drop, Progress::Fresh),
+        (Value::Response, Operation::TryTake, Progress::Fresh),
+        (
+            Value::Response,
+            Operation::RedirectThenTake,
+            Progress::Fresh,
+        ),
+        (
+            Value::Response,
+            Operation::ContentTypeThenTake,
+            Progress::Fresh,
+        ),
+        (Value::Response, Operation::Drop, Progress::Fresh),
+        (Value::InputBytes, Operation::Poll, Progress::Fresh),
+        (Value::InputBytes, Operation::Poll, Progress::Waiting),
+        (Value::InputBytes, Operation::Drop, Progress::Fresh),
+        (Value::InputBytes, Operation::Drop, Progress::Waiting),
+        (Value::InputString, Operation::Poll, Progress::Fresh),
+        (Value::InputString, Operation::Poll, Progress::Waiting),
+        (Value::InputString, Operation::Drop, Progress::Fresh),
+        (Value::InputString, Operation::Drop, Progress::Waiting),
+        (Value::InputStream, Operation::Poll, Progress::Fresh),
+        (Value::InputStream, Operation::Poll, Progress::Waiting),
+        (Value::InputStream, Operation::SizeHint, Progress::Fresh),
+        (Value::InputStream, Operation::SizeHint, Progress::Waiting),
+        (Value::InputStream, Operation::Drop, Progress::Fresh),
+        (Value::InputStream, Operation::Drop, Progress::Waiting),
+        (Value::WebSocketUpgrade, Operation::Poll, Progress::Fresh),
+        (Value::WebSocketUpgrade, Operation::Drop, Progress::Fresh),
+        (Value::Extract, Operation::Poll, Progress::Fresh),
+        (Value::Extract, Operation::Poll, Progress::Waiting),
+        (Value::Extract, Operation::Drop, Progress::Fresh),
+        (Value::Extract, Operation::Drop, Progress::Waiting),
+        (Value::Service, Operation::Poll, Progress::Fresh),
+        (Value::Service, Operation::Poll, Progress::Waiting),
+        (Value::Service, Operation::Drop, Progress::Fresh),
+        (Value::Service, Operation::Drop, Progress::Waiting),
+        (Value::InnerService, Operation::Poll, Progress::Fresh),
+        (Value::InnerService, Operation::Poll, Progress::Waiting),
+        (Value::InnerService, Operation::Drop, Progress::Fresh),
+        (Value::InnerService, Operation::Drop, Progress::Waiting),
+    ];
+
+    /// The scopes of a cell: the scope of the adapter is open inside its
+    /// System.
+    const SCOPES: [(ScopeKind, ScopeState); 3] = [
+        (ScopeKind::Manual, ScopeState::Open),
+        (ScopeKind::Manual, ScopeState::Closed),
+        (ScopeKind::Adapter, ScopeState::Open),
     ];
 
     fn cells() -> Vec<Cell> {
         OPERATIONS
             .into_iter()
-            .flat_map(|(value, operation)| {
+            .flat_map(|(value, operation, progress)| {
                 [Place::Origin, Place::Foreign]
                     .into_iter()
                     .flat_map(move |place| {
-                        [ScopeState::Open, ScopeState::Closed]
-                            .into_iter()
-                            .map(move |scope| Cell {
-                                value,
-                                operation,
-                                place,
-                                scope,
-                            })
+                        SCOPES.into_iter().map(move |(kind, scope)| Cell {
+                            value,
+                            progress,
+                            operation,
+                            place,
+                            scope,
+                            kind,
+                        })
                     })
             })
             .collect()
     }
 
     /// What a cell observed: what the operation gave, whether it panicked,
-    /// how many times the native value was destroyed before a collection of
+    /// how many times a native value was destroyed before a collection of
     /// the scope on the origin thread, and, after that collection, how many
     /// times and whether each time on the origin thread.
     #[derive(Debug, PartialEq, Eq)]
@@ -865,14 +1173,46 @@ mod server_fn_values {
         }
     }
 
+    /// The polls that a cell gives a future or a stream.
+    const POLLS: usize = 16;
+
+    /// The output of `future` within [`POLLS`] polls.
+    fn drive<F: Future + ?Sized>(mut future: Pin<&mut F>) -> Option<F::Output> {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        (0..POLLS).find_map(|_| match future.as_mut().poll(&mut cx) {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        })
+    }
+
+    /// The items of `stream` up to its end within [`POLLS`] polls, as text.
+    fn read_to_end<S>(mut stream: Pin<&mut S>) -> String
+    where
+        S: Stream<Item = Result<bytes::Bytes, bytes::Bytes>> + ?Sized,
+    {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let mut items = Vec::new();
+        for _ in 0..POLLS {
+            match stream.as_mut().poll_next(&mut cx) {
+                Poll::Ready(Some(Ok(bytes))) => {
+                    items.push(format!("Ok({:?})", String::from_utf8_lossy(&bytes)));
+                }
+                Poll::Ready(Some(Err(error))) => items.push(format!("Err({:?})", E::de(error))),
+                Poll::Ready(None) => return format!("[{}]", items.join(", ")),
+                Poll::Pending => {}
+            }
+        }
+        format!("[{}] pending", items.join(", "))
+    }
+
     fn operate(operation: Operation, made: Made) -> Step {
         match (operation, made) {
             (Operation::Read, Made::Request(request)) => Step::Done(format!(
                 "{:?} {:?} {:?} {:?}",
-                <NtexRequest as Req<ServerFnError>>::as_query(&request),
-                <NtexRequest as Req<ServerFnError>>::to_content_type(&request),
-                <NtexRequest as Req<ServerFnError>>::accepts(&request),
-                <NtexRequest as Req<ServerFnError>>::referer(&request),
+                <NtexRequest as Req<E>>::as_query(&request),
+                <NtexRequest as Req<E>>::to_content_type(&request),
+                <NtexRequest as Req<E>>::accepts(&request),
+                <NtexRequest as Req<E>>::referer(&request),
             )),
             (Operation::TryTake, Made::Request(request)) => Step::Done(match request.try_take() {
                 Ok((native, _)) => format!("Ok({})", native.path()),
@@ -889,6 +1229,17 @@ mod server_fn_values {
                 response.content_type("text/html");
                 Step::TakeOnOrigin(response)
             }
+            (Operation::Poll, Made::Future(mut future)) => {
+                Step::Done(drive(future.as_mut()).unwrap_or_else(|| "pending".to_owned()))
+            }
+            (Operation::Poll, Made::Answer(mut future)) => match drive(future.as_mut()) {
+                Some(response) => Step::TakeOnOrigin(response),
+                None => Step::Done("pending".to_owned()),
+            },
+            (Operation::Poll, Made::Stream(mut stream)) => Step::Done(read_to_end(stream.as_mut())),
+            (Operation::SizeHint, Made::Stream(stream)) => {
+                Step::Done(format!("{:?}", stream.size_hint()))
+            }
             (Operation::Drop, made) => {
                 drop(made);
                 Step::Done("dropped".to_owned())
@@ -897,10 +1248,15 @@ mod server_fn_values {
         }
     }
 
-    /// [`operate`], and whether it panicked.
-    fn attempt(operation: Operation, made: Made) -> (Option<Step>, bool) {
+    /// [`operate`] under `owner`, and whether it panicked.
+    fn attempt(operation: Operation, made: Made, owner: Option<Owner>) -> (Option<Step>, bool) {
         let attempted = support::panics::quiet(|| {
-            std::panic::catch_unwind(AssertUnwindSafe(|| operate(operation, made)))
+            let run =
+                move || std::panic::catch_unwind(AssertUnwindSafe(|| operate(operation, made)));
+            match &owner {
+                Some(owner) => owner.with(run),
+                None => run(),
+            }
         });
         match attempted {
             Ok(step) => (Some(step), false),
@@ -908,49 +1264,122 @@ mod server_fn_values {
         }
     }
 
-    fn observe(cell: Cell) -> Observed {
+    /// Creates an `NtexRequest` on this thread and drops it, which opens the
+    /// scope of the adapter on the thread of an ntex System and collects it.
+    fn create_a_request() {
+        let (native, payload) = TestRequest::default().to_http_parts();
+        drop(NtexRequest::try_new(native, payload));
+    }
+
+    /// A value made on its origin thread, with what it needs there.
+    struct Setup {
+        seen: Seen,
+        origin: ThreadId,
+        /// The `RequestScope` while it is open.
+        scope: Option<RequestScope>,
+        owner: Option<Owner>,
+        /// The value; `None` when it does not wait after its first poll.
+        made: Option<Made>,
+    }
+
+    fn set_up(value: Value, progress: Progress, kind: ScopeKind, state: ScopeState) -> Setup {
         let seen = Seen::default();
-        let origin = thread::current().id();
-        let scope = RequestScope::new();
-        let made = Made::of(cell.value, &seen);
-        let scope = match cell.scope {
-            ScopeState::Open => Some(scope),
+        let scope = match kind {
+            ScopeKind::Manual => Some(RequestScope::new()),
+            ScopeKind::Adapter => {
+                create_a_request();
+                None
+            }
+        };
+        let owner = fixture(value, &seen);
+        let mut made = Made::of(value, &seen);
+        let waits = match progress {
+            Progress::Fresh => true,
+            Progress::Waiting => match &owner {
+                Some(owner) => owner.with(|| made.wait()),
+                None => made.wait(),
+            },
+        };
+        let scope = match state {
+            ScopeState::Open => scope,
             ScopeState::Closed => {
                 drop(scope);
                 None
             }
         };
-        let (step, panicked) = match cell.place {
-            Place::Origin => attempt(cell.operation, made),
-            Place::Foreign => thread::spawn(move || {
-                let (step, panicked) = attempt(cell.operation, made);
-                // A response comes back for its take on the origin thread.
-                let back = match step {
-                    Some(Step::TakeOnOrigin(response)) => Ok(response),
-                    Some(Step::Done(outcome)) => Err(Some(outcome)),
-                    None => Err(None),
-                };
-                (back, panicked)
-            })
-            .join()
-            .map(|(back, panicked)| {
-                let step = match back {
-                    Ok(response) => Some(Step::TakeOnOrigin(response)),
-                    Err(outcome) => outcome.map(Step::Done),
-                };
-                (step, panicked)
-            })
-            .unwrap_or((None, true)),
+        Setup {
+            seen,
+            origin: thread::current().id(),
+            scope,
+            owner,
+            made: waits.then_some(made),
+        }
+    }
+
+    /// Collects the scope of a value on its origin thread, as `kind` says.
+    fn collect(scope: Option<&RequestScope>, kind: ScopeKind) {
+        match (scope, kind) {
+            (Some(scope), _) => {
+                scope.collect();
+            }
+            (None, ScopeKind::Adapter) => create_a_request(),
+            (None, ScopeKind::Manual) => {}
+        }
+    }
+
+    fn observe(cell: Cell) -> Observed {
+        match cell.kind {
+            ScopeKind::Manual => observe_here(cell),
+            ScopeKind::Adapter => ntex::rt::System::new("cell", ntex::rt::DefaultRuntime)
+                .block_on(async move { observe_here(cell) }),
+        }
+    }
+
+    fn observe_here(cell: Cell) -> Observed {
+        let Setup {
+            seen,
+            origin,
+            scope,
+            owner,
+            made,
+        } = set_up(cell.value, cell.progress, cell.kind, cell.scope);
+        let (step, panicked) = match (made, cell.place) {
+            (None, _) => (
+                Some(Step::Done("ready before the operation".to_owned())),
+                false,
+            ),
+            (Some(made), Place::Origin) => attempt(cell.operation, made, owner.clone()),
+            (Some(made), Place::Foreign) => {
+                let owner = owner.clone();
+                thread::spawn(move || {
+                    let (step, panicked) = attempt(cell.operation, made, owner);
+                    // A response comes back for its take on the origin thread.
+                    let back = match step {
+                        Some(Step::TakeOnOrigin(response)) => Ok(response),
+                        Some(Step::Done(outcome)) => Err(Some(outcome)),
+                        None => Err(None),
+                    };
+                    (back, panicked)
+                })
+                .join()
+                .map(|(back, panicked)| {
+                    let step = match back {
+                        Ok(response) => Some(Step::TakeOnOrigin(response)),
+                        Err(outcome) => outcome.map(Step::Done),
+                    };
+                    (step, panicked)
+                })
+                .unwrap_or((None, true))
+            }
         };
         let outcome = match step {
             Some(Step::Done(outcome)) => outcome,
             Some(Step::TakeOnOrigin(response)) => describe_response(response.try_take()),
             None => "panicked".to_owned(),
         };
+        drop(owner);
         let destroyed_before_collection = seen.count();
-        if let Some(scope) = &scope {
-            scope.collect();
-        }
+        collect(scope.as_ref(), cell.kind);
         let observed = Observed {
             outcome,
             panicked,
@@ -962,45 +1391,98 @@ mod server_fn_values {
         observed
     }
 
-    /// What `cell` observes by the rule of the values of a request scope.
-    fn expected(cell: Cell) -> Observed {
-        let outcome = match (cell.value, cell.operation, cell.place, cell.scope) {
-            (_, Operation::Read, _, _) => {
-                r#"Some("q=1") Some("text/plain") Some("text/html") Some("/form")"#
+    /// The texts of the errors of an access on another thread and after the
+    /// scope closed.
+    const WRONG_THREAD: &str = "request access requires its origin thread";
+    const CLOSED: &str = "request scope is closed";
+
+    /// What an operation that `value` refuses with the error `variant`,
+    /// whose text is `text`, gives.
+    fn refused(value: Value, variant: &str, text: &str) -> String {
+        match value {
+            Value::Request | Value::Response | Value::Service | Value::InnerService => {
+                format!("Err({variant})")
             }
-            (_, Operation::Drop, _, _) => "dropped",
-            (_, _, Place::Foreign, _) => "Err(WrongThread)",
-            (_, _, Place::Origin, ScopeState::Closed) => "Err(Closed)",
-            (Value::Request, _, Place::Origin, ScopeState::Open) => "Ok(/managed)",
-            (Value::Response, Operation::TryTake, Place::Origin, ScopeState::Open) => {
-                "Ok(200 None None)"
+            Value::InputBytes | Value::InputString | Value::WebSocketUpgrade => {
+                format!("Err(Request({text:?}))")
             }
-            (Value::Response, Operation::ContentTypeThenTake, Place::Origin, ScopeState::Open) => {
+            Value::InputStream => format!("[Err(Request({text:?}))]"),
+            Value::Extract => format!(
+                "Err(ServerError({:?}))",
+                format!("Cannot access the request for extraction: {text}")
+            ),
+        }
+    }
+
+    /// What `operation` on `value` gives on its origin while its scope is
+    /// open.
+    fn answered(value: Value, operation: Operation) -> &'static str {
+        match (value, operation) {
+            (Value::Request, _) => "Ok(/managed)",
+            (Value::Response, Operation::TryTake) => "Ok(200 None None)",
+            (Value::Response, Operation::ContentTypeThenTake) => {
                 r#"Ok(200 None Some("text/html"))"#
             }
-            (Value::Response, _, Place::Origin, ScopeState::Open) => {
-                r#"Ok(302 Some("/next") None)"#
+            (Value::Response, _) => r#"Ok(302 Some("/next") None)"#,
+            (Value::InputBytes | Value::InputString, _) => r#"Ok("body")"#,
+            (Value::InputStream, _) => r#"[Ok("body")]"#,
+            (Value::WebSocketUpgrade, _) => UPGRADE_WITHOUT_A_HANDSHAKE,
+            (Value::Extract, _) => r#"Ok("/managed")"#,
+            (Value::Service | Value::InnerService, _) => ANSWER,
+        }
+    }
+
+    /// What the upgrade future of a request without a handshake gives.
+    const UPGRADE_WITHOUT_A_HANDSHAKE: &str =
+        r#"Err(Request("No WebSocket UPGRADE header found"))"#;
+    /// The response of the service of [`function::Answers`].
+    const ANSWER: &str = r#"Ok(200 None Some("application/json"))"#;
+
+    /// What `cell` observes by the rule of the values of a request scope.
+    fn expected(cell: Cell) -> Observed {
+        let outcome = match (cell.operation, cell.place, cell.scope) {
+            (Operation::Read, _, _) => {
+                r#"Some("q=1") Some("text/plain") Some("text/html") Some("/form")"#.to_owned()
+            }
+            (Operation::Drop, _, _) => "dropped".to_owned(),
+            (Operation::SizeHint, _, _) => "(0, None)".to_owned(),
+            (_, Place::Foreign, _) => refused(cell.value, "WrongThread", WRONG_THREAD),
+            (_, Place::Origin, ScopeState::Closed) => refused(cell.value, "Closed", CLOSED),
+            (operation, Place::Origin, ScopeState::Open) => {
+                answered(cell.value, operation).to_owned()
             }
         };
         Observed {
-            outcome: outcome.to_owned(),
+            outcome,
             panicked: false,
-            destroyed_before_collection: usize::from(destroyed_without_collection(cell)),
-            destroyed: 1,
+            destroyed_before_collection: destroyed_without_collection(cell),
+            destroyed: planted(cell.value),
             on_origin: true,
         }
     }
 
-    /// Whether the native value of `cell` is destroyed without a collection:
-    /// its scope has closed, or its last handle ends on the origin thread,
-    /// where a response comes back for its take.
-    fn destroyed_without_collection(cell: Cell) -> bool {
-        matches!(cell.scope, ScopeState::Closed)
+    /// How many native values of `cell` are destroyed without a collection:
+    /// all when its scope has closed or its last handle ends on the origin
+    /// thread, where a response comes back for its take and where the Owner
+    /// of an `extract` future that was never polled holds the only handle;
+    /// the body when the function of a service took its request in the poll
+    /// on the origin; none otherwise.
+    fn destroyed_without_collection(cell: Cell) -> usize {
+        let all = matches!(cell.scope, ScopeState::Closed)
             || matches!(cell.place, Place::Origin)
             || matches!(
                 cell.operation,
                 Operation::RedirectThenTake | Operation::ContentTypeThenTake
             )
+            || matches!(
+                (cell.value, cell.progress),
+                (Value::Extract, Progress::Fresh)
+            );
+        match (all, cell.value, cell.progress) {
+            (true, value, _) => planted(value),
+            (false, Value::Service | Value::InnerService, Progress::Waiting) => 1,
+            (false, _, _) => 0,
+        }
     }
 
     /// Each cell whose observation differs from [`expected`], with both.
@@ -1016,6 +1498,22 @@ mod server_fn_values {
             .collect()
     }
 
+    /// What a stream of a request read to its end on its origin gives, and
+    /// the destructions of the native request and its body while it lives.
+    fn destroyed_while_a_stream_read_to_its_end_lives() -> (String, usize) {
+        let seen = Seen::default();
+        let scope = RequestScope::new();
+        let mut stream = Box::pin(
+            <NtexRequest as Req<E>>::try_into_stream(with_body("/managed", &seen))
+                .expect("the stream of a request on its origin"),
+        );
+        let read = read_to_end(stream.as_mut());
+        let destroyed = seen.count();
+        drop(stream);
+        drop(scope);
+        (read, destroyed)
+    }
+
     /// How a value leaves another thread in a child process.
     #[derive(Clone, Copy, Debug)]
     enum Departure {
@@ -1029,41 +1527,57 @@ mod server_fn_values {
         static HELD: RefCell<Option<Made>> = const { RefCell::new(None) };
     }
 
+    /// Each value with each progress that it can have.
+    const HELD_VALUES: [(Value, Progress); 15] = [
+        (Value::Request, Progress::Fresh),
+        (Value::Response, Progress::Fresh),
+        (Value::InputBytes, Progress::Fresh),
+        (Value::InputBytes, Progress::Waiting),
+        (Value::InputString, Progress::Fresh),
+        (Value::InputString, Progress::Waiting),
+        (Value::InputStream, Progress::Fresh),
+        (Value::InputStream, Progress::Waiting),
+        (Value::WebSocketUpgrade, Progress::Fresh),
+        (Value::Extract, Progress::Fresh),
+        (Value::Extract, Progress::Waiting),
+        (Value::Service, Progress::Fresh),
+        (Value::Service, Progress::Waiting),
+        (Value::InnerService, Progress::Fresh),
+        (Value::InnerService, Progress::Waiting),
+    ];
+
     /// The cases of the child processes.
-    fn departures() -> Vec<(Value, Departure, ScopeState)> {
-        [Value::Request, Value::Response]
+    fn departures() -> Vec<(Value, Progress, Departure, ScopeState)> {
+        HELD_VALUES
             .into_iter()
-            .flat_map(|value| {
+            .flat_map(|(value, progress)| {
                 [Departure::WhileUnwinding, Departure::InAThreadLocal]
                     .into_iter()
                     .flat_map(move |departure| {
                         [ScopeState::Open, ScopeState::Closed]
                             .into_iter()
-                            .map(move |scope| (value, departure, scope))
+                            .map(move |scope| (value, progress, departure, scope))
                     })
             })
             .collect()
     }
 
-    /// In the child: the destructions of the native value of `case` after a
+    /// In the child: the destructions of the native values of `case` after a
     /// collection of its scope on the origin thread, and whether each ran
     /// there.
     fn depart(case: &str) -> (usize, bool) {
-        let (value, departure, state) = departures()
+        let (value, progress, departure, state) = departures()
             .into_iter()
             .find(|case_of| format!("{case_of:?}") == case)
             .expect("the parent names a case");
-        let seen = Seen::default();
-        let origin = thread::current().id();
-        let scope = RequestScope::new();
-        let made = Made::of(value, &seen);
-        let scope = match state {
-            ScopeState::Open => Some(scope),
-            ScopeState::Closed => {
-                drop(scope);
-                None
-            }
-        };
+        let Setup {
+            seen,
+            origin,
+            scope,
+            owner,
+            made,
+        } = set_up(value, progress, ScopeKind::Manual, state);
+        let made = made.expect("the value waits after its first poll");
         let foreign = thread::spawn(move || match departure {
             Departure::WhileUnwinding => {
                 let _held = made;
@@ -1072,9 +1586,8 @@ mod server_fn_values {
             Departure::InAThreadLocal => HELD.with(|held| *held.borrow_mut() = Some(made)),
         });
         let _ = foreign.join();
-        if let Some(scope) = &scope {
-            scope.collect();
-        }
+        drop(owner);
+        collect(scope.as_ref(), ScopeKind::Manual);
         (seen.count(), seen.all_on(origin))
     }
 
@@ -1085,13 +1598,15 @@ mod server_fn_values {
     }
 
     /// Each case of the child processes whose child did not exit with
-    /// status 0 after it observed one destruction on the origin thread.
+    /// status 0 after it observed each native value destroyed once on the
+    /// origin thread.
     fn departures_against_the_rule() -> Vec<String> {
         departures()
             .into_iter()
             .filter_map(|case| {
                 let report = process::fresh("server_fn_values::process_role", &format!("{case:?}"));
-                (!(report.success && report.observation == "(1, true)")).then(|| {
+                let expected = format!("({}, true)", planted(case.0));
+                (!(report.success && report.observation == expected)).then(|| {
                     format!(
                         "{case:?}: success {}, observation {:?}, stderr {:?}",
                         report.success, report.observation, report.stderr_lines
@@ -1181,6 +1696,12 @@ mod server_fn_values {
         expect(cells_against_the_rule()) as each_operation_on_a_value_of_a_server_function {
             to gives_the_value_on_its_origin_while_its_scope_is_open_and_otherwise_the_error_without_a_panic_destroying_it_once_on_its_origin {
                 equal(Vec::<String>::new())
+            }
+        }
+
+        expect(destroyed_while_a_stream_read_to_its_end_lives()) as a_stream_of_a_request_read_to_its_end_on_its_origin {
+            to releases_the_request_and_its_body_while_it_lives {
+                equal((r#"[Ok("body")]"#.to_owned(), 2))
             }
         }
 

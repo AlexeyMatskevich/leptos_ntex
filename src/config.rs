@@ -1,11 +1,9 @@
 //! Configuration knobs for the server-function dispatcher and helpers
-//! that enforce payload limits while collecting request bodies.
+//! of its payload limit.
 
 use crate::owner::AppHeld;
-use bytes::{Bytes as SfBytes, BytesMut as SfBytesMut};
-use ntex::http::{Payload, header};
+use ntex::http::header;
 use ntex::web::{HttpRequest, HttpResponse};
-use std::io;
 use std::sync::Arc;
 
 /// Default maximum payload size enforced by
@@ -416,30 +414,6 @@ pub(crate) fn payload_capacity(req: &HttpRequest, limit: usize) -> usize {
         DeclaredLength::Absent | DeclaredLength::Unreadable => None,
     };
     initial_payload_capacity(declared, limit)
-}
-
-/// Collects the full request body into memory, enforcing `limit` against
-/// the cumulative chunk size. On overflow, stashes a [`PayloadTooLarge`]
-/// marker in `req.extensions_mut()` so the outer handler can translate the
-/// `server_fn` error into `413 Payload Too Large`.
-pub(crate) async fn collect_payload(
-    req: &HttpRequest,
-    mut payload: Payload,
-    limit: usize,
-) -> Result<SfBytes, io::Error> {
-    let mut buf = SfBytesMut::with_capacity(payload_capacity(req, limit));
-    while let Some(chunk) = payload.recv().await {
-        let chunk = chunk.map_err(io::Error::other)?;
-        if buf.len().saturating_add(chunk.len()) > limit {
-            req.extensions_mut().insert(PayloadTooLarge);
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("payload exceeds limit of {limit} bytes"),
-            ));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf.freeze())
 }
 
 #[cfg(test)]

@@ -141,11 +141,9 @@ not stylistic:
   the adapter's plumbing:
   - `Request` stores a transferable token; a local `RequestScope` owns the native request.
   - `NtexRequest` and `NtexServerResponse` hold a handle to a value of the
-    request scope, as `Request` does; the futures and the stream that the
-    `server_fn` backend builds around ntex values use `SendWrapper`.
-  - `extract()` and `handle_response_inner()` wrap their async
-    bodies in `SendWrapper` because `PinnedFuture<HttpResponse>`
-    requires `Send`.
+    request scope, as `Request` does.
+  - `handle_response_inner()` wraps its async body in `SendWrapper`
+    because `PinnedFuture<HttpResponse>` requires `Send`.
 - **Managed request lifetime.** Inside a running ntex System the adapter opens
   a local request scope on a thread itself, as the rustdoc of `RequestScope`
   says; `RequestRuntime<DefaultRuntime>` opens one outside each worker's runtime
@@ -229,10 +227,11 @@ crate-specific path:
 - **Preflight.** If the request declares `Content-Length` and it
   exceeds the limit, the handler returns 413 without reading any of
   the body.
-- **Streaming / chunked overflow.** `collect_payload` and the
-  `try_into_stream` adapter enforce the limit as bytes arrive. On
-  overflow they stash a request-scoped `PayloadTooLarge` marker into
-  `req.extensions_mut()` and surface the underlying error as
+- **Streaming / chunked overflow.** The body reader of `NtexRequest`, which
+  `try_into_bytes`, `try_into_string` and `try_into_stream` use, enforces the
+  limit as bytes arrive. On overflow it stashes a request-scoped
+  `PayloadTooLarge` marker into `req.extensions_mut()` and surfaces the
+  underlying error as
   `ServerFnErrorErr::Args` (semantically "error reading arguments
   from the request"). The outer handler observes the marker after the
   `server_fn` pipeline returns and rewrites the response to 413 with

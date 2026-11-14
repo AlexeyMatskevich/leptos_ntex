@@ -13,5 +13,5 @@ replace = "        });\n"
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = "                Ok(run) => match run.await.map(NtexServerResponse::try_take) {\n"
-replace = "                Ok(run) => match bounded(Bare::Caller, Boundary::Service, run).await.map(NtexServerResponse::try_take) {\n"
+find = "                Ok(run) => run.await,\n"
+replace = "                Ok(run) => bounded(Bare::Caller, Boundary::Service, run).await,\n"

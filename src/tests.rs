@@ -463,7 +463,7 @@ async fn always_err() -> Result<(), ServerFnError> {
 /// and returns the total number of received bytes, so a non-overflowing body
 /// surfaces as `200 OK` with that count (proving the drain ran), while an
 /// overflow trips the request-scoped `PayloadTooLarge` marker the dispatcher
-/// promotes to 413. Distinct from the buffered `collect_payload` path the
+/// promotes to 413. Distinct from the buffered `try_into_bytes` path the
 /// existing 413 tests exercise and from the `Websocket` echo (which uses
 /// `try_into_websocket`, not `try_into_stream`).
 #[server(

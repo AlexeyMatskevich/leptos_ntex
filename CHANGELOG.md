@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- Require `T: 'static` of `extract` and `extract_with_err`.
+  Migration: extract a type that owns its data.
 - Make the fields of `NtexRequest` and `NtexServerResponse` private, and keep
   their native values in the request scope, as the rustdoc of `NtexRequest`
   says: `try_take` returns a `RequestAccessError` on another thread or after
@@ -376,6 +378,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Return an error from the futures and the stream that `Req` builds from an
+  `NtexRequest`, and from the future of `extract`, when polled on another
+  thread or after the request scope closed, and let them drop on any thread,
+  as their rustdoc says. In 0.8.0, a poll on another thread panicked, except
+  the first poll of an `extract` future. The rustdoc of
+  `get_server_fn_service` says when its service gives an unavailable response
+  instead.
 - Name no ntex runtime in the rustdoc of `NtexExecutor`. In 0.8.0, it
   named compio, on which no test of the adapter runs.
 - Serve `path!("post")` nested in `path!("/blog/")` at `/blog/post`, the

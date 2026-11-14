@@ -2,6 +2,7 @@
 //! and the public helpers used to query and register entries.
 
 use ntex::http::Method as HttpMethod;
+use ntex::web::HttpRequest;
 use or_poisoned::OrPoisoned;
 use server_fn::{
     ServerFn, ServerFnTraitObj,
@@ -21,7 +22,6 @@ use crate::server_fn::request::NtexRequest;
 use crate::server_fn::response::{NtexServerResponse, unreadable};
 use crate::server_fn::websocket::Upgrading;
 use bytes::Bytes;
-use send_wrapper::SendWrapper;
 use server_fn::{error::ServerFnErrorErr, middleware::Service};
 use std::{future::Future, pin::Pin};
 
@@ -297,14 +297,22 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// wrapping panicked. A panic of application code in a run of the service, in
 /// a poll of its future, or in the `size` of the body of its response is
 /// reported once, and the future of the service returns the response that
-/// [`PanicResponse`](crate::PanicResponse) gives, the answer to a panic. A
-/// panic in a poll of that body after the service returned its response is
-/// reported once and ends the body with an error. A panic in the destructor
-/// of a value of the application that the future of the service holds, when
-/// the caller drops that future before or after its first poll, or that the
-/// body of its response holds, when the caller drops that body, is reported
-/// once and does not leave the drop, and the reactive Owner that was current
-/// where the drop began is current again after it.
+/// [`PanicResponse`](crate::PanicResponse) gives, the answer to a panic,
+/// unless it cannot read the request, as the next paragraph says. A panic in
+/// a poll of that body after the service returned its response is reported
+/// once and ends the body with an error. A panic in the destructor of a value
+/// of the application that the future of the service holds, when the caller
+/// drops that future before or after its first poll, or that the body of its
+/// response holds, when the caller drops that body, is reported once and does
+/// not leave the drop, and the reactive Owner that was current where the drop
+/// began is current again after it.
+///
+/// The service reads the request when it is run, and its future reads the
+/// request again, with the response that the function and its middleware
+/// returned, once they have returned that response or stopped with such a
+/// panic. When one of these reads fails, on another thread or after the scope
+/// of the request closed, the response of the service is unavailable:
+/// [`NtexServerResponse::try_take`] of it returns the error.
 ///
 /// The body of the response of the service holds the connection of the
 /// request for which the service runs, when that request came over HTTP/1.0
@@ -534,8 +542,8 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
         req: NtexRequest,
         _ser: fn(ServerFnErrorErr) -> Bytes,
     ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
-        let request = match req.head() {
-            Ok(request) => request,
+        let head = match req.beside(HttpRequest::clone) {
+            Ok(head) => head,
             Err(error) => return unreadable(error),
         };
         let Self { server_fn, chain } = self;
@@ -548,19 +556,23 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
                 .run(req)
         })
         .map(|run| bounded(Bare::Caller, Boundary::Service, run));
-        Box::pin(SendWrapper::new(async move {
-            let answered = match run {
-                Ok(run) => match run.await.map(NtexServerResponse::try_take) {
+        Box::pin(async move {
+            let ran = match run {
+                Ok(run) => run.await,
+                Err(stopped) => Err(stopped),
+            };
+            head.with(|request| {
+                let answered = match ran.map(NtexServerResponse::try_take) {
                     Ok(Ok(response)) => bounded_body(Bare::Caller, Boundary::Service, response),
                     Ok(Err(error)) => return NtexServerResponse::unavailable(error),
                     Err(stopped) => Err(stopped),
-                },
-                Err(stopped) => Err(stopped),
-            };
-            let response =
-                answered.unwrap_or_else(|cause| Refusal::stopped(cause).response(&request));
-            NtexServerResponse::of(terminating(&request, response))
-        }))
+                };
+                let response =
+                    answered.unwrap_or_else(|cause| Refusal::stopped(cause).response(request));
+                NtexServerResponse::of(terminating(request, response))
+            })
+            .unwrap_or_else(NtexServerResponse::unavailable)
+        })
     }
 }
 
@@ -606,16 +618,20 @@ impl Service<NtexRequest, NtexServerResponse> for FormRedirects {
         req: NtexRequest,
         _ser: fn(ServerFnErrorErr) -> Bytes,
     ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
-        let request = match req.head() {
-            Ok(request) => request,
+        let head = match req.beside(HttpRequest::clone) {
+            Ok(head) => head,
             Err(error) => return unreadable(error),
         };
         let run = self.0.run(req);
-        Box::pin(SendWrapper::new(async move {
+        Box::pin(async move {
             let mut response = run.await;
-            response.with_mut(|native| settle_form_redirect(native, &request));
-            response
-        }))
+            match head
+                .with(|request| response.with_mut(|native| settle_form_redirect(native, request)))
+            {
+                Ok(_) => response,
+                Err(error) => NtexServerResponse::unavailable(error),
+            }
+        })
     }
 }
 

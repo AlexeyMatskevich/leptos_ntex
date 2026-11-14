@@ -1,18 +1,24 @@
 //! The [`NtexRequest`] newtype and its `server_fn::request::Req` impl —
 //! covering body collection, streaming, and the WebSocket upgrade bridge.
 
-use bytes::Bytes as SfBytes;
+use bytes::{Bytes as SfBytes, BytesMut as SfBytesMut};
 use futures::{Sink, Stream};
 use ntex::http::Payload;
+use ntex::util::Bytes as NBytes;
 use ntex::web::HttpRequest;
-use send_wrapper::SendWrapper;
 use server_fn::{
-    error::{FromServerFnError, IntoAppError},
+    error::{FromServerFnError, ServerFnErrorErr},
     request::Req,
 };
-use std::{borrow::Cow, future::Future};
+use std::{
+    borrow::Cow,
+    future::poll_fn,
+    marker::PhantomData,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
 
-use crate::config::{PayloadTooLarge, collect_payload, server_fn_config};
+use crate::config::{PayloadTooLarge, payload_capacity, server_fn_config};
 use crate::request::{Affine, RequestAccessError, ScopeId};
 use crate::server_fn::response::NtexServerResponse;
 
@@ -24,6 +30,13 @@ use crate::server_fn::response::NtexServerResponse;
 /// holds a handle to them, can move to another thread, and dropped there
 /// leaves them to that scope. The query and the header fields that `Req`
 /// reads are copied when this value is created.
+///
+/// The futures and the stream that `Req` builds from this value read them
+/// through the same handle and can be dropped on any thread. Polled on
+/// another thread or after the scope closed, a future that has not completed
+/// returns `ServerFnErrorErr::Request` with the text of the
+/// [`RequestAccessError`], as the error type of the function, and a stream
+/// that has not ended yields that error as its last item.
 pub struct NtexRequest {
     native: Affine<(HttpRequest, Payload)>,
     snapshot: Snapshot,
@@ -106,6 +119,16 @@ impl NtexRequest {
     pub(crate) fn head(&self) -> Result<HttpRequest, RequestAccessError> {
         self.native.with(|(request, _)| request.clone())
     }
+
+    /// Registers what `make` builds from the native request in the scope of
+    /// this request.
+    pub(crate) fn beside<U: 'static>(
+        &self,
+        make: impl FnOnce(&HttpRequest) -> U,
+    ) -> Result<Affine<U>, RequestAccessError> {
+        let value = self.native.with(|(request, _)| make(request))?;
+        self.native.try_beside(value)
+    }
 }
 
 impl From<(HttpRequest, Payload)> for NtexRequest {
@@ -121,6 +144,103 @@ impl From<(HttpRequest, Payload)> for NtexRequest {
 /// Copies `payload` into a buffer of its length.
 pub(super) fn retained(payload: &[u8]) -> SfBytes {
     SfBytes::copy_from_slice(payload)
+}
+
+/// The error of a server function for an access error of its request.
+fn unreadable(error: RequestAccessError) -> ServerFnErrorErr {
+    ServerFnErrorErr::Request(error.to_string())
+}
+
+/// The one reader of the body of an [`NtexRequest`], which holds the
+/// payload limit of the request.
+struct Body {
+    /// The request and its payload until the end of the body or the first
+    /// error.
+    native: Option<Affine<(HttpRequest, Payload)>>,
+    limit: usize,
+    seen: usize,
+}
+
+impl Body {
+    /// The reader of the body of `native`, and the initial capacity of a
+    /// buffer for that body.
+    fn open(native: Affine<(HttpRequest, Payload)>) -> Result<(Self, usize), RequestAccessError> {
+        let (limit, capacity) = native.with(|(request, _)| {
+            let limit = server_fn_config(request).payload_limit;
+            (limit, payload_capacity(request, limit))
+        })?;
+        let body = Self {
+            native: Some(native),
+            limit,
+            seen: 0,
+        };
+        Ok((body, capacity))
+    }
+
+    /// The next chunk of the body. A chunk that takes the body past the
+    /// limit marks the request [`PayloadTooLarge`]. The end of the body and
+    /// the first error release the request.
+    fn poll_chunk(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<NBytes, ServerFnErrorErr>>> {
+        let Some(native) = &self.native else {
+            return Poll::Ready(None);
+        };
+        let (limit, seen) = (self.limit, self.seen);
+        let read = native.poll_mut(|(request, payload)| {
+            payload.poll_recv(cx).map(|chunk| match chunk {
+                Some(Ok(chunk)) if seen.saturating_add(chunk.len()) > limit => {
+                    request.extensions_mut().insert(PayloadTooLarge);
+                    Some(Err(ServerFnErrorErr::Args(format!(
+                        "payload exceeds limit of {limit} bytes"
+                    ))))
+                }
+                Some(Ok(chunk)) => Some(Ok(chunk)),
+                Some(Err(error)) => Some(Err(ServerFnErrorErr::Args(error.to_string()))),
+                None => None,
+            })
+        });
+        let chunk = match ready!(read) {
+            Ok(chunk) => chunk,
+            Err(error) => Some(Err(unreadable(error))),
+        };
+        match &chunk {
+            Some(Ok(chunk)) => self.seen += chunk.len(),
+            Some(Err(_)) | None => self.native = None,
+        }
+        Poll::Ready(chunk)
+    }
+
+    /// The whole body of `native`.
+    async fn collect(native: Affine<(HttpRequest, Payload)>) -> Result<SfBytes, ServerFnErrorErr> {
+        let (mut body, capacity) = Body::open(native).map_err(unreadable)?;
+        let mut buf = SfBytesMut::with_capacity(capacity);
+        while let Some(chunk) = poll_fn(|cx| body.poll_chunk(cx)).await {
+            buf.extend_from_slice(&chunk?);
+        }
+        Ok(buf.freeze())
+    }
+}
+
+/// The input stream of a server function whose error type is `E`.
+struct Input<E> {
+    body: Body,
+    error: PhantomData<fn() -> E>,
+}
+
+impl<E: FromServerFnError> Stream for Input<E> {
+    type Item = Result<SfBytes, SfBytes>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.get_mut().body.poll_chunk(cx).map(|chunk| {
+            chunk.map(|chunk| {
+                chunk
+                    .map(|chunk| retained(&chunk))
+                    .map_err(|error| E::from_server_fn_error(error).ser())
+            })
+        })
+    }
 }
 
 /// Whether the head of `request` has the upgrade flag that
@@ -154,75 +274,38 @@ where
         self.snapshot.referer.as_deref().map(Cow::Borrowed)
     }
 
-    fn try_into_bytes(self) -> impl Future<Output = Result<SfBytes, Error>> + Send {
-        SendWrapper::new(async move {
-            let (req, payload) = self.take();
-            let limit = server_fn_config(&req).payload_limit;
-            collect_payload(&req, payload, limit).await.map_err(|e| {
-                // `Args` maps semantically to "error reading arguments
-                // from the request", closer to payload-overflow than
-                // `Deserialization` (which is defined as a client-side
-                // result-parsing error). The outer ntex handler
-                // translates the extension marker into 413.
-                server_fn::error::ServerFnErrorErr::Args(e.to_string()).into_app_error()
-            })
-        })
+    async fn try_into_bytes(self) -> Result<SfBytes, Error> {
+        // `Args` maps semantically to "error reading arguments from the
+        // request", closer to payload-overflow than `Deserialization` (which
+        // is defined as a client-side result-parsing error). The outer ntex
+        // handler translates the extension marker into 413.
+        Body::collect(self.native)
+            .await
+            .map_err(Error::from_server_fn_error)
     }
 
-    fn try_into_string(self) -> impl Future<Output = Result<String, Error>> + Send {
-        SendWrapper::new(async move {
-            let (req, payload) = self.take();
-            let limit = server_fn_config(&req).payload_limit;
-            let bytes = collect_payload(&req, payload, limit).await.map_err(|e| {
-                Error::from_server_fn_error(server_fn::error::ServerFnErrorErr::Args(e.to_string()))
-            })?;
-            String::from_utf8(Vec::from(bytes)).map_err(|e| {
-                Error::from_server_fn_error(server_fn::error::ServerFnErrorErr::Args(e.to_string()))
-            })
-        })
+    async fn try_into_string(self) -> Result<String, Error> {
+        let bytes = Body::collect(self.native)
+            .await
+            .map_err(Error::from_server_fn_error)?;
+        String::from_utf8(Vec::from(bytes))
+            .map_err(|e| Error::from_server_fn_error(ServerFnErrorErr::Args(e.to_string())))
     }
 
     fn try_into_stream(self) -> Result<impl Stream<Item = Result<SfBytes, SfBytes>> + Send, Error> {
-        let (req, payload) = self.take();
-        let limit = server_fn_config(&req).payload_limit;
-        // State is `Option<..>`: `None` terminates the stream on the next
-        // poll, so a single error frame (limit exceeded or payload error)
-        // is emitted and then the stream closes. On overflow we also
-        // stash the `PayloadTooLarge` marker on `req.extensions_mut()`
-        // so the outer ntex handler can return 413 if it observes the marker
-        // before returning the response. If a lazy response body consumes the
-        // input later, this remains a stream error; there is no second marker
-        // check, even if the original response has not reached the wire yet.
-        let stream =
-            futures::stream::unfold(Some((req, payload, 0usize, limit)), |state| async move {
-                let (req, mut payload, so_far, limit) = state?;
-                let item = payload.recv().await?;
-                match item {
-                    Ok(b) => {
-                        let next = so_far.saturating_add(b.len());
-                        if next > limit {
-                            req.extensions_mut().insert(PayloadTooLarge);
-                            let err = Error::from_server_fn_error(
-                                server_fn::error::ServerFnErrorErr::Args(format!(
-                                    "payload exceeds limit of {limit} bytes"
-                                )),
-                            )
-                            .ser();
-                            Some((Err(err), None))
-                        } else {
-                            Some((Ok(retained(&b)), Some((req, payload, next, limit))))
-                        }
-                    }
-                    Err(e) => {
-                        let err = Error::from_server_fn_error(
-                            server_fn::error::ServerFnErrorErr::Args(e.to_string()),
-                        )
-                        .ser();
-                        Some((Err(err), None))
-                    }
-                }
-            });
-        Ok(SendWrapper::new(stream))
+        // The stream ends after its first error (limit exceeded, payload
+        // error or an access error of the request). The outer ntex handler
+        // returns 413 for the `PayloadTooLarge` marker of an overflow if it
+        // observes the marker before returning the response. If a lazy
+        // response body consumes the input later, this remains a stream
+        // error; there is no second marker check, even if the original
+        // response has not reached the wire yet.
+        let (body, _) = Body::open(self.native)
+            .map_err(|error| Error::from_server_fn_error(unreadable(error)))?;
+        Ok(Input::<Error> {
+            body,
+            error: PhantomData,
+        })
     }
 
     /// Checks the WebSocket handshake of the request and returns the incoming
@@ -268,7 +351,9 @@ where
     /// its output stream does not return. When ntex
     /// reports the connection disconnected before the response that decides
     /// whether the service switches the connection is returned, the future of
-    /// the function and its middleware is dropped. Called outside the service
+    /// the function and its middleware is dropped, unless the future of that
+    /// service was polled, while the function waited, on another thread or
+    /// after the scope of the request closed. Called outside the service
     /// of a server function, this method upgrades the connection before it
     /// returns.
     ///
@@ -383,22 +468,20 @@ where
     /// Authentication and Origin checks can run in ntex middleware, in
     /// server-function middleware or in the function, which can refuse the
     /// handshake by returning an error.
-    fn try_into_websocket(
+    async fn try_into_websocket(
         self,
-    ) -> impl Future<
-        Output = Result<
-            (
-                impl Stream<Item = Result<SfBytes, SfBytes>> + Send + 'static,
-                impl Sink<SfBytes> + Send + 'static,
-                Self::WebsocketResponse,
-            ),
-            Error,
-        >,
-    > + Send {
-        SendWrapper::new(async move {
-            let (request, connection) = self.take();
-            super::websocket::upgrade::<Error, InputStreamError>(request, connection)
-        })
+    ) -> Result<
+        (
+            impl Stream<Item = Result<SfBytes, SfBytes>> + Send + 'static,
+            impl Sink<SfBytes> + Send + 'static,
+            Self::WebsocketResponse,
+        ),
+        Error,
+    > {
+        let (request, connection) = self
+            .try_take()
+            .map_err(|error| Error::from_server_fn_error(unreadable(error)))?;
+        super::websocket::upgrade::<Error, InputStreamError>(request, connection)
     }
 }
 

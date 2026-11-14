@@ -1,0 +1,11 @@
+about = "a poll of a value of a request scope that cannot be accessed waits instead of returning the access error, so a future or a stream of a server function polled on another thread or after its scope closed never completes"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "server_fn_values::expect_each_operation_on_a_value_of_a_server_function::to_gives_the_value_on_its_origin_while_its_scope_is_open_and_otherwise_the_error_without_a_panic_destroying_it_once_on_its_origin",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "            Err(error) => Poll::Ready(Err(error)),\n"
+replace = "            Err(_) => Poll::Pending,\n"

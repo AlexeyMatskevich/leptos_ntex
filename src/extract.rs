@@ -4,10 +4,14 @@
 use leptos::context::use_context;
 use ntex::http::Payload;
 use ntex::web::ErrorRenderer;
-use send_wrapper::SendWrapper;
-use std::fmt::Display;
+use server_fn::error::ServerFnErrorErr;
+use std::{
+    fmt::Display,
+    future::{Future, poll_fn},
+    pin::Pin,
+};
 
-use crate::request::Request;
+use crate::request::{Request, RequestAccessError};
 
 /// Runs an ntex [`FromRequest`](ntex::web::FromRequest) extractor inside a
 /// server function, using the default error renderer.
@@ -24,20 +28,15 @@ use crate::request::Request;
 ///
 /// # Errors
 ///
-/// Returns [`ServerFnErrorErr`](server_fn::error::ServerFnErrorErr) (its
+/// Returns [`ServerFnErrorErr`] (its
 /// `ServerError` variant) if the [`Request`] is missing from
 /// context, its request scope has closed, access occurs on another thread,
-/// or the extractor itself fails.
-///
-/// # Panics
-///
-/// Shares [`extract_with_err`]'s cross-thread hazard: the extractor future
-/// wraps the non-`Send` ntex request in a [`SendWrapper`], so it must be
-/// awaited on the ntex worker thread that invoked the server function. Awaiting
-/// or dropping it on a different thread panics.
+/// or the extractor itself fails. The future returns it from any poll on
+/// another thread or after the scope closed, and can be dropped on any
+/// thread.
 pub async fn extract<T>() -> Result<T, server_fn::error::ServerFnErrorErr>
 where
-    T: ntex::web::FromRequest<ntex::web::DefaultError>,
+    T: ntex::web::FromRequest<ntex::web::DefaultError> + 'static,
     T::Error: Display,
 {
     extract_with_err::<T, ntex::web::DefaultError>().await
@@ -65,43 +64,38 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`ServerFnErrorErr`](server_fn::error::ServerFnErrorErr) (its
-/// `ServerError` variant) if the [`Request`] is missing from
-/// context, its request scope has closed, access occurs on another thread,
-/// or the extractor itself fails.
-///
-/// # Panics
-///
-/// The extractor future is wrapped in a [`SendWrapper`] around the non-`Send`
-/// ntex request, so — like every server-function entry point in this crate —
-/// it must be awaited on the ntex worker thread that invoked the server
-/// function. Awaiting or dropping it on a different thread (e.g. after moving
-/// it onto a foreign runtime) panics. Inside a normal server function body the
-/// future never leaves its worker, so this is only a hazard for code that
-/// deliberately relocates it.
+/// As for [`extract`].
 pub async fn extract_with_err<T, Err>() -> Result<T, server_fn::error::ServerFnErrorErr>
 where
-    T: ntex::web::FromRequest<Err>,
+    T: ntex::web::FromRequest<Err> + 'static,
     Err: ErrorRenderer,
     <T as ntex::web::FromRequest<Err>>::Error: Display,
 {
     let req = use_context::<Request>().ok_or_else(|| {
-        server_fn::error::ServerFnErrorErr::ServerError(
+        ServerFnErrorErr::ServerError(
             "HttpRequest should have been provided via context".to_string(),
         )
     })?;
+    // The extractor holds a clone of the native request, so it lives in the
+    // request scope beside it.
+    let extraction = req
+        .beside(|native| {
+            let native = native.clone();
+            Box::pin(async move {
+                let mut payload = Payload::None;
+                T::from_request(&native, &mut payload)
+                    .await
+                    .map_err(|e| ServerFnErrorErr::ServerError(e.to_string()))
+            }) as Pin<Box<dyn Future<Output = Result<T, ServerFnErrorErr>>>>
+        })
+        .map_err(unreadable)?;
+    drop(req);
+    poll_fn(|cx| extraction.poll_mut(|future| future.as_mut().poll(cx)))
+        .await
+        .map_err(unreadable)?
+}
 
-    let req = req.try_into_inner().map_err(|error| {
-        server_fn::error::ServerFnErrorErr::ServerError(format!(
-            "Cannot access the request for extraction: {error}"
-        ))
-    })?;
-
-    SendWrapper::new(async move {
-        let mut payload = Payload::None;
-        T::from_request(&req, &mut payload)
-            .await
-            .map_err(|e| server_fn::error::ServerFnErrorErr::ServerError(e.to_string()))
-    })
-    .await
+/// The error of [`extract_with_err`] for an access error of the request.
+fn unreadable(error: RequestAccessError) -> ServerFnErrorErr {
+    ServerFnErrorErr::ServerError(format!("Cannot access the request for extraction: {error}"))
 }

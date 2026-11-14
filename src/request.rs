@@ -151,6 +151,24 @@ impl<T: 'static> Affine<T> {
         Ok(result)
     }
 
+    /// [`Self::with_mut`] for a poll: an access error is a ready result.
+    pub(crate) fn poll_mut<R>(
+        &self,
+        work: impl FnOnce(&mut T) -> Poll<R>,
+    ) -> Poll<Result<R, RequestAccessError>> {
+        match self.with_mut(work) {
+            Ok(Poll::Ready(result)) => Poll::Ready(Ok(result)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(error) => Poll::Ready(Err(error)),
+        }
+    }
+
+    /// Registers `value` in the scope of this handle, on its origin thread.
+    pub(crate) fn try_beside<U: 'static>(&self, value: U) -> Result<Affine<U>, RequestAccessError> {
+        self.entry()?;
+        Affine::try_new_in(Some(self.token.scope), value).map(|(handle, _)| handle)
+    }
+
     /// Removes the entry of this handle and returns its value.
     pub(crate) fn try_take(self) -> Result<T, RequestAccessError> {
         let value = self.entry()?;
@@ -217,6 +235,16 @@ impl Request {
     ) -> Result<(Self, ScopeOfLives), RequestAccessError> {
         Affine::try_new_in(scope, req.clone())
             .map(|(handle, scope)| (Self(Arc::new(handle)), scope))
+    }
+
+    /// Registers what `make` builds from the native request in the scope of
+    /// this request.
+    pub(crate) fn beside<U: 'static>(
+        &self,
+        make: impl FnOnce(&HttpRequest) -> U,
+    ) -> Result<Affine<U>, RequestAccessError> {
+        let value = self.0.with(make)?;
+        self.0.try_beside(value)
     }
 
     /// Reads the native request synchronously on its origin thread.
