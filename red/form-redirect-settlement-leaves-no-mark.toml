@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "    response.0.extensions_mut().insert(FormRedirectRead {\n        referer: redirected.is_some(),\n    });\n"
+find = "    response.extensions_mut().insert(FormRedirectRead {\n        referer: redirected.is_some(),\n    });\n"
 replace = ""

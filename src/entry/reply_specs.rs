@@ -975,6 +975,10 @@ lets_expect! {
             let kind = RefusalKind::StaticUnavailable;
             to is_an_empty_500 { equal(refused(500)) }
         }
+        when the_response_of_a_server_function_is_unavailable {
+            let kind = RefusalKind::ValueUnavailable;
+            to is_an_empty_500 { equal(refused(500)) }
+        }
         when the_body_of_the_request_failed {
             let kind = RefusalKind::BodyFailed;
             to is_an_empty_400 { equal(refused(400)) }
@@ -1314,10 +1318,13 @@ enum Chained {
 fn vary_of_a_server_fn(chained: Chained, context: Option<&'static str>) -> Vec<String> {
     use server_fn::response::Res;
     let request = ntex::web::test::TestRequest::default().to_http_request();
+    let scope = crate::RequestScope::new();
     let mut response = crate::NtexServerResponse::from(HttpResponse::Ok().finish());
     if let Chained::SettledRedirect = chained {
         response.redirect("/next");
     }
+    let response = response.take();
+    drop(scope);
     let settled_for = match chained {
         Chained::Unsettled => None,
         Chained::Settled | Chained::SettledRedirect => Some(&request),

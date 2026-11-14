@@ -461,7 +461,7 @@ where
         (Err(requirement), _) => Err(requirement),
     };
     match upgraded {
-        Ok(((input, output), response)) => Ok((input, output, NtexServerResponse::from(response))),
+        Ok(((input, output), response)) => Ok((input, output, NtexServerResponse::of(response))),
         Err(requirement) => {
             request.extensions_mut().insert(requirement);
             Err(E::from_server_fn_error(ServerFnErrorErr::Request(
@@ -501,7 +501,10 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
         req: NtexRequest,
         _ser: fn(ServerFnErrorErr) -> Bytes,
     ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
-        let request = req.0.0.clone();
+        let request = match req.head() {
+            Ok(request) => request,
+            Err(error) => return super::response::unreadable(error),
+        };
         if request.extensions().contains::<Deferred>() {
             return self.0.run(req);
         }
@@ -522,7 +525,7 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
                     // context of the request.
                     drop(run);
                     settlement.0.extensions_mut().insert(Departed);
-                    NtexServerResponse::from(HttpResponse::new(StatusCode::OK))
+                    NtexServerResponse::of(HttpResponse::new(StatusCode::OK))
                 }
             }
         }))
@@ -536,25 +539,26 @@ impl Service<NtexRequest, NtexServerResponse> for Upgrading {
 /// and `response` is returned without it. A response that carries no upgrade is
 /// returned as it is. When the commit misses a requirement, the response of
 /// the [`Refusal::Handshake`] of that requirement is returned instead.
-fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResponse {
-    let upgrade = response.0.extensions_mut().remove::<Upgrade>();
-    let Some(upgrade) = upgrade else {
-        return response;
-    };
-    let options = leptos::context::use_context::<ResponseOptions>();
-    let answered = response.0.status() != StatusCode::OK
-        || options
-            .as_ref()
-            .and_then(ResponseOptions::snapshot)
-            .is_some_and(|parts| parts.status.is_some());
-    if answered {
-        return response;
-    }
-    match upgrade.commit(request, || application_fields(&response, options.as_ref())) {
-        Ok(()) => response,
-        Err(requirement) => {
+fn settle(mut response: NtexServerResponse, request: &HttpRequest) -> NtexServerResponse {
+    // An unavailable response is returned as it is.
+    let committed = response.with_mut(|native| {
+        let upgrade = native.extensions_mut().remove::<Upgrade>()?;
+        let options = leptos::context::use_context::<ResponseOptions>();
+        let answered = native.status() != StatusCode::OK
+            || options
+                .as_ref()
+                .and_then(ResponseOptions::snapshot)
+                .is_some_and(|parts| parts.status.is_some());
+        if answered {
+            return None;
+        }
+        Some(upgrade.commit(request, || application_fields(native, options.as_ref())))
+    });
+    match committed.flatten() {
+        None | Some(Ok(())) => response,
+        Some(Err(requirement)) => {
             request.extensions_mut().insert(requirement);
-            NtexServerResponse::from(Refusal::Handshake(requirement).response(request))
+            NtexServerResponse::of(Refusal::Handshake(requirement).response(request))
         }
     }
 }
@@ -563,11 +567,11 @@ fn settle(response: NtexServerResponse, request: &HttpRequest) -> NtexServerResp
 /// of the fields of `response` and of the parts of `options`, which it
 /// commits.
 fn application_fields(
-    response: &NtexServerResponse,
+    response: &HttpResponse,
     options: Option<&ResponseOptions>,
 ) -> header::HeaderMap {
     let parts = options.map(ResponseOptions::commit);
-    switching_fields(response.0.headers(), parts)
+    switching_fields(response.headers(), parts)
 }
 
 /// The `101` that answers the handshake of `request`, with `protocol` as

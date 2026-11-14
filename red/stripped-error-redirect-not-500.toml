@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/response.rs"
-find = "let replaced = self.0.status();"
+find = "let replaced = native.status();"
 replace = "let replaced = StatusCode::OK;"

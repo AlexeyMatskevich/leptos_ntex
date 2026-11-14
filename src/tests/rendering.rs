@@ -390,8 +390,10 @@ fn cloned_request_heads() -> [(String, Option<String>, Option<String>); 2] {
         .uri("/some/path?q=1")
         .header("x-custom", "yes")
         .to_http_request();
+    let _scope = crate::RequestScope::new();
     let (server_fn_request, head) =
-        crate::generate_request_and_parts(req, ntex::http::Payload::None);
+        crate::generate_request_and_parts(req, ntex::http::Payload::None)
+            .expect("a request scope is open");
     let (request, _) = server_fn_request.take();
     [head, request].map(|request| {
         (

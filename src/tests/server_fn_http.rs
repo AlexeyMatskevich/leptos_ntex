@@ -33,10 +33,12 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Marked 
         let answer = self.inner.run(req);
         Box::pin(async move {
             let mut response = answer.await;
-            response.0.headers_mut().append(
-                header::HeaderName::from_static("x-layer"),
-                header::HeaderValue::from_static(name),
-            );
+            response.with_mut(|native| {
+                native.headers_mut().append(
+                    header::HeaderName::from_static("x-layer"),
+                    header::HeaderValue::from_static(name),
+                )
+            });
             response
         })
     }

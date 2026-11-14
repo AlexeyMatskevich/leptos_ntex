@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/response.rs"
-find = "                if !self.0.extensions().contains::<Redirected>() {\n"
-replace = "                if true {\n"
+find = "                    if !native.extensions().contains::<Redirected>() {\n"
+replace = "                    if true {\n"

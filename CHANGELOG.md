@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- Make the fields of `NtexRequest` and `NtexServerResponse` private, and keep
+  their native values in the request scope, as the rustdoc of `NtexRequest`
+  says: `try_take` returns a `RequestAccessError` on another thread or after
+  the scope has closed, and `From` panics where `try_new` returns one.
+  `generate_request_and_parts` returns a `Result`, and `RequestAccessError`
+  gains `InUse`. With 0.8.0, taking or dropping these values on another thread
+  panicked, and a request stayed readable after its scope closed.
+  Migration: replace `value.0.take()` with `value.take()`, and handle the
+  error of `generate_request_and_parts`.
 - Make the field of `ResponseOptions` private, and commit the options once.
   `ResponseOptions::is_committed` tells whether the adapter took their parts,
   and `ResponseOptions::snapshot` returns a copy of the parts recorded so far,

@@ -8,16 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
-find = """
-    let Some(upgrade) = upgrade else {
-        return response;
-    };
-"""
-replace = """
-    let Some(upgrade) = upgrade else {
-        if carried_connection(request).is_some() {
-            return NtexServerResponse::from(Refusal::Handshake(Requirement::ConnectionHandedOver).response(request));
-        }
-        return response;
-    };
-"""
+find = "        let upgrade = native.extensions_mut().remove::<Upgrade>()?;\n"
+replace = "        let Some(upgrade) = native.extensions_mut().remove::<Upgrade>() else {\n            return carried_connection(request).map(|_| Err(Requirement::ConnectionHandedOver));\n        };\n"

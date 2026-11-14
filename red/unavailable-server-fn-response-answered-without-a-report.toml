@@ -1,0 +1,11 @@
+about = "the handler of server functions answers an unavailable response without reporting it"
+spec = "src/tests/diagnostic_sites.rs"
+target = "lib"
+fails = [
+    "tests::diagnostic_sites::expect_the_events_of_each_site_under_tracing::to_are_one_event_of_the_diagnostics_module_with_the_level_and_the_text_of_the_site",
+]
+
+[[edit]]
+file = "src/server_fn/handlers.rs"
+find = "    crate::diag::report(crate::diag::Level::Error, || {\n        format!(\n            \"the response of the server function at {path} could not be read: {error}; serving 500\"\n        )\n    });\n"
+replace = "    let _ = (path, error);\n"

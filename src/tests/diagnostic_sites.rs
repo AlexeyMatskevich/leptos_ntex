@@ -38,9 +38,12 @@ enum Site {
     /// `generate_route_list` of an app whose only route is the static segment
     /// `a%41b`.
     UnlistedRoute,
+    /// The handler of server functions for [`ChangedElsewhere`], whose
+    /// middleware changes the response on another thread.
+    ServerFnUnavailableResponse,
 }
 
-const SITES: [Site; 8] = [
+const SITES: [Site; 9] = [
     Site::UnsupportedSsrModeRoute,
     Site::RedirectToAnInvalidPath,
     Site::RedirectWithAClosedScope,
@@ -49,6 +52,7 @@ const SITES: [Site; 8] = [
     Site::ServerFnRedirect,
     Site::ServerFnReplaced,
     Site::UnlistedRoute,
+    Site::ServerFnUnavailableResponse,
 ];
 
 /// What the caller of `site` gets.
@@ -87,7 +91,76 @@ fn reach(site: Site) -> String {
             let listings = crate::generate_route_list(unlisted_app);
             format!("{} listings", listings.len())
         }
+        Site::ServerFnUnavailableResponse => changed_elsewhere_answer(),
     }
+}
+
+/// A server-function middleware that calls `Res::redirect` on the response
+/// of the service it wraps on another thread and returns that response.
+struct ChangesElsewhere;
+struct ChangingElsewhere(
+    server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse>,
+);
+
+impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerResponse>
+    for ChangingElsewhere
+{
+    fn run(
+        &mut self,
+        req: crate::NtexRequest,
+        _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::NtexServerResponse> + Send>>
+    {
+        let answer = self.0.run(req);
+        Box::pin(async move {
+            let mut response = answer.await;
+            std::thread::spawn(move || {
+                response.redirect("/next");
+                response
+            })
+            .join()
+            .expect("the other thread returns the response")
+        })
+    }
+}
+
+impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
+    for ChangesElsewhere
+{
+    fn layer(
+        &self,
+        inner: server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse>,
+    ) -> server_fn::middleware::BoxedService<crate::NtexRequest, crate::NtexServerResponse> {
+        server_fn::middleware::BoxedService::new(inner.ser, ChangingElsewhere(inner))
+    }
+}
+
+#[leptos::server(name = ChangedElsewhere, prefix = "/diagnostic_sites", endpoint = "changed_elsewhere", server = crate::NtexServerFnBackend)]
+#[middleware(ChangesElsewhere)]
+async fn changed_elsewhere() -> Result<(), leptos::prelude::ServerFnError> {
+    Ok(())
+}
+
+/// The status, `Cache-Control` and body of the answer of the handler of
+/// server functions to a call of [`ChangedElsewhere`].
+fn changed_elsewhere_answer() -> String {
+    use server_fn::ServerFn;
+    crate::register_explicit::<ChangedElsewhere>();
+    let (status, cache_control, body) = super::run_ntex(async {
+        let app = test::init_service(
+            App::new().route("/diagnostic_sites/{tail}*", crate::handle_server_fns()),
+        )
+        .await;
+        let request = test::TestRequest::post()
+            .uri(ChangedElsewhere::PATH)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        let status = response.status().as_u16();
+        let cache_control = response.headers().get(header::CACHE_CONTROL).cloned();
+        (status, cache_control, test::read_body(response).await)
+    });
+    format!("POST answered {status}, Cache-Control {cache_control:?}, body {body:?}")
 }
 
 /// An app whose only route is the static segment `a%41b`, whose canonical
@@ -178,6 +251,7 @@ fn redirected(path: &str, contexts: Contexts) -> String {
 /// The status and headers of a `200` server function response with
 /// `Content-Type: text/plain` after `change`.
 fn server_fn_response(change: impl FnOnce(&mut crate::NtexServerResponse)) -> String {
+    let _scope = crate::RequestScope::new();
     let mut response =
         <crate::NtexServerResponse as TryRes<server_fn::error::ServerFnError>>::try_from_string(
             "text/plain",
@@ -330,6 +404,7 @@ lets_expect! {
                 vec![r#"WARN leptos_ntex_unofficial::diag skipped server-fn redirect: "/target\n" is not a valid Location header value"#.to_owned()],
                 vec!["ERROR leptos_ntex_unofficial::diag two server functions are registered at POST /diagnostic_sites/taken; the one registered last serves it".to_owned()],
                 vec![r#"WARN leptos_ntex_unofficial::diag no route is registered for the route path [Static(""), Static("a%41b")]: the static text `a%41b` is not in the canonical spelling of a path, `aAb`, and no request reaches a page at it"#.to_owned()],
+                vec!["ERROR leptos_ntex_unofficial::diag the response of the server function at /diagnostic_sites/changed_elsewhere could not be read: request access requires its origin thread; serving 500".to_owned()],
             ])
         }
     }
@@ -347,6 +422,7 @@ lets_expect! {
                 r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
                 r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned(),
                 "0 listings".to_owned(),
+                r#"POST answered 500, Cache-Control Some("no-store"), body b"""#.to_owned(),
             ])
         }
 
@@ -362,6 +438,7 @@ lets_expect! {
                     r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
                     r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned(),
                     "0 listings".to_owned(),
+                    r#"POST answered 500, Cache-Control Some("no-store"), body b"""#.to_owned(),
                 ])
             }
         }
@@ -487,6 +564,7 @@ lets_expect! {
                 vec![r#"warning: skipped server-fn redirect: "/target\n" is not a valid Location header value"#.to_owned()],
                 vec!["error: two server functions are registered at POST /diagnostic_sites/taken; the one registered last serves it".to_owned()],
                 vec![r#"warning: no route is registered for the route path [Static(""), Static("a%41b")]: the static text `a%41b` is not in the canonical spelling of a path, `aAb`, and no request reaches a page at it"#.to_owned()],
+                vec!["error: the response of the server function at /diagnostic_sites/changed_elsewhere could not be read: request access requires its origin thread; serving 500".to_owned()],
             ])
         }
     }
@@ -504,6 +582,7 @@ lets_expect! {
                 Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
                 Some(r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned()),
                 Some("0 listings".to_owned()),
+                Some(r#"POST answered 500, Cache-Control Some("no-store"), body b"""#.to_owned()),
             ])
         }
 
@@ -519,6 +598,7 @@ lets_expect! {
                     Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
                     Some(r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned()),
                     Some("0 listings".to_owned()),
+                    Some(r#"POST answered 500, Cache-Control Some("no-store"), body b"""#.to_owned()),
                 ])
             }
         }

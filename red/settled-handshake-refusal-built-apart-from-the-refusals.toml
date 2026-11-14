@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
-find = "            NtexServerResponse::from(Refusal::Handshake(requirement).response(request))\n"
-replace = "            NtexServerResponse::from(\n                HttpResponse::BadRequest()\n                    .reason(requirement.reason())\n                    .finish(),\n            )\n"
+find = "            NtexServerResponse::of(Refusal::Handshake(requirement).response(request))\n"
+replace = "            NtexServerResponse::of(\n                HttpResponse::BadRequest()\n                    .reason(requirement.reason())\n                    .finish(),\n            )\n"

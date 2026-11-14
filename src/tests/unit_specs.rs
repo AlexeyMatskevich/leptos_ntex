@@ -606,6 +606,7 @@ fn server_fn_text_response() -> crate::NtexServerResponse {
 /// Status and `Location` of [`server_fn_text_response`] after
 /// `Res::redirect(target)`.
 fn after_redirect(target: &str) -> (StatusCode, Option<String>) {
+    let _scope = crate::RequestScope::new();
     let mut response = server_fn_text_response();
     server_fn::response::Res::redirect(&mut response, target);
     let response = response.take();
@@ -620,6 +621,7 @@ fn after_redirect(target: &str) -> (StatusCode, Option<String>) {
 /// `Content-Type` of [`server_fn_text_response`] after
 /// `Res::content_type(value)`.
 fn after_content_type(value: &str) -> Option<String> {
+    let _scope = crate::RequestScope::new();
     let mut response = server_fn_text_response();
     server_fn::response::Res::content_type(&mut response, value);
     response

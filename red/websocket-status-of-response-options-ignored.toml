@@ -8,13 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
-find = """
-    let answered = response.0.status() != StatusCode::OK
-        || options
-            .as_ref()
-            .and_then(ResponseOptions::snapshot)
-            .is_some_and(|parts| parts.status.is_some());
-"""
-replace = """
-    let answered = response.0.status() != StatusCode::OK;
-"""
+find = "        let answered = native.status() != StatusCode::OK\n            || options\n                .as_ref()\n                .and_then(ResponseOptions::snapshot)\n                .is_some_and(|parts| parts.status.is_some());\n"
+replace = "        let answered = native.status() != StatusCode::OK;\n"

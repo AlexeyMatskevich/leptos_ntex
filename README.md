@@ -764,10 +764,13 @@ yielding request future that shares the thread with other requests. Such
 embedding must arrange `collect()` calls while running if foreign drops should be
 reclaimed before scope closure.
 
-Native requests, response bodies and the server-function `SendWrapper` values
-still require polling, access and destruction on their origin thread. In
-particular, the `Send` return type of `handle_response_inner` does not permit
-moving that future onto `tokio::spawn` or a different thread pool.
+Native requests, response bodies and the futures and the stream that
+`try_into_bytes`, `try_into_string`, `try_into_stream` and `try_into_websocket`
+of `NtexRequest` return still require polling, access and destruction on their
+origin thread; the rustdoc of `NtexRequest` says how its values and those
+of `NtexServerResponse` move between threads. In particular, the `Send` return
+type of `handle_response_inner` does not permit moving that future onto
+`tokio::spawn` or a different thread pool.
 
 ```rust
 use leptos_ntex_unofficial::{Request, RequestScope};

@@ -19,6 +19,8 @@ use server_fn::{
 };
 use std::future::Future;
 
+use crate::request::RequestAccessError;
+
 pub use handlers::{handle_server_fns, handle_server_fns_with_context};
 pub use registry::{get_server_fn_service, register_explicit, server_fn_paths};
 pub use request::NtexRequest;
@@ -320,22 +322,27 @@ where
 /// ntex's [`HttpRequest`] already represents the head and is cheap to clone
 /// (it is internally reference-counted), this is a simple convenience.
 ///
+/// # Errors
+///
+/// The error of [`NtexRequest::try_new`].
+///
 /// ```no_run
 /// use ntex::http::Payload;
 /// use ntex::web::HttpRequest;
-/// use leptos_ntex_unofficial::generate_request_and_parts;
+/// use leptos_ntex_unofficial::{RequestAccessError, generate_request_and_parts};
 ///
-/// fn example(req: HttpRequest, payload: Payload) {
-///     let (server_fn_req, head) = generate_request_and_parts(req, payload);
+/// fn example(req: HttpRequest, payload: Payload) -> Result<(), RequestAccessError> {
+///     let (server_fn_req, head) = generate_request_and_parts(req, payload)?;
 ///     let _ = head.headers().get("authorization");
 ///     // pass `server_fn_req` to the server-fn runtime
 ///     drop(server_fn_req);
+///     Ok(())
 /// }
 /// ```
 pub fn generate_request_and_parts(
     req: HttpRequest,
     payload: Payload,
-) -> (NtexRequest, HttpRequest) {
+) -> Result<(NtexRequest, HttpRequest), RequestAccessError> {
     let head = req.clone();
-    (NtexRequest::from((req, payload)), head)
+    Ok((NtexRequest::try_new(req, payload)?, head))
 }

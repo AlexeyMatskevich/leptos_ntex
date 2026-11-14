@@ -2887,6 +2887,9 @@ fn provoked_by(kind: RefusalKind) -> Provocation {
         RefusalKind::StaticUnavailable => Provocation::UnitOnly(
             "the static pages of the entries render and their stored pages read",
         ),
+        RefusalKind::ValueUnavailable => Provocation::UnitOnly(
+            "no middleware of the functions of the entries moves a response to another thread",
+        ),
     }
 }
 

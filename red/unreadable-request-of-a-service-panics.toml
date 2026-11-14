@@ -1,0 +1,11 @@
+about = "a service of a server function panics on a request that it cannot read"
+spec = "src/server_fn/registry_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::registry::specs::expect_the_service_of_a_function_for_a_request_created_on_another_thread::to_returns_an_unavailable_response_without_running_the_function",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "    Box::pin(std::future::ready(NtexServerResponse::unavailable(error)))\n"
+replace = "    panic!(\"{error}\")\n"

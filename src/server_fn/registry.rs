@@ -18,7 +18,7 @@ use crate::entry::{Refusal, terminating};
 use crate::owner::{AppHeld, Bare, Boundary, bounded, bounded_body, caught};
 use crate::server_fn::handlers::settle_form_redirect;
 use crate::server_fn::request::NtexRequest;
-use crate::server_fn::response::NtexServerResponse;
+use crate::server_fn::response::{NtexServerResponse, unreadable};
 use crate::server_fn::websocket::Upgrading;
 use bytes::Bytes;
 use send_wrapper::SendWrapper;
@@ -527,13 +527,17 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
     /// [`caught`], [`bounded`] and [`bounded_body`] at
     /// [`Boundary::Service`]; when one of them returns `Err`, the response
     /// is that of [`Refusal::ApplicationPanic`]. The response goes out
-    /// through [`terminating`].
+    /// through [`terminating`]. A request or a response that it cannot read
+    /// gives an unavailable response.
     fn run(
         &mut self,
         req: NtexRequest,
         _ser: fn(ServerFnErrorErr) -> Bytes,
     ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
-        let request = req.0.0.clone();
+        let request = match req.head() {
+            Ok(request) => request,
+            Err(error) => return unreadable(error),
+        };
         let Self { server_fn, chain } = self;
         let run = caught(Bare::Caller, Boundary::Service, || {
             chain
@@ -546,14 +550,16 @@ impl Service<NtexRequest, NtexServerResponse> for Shielded {
         .map(|run| bounded(Bare::Caller, Boundary::Service, run));
         Box::pin(SendWrapper::new(async move {
             let answered = match run {
-                Ok(run) => run.await.and_then(|response| {
-                    bounded_body(Bare::Caller, Boundary::Service, response.take())
-                }),
+                Ok(run) => match run.await.map(NtexServerResponse::try_take) {
+                    Ok(Ok(response)) => bounded_body(Bare::Caller, Boundary::Service, response),
+                    Ok(Err(error)) => return NtexServerResponse::unavailable(error),
+                    Err(stopped) => Err(stopped),
+                },
                 Err(stopped) => Err(stopped),
             };
             let response =
                 answered.unwrap_or_else(|cause| Refusal::stopped(cause).response(&request));
-            NtexServerResponse::from(terminating(&request, response))
+            NtexServerResponse::of(terminating(&request, response))
         }))
     }
 }
@@ -593,17 +599,21 @@ impl FormRedirects {
 
 impl Service<NtexRequest, NtexServerResponse> for FormRedirects {
     /// Runs the inner service and returns its response after
-    /// [`settle_form_redirect`].
+    /// [`settle_form_redirect`]; a request that it cannot read gives an
+    /// unavailable response.
     fn run(
         &mut self,
         req: NtexRequest,
         _ser: fn(ServerFnErrorErr) -> Bytes,
     ) -> Pin<Box<dyn Future<Output = NtexServerResponse> + Send>> {
-        let request = req.0.0.clone();
+        let request = match req.head() {
+            Ok(request) => request,
+            Err(error) => return unreadable(error),
+        };
         let run = self.0.run(req);
         Box::pin(SendWrapper::new(async move {
             let mut response = run.await;
-            settle_form_redirect(&mut response, &request);
+            response.with_mut(|native| settle_form_redirect(native, &request));
             response
         }))
     }

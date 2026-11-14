@@ -145,6 +145,7 @@ fn refused_upgrade(requirement: Requirement) -> RefusedUpgrade {
 /// error types, leaves: the requirement in the extensions of the request
 /// and the error it returns.
 fn upgrade_refusal(request: TestRequest) -> RefusedUpgrade {
+    let _scope = crate::RequestScope::new();
     let (request, payload) = request.to_http_parts();
     let upgrade = <crate::NtexRequest as server_fn::request::Req<
         ServerFnError,
@@ -281,9 +282,10 @@ fn settled_without_a_connection() -> (Refusal, Option<Requirement>) {
         protocol: None,
         connection,
     });
-    let settled = settle(NtexServerResponse::from(response), &request);
+    let _scope = crate::RequestScope::new();
+    let settled = settle(NtexServerResponse::from(response), &request).take();
     (
-        refusal_in(&settled.0),
+        refusal_in(&settled),
         request.extensions().get::<Requirement>().copied(),
     )
 }
@@ -1112,7 +1114,9 @@ fn the_extension_dropped(held: Held) -> bool {
             None
         }
         Held::DroppedInsideAServerResponse => {
+            let scope = crate::RequestScope::new();
             drop(NtexServerResponse::from(response));
+            drop(scope);
             None
         }
         Held::Alive => Some(response),

@@ -3,10 +3,12 @@
 use futures::task::AtomicWaker;
 use ntex::web::HttpRequest;
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     collections::{HashMap, hash_map},
     fmt,
     future::Future,
+    marker::PhantomData,
     pin::Pin,
     rc::{Rc, Weak},
     sync::{
@@ -25,16 +27,18 @@ thread_local! {
 /// of lives in [`crate::owner`] are.
 static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
 
-/// A request cannot be created or accessed in the current execution scope.
+/// A value of a request scope cannot be created or accessed here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RequestAccessError {
     /// No live [`RequestScope`] exists on this thread.
     MissingScope,
-    /// Native access was attempted away from the request's origin thread.
+    /// Native access was attempted away from the origin thread of the value.
     WrongThread,
-    /// The native request's scope has closed.
+    /// The scope of the value has closed.
     Closed,
+    /// The value is borrowed by a callback that has not returned.
+    InUse,
 }
 
 impl fmt::Display for RequestAccessError {
@@ -43,10 +47,122 @@ impl fmt::Display for RequestAccessError {
             Self::MissingScope => "no active RequestScope on this thread",
             Self::WrongThread => "request access requires its origin thread",
             Self::Closed => "request scope is closed",
+            Self::InUse => "the value is in use",
         })
     }
 }
 impl std::error::Error for RequestAccessError {}
+
+/// A transferable handle to a value that the request scope of its origin
+/// thread owns.
+pub(crate) struct Affine<T: 'static> {
+    token: Arc<Token>,
+    value: PhantomData<fn() -> T>,
+}
+
+impl<T: 'static> Affine<T> {
+    /// Registers `value` in `scope`, or in the current scope when `scope` is
+    /// `None`; with the handle, the [`ScopeOfLives`] of that scope.
+    ///
+    /// # Errors
+    ///
+    /// `Closed` for a `scope` that is not open here, and `MissingScope` for
+    /// `None` without an open scope.
+    pub(crate) fn try_new_in(
+        scope: Option<ScopeId>,
+        value: T,
+    ) -> Result<(Self, ScopeOfLives), RequestAccessError> {
+        let registry = match scope {
+            Some(scope) => registry(scope).ok_or(RequestAccessError::Closed)?,
+            None => current_registry().ok_or(RequestAccessError::MissingScope)?,
+        };
+        let mut entries = registry.entries.borrow_mut();
+        let mut id = registry.next.get();
+        let slot = loop {
+            match entries.entry(id) {
+                hash_map::Entry::Vacant(slot) => break slot,
+                hash_map::Entry::Occupied(_) => id = id.wrapping_add(1),
+            }
+        };
+        registry.next.set(id.wrapping_add(1));
+        let token = Arc::new(Token {
+            scope: registry.id,
+            id,
+            origin: thread::current().id(),
+            wake: registry.wake.clone(),
+        });
+        slot.insert(Entry {
+            value: Rc::new(RefCell::new(value)),
+            token: Arc::downgrade(&token),
+        });
+        drop(entries);
+        let handle = Self {
+            token,
+            value: PhantomData,
+        };
+        Ok((handle, ScopeOfLives::of(&registry)))
+    }
+
+    /// Registers `value` in the current scope after [`ensure_scope`].
+    pub(crate) fn try_new(value: T) -> Result<Self, RequestAccessError> {
+        ensure_scope();
+        Self::try_new_in(None, value).map(|(handle, _)| handle)
+    }
+
+    /// The value of this handle.
+    fn entry(&self) -> Result<Rc<RefCell<T>>, RequestAccessError> {
+        if self.token.origin != thread::current().id() {
+            return Err(RequestAccessError::WrongThread);
+        }
+        let registry = registry(self.token.scope).ok_or(RequestAccessError::Closed)?;
+        let value = registry
+            .entries
+            .borrow()
+            .get(&self.token.id)
+            .map(|entry| entry.value.clone())
+            .ok_or(RequestAccessError::Closed)?;
+        // The entry of this token holds a `RefCell<T>`; a failure would
+        // report `Closed` rather than panic.
+        value
+            .downcast::<RefCell<T>>()
+            .map_err(|_| RequestAccessError::Closed)
+    }
+
+    /// Reads the value on its origin thread.
+    pub(crate) fn with<R>(&self, work: impl FnOnce(&T) -> R) -> Result<R, RequestAccessError> {
+        let value = self.entry()?;
+        let borrowed = value.try_borrow().map_err(|_| RequestAccessError::InUse)?;
+        let result = work(&borrowed);
+        drop(borrowed);
+        Ok(result)
+    }
+
+    /// Changes the value on its origin thread.
+    pub(crate) fn with_mut<R>(
+        &self,
+        work: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, RequestAccessError> {
+        let value = self.entry()?;
+        let mut borrowed = value
+            .try_borrow_mut()
+            .map_err(|_| RequestAccessError::InUse)?;
+        let result = work(&mut borrowed);
+        drop(borrowed);
+        Ok(result)
+    }
+
+    /// Removes the entry of this handle and returns its value.
+    pub(crate) fn try_take(self) -> Result<T, RequestAccessError> {
+        let value = self.entry()?;
+        // On the origin thread, the drop of the token removes the entry.
+        drop(self);
+        // Only a borrow through the handle holds the value too; a failure
+        // would report `InUse` rather than panic.
+        Rc::try_unwrap(value)
+            .map(RefCell::into_inner)
+            .map_err(|_| RequestAccessError::InUse)
+    }
+}
 
 /// A transferable handle to an ntex request owned by a local [`RequestScope`].
 ///
@@ -69,7 +185,7 @@ impl std::error::Error for RequestAccessError {}
 /// belongs to the application: it remains thread-affine and can keep its graph
 /// alive after this scope closes. The same applies to [`Self::into_inner`].
 #[derive(Clone)]
-pub struct Request(Arc<Token>);
+pub struct Request(Arc<Affine<HttpRequest>>);
 
 impl Request {
     /// Registers a clone of a native request in the current local scope.
@@ -94,46 +210,13 @@ impl Request {
         Self::try_new_in(None, req).map(|(request, _)| request)
     }
 
-    /// Registers a clone of a native request in `scope`, whichever scope is
-    /// current on this thread, or, when `scope` is `None`, in the scope
-    /// current on this thread; with the request, the [`ScopeOfLives`] of the
-    /// scope in which it registered it. The entry of the request takes a key
-    /// that no entry of that scope holds.
-    ///
-    /// # Errors
-    ///
-    /// [`RequestAccessError::Closed`] when `scope` is not open on this
-    /// thread; [`RequestAccessError::MissingScope`] when `scope` is `None`
-    /// and no scope is open on this thread.
+    /// Registers a clone of a native request as [`Affine::try_new_in`] does.
     pub(crate) fn try_new_in(
         scope: Option<ScopeId>,
         req: &HttpRequest,
     ) -> Result<(Self, ScopeOfLives), RequestAccessError> {
-        let registry = match scope {
-            Some(scope) => registry(scope).ok_or(RequestAccessError::Closed)?,
-            None => current_registry().ok_or(RequestAccessError::MissingScope)?,
-        };
-        let mut entries = registry.entries.borrow_mut();
-        let mut id = registry.next.get();
-        let slot = loop {
-            match entries.entry(id) {
-                hash_map::Entry::Vacant(slot) => break slot,
-                hash_map::Entry::Occupied(_) => id = id.wrapping_add(1),
-            }
-        };
-        registry.next.set(id.wrapping_add(1));
-        let token = Arc::new(Token {
-            scope: registry.id,
-            id,
-            origin: thread::current().id(),
-            wake: registry.wake.clone(),
-        });
-        slot.insert(Entry {
-            native: Rc::new(req.clone()),
-            token: Arc::downgrade(&token),
-        });
-        drop(entries);
-        Ok((Self(token), ScopeOfLives::of(&registry)))
+        Affine::try_new_in(scope, req.clone())
+            .map(|(handle, scope)| (Self(Arc::new(handle)), scope))
     }
 
     /// Reads the native request synchronously on its origin thread.
@@ -145,17 +228,7 @@ impl Request {
         &self,
         work: impl for<'a> FnOnce(&'a HttpRequest) -> R,
     ) -> Result<R, RequestAccessError> {
-        if self.0.origin != thread::current().id() {
-            return Err(RequestAccessError::WrongThread);
-        }
-        let registry = registry(self.0.scope).ok_or(RequestAccessError::Closed)?;
-        let native = registry
-            .entries
-            .borrow()
-            .get(&self.0.id)
-            .map(|entry| entry.native.clone())
-            .ok_or(RequestAccessError::Closed)?;
-        Ok(work(&native))
+        self.0.with(work)
     }
 
     /// Consumes this handle and returns an owned native clone.
@@ -180,15 +253,15 @@ impl Request {
 impl Request {
     /// The scope this request is registered in.
     pub(crate) fn scope(&self) -> ScopeId {
-        self.0.scope
+        self.0.token.scope
     }
 }
 
 impl fmt::Debug for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Request")
-            .field("scope", &self.0.scope.0)
-            .field("origin", &self.0.origin)
+            .field("scope", &self.0.token.scope.0)
+            .field("origin", &self.0.token.origin)
             .finish_non_exhaustive()
     }
 }
@@ -219,12 +292,12 @@ struct RetirementWake {
     dirty: AtomicBool,
 }
 struct Entry {
-    native: Rc<HttpRequest>,
+    value: Rc<dyn Any>,
     token: SyncWeak<Token>,
 }
 struct Registry {
     id: ScopeId,
-    /// The key from which [`Request::try_new_in`] searches the key of the
+    /// The key from which [`Affine::try_new_in`] searches the key of the
     /// next entry.
     next: Cell<usize>,
     entries: RefCell<HashMap<usize, Entry>>,
@@ -337,8 +410,8 @@ pub(crate) enum ScopeEnd {
 pub(crate) enum Teardown {
     /// Destroys them.
     Destroy,
-    /// Leaves them undestroyed until the process exits: the native requests
-    /// of the scope, what a value bound to it holds that
+    /// Leaves them undestroyed until the process exits: the values of the
+    /// entries of the scope, what a value bound to it holds that
     /// [`ScopeBound::scope_closed`] leaves, and the root Owner of each life
     /// of the adapter that has not ended then and whose constructor was
     /// given the scope before it closed.
@@ -583,8 +656,8 @@ impl Drop for SystemThreadEnd {
     }
 }
 
-/// Reclaims the entries of `registry` whose final [`Request`] token was
-/// dropped on another thread since the last collection, as the root future
+/// Reclaims the entries of `registry` whose final handle was dropped on
+/// another thread since the last collection, as the root future
 /// of [`RequestRuntime`] does, when `registry` is the open scope of
 /// [`ensure_scope`] on this thread; a panic of a native destructor is
 /// reported as [`crate::owner::contained`] says.
@@ -612,8 +685,8 @@ fn collect_lazy(registry: &Rc<Registry>) {
 /// open. Taking the next step removes the scope from the scopes of this
 /// thread; the steps after it tell each value bound
 /// to the scope with `end` and `teardown`, in the order of binding, and with
-/// [`Teardown::Destroy`] one further step for each of its native requests
-/// destroys it, while with [`Teardown::Forget`] they are left. Both lists
+/// [`Teardown::Destroy`] one further step for each of its entries destroys
+/// its value, while with [`Teardown::Forget`] they are left. Both lists
 /// leave their cells before those steps run. Each caller runs the steps
 /// with [`crate::owner::finish_all`] or [`crate::owner::contained`], with
 /// either teardown, so under the gate of the route walks that their rustdoc
@@ -705,14 +778,17 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 ///
 /// [`NtexExecutor`]: crate::NtexExecutor
 /// [`NtexServerFnBackend`]: crate::NtexServerFnBackend
+/// [`NtexRequest`]: crate::NtexRequest
+/// [`NtexServerResponse`]: crate::NtexServerResponse
 ///
 /// # The scope that the adapter opens
 ///
 /// On a thread of a running ntex System where no scope is open, the adapter
 /// opens one itself: when a route of the adapter that runs the application
 /// is registered there, when such a route or [`handle_response_inner`]
-/// answers a request there, and when static generation starts its work
-/// there. It closes when the arbiter of the thread stops, on a worker of
+/// answers a request there, when static generation starts its work there,
+/// and when an [`NtexRequest`] or an [`NtexServerResponse`] is created there.
+/// It closes when the arbiter of the thread stops, on a worker of
 /// the System; on the thread of the System, when the System returns, and
 /// after a panic of the System when that thread starts another System or
 /// ends. On the thread of the System, and on a thread that ends with the
@@ -724,9 +800,10 @@ fn closed(registry: &Rc<Registry>, end: ScopeEnd, teardown: Teardown) -> Vec<Box
 /// not cleaned up when the last value that holds it drops afterwards.
 /// A scope opened by hand before that, or the scope of [`RequestRuntime`],
 /// takes its place. In a scope that the adapter opened, the entries whose
-/// final [`Request`] handle was dropped on another thread are reclaimed when
-/// the adapter next opens or finds the scope of that thread: when it
-/// registers a route, answers a request or starts static generation there.
+/// final handle was dropped on another thread are reclaimed when the adapter
+/// next opens or finds the scope of that thread: when it registers a route,
+/// answers a request, starts static generation or creates an [`NtexRequest`]
+/// or an [`NtexServerResponse`] there.
 ///
 /// On a thread without a running ntex System the adapter opens none. There,
 /// unless a `RequestScope` is open, registering a route of the adapter that
@@ -785,7 +862,7 @@ impl RequestScope {
         Self { registry: open() }
     }
 
-    /// Reclaims entries whose final Request token was dropped on another thread.
+    /// Reclaims entries whose final handle was dropped on another thread.
     /// Returns the number of registry entries removed. Native clones owned by
     /// callers or callbacks may delay destruction of the underlying graph.
     pub fn collect(&self) -> usize {

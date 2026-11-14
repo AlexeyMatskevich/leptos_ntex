@@ -9,7 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
-find = """
-    let answered = response.0.status() != StatusCode::OK
-        || options"""
-replace = "    let answered = options"
+find = "        let answered = native.status() != StatusCode::OK\n            || options"
+replace = "        let answered = options"

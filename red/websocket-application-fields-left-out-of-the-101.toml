@@ -12,10 +12,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/websocket.rs"
-find = """
-    match upgrade.commit(request, || application_fields(&response, options.as_ref())) {
-"""
-replace = """
-    let _ = application_fields;
-    match upgrade.commit(request, header::HeaderMap::new) {
-"""
+find = "        Some(upgrade.commit(request, || application_fields(native, options.as_ref())))\n"
+replace = "        let _ = application_fields;\n        Some(upgrade.commit(request, header::HeaderMap::new))\n"

@@ -3,11 +3,20 @@
 //! chain: [`Marks::tail`].
 //!
 //! The space: each value of the four marks, with `Key` standing for any
-//! requirement. Each leaf takes the marks that one precedence level fixes and
-//! collects the tails of every value of the marks that it leaves open.
+//! requirement and `WrongThread` for any reason why the response of the chain
+//! is unavailable. Each leaf takes the marks that one precedence level fixes
+//! and collects the tails of every value of the marks that it leaves open.
 
 use super::*;
 use lets_expect::lets_expect;
+
+/// What the chain returned: a response, the answer to a panic, or an
+/// unavailable response.
+const CHAINED: [Chained; 3] = [
+    Chained::Response,
+    Chained::PanicAnswer,
+    Chained::Unavailable(RequestAccessError::WrongThread),
+];
 
 /// Each value of [`Marks`], with [`Requirement::Key`] as the requirement
 /// of a refused handshake.
@@ -16,13 +25,13 @@ fn every_marks() -> Vec<Marks> {
     flags
         .into_iter()
         .flat_map(|detached| {
-            flags.into_iter().flat_map(move |panic_answer| {
+            CHAINED.into_iter().flat_map(move |response| {
                 flags.into_iter().flat_map(move |overflow| {
                     [None, Some(Requirement::Key)]
                         .into_iter()
                         .map(move |requirement| Marks {
                             detached,
-                            panic_answer,
+                            response,
                             overflow,
                             requirement,
                         })
@@ -30,6 +39,11 @@ fn every_marks() -> Vec<Marks> {
             })
         })
         .collect()
+}
+
+/// Whether the chain answered a panic.
+fn panic_answer(marks: &Marks) -> bool {
+    marks.response == Chained::PanicAnswer
 }
 
 /// The tails of the marks for which `holds` holds, each once, in the
@@ -52,33 +66,46 @@ lets_expect! {
         }
         when the_connection_is_not_detached {
             when the_chain_answered_a_panic {
-                let holds: fn(&Marks) -> bool = |marks| !marks.detached && marks.panic_answer;
+                let holds: fn(&Marks) -> bool = |marks| !marks.detached && panic_answer(marks);
                 to are_the_answer_to_the_panic_whatever_else_is_marked { equal(vec![Tail::PanicAnswer]) }
             }
             when the_chain_answered_no_panic {
                 when the_body_overflowed {
                     let holds: fn(&Marks) -> bool =
-                        |marks| !marks.detached && !marks.panic_answer && marks.overflow;
+                        |marks| !marks.detached && !panic_answer(marks) && marks.overflow;
                     to are_the_overflow_refusal_whatever_the_handshake { equal(vec![Tail::PayloadTooLarge]) }
                 }
                 when the_body_did_not_overflow {
                     when the_handshake_was_refused {
                         let holds: fn(&Marks) -> bool = |marks| {
                             !marks.detached
-                                && !marks.panic_answer
+                                && !panic_answer(marks)
                                 && !marks.overflow
                                 && marks.requirement.is_some()
                         };
                         to are_the_refusal_of_its_requirement { equal(vec![Tail::Handshake(Requirement::Key)]) }
                     }
                     when no_handshake_was_refused {
-                        let holds: fn(&Marks) -> bool = |marks| {
-                            !marks.detached
-                                && !marks.panic_answer
-                                && !marks.overflow
-                                && marks.requirement.is_none()
-                        };
-                        to are_the_response_of_the_chain { equal(vec![Tail::Chain]) }
+                        when the_response_of_the_chain_is_unavailable {
+                            let holds: fn(&Marks) -> bool = |marks| {
+                                !marks.detached
+                                    && !marks.overflow
+                                    && marks.requirement.is_none()
+                                    && matches!(marks.response, Chained::Unavailable(_))
+                            };
+                            to are_the_refusal_of_the_unavailable_response {
+                                equal(vec![Tail::Unavailable(RequestAccessError::WrongThread)])
+                            }
+                        }
+                        when the_chain_returned_a_response {
+                            let holds: fn(&Marks) -> bool = |marks| {
+                                !marks.detached
+                                    && !marks.overflow
+                                    && marks.requirement.is_none()
+                                    && marks.response == Chained::Response
+                            };
+                            to are_the_response_of_the_chain { equal(vec![Tail::Chain]) }
+                        }
                     }
                 }
             }

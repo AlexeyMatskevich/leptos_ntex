@@ -8,48 +8,153 @@ use ntex::http::{
 };
 use ntex::util::Bytes as NBytes;
 use ntex::web::HttpResponse;
-use send_wrapper::SendWrapper;
 use server_fn::{
     error::FromServerFnError,
     response::{Res, TryRes},
 };
 use std::io;
 
-/// Wraps an ntex [`HttpResponse`] for use as a server function output.
+use crate::request::{Affine, RequestAccessError};
+
+/// The response of a server function: an ntex [`HttpResponse`].
 ///
-/// Implements [`server_fn::response::TryRes`] and [`server_fn::response::Res`]
-/// so the server-function runtime can build responses of the expected
-/// content-type. ntex's [`HttpResponse`] is not [`Send`], hence the
-/// [`SendWrapper`].
-///
-/// # Panics
-///
-/// [`SendWrapper`] panics if the wrapped response is accessed or dropped on a
-/// thread other than the one that created it. ntex pins request handling to a
-/// single worker thread, so this never fires in normal use; the hazard only
-/// appears if the response is deliberately moved across threads — the same
-/// cross-thread invariant documented on [`Request`](crate::request::Request).
-///
-/// Construct with [`NtexServerResponse::from`] and consume with [`NtexServerResponse::take`].
+/// It lives in the request scope as [`NtexRequest`](crate::NtexRequest)
+/// says. When `Res::content_type` or `Res::redirect` cannot reach it, this
+/// value becomes unavailable, and [`Self::try_take`] returns the error.
 ///
 /// In the service of a server function, the response of a WebSocket server
 /// function carries its upgrade until the outermost of the services of server
 /// functions around the function switches the connection or returns that
 /// response without the upgrade, as `try_into_websocket` of
 /// [`NtexRequest`](crate::NtexRequest) describes.
-pub struct NtexServerResponse(pub SendWrapper<HttpResponse>);
+pub struct NtexServerResponse(Repr);
+
+/// The native response, or why it is not available.
+enum Repr {
+    // `refused` is the error of the first change that could not reach it.
+    Native {
+        handle: Affine<HttpResponse>,
+        refused: Option<RequestAccessError>,
+    },
+    // No native response was registered.
+    Absent(RequestAccessError),
+}
 
 impl NtexServerResponse {
-    /// Consumes the wrapper and returns the inner ntex response.
+    /// Registers `response` as [`NtexRequest::try_new`](crate::NtexRequest::try_new)
+    /// registers a request.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestAccessError::MissingScope`] when no scope is open on this
+    /// thread then.
+    pub fn try_new(response: HttpResponse) -> Result<Self, RequestAccessError> {
+        Affine::try_new(response).map(|handle| {
+            Self(Repr::Native {
+                handle,
+                refused: None,
+            })
+        })
+    }
+
+    /// Returns the native response.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestAccessError::WrongThread`] on another thread,
+    /// [`RequestAccessError::Closed`] after its scope has closed, and for an
+    /// unavailable value its error.
+    pub fn try_take(self) -> Result<HttpResponse, RequestAccessError> {
+        match self.0 {
+            Repr::Native {
+                handle,
+                refused: None,
+            } => handle.try_take(),
+            Repr::Native {
+                handle,
+                refused: Some(error),
+            } => {
+                drop(handle);
+                Err(error)
+            }
+            Repr::Absent(error) => Err(error),
+        }
+    }
+
+    /// Returns the native response.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::try_take`] returns an error.
     pub fn take(self) -> HttpResponse {
-        self.0.take()
+        self.try_take()
+            .expect("NtexServerResponse::take requires its live origin scope")
+    }
+
+    /// [`Self::try_new`], or an unavailable value.
+    pub(crate) fn of(response: HttpResponse) -> Self {
+        Self::try_new(response).unwrap_or_else(Self::unavailable)
+    }
+
+    /// An unavailable value with `error`.
+    pub(crate) fn unavailable(error: RequestAccessError) -> Self {
+        Self(Repr::Absent(error))
+    }
+
+    /// Reads the native response on its origin thread.
+    #[cfg(test)]
+    pub(crate) fn with<R>(
+        &self,
+        work: impl FnOnce(&HttpResponse) -> R,
+    ) -> Result<R, RequestAccessError> {
+        match &self.0 {
+            Repr::Native {
+                handle,
+                refused: None,
+            } => handle.with(work),
+            Repr::Native {
+                refused: Some(error),
+                ..
+            }
+            | Repr::Absent(error) => Err(*error),
+        }
+    }
+
+    /// Changes the native response on its origin thread; when it cannot be
+    /// reached, records the error beside the handle and returns `None`.
+    pub(crate) fn with_mut<R>(&mut self, work: impl FnOnce(&mut HttpResponse) -> R) -> Option<R> {
+        let Repr::Native { handle, refused } = &mut self.0 else {
+            return None;
+        };
+        if refused.is_some() {
+            return None;
+        }
+        match handle.with_mut(work) {
+            Ok(result) => Some(result),
+            Err(error) => {
+                *refused = Some(error);
+                None
+            }
+        }
     }
 }
 
 impl From<HttpResponse> for NtexServerResponse {
+    /// # Panics
+    ///
+    /// Where [`NtexServerResponse::try_new`] returns an error.
     fn from(value: HttpResponse) -> Self {
-        Self(SendWrapper::new(value))
+        Self::try_new(value).expect(
+            "NtexServerResponse::from requires a running ntex System or an active RequestScope",
+        )
     }
+}
+
+/// The future of a service for a request that it cannot read.
+pub(crate) fn unreadable(
+    error: RequestAccessError,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
+    Box::pin(std::future::ready(NtexServerResponse::unavailable(error)))
 }
 
 /// What `Res::redirect` of [`NtexServerResponse`] leaves in the extensions of
@@ -65,17 +170,15 @@ where
     E: FromServerFnError,
 {
     fn try_from_string(content_type: &str, data: String) -> Result<Self, E> {
-        Ok(Self(SendWrapper::new(
-            HttpResponse::Ok().content_type(content_type).body(data),
-        )))
+        registered(HttpResponse::Ok().content_type(content_type).body(data))
     }
 
     fn try_from_bytes(content_type: &str, data: SfBytes) -> Result<Self, E> {
-        Ok(Self(SendWrapper::new(
+        registered(
             HttpResponse::Ok()
                 .content_type(content_type)
                 .body(NBytes::copy_from_slice(&data)),
-        )))
+        )
     }
 
     fn try_from_stream(
@@ -86,21 +189,30 @@ where
             data.map(|b| NBytes::copy_from_slice(&b))
                 .map_err(|e| io::Error::other(String::from_utf8_lossy(&e).to_string()))
         }));
-        Ok(Self(SendWrapper::new(
+        registered(
             HttpResponse::Ok()
                 .content_type(content_type)
                 .streaming(pinned),
-        )))
+        )
     }
+}
+
+/// [`NtexServerResponse::try_new`], with the error as one of `E`.
+fn registered<E: FromServerFnError>(response: HttpResponse) -> Result<NtexServerResponse, E> {
+    NtexServerResponse::try_new(response).map_err(|error| {
+        E::from_server_fn_error(server_fn::error::ServerFnErrorErr::Response(
+            error.to_string(),
+        ))
+    })
 }
 
 impl Res for NtexServerResponse {
     fn error_response(path: &str, err: SfBytes) -> Self {
-        Self(SendWrapper::new(
+        Self::of(
             HttpResponse::InternalServerError()
                 .header(server_fn::error::SERVER_FN_ERROR_HEADER, path)
                 .body(NBytes::copy_from_slice(&err)),
-        ))
+        )
     }
 
     fn content_type(&mut self, content_type: &str) {
@@ -109,9 +221,11 @@ impl Res for NtexServerResponse {
         // `Location`.
         match HeaderValue::from_str(content_type) {
             Ok(content_type) => {
-                self.0
-                    .headers_mut()
-                    .insert(header::CONTENT_TYPE, content_type);
+                self.with_mut(|native| {
+                    native
+                        .headers_mut()
+                        .insert(header::CONTENT_TYPE, content_type)
+                });
             }
             Err(_) => {
                 crate::diag::report(crate::diag::Level::Warn, || {
@@ -126,12 +240,14 @@ impl Res for NtexServerResponse {
     fn redirect(&mut self, path: &str) {
         match HeaderValue::from_str(path) {
             Ok(path) => {
-                if !self.0.extensions().contains::<Redirected>() {
-                    let replaced = self.0.status();
-                    self.0.extensions_mut().insert(Redirected { replaced });
-                }
-                *self.0.status_mut() = StatusCode::FOUND;
-                self.0.headers_mut().insert(header::LOCATION, path);
+                self.with_mut(|native| {
+                    if !native.extensions().contains::<Redirected>() {
+                        let replaced = native.status();
+                        native.extensions_mut().insert(Redirected { replaced });
+                    }
+                    *native.status_mut() = StatusCode::FOUND;
+                    native.headers_mut().insert(header::LOCATION, path);
+                });
             }
             Err(_) => {
                 crate::diag::report(crate::diag::Level::Warn, || {

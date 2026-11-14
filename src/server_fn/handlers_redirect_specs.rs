@@ -33,14 +33,15 @@ fn settled(status: u16, targets: &[&str]) -> (u16, Option<String>) {
 /// once `Res::redirect` was called on it with each of `targets`, in this
 /// order, and [`settle_form_redirect`] settled it for `request`.
 fn settled_for(request: &HttpRequest, status: u16, targets: &[&str]) -> (u16, Option<String>) {
+    let _scope = crate::RequestScope::new();
     let mut response = NtexServerResponse::from(
         HttpResponse::build(ntex::http::StatusCode::from_u16(status).unwrap()).finish(),
     );
     for target in targets {
         response.redirect(target);
     }
+    let mut response = response.take();
     settle_form_redirect(&mut response, request);
-    let response = response.take();
     let location = response
         .headers()
         .get(header::LOCATION)
@@ -237,16 +238,14 @@ fn read_by_the_settlement(targets: &[&str]) -> Option<FormRedirectRead> {
     let request = ntex::web::test::TestRequest::with_uri("/api/f")
         .header("host", "example.test")
         .to_http_request();
+    let _scope = crate::RequestScope::new();
     let mut response = NtexServerResponse::from(HttpResponse::InternalServerError().finish());
     for target in targets {
         response.redirect(target);
     }
+    let mut response = response.take();
     settle_form_redirect(&mut response, &request);
-    response
-        .take()
-        .extensions()
-        .get::<FormRedirectRead>()
-        .copied()
+    response.extensions().get::<FormRedirectRead>().copied()
 }
 
 lets_expect! {

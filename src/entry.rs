@@ -207,6 +207,8 @@ pub(crate) enum Refusal {
     /// Static generation of the page failed, or its stored page could not
     /// be served.
     StaticUnavailable,
+    /// A server function returned a response that the handler cannot read.
+    ValueUnavailable,
 }
 
 impl Refusal {
@@ -259,7 +261,8 @@ impl Refusal {
             | Self::MissingScope
             | Self::InformationalStatus
             | Self::LookupFailed
-            | Self::StaticUnavailable => HttpResponse::InternalServerError().finish(),
+            | Self::StaticUnavailable
+            | Self::ValueUnavailable => HttpResponse::InternalServerError().finish(),
             Self::UnsupportedSsrMode => HttpResponse::InternalServerError()
                 .body("This rendering mode is not supported."),
             Self::NotFound => HttpResponse::NotFound().finish(),
@@ -346,6 +349,7 @@ enumerated! {
         Handshake,
         Capacity,
         StaticUnavailable,
+        ValueUnavailable,
     }
 }
 
@@ -375,6 +379,7 @@ impl Refusal {
             Self::Handshake(_) => RefusalKind::Handshake,
             Self::Capacity => RefusalKind::Capacity,
             Self::StaticUnavailable => RefusalKind::StaticUnavailable,
+            Self::ValueUnavailable => RefusalKind::ValueUnavailable,
         }
     }
 }
@@ -419,6 +424,7 @@ impl RefusalKind {
             Self::Handshake => Refusal::Handshake(Requirement::VersionSupported),
             Self::Capacity => Refusal::Capacity,
             Self::StaticUnavailable => Refusal::StaticUnavailable,
+            Self::ValueUnavailable => Refusal::ValueUnavailable,
         }
     }
 }

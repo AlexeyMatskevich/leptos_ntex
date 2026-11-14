@@ -1789,3 +1789,71 @@ lets_expect! {
         }
     }
 }
+
+/// Which access to a value of a scope runs inside the callback of another
+/// access to it: a read through [`Affine::with`] or a change through
+/// [`Affine::with_mut`].
+#[derive(Clone, Copy, Debug)]
+enum Nesting {
+    ReadInRead,
+    ChangeInRead,
+    ReadInChange,
+    ChangeInChange,
+}
+
+/// What the inner access of `nesting` gives to the outer one, as text, or
+/// `panicked`.
+fn nested_access(nesting: Nesting) -> String {
+    let _scope = RequestScope::new();
+    let (value, _) = Affine::try_new_in(None, 7_u32).expect("a scope is open");
+    let read = |value: &Affine<u32>| value.with(|number| *number);
+    let change = |value: &Affine<u32>| {
+        value.with_mut(|number| {
+            *number += 1;
+            *number
+        })
+    };
+    let nested = crate::tests::support::panics::quiet(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match nesting {
+            Nesting::ReadInRead => value.with(|_| read(&value)),
+            Nesting::ChangeInRead => value.with(|_| change(&value)),
+            Nesting::ReadInChange => value.with_mut(|_| read(&value)),
+            Nesting::ChangeInChange => value.with_mut(|_| change(&value)),
+        }))
+    });
+    nested.map_or_else(|_| "panicked".to_owned(), |nested| format!("{nested:?}"))
+}
+
+/// What `try_take` of a value of a scope returns, and the entries left in
+/// the scope after it.
+fn taken_value() -> (Result<u32, RequestAccessError>, usize) {
+    let scope = RequestScope::new();
+    let (value, _) = Affine::try_new_in(None, 7_u32).expect("a scope is open");
+    let taken = value.try_take();
+    (taken, scope.registry.entries.borrow().len())
+}
+
+lets_expect! {
+    expect(nested_access(nesting)) as an_access_to_a_value_of_a_scope_inside_another {
+        when it_reads_inside_a_read {
+            let nesting = Nesting::ReadInRead;
+            to reads_the_value { equal("Ok(Ok(7))".to_owned()) }
+        }
+        when it_changes_inside_a_read {
+            let nesting = Nesting::ChangeInRead;
+            to is_refused_as_in_use { equal("Ok(Err(InUse))".to_owned()) }
+        }
+        when it_reads_inside_a_change {
+            let nesting = Nesting::ReadInChange;
+            to is_refused_as_in_use { equal("Ok(Err(InUse))".to_owned()) }
+        }
+        when it_changes_inside_a_change {
+            let nesting = Nesting::ChangeInChange;
+            to is_refused_as_in_use { equal("Ok(Err(InUse))".to_owned()) }
+        }
+    }
+
+    expect(taken_value()) as a_value_of_a_scope_taken_on_its_origin {
+        to is_returned_and_leaves_no_entry { equal((Ok(7), 0)) }
+    }
+}

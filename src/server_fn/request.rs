@@ -13,45 +13,108 @@ use server_fn::{
 use std::{borrow::Cow, future::Future};
 
 use crate::config::{PayloadTooLarge, collect_payload, server_fn_config};
+use crate::request::{Affine, RequestAccessError, ScopeId};
 use crate::server_fn::response::NtexServerResponse;
 
-/// Wraps an ntex request + payload pair for use as a server function input.
+/// The request of a server function: an ntex request and the reader of its
+/// body.
 ///
-/// Implements [`server_fn::request::Req`] so the generic server-function
-/// runtime can pull bytes, strings, streams, and websockets out of the
-/// request. ntex's types are not [`Send`], so the pair is wrapped in
-/// [`SendWrapper`] to satisfy the `Send` bound the generic runtime requires.
-///
-/// # Panics
-///
-/// [`SendWrapper`] panics if the wrapped value is accessed or dropped on a
-/// thread other than the one that created it. ntex pins request handling to a
-/// single worker thread, so in normal request handling this never fires; the
-/// hazard only appears if the request is deliberately moved onto another
-/// thread (e.g. `spawn_blocking`) and touched there — the same cross-thread
-/// invariant documented on [`Request`](crate::request::Request).
-///
-/// Construct with [`NtexRequest::from`] and consume with [`NtexRequest::take`].
-pub struct NtexRequest(pub SendWrapper<(HttpRequest, Payload)>);
+/// They live in the request scope of the thread that creates this value, as
+/// the rustdoc of [`RequestScope`](crate::RequestScope) says; this value
+/// holds a handle to them, can move to another thread, and dropped there
+/// leaves them to that scope. The query and the header fields that `Req`
+/// reads are copied when this value is created.
+pub struct NtexRequest {
+    native: Affine<(HttpRequest, Payload)>,
+    snapshot: Snapshot,
+}
+
+/// What `Req` reads of the head of an [`NtexRequest`].
+struct Snapshot {
+    query: Option<String>,
+    content_type: Option<String>,
+    accept: Option<String>,
+    referer: Option<String>,
+}
+
+impl Snapshot {
+    fn of(request: &HttpRequest) -> Self {
+        Self {
+            query: request.uri().query().map(str::to_owned),
+            content_type: header(request, "Content-Type"),
+            accept: crate::response::accept(request.headers()).map(Cow::into_owned),
+            referer: header(request, "Referer"),
+        }
+    }
+}
+
+/// The first value of the header field `name` of `request`, decoded lossily.
+fn header(request: &HttpRequest, name: &str) -> Option<String> {
+    request
+        .headers()
+        .get(name)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+}
 
 impl NtexRequest {
-    /// Consumes the wrapper and returns the original ntex request/payload.
-    pub fn take(self) -> (HttpRequest, Payload) {
-        self.0.take()
+    /// Registers `req` and `payload` in the request scope of this thread,
+    /// which the adapter opens on a thread of a running ntex System where no
+    /// scope is open.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestAccessError::MissingScope`] when no scope is open on this
+    /// thread then.
+    pub fn try_new(req: HttpRequest, payload: Payload) -> Result<Self, RequestAccessError> {
+        let snapshot = Snapshot::of(&req);
+        let native = Affine::try_new((req, payload))?;
+        Ok(Self { native, snapshot })
     }
 
-    fn header(&self, name: &str) -> Option<Cow<'_, str>> {
-        self.0
-            .0
-            .headers()
-            .get(name)
-            .map(|h| String::from_utf8_lossy(h.as_bytes()))
+    /// Registers `req` and `payload` in `scope`.
+    pub(crate) fn try_new_in(
+        scope: ScopeId,
+        req: HttpRequest,
+        payload: Payload,
+    ) -> Result<Self, RequestAccessError> {
+        let snapshot = Snapshot::of(&req);
+        let (native, _) = Affine::try_new_in(Some(scope), (req, payload))?;
+        Ok(Self { native, snapshot })
+    }
+
+    /// Returns the native request and payload.
+    ///
+    /// # Errors
+    ///
+    /// [`RequestAccessError::WrongThread`] on another thread, and
+    /// [`RequestAccessError::Closed`] after its scope has closed.
+    pub fn try_take(self) -> Result<(HttpRequest, Payload), RequestAccessError> {
+        self.native.try_take()
+    }
+
+    /// Returns the native request and payload.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::try_take`] returns an error.
+    pub fn take(self) -> (HttpRequest, Payload) {
+        self.try_take()
+            .expect("NtexRequest::take requires its live origin scope")
+    }
+
+    /// A clone of the native request.
+    pub(crate) fn head(&self) -> Result<HttpRequest, RequestAccessError> {
+        self.native.with(|(request, _)| request.clone())
     }
 }
 
 impl From<(HttpRequest, Payload)> for NtexRequest {
-    fn from(value: (HttpRequest, Payload)) -> Self {
-        Self(SendWrapper::new(value))
+    /// # Panics
+    ///
+    /// Where [`NtexRequest::try_new`] returns an error.
+    fn from((req, payload): (HttpRequest, Payload)) -> Self {
+        Self::try_new(req, payload)
+            .expect("NtexRequest::from requires a running ntex System or an active RequestScope")
     }
 }
 
@@ -76,24 +139,24 @@ where
     type WebsocketResponse = NtexServerResponse;
 
     fn as_query(&self) -> Option<&str> {
-        self.0.0.uri().query()
+        self.snapshot.query.as_deref()
     }
 
     fn to_content_type(&self) -> Option<Cow<'_, str>> {
-        self.header("Content-Type")
+        self.snapshot.content_type.as_deref().map(Cow::Borrowed)
     }
 
     fn accepts(&self) -> Option<Cow<'_, str>> {
-        crate::response::accept(self.0.0.headers())
+        self.snapshot.accept.as_deref().map(Cow::Borrowed)
     }
 
     fn referer(&self) -> Option<Cow<'_, str>> {
-        self.header("Referer")
+        self.snapshot.referer.as_deref().map(Cow::Borrowed)
     }
 
     fn try_into_bytes(self) -> impl Future<Output = Result<SfBytes, Error>> + Send {
         SendWrapper::new(async move {
-            let (req, payload) = self.0.take();
+            let (req, payload) = self.take();
             let limit = server_fn_config(&req).payload_limit;
             collect_payload(&req, payload, limit).await.map_err(|e| {
                 // `Args` maps semantically to "error reading arguments
@@ -108,7 +171,7 @@ where
 
     fn try_into_string(self) -> impl Future<Output = Result<String, Error>> + Send {
         SendWrapper::new(async move {
-            let (req, payload) = self.0.take();
+            let (req, payload) = self.take();
             let limit = server_fn_config(&req).payload_limit;
             let bytes = collect_payload(&req, payload, limit).await.map_err(|e| {
                 Error::from_server_fn_error(server_fn::error::ServerFnErrorErr::Args(e.to_string()))
@@ -120,7 +183,7 @@ where
     }
 
     fn try_into_stream(self) -> Result<impl Stream<Item = Result<SfBytes, SfBytes>> + Send, Error> {
-        let (req, payload) = self.0.take();
+        let (req, payload) = self.take();
         let limit = server_fn_config(&req).payload_limit;
         // State is `Option<..>`: `None` terminates the stream on the next
         // poll, so a single error frame (limit exceeded or payload error)
@@ -333,7 +396,7 @@ where
         >,
     > + Send {
         SendWrapper::new(async move {
-            let (request, connection) = self.0.take();
+            let (request, connection) = self.take();
             super::websocket::upgrade::<Error, InputStreamError>(request, connection)
         })
     }
@@ -355,7 +418,10 @@ mod tests {
     // missing value. A concrete error type pins the generic `Req` impl.
     type E = ServerFnError;
 
+    /// The request of `uri` with `headers`, registered in a scope that
+    /// closes before it returns.
     fn request_with(uri: &str, headers: &[(&str, &str)]) -> NtexRequest {
+        let _scope = crate::RequestScope::new();
         let mut builder = test::TestRequest::with_uri(uri);
         for (name, value) in headers {
             builder = builder.header(*name, *value);
@@ -364,9 +430,11 @@ mod tests {
     }
 
     fn header_value(headers: &[(&str, &str)]) -> Option<String> {
-        request_with("/", headers)
-            .header("x-probe")
-            .map(|value| value.into_owned())
+        let mut builder = test::TestRequest::with_uri("/");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        header(&builder.to_http_request(), "x-probe")
     }
 
     fn query(uri: &str) -> Option<String> {
@@ -382,6 +450,7 @@ mod tests {
     /// What `accepts` gives for a request with an `Accept` field line for
     /// each of `lines`, in their order.
     fn accept(lines: &[&[u8]]) -> Option<String> {
+        let _scope = crate::RequestScope::new();
         let mut builder = test::TestRequest::with_uri("/");
         for line in lines {
             builder = builder.header("Accept", *line);
@@ -432,10 +501,8 @@ mod tests {
     fn header_value_from_bytes(value: &'static [u8]) -> Option<String> {
         let req = test::TestRequest::with_uri("/")
             .header("x-probe", value)
-            .to_http_parts();
-        NtexRequest::from(req)
-            .header("x-probe")
-            .map(|value| value.into_owned())
+            .to_http_request();
+        header(&req, "x-probe")
     }
 
     lets_expect! {

@@ -586,20 +586,30 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped
             match fixture.case.layer {
                 Layer::Passes => {}
                 Layer::SetsAField => {
-                    response.0.headers_mut().append(
-                        ntex::http::header::HeaderName::from_static(APPLICATION_FIELD),
-                        ntex::http::header::HeaderValue::from_static("layer"),
-                    );
+                    response.with_mut(|native| {
+                        native.headers_mut().append(
+                            ntex::http::header::HeaderName::from_static(APPLICATION_FIELD),
+                            ntex::http::header::HeaderValue::from_static("layer"),
+                        )
+                    });
                 }
                 Layer::SetsALine(name, value) => {
-                    response.0.headers_mut().append(
-                        ntex::http::header::HeaderName::from_static(name),
-                        ntex::http::header::HeaderValue::from_static(value),
-                    );
+                    response.with_mut(|native| {
+                        native.headers_mut().append(
+                            ntex::http::header::HeaderName::from_static(name),
+                            ntex::http::header::HeaderValue::from_static(value),
+                        )
+                    });
                 }
-                Layer::SetsAStatus => *response.0.status_mut() = ntex::http::StatusCode::FORBIDDEN,
+                Layer::SetsAStatus => {
+                    response.with_mut(|native| {
+                        *native.status_mut() = ntex::http::StatusCode::FORBIDDEN;
+                    });
+                }
                 Layer::Recovers => {
-                    if response.0.status() == ntex::http::StatusCode::INTERNAL_SERVER_ERROR {
+                    if response.with(ntex::web::HttpResponse::status)
+                        == Ok(ntex::http::StatusCode::INTERNAL_SERVER_ERROR)
+                    {
                         response = NtexServerResponse::from(
                             ntex::web::HttpResponse::Ok().body("recovered"),
                         );
@@ -1373,7 +1383,11 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Delegat
         req: NtexRequest,
         _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
-        let addressed = req.0.0.path() == self.own;
+        let addressed = req
+            .head()
+            .expect("the request is read on its thread")
+            .path()
+            == self.own;
         let answer = match self.next {
             Some(next) => crate::get_server_fn_service(next, &ntex::http::Method::GET)
                 .expect("the next function is registered")
@@ -1385,7 +1399,9 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Delegat
             let nesting = use_context::<Nesting>().expect("the route provides the nesting");
             match (addressed, nesting.outermost) {
                 (true, Outermost::SetsAStatus) => {
-                    *response.0.status_mut() = ntex::http::StatusCode::FORBIDDEN;
+                    response.with_mut(|native| {
+                        *native.status_mut() = ntex::http::StatusCode::FORBIDDEN;
+                    });
                 }
                 (true, Outermost::Waits) => {
                     if let Some(waits) = nesting.waits.lock().unwrap().take() {
@@ -1722,7 +1738,10 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Running
         req: NtexRequest,
         _ser: fn(server_fn::error::ServerFnErrorErr) -> bytes::Bytes,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = NtexServerResponse> + Send>> {
-        let again = NtexRequest::from((req.0.0.clone(), ntex::http::Payload::None));
+        let again = NtexRequest::from((
+            req.head().expect("the request is read on its thread"),
+            ntex::http::Payload::None,
+        ));
         let first = self.0.run(req);
         let second = self.0.run(again);
         Box::pin(async move {
@@ -1737,7 +1756,9 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Running
                     let mut kept = first.await;
                     drop(second.await);
                     if matches!(returned, Returned::FirstWithAnotherStatus) {
-                        *kept.0.status_mut() = ntex::http::StatusCode::FORBIDDEN;
+                        kept.with_mut(|native| {
+                            *native.status_mut() = ntex::http::StatusCode::FORBIDDEN;
+                        });
                     }
                     kept
                 }

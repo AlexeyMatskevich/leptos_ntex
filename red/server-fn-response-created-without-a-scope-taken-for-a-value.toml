@@ -1,0 +1,11 @@
+about = "TryRes::try_from_string of NtexServerResponse returns Ok without a request scope"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "server_fn_values::expect_a_value_of_a_server_function_created_without_a_scope_or_a_system::to_is_refused_with_missing_scope_and_from_panics",
+]
+
+[[edit]]
+file = "src/server_fn/response.rs"
+find = "        registered(HttpResponse::Ok().content_type(content_type).body(data))\n"
+replace = "        Ok(NtexServerResponse::of(HttpResponse::Ok().content_type(content_type).body(data)))\n"

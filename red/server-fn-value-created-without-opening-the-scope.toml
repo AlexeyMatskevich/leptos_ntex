@@ -1,0 +1,11 @@
+about = "the constructors of the request and the response of a server function do not open the request scope of a thread of an ntex System"
+spec = "tests/request_runtime_absent.rs"
+target = "request_runtime_absent"
+fails = [
+    "expect_the_values_of_a_server_function_created_on_a_system_without_request_runtime::to_are_registered_in_the_scope_that_the_adapter_opens",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "    pub(crate) fn try_new(value: T) -> Result<Self, RequestAccessError> {\n        ensure_scope();\n"
+replace = "    pub(crate) fn try_new(value: T) -> Result<Self, RequestAccessError> {\n"

@@ -12,5 +12,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "            panic_answer: crate::entry::is_panic_answer(&output.0.0),\n"
-replace = "            panic_answer: false,\n"
+find = "                Ok(output) if crate::entry::is_panic_answer(&output.0) => Chained::PanicAnswer,\n"
+replace = ""

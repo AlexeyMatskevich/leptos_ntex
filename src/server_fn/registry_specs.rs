@@ -370,3 +370,66 @@ lets_expect! {
         }
     }
 }
+
+/// The runs of the body of [`Unreached`].
+static UNREACHED_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A server function at `/registry_specs/unreached` that takes `POST` and
+/// counts the runs of its body in [`UNREACHED_RUNS`].
+#[derive(Clone, server_fn::serde::Serialize, server_fn::serde::Deserialize)]
+#[serde(crate = "server_fn::serde")]
+struct Unreached {}
+
+impl ServerFn for Unreached {
+    const PATH: &'static str = "/registry_specs/unreached";
+    type Client = server_fn::client::browser::BrowserClient;
+    type Server = crate::NtexServerFnBackend;
+    type Protocol = server_fn::Http<server_fn::codec::PostUrl, server_fn::codec::Json>;
+    type Output = ();
+    type Error = ServerFnError;
+    type InputStreamError = ServerFnError;
+    type OutputStreamError = ServerFnError;
+
+    async fn run_body(self) -> Result<(), ServerFnError> {
+        UNREACHED_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// What the response of the service of `get_server_fn_service` for
+/// [`Unreached`] gives to `try_take`, or `panicked`, for a request created
+/// on another thread; and the runs of the body of the function.
+fn served_a_request_of_another_thread() -> (String, usize) {
+    crate::register_explicit::<Unreached>();
+    let request = std::thread::spawn(|| {
+        let _scope = crate::RequestScope::new();
+        let (req, payload) = test::TestRequest::with_uri(Unreached::PATH)
+            .method(HttpMethod::POST)
+            .to_http_parts();
+        NtexRequest::try_new(req, payload).expect("a request scope is open")
+    })
+    .join()
+    .expect("the other thread returns the request");
+    let mut service = crate::get_server_fn_service(Unreached::PATH, &HttpMethod::POST)
+        .expect("the function is registered");
+    let taken = crate::tests::support::panics::quiet(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            futures::executor::block_on(service.run(request))
+                .try_take()
+                .map(|response| response.status().as_u16())
+        }))
+    });
+    let taken = taken.map_or_else(|_| "panicked".to_owned(), |taken| format!("{taken:?}"));
+    (
+        taken,
+        UNREACHED_RUNS.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+lets_expect! {
+    expect(served_a_request_of_another_thread()) as the_service_of_a_function_for_a_request_created_on_another_thread {
+        to returns_an_unavailable_response_without_running_the_function {
+            equal(("Err(WrongThread)".to_owned(), 0))
+        }
+    }
+}

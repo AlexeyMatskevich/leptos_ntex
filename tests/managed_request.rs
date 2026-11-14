@@ -1,6 +1,8 @@
-use leptos_ntex_unofficial::{
-    Request, RequestAccessError as AccessError, RequestRuntime, RequestScope,
-};
+mod support;
+
+use leptos_ntex_unofficial as adapter;
+
+use adapter::{Request, RequestAccessError as AccessError, RequestRuntime, RequestScope};
 use lets_expect::*;
 use ntex::web::test::TestRequest;
 use std::{
@@ -688,5 +690,615 @@ mod fallible_runner {
                 to closes_scope_and_preserves_the_error { equal((Err("controlled runner error"), 1, true, Err(AccessError::Closed))) }
             }
         }
+    }
+}
+
+/// The request and the response of a server function as values of a request
+/// scope.
+///
+/// The space: each value with each operation that applies to it, at each
+/// place, with its scope open or closed. The places where a dropped value
+/// would end the process, a drop while another thread unwinds and a drop in
+/// a thread-local destructor of another thread, run in a fresh child process
+/// each: the parent re-executes this binary with the role
+/// [`process_role`] and the name of the case.
+mod server_fn_values {
+    use super::*;
+    use leptos_ntex_unofficial::{NtexRequest, NtexServerResponse, generate_request_and_parts};
+    use ntex::http::header;
+    use server_fn::{
+        error::ServerFnError,
+        request::Req,
+        response::{Res, TryRes},
+    };
+    use std::{cell::RefCell, panic::AssertUnwindSafe};
+
+    const _: fn() = || {
+        fn transferable<T: Send + Sync>() {}
+        transferable::<NtexRequest>();
+        transferable::<NtexServerResponse>();
+    };
+
+    /// A value of the native request or response that records the thread
+    /// of its destructor.
+    struct Recorded(Seen);
+    impl Drop for Recorded {
+        fn drop(&mut self) {
+            self.0.0.lock().unwrap().push(thread::current().id());
+        }
+    }
+
+    /// The value of a request scope that a cell works on.
+    #[derive(Clone, Copy, Debug)]
+    enum Value {
+        Request,
+        Response,
+    }
+
+    /// A value made for a cell.
+    enum Made {
+        Request(NtexRequest),
+        Response(NtexServerResponse),
+    }
+
+    impl Made {
+        /// A value of `value` whose native value records its destructor in
+        /// `seen`, registered in the scope current on this thread.
+        fn of(value: Value, seen: &Seen) -> Self {
+            match value {
+                Value::Request => {
+                    let (native, payload) = TestRequest::with_uri("/managed?q=1")
+                        .header(header::CONTENT_TYPE, "text/plain")
+                        .header(header::ACCEPT, "text/html")
+                        .header(header::REFERER, "/form")
+                        .to_http_parts();
+                    native.extensions_mut().insert(Recorded(seen.clone()));
+                    Self::Request(NtexRequest::try_new(native, payload).unwrap())
+                }
+                Value::Response => {
+                    let native = ntex::web::HttpResponse::Ok().finish();
+                    native.extensions_mut().insert(Recorded(seen.clone()));
+                    Self::Response(NtexServerResponse::try_new(native).unwrap())
+                }
+            }
+        }
+    }
+
+    /// What a cell does to the value at its place.
+    #[derive(Clone, Copy, Debug)]
+    enum Operation {
+        /// Reads the query, `Content-Type`, `Accept` and `Referer` through
+        /// `Req`.
+        Read,
+        /// `try_take`.
+        TryTake,
+        /// `Res::redirect` to `/next`, then `try_take` on the origin thread.
+        RedirectThenTake,
+        /// `Res::content_type` of `text/html`, then `try_take` on the origin
+        /// thread.
+        ContentTypeThenTake,
+        /// Drops it.
+        Drop,
+    }
+
+    /// The thread of the operation.
+    #[derive(Clone, Copy, Debug)]
+    enum Place {
+        Origin,
+        Foreign,
+    }
+
+    /// The state of the scope of the value when the operation runs.
+    #[derive(Clone, Copy, Debug)]
+    enum ScopeState {
+        Open,
+        Closed,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Cell {
+        value: Value,
+        operation: Operation,
+        place: Place,
+        scope: ScopeState,
+    }
+
+    /// The value with each operation that applies to it.
+    const OPERATIONS: [(Value, Operation); 7] = [
+        (Value::Request, Operation::Read),
+        (Value::Request, Operation::TryTake),
+        (Value::Request, Operation::Drop),
+        (Value::Response, Operation::TryTake),
+        (Value::Response, Operation::RedirectThenTake),
+        (Value::Response, Operation::ContentTypeThenTake),
+        (Value::Response, Operation::Drop),
+    ];
+
+    fn cells() -> Vec<Cell> {
+        OPERATIONS
+            .into_iter()
+            .flat_map(|(value, operation)| {
+                [Place::Origin, Place::Foreign]
+                    .into_iter()
+                    .flat_map(move |place| {
+                        [ScopeState::Open, ScopeState::Closed]
+                            .into_iter()
+                            .map(move |scope| Cell {
+                                value,
+                                operation,
+                                place,
+                                scope,
+                            })
+                    })
+            })
+            .collect()
+    }
+
+    /// What a cell observed: what the operation gave, whether it panicked,
+    /// how many times the native value was destroyed before a collection of
+    /// the scope on the origin thread, and, after that collection, how many
+    /// times and whether each time on the origin thread.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Observed {
+        outcome: String,
+        panicked: bool,
+        destroyed_before_collection: usize,
+        destroyed: usize,
+        on_origin: bool,
+    }
+
+    /// What the operation leaves for the origin thread.
+    enum Step {
+        Done(String),
+        TakeOnOrigin(NtexServerResponse),
+    }
+
+    fn describe_response(taken: Result<ntex::web::HttpResponse, AccessError>) -> String {
+        match taken {
+            Ok(response) => format!(
+                "Ok({} {:?} {:?})",
+                response.status().as_u16(),
+                response.headers().get(header::LOCATION),
+                response.headers().get(header::CONTENT_TYPE)
+            ),
+            Err(error) => format!("Err({error:?})"),
+        }
+    }
+
+    fn operate(operation: Operation, made: Made) -> Step {
+        match (operation, made) {
+            (Operation::Read, Made::Request(request)) => Step::Done(format!(
+                "{:?} {:?} {:?} {:?}",
+                <NtexRequest as Req<ServerFnError>>::as_query(&request),
+                <NtexRequest as Req<ServerFnError>>::to_content_type(&request),
+                <NtexRequest as Req<ServerFnError>>::accepts(&request),
+                <NtexRequest as Req<ServerFnError>>::referer(&request),
+            )),
+            (Operation::TryTake, Made::Request(request)) => Step::Done(match request.try_take() {
+                Ok((native, _)) => format!("Ok({})", native.path()),
+                Err(error) => format!("Err({error:?})"),
+            }),
+            (Operation::TryTake, Made::Response(response)) => {
+                Step::Done(describe_response(response.try_take()))
+            }
+            (Operation::RedirectThenTake, Made::Response(mut response)) => {
+                response.redirect("/next");
+                Step::TakeOnOrigin(response)
+            }
+            (Operation::ContentTypeThenTake, Made::Response(mut response)) => {
+                response.content_type("text/html");
+                Step::TakeOnOrigin(response)
+            }
+            (Operation::Drop, made) => {
+                drop(made);
+                Step::Done("dropped".to_owned())
+            }
+            (operation, _) => Step::Done(format!("{operation:?} does not apply")),
+        }
+    }
+
+    /// [`operate`], and whether it panicked.
+    fn attempt(operation: Operation, made: Made) -> (Option<Step>, bool) {
+        let attempted = support::panics::quiet(|| {
+            std::panic::catch_unwind(AssertUnwindSafe(|| operate(operation, made)))
+        });
+        match attempted {
+            Ok(step) => (Some(step), false),
+            Err(_) => (None, true),
+        }
+    }
+
+    fn observe(cell: Cell) -> Observed {
+        let seen = Seen::default();
+        let origin = thread::current().id();
+        let scope = RequestScope::new();
+        let made = Made::of(cell.value, &seen);
+        let scope = match cell.scope {
+            ScopeState::Open => Some(scope),
+            ScopeState::Closed => {
+                drop(scope);
+                None
+            }
+        };
+        let (step, panicked) = match cell.place {
+            Place::Origin => attempt(cell.operation, made),
+            Place::Foreign => thread::spawn(move || {
+                let (step, panicked) = attempt(cell.operation, made);
+                // A response comes back for its take on the origin thread.
+                let back = match step {
+                    Some(Step::TakeOnOrigin(response)) => Ok(response),
+                    Some(Step::Done(outcome)) => Err(Some(outcome)),
+                    None => Err(None),
+                };
+                (back, panicked)
+            })
+            .join()
+            .map(|(back, panicked)| {
+                let step = match back {
+                    Ok(response) => Some(Step::TakeOnOrigin(response)),
+                    Err(outcome) => outcome.map(Step::Done),
+                };
+                (step, panicked)
+            })
+            .unwrap_or((None, true)),
+        };
+        let outcome = match step {
+            Some(Step::Done(outcome)) => outcome,
+            Some(Step::TakeOnOrigin(response)) => describe_response(response.try_take()),
+            None => "panicked".to_owned(),
+        };
+        let destroyed_before_collection = seen.count();
+        if let Some(scope) = &scope {
+            scope.collect();
+        }
+        let observed = Observed {
+            outcome,
+            panicked,
+            destroyed_before_collection,
+            destroyed: seen.count(),
+            on_origin: seen.all_on(origin),
+        };
+        drop(scope);
+        observed
+    }
+
+    /// What `cell` observes by the rule of the values of a request scope.
+    fn expected(cell: Cell) -> Observed {
+        let outcome = match (cell.value, cell.operation, cell.place, cell.scope) {
+            (_, Operation::Read, _, _) => {
+                r#"Some("q=1") Some("text/plain") Some("text/html") Some("/form")"#
+            }
+            (_, Operation::Drop, _, _) => "dropped",
+            (_, _, Place::Foreign, _) => "Err(WrongThread)",
+            (_, _, Place::Origin, ScopeState::Closed) => "Err(Closed)",
+            (Value::Request, _, Place::Origin, ScopeState::Open) => "Ok(/managed)",
+            (Value::Response, Operation::TryTake, Place::Origin, ScopeState::Open) => {
+                "Ok(200 None None)"
+            }
+            (Value::Response, Operation::ContentTypeThenTake, Place::Origin, ScopeState::Open) => {
+                r#"Ok(200 None Some("text/html"))"#
+            }
+            (Value::Response, _, Place::Origin, ScopeState::Open) => {
+                r#"Ok(302 Some("/next") None)"#
+            }
+        };
+        Observed {
+            outcome: outcome.to_owned(),
+            panicked: false,
+            destroyed_before_collection: usize::from(destroyed_without_collection(cell)),
+            destroyed: 1,
+            on_origin: true,
+        }
+    }
+
+    /// Whether the native value of `cell` is destroyed without a collection:
+    /// its scope has closed, or its last handle ends on the origin thread,
+    /// where a response comes back for its take.
+    fn destroyed_without_collection(cell: Cell) -> bool {
+        matches!(cell.scope, ScopeState::Closed)
+            || matches!(cell.place, Place::Origin)
+            || matches!(
+                cell.operation,
+                Operation::RedirectThenTake | Operation::ContentTypeThenTake
+            )
+    }
+
+    /// Each cell whose observation differs from [`expected`], with both.
+    fn cells_against_the_rule() -> Vec<String> {
+        cells()
+            .into_iter()
+            .filter_map(|cell| {
+                let observed = observe(cell);
+                let expected = expected(cell);
+                (observed != expected)
+                    .then(|| format!("{cell:?}: observed {observed:?}, expected {expected:?}"))
+            })
+            .collect()
+    }
+
+    /// How a value leaves another thread in a child process.
+    #[derive(Clone, Copy, Debug)]
+    enum Departure {
+        /// Dropped while that thread unwinds.
+        WhileUnwinding,
+        /// Dropped by the destructor of a thread-local value of that thread.
+        InAThreadLocal,
+    }
+
+    thread_local! {
+        static HELD: RefCell<Option<Made>> = const { RefCell::new(None) };
+    }
+
+    /// The cases of the child processes.
+    fn departures() -> Vec<(Value, Departure, ScopeState)> {
+        [Value::Request, Value::Response]
+            .into_iter()
+            .flat_map(|value| {
+                [Departure::WhileUnwinding, Departure::InAThreadLocal]
+                    .into_iter()
+                    .flat_map(move |departure| {
+                        [ScopeState::Open, ScopeState::Closed]
+                            .into_iter()
+                            .map(move |scope| (value, departure, scope))
+                    })
+            })
+            .collect()
+    }
+
+    /// In the child: the destructions of the native value of `case` after a
+    /// collection of its scope on the origin thread, and whether each ran
+    /// there.
+    fn depart(case: &str) -> (usize, bool) {
+        let (value, departure, state) = departures()
+            .into_iter()
+            .find(|case_of| format!("{case_of:?}") == case)
+            .expect("the parent names a case");
+        let seen = Seen::default();
+        let origin = thread::current().id();
+        let scope = RequestScope::new();
+        let made = Made::of(value, &seen);
+        let scope = match state {
+            ScopeState::Open => Some(scope),
+            ScopeState::Closed => {
+                drop(scope);
+                None
+            }
+        };
+        let foreign = thread::spawn(move || match departure {
+            Departure::WhileUnwinding => {
+                let _held = made;
+                std::panic::resume_unwind(Box::new("controlled unwind"));
+            }
+            Departure::InAThreadLocal => HELD.with(|held| *held.borrow_mut() = Some(made)),
+        });
+        let _ = foreign.join();
+        if let Some(scope) = &scope {
+            scope.collect();
+        }
+        (seen.count(), seen.all_on(origin))
+    }
+
+    /// The role of a child process.
+    #[test]
+    fn process_role() {
+        process::play(|case| process::observed(depart(case)));
+    }
+
+    /// Each case of the child processes whose child did not exit with
+    /// status 0 after it observed one destruction on the origin thread.
+    fn departures_against_the_rule() -> Vec<String> {
+        departures()
+            .into_iter()
+            .filter_map(|case| {
+                let report = process::fresh("server_fn_values::process_role", &format!("{case:?}"));
+                (!(report.success && report.observation == "(1, true)")).then(|| {
+                    format!(
+                        "{case:?}: success {}, observation {:?}, stderr {:?}",
+                        report.success, report.observation, report.stderr_lines
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// What `attempt` gives, as text: `panicked`, `Ok`, or the error.
+    fn outcome<T, E: std::fmt::Debug>(attempt: impl FnOnce() -> Result<T, E>) -> String {
+        match support::panics::quiet(|| std::panic::catch_unwind(AssertUnwindSafe(attempt))) {
+            Ok(Ok(_)) => "Ok".to_owned(),
+            Ok(Err(error)) => format!("Err({error:?})"),
+            Err(_) => "panicked".to_owned(),
+        }
+    }
+
+    fn request_parts() -> (ntex::web::HttpRequest, ntex::http::Payload) {
+        TestRequest::with_uri("/managed").to_http_parts()
+    }
+
+    fn request_try_new() -> Result<NtexRequest, AccessError> {
+        let (req, payload) = request_parts();
+        NtexRequest::try_new(req, payload)
+    }
+
+    fn request_from() -> Result<NtexRequest, ()> {
+        Ok(NtexRequest::from(request_parts()))
+    }
+
+    fn parts() -> Result<(NtexRequest, ntex::web::HttpRequest), AccessError> {
+        let (req, payload) = request_parts();
+        generate_request_and_parts(req, payload)
+    }
+
+    fn response_try_new() -> Result<NtexServerResponse, AccessError> {
+        NtexServerResponse::try_new(ntex::web::HttpResponse::Ok().finish())
+    }
+
+    fn response_from() -> Result<NtexServerResponse, ()> {
+        let response = ntex::web::HttpResponse::Ok().finish();
+        Ok(NtexServerResponse::from(response))
+    }
+
+    type Text = Result<NtexServerResponse, ServerFnError>;
+
+    fn from_string() -> Text {
+        <NtexServerResponse as TryRes<ServerFnError>>::try_from_string("text/plain", String::new())
+    }
+
+    fn from_bytes() -> Text {
+        let bytes = bytes::Bytes::new();
+        <NtexServerResponse as TryRes<ServerFnError>>::try_from_bytes("text/plain", bytes)
+    }
+
+    fn from_stream() -> Text {
+        let stream = futures::stream::empty::<Result<bytes::Bytes, bytes::Bytes>>();
+        <NtexServerResponse as TryRes<ServerFnError>>::try_from_stream("text/plain", stream)
+    }
+
+    fn error_taken() -> Result<ntex::web::HttpResponse, AccessError> {
+        <NtexServerResponse as Res>::error_response("/f", bytes::Bytes::new()).try_take()
+    }
+
+    /// Each way to create a value without a request scope and without an
+    /// ntex System on this thread, with what it gives.
+    fn created_without_a_scope() -> Vec<String> {
+        vec![
+            format!("NtexRequest::try_new {}", outcome(request_try_new)),
+            format!("NtexRequest::from {}", outcome(request_from)),
+            format!("generate_request_and_parts {}", outcome(parts)),
+            format!("NtexServerResponse::try_new {}", outcome(response_try_new)),
+            format!("NtexServerResponse::from {}", outcome(response_from)),
+            format!("TryRes::try_from_string {}", outcome(from_string)),
+            format!("TryRes::try_from_bytes {}", outcome(from_bytes)),
+            format!("TryRes::try_from_stream {}", outcome(from_stream)),
+            format!("Res::error_response, take {}", outcome(error_taken)),
+        ]
+    }
+
+    fn take_unavailable() {
+        drop(<NtexServerResponse as Res>::error_response("/f", bytes::Bytes::new()).take());
+    }
+
+    lets_expect! {
+        expect(cells_against_the_rule()) as each_operation_on_a_value_of_a_server_function {
+            to gives_the_value_on_its_origin_while_its_scope_is_open_and_otherwise_the_error_without_a_panic_destroying_it_once_on_its_origin {
+                equal(Vec::<String>::new())
+            }
+        }
+
+        expect(departures_against_the_rule()) as a_value_of_a_server_function_dropped_on_another_thread_that_ends {
+            to leaves_the_process_running_and_is_destroyed_once_on_its_origin {
+                equal(Vec::<String>::new())
+            }
+        }
+
+        expect(created_without_a_scope()) as a_value_of_a_server_function_created_without_a_scope_or_a_system {
+            to is_refused_with_missing_scope_and_from_panics {
+                equal(vec![
+                    "NtexRequest::try_new Err(MissingScope)".to_owned(),
+                    "NtexRequest::from panicked".to_owned(),
+                    "generate_request_and_parts Err(MissingScope)".to_owned(),
+                    "NtexServerResponse::try_new Err(MissingScope)".to_owned(),
+                    "NtexServerResponse::from panicked".to_owned(),
+                    r#"TryRes::try_from_string Err(Response("no active RequestScope on this thread"))"#.to_owned(),
+                    r#"TryRes::try_from_bytes Err(Response("no active RequestScope on this thread"))"#.to_owned(),
+                    r#"TryRes::try_from_stream Err(Response("no active RequestScope on this thread"))"#.to_owned(),
+                    "Res::error_response, take Err(MissingScope)".to_owned(),
+                ])
+            }
+        }
+
+        expect(take_unavailable()) as take_of_an_unavailable_response {
+            to panic
+        }
+    }
+}
+
+/// Child processes of this binary, one fresh process for each case.
+mod process {
+    use super::support::runtime::{DEADLINE_VARIABLE, limits_from};
+    use std::{
+        io::{Read, Write},
+        process::{Command, Stdio},
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
+    /// The environment variable that carries the case to the child.
+    const CASE: &str = "LEPTOS_NTEX_PROCESS_CASE";
+    /// The prefix of the line that carries the observation of the child.
+    const OBSERVED: &str = "OBSERVED ";
+
+    /// What a child process reported.
+    pub struct Report {
+        /// The value of the `OBSERVED` line that the child printed; empty when
+        /// it printed none.
+        pub observation: String,
+        /// The lines that the child wrote to stderr.
+        pub stderr_lines: Vec<String>,
+        /// Whether the child exited with status 0.
+        pub success: bool,
+    }
+
+    /// Re-executes this test binary as a child that plays `case` in the test
+    /// `role_test_path`, and kills it when its output is not closed within
+    /// the limit of a run of `support::runtime`.
+    pub fn fresh(role_test_path: &str, case: &str) -> Report {
+        let mut child = Command::new(std::env::current_exe().expect("the path of this binary"))
+            .args(["--exact", role_test_path, "--nocapture", "--test-threads=1"])
+            .env(CASE, case)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn a child process");
+        let (closed, closed_rx) = mpsc::channel();
+        let read = |mut pipe: Box<dyn Read + Send>| {
+            let closed = closed.clone();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = pipe.read_to_string(&mut text);
+                let _ = closed.send(());
+                text
+            })
+        };
+        let stdout = read(Box::new(child.stdout.take().unwrap()));
+        let stderr = read(Box::new(child.stderr.take().unwrap()));
+        let limit = limits_from(std::env::var_os(DEADLINE_VARIABLE).as_deref()).run_ms;
+        let deadline = Instant::now() + Duration::from_millis(limit);
+        for _pipe in 0..2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if closed_rx.recv_timeout(left).is_err() {
+                let _ = child.kill();
+                break;
+            }
+        }
+        let status = child.wait().expect("wait for the child process");
+        let stdout = stdout.join().expect("read the stdout of the child");
+        let stderr = stderr.join().expect("read the stderr of the child");
+        Report {
+            observation: stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(OBSERVED))
+                .unwrap_or_default()
+                .to_owned(),
+            stderr_lines: stderr.lines().map(str::to_owned).collect(),
+            success: status.success(),
+        }
+    }
+
+    /// In the child: runs `scenario` for the requested case and exits. A
+    /// no-op in the parent.
+    pub fn play(scenario: impl FnOnce(&str)) {
+        if let Ok(case) = std::env::var(CASE) {
+            scenario(&case);
+            let _ = std::io::stdout().flush();
+            std::process::exit(0);
+        }
+    }
+
+    /// Prints the `OBSERVED` line of the child.
+    pub fn observed(value: impl std::fmt::Debug) {
+        // libtest has already written the name of the role without a line
+        // break.
+        println!("\n{OBSERVED}{value:?}");
     }
 }

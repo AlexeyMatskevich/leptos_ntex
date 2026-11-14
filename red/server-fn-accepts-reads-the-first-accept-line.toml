@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/request.rs"
-find = "        crate::response::accept(self.0.0.headers())\n"
-replace = "        self.header(\"Accept\")\n"
+find = "            accept: crate::response::accept(request.headers()).map(Cow::into_owned),\n"
+replace = "            accept: header(request, \"Accept\"),\n"

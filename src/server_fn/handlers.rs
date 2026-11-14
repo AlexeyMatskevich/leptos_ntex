@@ -14,6 +14,7 @@ use server_fn::{ServerFnTraitObj, middleware::BoxedService};
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
 use crate::entry::{Admission, Bound, Methods, Refusal, Reply, Selector};
 use crate::environment::{AppContext, Environment};
+use crate::request::{RequestAccessError, ScopeId};
 use crate::response::ResponseOptions;
 use crate::server_fn::registry::{dispatched, lookup_server_fn, server_fn_methods};
 use crate::server_fn::request::NtexRequest;
@@ -22,12 +23,12 @@ use crate::server_fn::websocket::Requirement;
 
 /// What the chain of a server function returned. Built only by
 /// [`run_chain`].
-pub(crate) struct ChainOutput(NtexServerResponse);
+pub(crate) struct ChainOutput(HttpResponse);
 
 impl ChainOutput {
     /// The response that the chain returned.
     pub(crate) fn into_response(self) -> HttpResponse {
-        self.0.take()
+        self.0
     }
 
     /// The fields of the request by which the response that the chain
@@ -35,7 +36,7 @@ impl ChainOutput {
     /// carries: none without one, `Accept` with one whose `referer` is
     /// `false`, and `Accept` and `Referer` with one whose `referer` is `true`.
     pub(crate) fn selected_by(&self) -> &'static [Selector] {
-        match self.0.0.extensions().get::<FormRedirectRead>() {
+        match self.0.extensions().get::<FormRedirectRead>() {
             None => &[],
             Some(FormRedirectRead { referer: false }) => &[Selector::Accept],
             Some(FormRedirectRead { referer: true }) => &[Selector::Accept, Selector::Referer],
@@ -47,7 +48,7 @@ impl ChainOutput {
 impl ChainOutput {
     /// What a chain returned as `response`, after [`settle_form_redirect`]
     /// settled it for `settled_for` when that is `Some`.
-    pub(crate) fn of(mut response: NtexServerResponse, settled_for: Option<&HttpRequest>) -> Self {
+    pub(crate) fn of(mut response: HttpResponse, settled_for: Option<&HttpRequest>) -> Self {
         if let Some(request) = settled_for {
             settle_form_redirect(&mut response, request);
         }
@@ -64,13 +65,16 @@ pub(super) struct FormRedirectRead {
 }
 
 /// Runs `service`, the chain of a server function, for `req`, with
-/// `payload`, the reader of its body.
+/// `payload`, the reader of its body, registered in `scope`, and takes its
+/// response.
 async fn run_chain(
     service: &mut BoxedService<NtexRequest, NtexServerResponse>,
+    scope: ScopeId,
     req: HttpRequest,
     payload: Payload,
-) -> ChainOutput {
-    ChainOutput(service.run(NtexRequest::from((req, payload))).await)
+) -> Result<ChainOutput, RequestAccessError> {
+    let request = NtexRequest::try_new_in(scope, req, payload)?;
+    service.run(request).await.try_take().map(ChainOutput)
 }
 
 /// What the request of a server function and the response of its chain are
@@ -80,12 +84,21 @@ struct Marks {
     /// [`websocket::detached`](super::websocket::detached) holds for the
     /// request.
     detached: bool,
-    /// [`crate::entry::is_panic_answer`] holds for the response.
-    panic_answer: bool,
+    /// What the chain returned.
+    response: Chained,
     /// The request carries [`PayloadTooLarge`].
     overflow: bool,
     /// The requirement that a refused handshake of the request missed.
     requirement: Option<Requirement>,
+}
+
+/// What the chain of a server function returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Chained {
+    Response,
+    /// A response for which [`crate::entry::is_panic_answer`] holds.
+    PanicAnswer,
+    Unavailable(RequestAccessError),
 }
 
 /// How the handler of a server function answers once its chain returned.
@@ -99,29 +112,37 @@ enum Tail {
     PayloadTooLarge,
     /// With [`Refusal::Handshake`] of the requirement.
     Handshake(Requirement),
+    /// With [`Refusal::ValueUnavailable`].
+    Unavailable(RequestAccessError),
     /// With the response of the chain and the fields of the application.
     Chain,
 }
 
 impl Marks {
     /// The marks of `request` and of `output`, what its chain returned.
-    fn of(request: &HttpRequest, output: &ChainOutput) -> Self {
+    fn of(request: &HttpRequest, output: &Result<ChainOutput, RequestAccessError>) -> Self {
         Self {
             detached: super::websocket::detached(request),
-            panic_answer: crate::entry::is_panic_answer(&output.0.0),
+            response: match output {
+                Ok(output) if crate::entry::is_panic_answer(&output.0) => Chained::PanicAnswer,
+                Ok(_) => Chained::Response,
+                Err(error) => Chained::Unavailable(*error),
+            },
             overflow: request.extensions().get::<PayloadTooLarge>().is_some(),
             requirement: request.extensions().get::<Requirement>().copied(),
         }
     }
 
     /// How the handler answers a request with these marks: the first that
-    /// holds of a detached request, a panic answer, an overflow and a
-    /// refused handshake, in this order, or else the response of the chain.
+    /// holds of a detached request, a panic answer, an overflow, a refused
+    /// handshake and an unavailable response, in this order, or else the
+    /// response of the chain.
     fn tail(self) -> Tail {
         match self {
             Self { detached: true, .. } => Tail::Detached,
             Self {
-                panic_answer: true, ..
+                response: Chained::PanicAnswer,
+                ..
             } => Tail::PanicAnswer,
             Self { overflow: true, .. } => Tail::PayloadTooLarge,
             Self {
@@ -129,13 +150,27 @@ impl Marks {
                 ..
             } => Tail::Handshake(requirement),
             Self {
+                response: Chained::Unavailable(error),
+                ..
+            } => Tail::Unavailable(error),
+            Self {
                 detached: false,
-                panic_answer: false,
+                response: Chained::Response,
                 overflow: false,
                 requirement: None,
             } => Tail::Chain,
         }
     }
+}
+
+/// [`Refusal::ValueUnavailable`], with a report of `error` for `path`.
+fn unavailable_reply(path: &str, error: RequestAccessError) -> Reply {
+    crate::diag::report(crate::diag::Level::Error, || {
+        format!(
+            "the response of the server function at {path} could not be read: {error}; serving 500"
+        )
+    });
+    Reply::refused(Refusal::ValueUnavailable, None)
 }
 
 /// Admits the request of `admission`, with `payload`, the reader of its
@@ -164,6 +199,7 @@ async fn dispatch_server_fn(
     life.report_stops(move |cause| stop.mark(cause));
     let res_options = ResponseOptions::default();
     let handshake_request = req.clone();
+    let scope = entered.scope().id();
     let built = life
         .work({
             let res_options = res_options.clone();
@@ -174,7 +210,7 @@ async fn dispatch_server_fn(
                     connection,
                 }
                 .provide(additional_context);
-                run_chain(&mut service, req, payload).await
+                run_chain(&mut service, scope, req, payload).await
             }
         })
         .await;
@@ -183,17 +219,22 @@ async fn dispatch_server_fn(
         Ok(output) => {
             // This tail also answers an overflow detected while the server
             // function consumed input.
-            let reply = match Marks::of(&handshake_request, &output).tail() {
-                Tail::Detached => Reply::detached(),
-                Tail::PanicAnswer => Reply::server_fn(output, None),
-                Tail::PayloadTooLarge => {
+            let reply = match (Marks::of(&handshake_request, &output).tail(), output) {
+                (Tail::Detached, _) => Reply::detached(),
+                (Tail::PayloadTooLarge, _) => {
                     let limit = server_fn_config(&handshake_request).payload_limit;
                     Reply::refused(Refusal::PayloadTooLarge { limit }, Some(parts))
                 }
-                Tail::Handshake(requirement) => {
+                (Tail::Handshake(requirement), _) => {
                     Reply::refused(Refusal::Handshake(requirement), Some(parts))
                 }
-                Tail::Chain => Reply::server_fn(output, Some(parts)),
+                (Tail::Unavailable(error), _) => unavailable_reply(handshake_request.path(), error),
+                (Tail::PanicAnswer, Ok(output)) => Reply::server_fn(output, None),
+                (Tail::Chain, Ok(output)) => Reply::server_fn(output, Some(parts)),
+                // `Marks::of` gives these tails only for a response.
+                (Tail::PanicAnswer | Tail::Chain, Err(error)) => {
+                    unavailable_reply(handshake_request.path(), error)
+                }
             };
             reply.owned_by(life)
         }
@@ -210,9 +251,9 @@ async fn dispatch_server_fn(
 /// and the status that it gives back is [`Redirected::replaced`]. It marks
 /// `response` with a [`FormRedirectRead`] whose `referer` is whether
 /// `response` carried [`Redirected`].
-pub(super) fn settle_form_redirect(response: &mut NtexServerResponse, request: &HttpRequest) {
-    let redirected = response.0.extensions_mut().remove::<Redirected>();
-    response.0.extensions_mut().insert(FormRedirectRead {
+pub(super) fn settle_form_redirect(response: &mut HttpResponse, request: &HttpRequest) {
+    let redirected = response.extensions_mut().remove::<Redirected>();
+    response.extensions_mut().insert(FormRedirectRead {
         referer: redirected.is_some(),
     });
     let Some(Redirected { replaced }) = redirected else {
@@ -220,20 +261,18 @@ pub(super) fn settle_form_redirect(response: &mut NtexServerResponse, request: &
     };
     let origin = Origin::of(request);
     let target = response
-        .0
         .headers()
         .get(header::LOCATION)
         .and_then(|value| same_origin_location(origin.as_ref(), value));
     match target {
         Some(target) => {
             response
-                .0
                 .headers_mut()
                 .insert(header::LOCATION, without_an_empty_query(target));
         }
         None => {
-            response.0.headers_mut().remove(header::LOCATION);
-            *response.0.status_mut() = replaced;
+            response.headers_mut().remove(header::LOCATION);
+            *response.status_mut() = replaced;
         }
     }
 }
@@ -482,6 +521,8 @@ where
 ///   returned an error in that dispatch, the handler answers the handshake with
 ///   the refusal of the requirement that the handshake missed, in place of
 ///   that response.
+/// - When [`NtexServerResponse::try_take`] of that response returns an
+///   error, the handler answers `500` with an empty body and reports it.
 /// - Otherwise the handler answers with that response, whose status and header
 ///   fields the `ResponseOptions` of the context change as the rustdoc of
 ///   [`ResponseOptions`] gives.

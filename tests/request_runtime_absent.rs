@@ -11,7 +11,9 @@
 //! the registration of such a route on a thread without a System closes,
 //! the route answers the requests of [`BEFORE_APPLICATION`] that
 //! [`asks_of`] gives it as its handler decides, without that report, and
-//! the request of [`WITH_APPLICATION`] with `500` and the report.
+//! the request of [`WITH_APPLICATION`] with `500` and the report. The
+//! request and the response of a server function created on the thread of
+//! a System register in the scope that the adapter opens there.
 //!
 //! The report is made at most once per process, so each observation runs in
 //! a fresh child process: the parent re-executes this binary with the role
@@ -1024,6 +1026,51 @@ fn scenario(case: &str) {
     }
 }
 
+/// What `attempt` gives, as text: `panicked`, or its result.
+fn caught<T: std::fmt::Debug>(attempt: impl FnOnce() -> T) -> String {
+    support::panics::quiet(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(attempt)))
+        .map(|result| format!("{result:?}"))
+        .unwrap_or_else(|_| "panicked".to_owned())
+}
+
+/// What the constructors of the request and the response of a server
+/// function give, each then taken, on the thread of an ntex System without
+/// `RequestRuntime` and without a route of the adapter.
+fn server_fn_values_on_a_system() -> Vec<String> {
+    std::thread::spawn(|| {
+        ntex::rt::System::new("plain", ntex::rt::DefaultRuntime).block_on(async {
+            let parts = || test::TestRequest::with_uri("/plain").to_http_parts();
+            vec![
+                format!(
+                    "NtexRequest::from {}",
+                    caught(|| adapter::NtexRequest::from(parts())
+                        .try_take()
+                        .map(|(req, _)| req.path().to_owned()))
+                ),
+                format!(
+                    "NtexServerResponse::from {}",
+                    caught(
+                        || adapter::NtexServerResponse::from(web::HttpResponse::Ok().finish())
+                            .try_take()
+                            .map(|response| response.status().as_u16())
+                    )
+                ),
+                format!(
+                    "generate_request_and_parts {}",
+                    caught(|| {
+                        let (req, payload) = parts();
+                        adapter::generate_request_and_parts(req, payload)
+                            .and_then(|(request, _)| request.try_take())
+                            .map(|(req, _)| req.path().to_owned())
+                    })
+                ),
+            ]
+        })
+    })
+    .join()
+    .expect("the System returns")
+}
+
 /// The role of a child process.
 #[test]
 fn process_role() {
@@ -1080,6 +1127,16 @@ lets_expect! {
         when its_handler_needs_application_code {
             let expected = WITH_APPLICATION;
             to answers_500_and_reports_the_missing_scope_once { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(server_fn_values_on_a_system()) as the_values_of_a_server_function_created_on_a_system_without_request_runtime {
+        to are_registered_in_the_scope_that_the_adapter_opens {
+            equal(vec![
+                r#"NtexRequest::from Ok("/plain")"#.to_owned(),
+                "NtexServerResponse::from Ok(200)".to_owned(),
+                r#"generate_request_and_parts Ok("/plain")"#.to_owned(),
+            ])
         }
     }
 

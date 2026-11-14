@@ -54,8 +54,8 @@ does; all of them adapted to ntex types:
   header fields and gives `ETag` and `Last-Modified`.
 - **`PinnedHtmlStream`.** Public type alias
   `Pin<Box<dyn Stream<Item = io::Result<NBytes>> + Send>>`.
-- **`generate_request_and_parts(req, payload) -> (NtexRequest,
-  HttpRequest)`.** Symmetric to the axum helper for decomposing a
+- **`generate_request_and_parts(req, payload) -> Result<(NtexRequest,
+  HttpRequest), RequestAccessError>`.** Symmetric to the axum helper for decomposing a
   request into its server-fn form plus a cloned head.
 - **`handle_response_inner(...)`.** Public low-level entry point for
   running the SSR pipeline on a single request (returns
@@ -140,8 +140,9 @@ not stylistic:
 - **`HttpRequest` / `HttpResponse` are `!Send`.** This drives most of
   the adapter's plumbing:
   - `Request` stores a transferable token; a local `RequestScope` owns the native request.
-  - The `server_fn` backend (`NtexRequest`, `NtexServerResponse`,
-    `NtexServerFnBackend`) uses `SendWrapper` throughout.
+  - `NtexRequest` and `NtexServerResponse` hold a handle to a value of the
+    request scope, as `Request` does; the futures and the stream that the
+    `server_fn` backend builds around ntex values use `SendWrapper`.
   - `extract()` and `handle_response_inner()` wrap their async
     bodies in `SendWrapper` because `PinnedFuture<HttpResponse>`
     requires `Send`.

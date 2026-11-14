@@ -1,0 +1,12 @@
+about = "a change of a value of a request scope borrows it without a check, so a change inside another access to it panics"
+spec = "src/request/scope_specs.rs"
+target = "lib"
+fails = [
+    "request::scope_specs::expect_an_access_to_a_value_of_a_scope_inside_another::when_it_changes_inside_a_read::to_is_refused_as_in_use",
+    "request::scope_specs::expect_an_access_to_a_value_of_a_scope_inside_another::when_it_changes_inside_a_change::to_is_refused_as_in_use",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = "        let mut borrowed = value\n            .try_borrow_mut()\n            .map_err(|_| RequestAccessError::InUse)?;\n"
+replace = "        let mut borrowed = value.borrow_mut();\n"

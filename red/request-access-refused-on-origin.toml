@@ -19,5 +19,5 @@ fails = [
 
 [[edit]]
 file = "src/request.rs"
-find = "if self.0.origin != thread::current().id() {"
-replace = "if self.0.origin == thread::current().id() {"
+find = "if self.token.origin != thread::current().id() {"
+replace = "if self.token.origin == thread::current().id() {"
