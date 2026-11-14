@@ -1,0 +1,9 @@
+about = "job `quality` of the CI workflow runs on the floating stable toolchain"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "          toolchain: \"1.92.0\"\n          components: rustfmt, clippy\n"
+replace = "          toolchain: stable\n          components: rustfmt, clippy\n"

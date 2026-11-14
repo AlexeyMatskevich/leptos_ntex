@@ -1,0 +1,9 @@
+about = "Cargo.toml declares a feature that no feature set of job `test` in the CI workflow holds"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = "Cargo.toml"
+find = "tracing = [\"dep:tracing\"]\n"
+replace = "tracing = [\"dep:tracing\"]\nextra = []\n"

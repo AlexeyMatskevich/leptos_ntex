@@ -8,6 +8,10 @@
 //! - a code span that is a repository path ([`unknown_paths`]);
 //! - a file position written with a line number ([`numbered_positions`]).
 //!
+//! The workflows under `.github/workflows/` are compared with the manifest
+//! ([`unexecuted_declarations`], which runs `rustc`) and checked for bounded
+//! and pinned jobs ([`workflow_problems`]).
+//!
 //! The walk ([`tracked_files`], [`walked`]) reads the tracked files of the
 //! working tree ([`tracked_paths`]), so the specifications over it need a
 //! git checkout.
@@ -30,6 +34,7 @@ use std::{
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
+use yaml_rust2::{Yaml, YamlLoader};
 
 const PACKAGE: &str = env!("CARGO_PKG_NAME");
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -577,6 +582,542 @@ fn quick_start_problems(readme: &str, changelog: &str) -> Vec<String> {
     )]
 }
 
+/// The workflow whose job `test` runs the feature sets and toolchains that
+/// [`unexecuted_declarations`] compares with the manifest.
+const TEST_WORKFLOW: &str = ".github/workflows/rust.yml";
+
+/// The job of [`TEST_WORKFLOW`] that runs on a pinned stable release instead
+/// of the `rust-version` of the manifest.
+const PINNED_JOB: &str = "quality";
+
+/// A workflow file: a tracked `.yml` or `.yaml` file under
+/// `.github/workflows/`.
+struct Workflow {
+    /// The path of the file, as `git ls-files` lists it.
+    path: String,
+    text: String,
+    /// The one YAML document of the file, as `yaml_rust2` reads it.
+    document: Yaml,
+}
+
+/// The workflow files under `root`. Written for files that hold one YAML
+/// document without aliases; for any other file, a line in `problems` that
+/// names the assumption, and the file is left out.
+fn workflows(root: &Path, problems: &mut Vec<String>) -> Vec<Workflow> {
+    let mut workflows = Vec::new();
+    for (path, text) in tracked_files(root) {
+        if !path.starts_with(".github/workflows/")
+            || !(path.ends_with(".yml") || path.ends_with(".yaml"))
+        {
+            continue;
+        }
+        match YamlLoader::load_from_str(&text).map(Vec::into_iter) {
+            Err(error) => problems.push(format!("{path}: not read as YAML: {error}")),
+            Ok(mut documents) => match (documents.next(), documents.next()) {
+                (Some(document), None) if !has_alias(&document) => workflows.push(Workflow {
+                    path,
+                    text,
+                    document,
+                }),
+                _ => problems.push(format!(
+                    "{path}: the rules assume one YAML document without aliases; revisit them"
+                )),
+            },
+        }
+    }
+    workflows
+}
+
+fn has_alias(node: &Yaml) -> bool {
+    match node {
+        Yaml::Alias(_) => true,
+        Yaml::Array(items) => items.iter().any(has_alias),
+        Yaml::Hash(entries) => entries
+            .iter()
+            .any(|(key, value)| has_alias(key) || has_alias(value)),
+        _ => false,
+    }
+}
+
+/// The name of a mapping key, or its YAML form when it is not a string.
+fn key_name(key: &Yaml) -> String {
+    key.as_str()
+        .map_or_else(|| format!("{key:?}"), str::to_string)
+}
+
+/// The feature set `names` written as `{a,b}`.
+fn feature_set(names: &BTreeSet<String>) -> String {
+    format!("{{{}}}", Vec::from_iter(names.iter().cloned()).join(","))
+}
+
+/// Whether the target `triple` is a Unix target: whether
+/// `rustc --print cfg --target <triple>` prints the cfg `unix`. `None` when
+/// that command fails. Runs the rustc that `RUSTC` names, else `rustc` from
+/// `PATH`, and panics when it does not start.
+fn unix_target(triple: &str) -> Option<bool> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(rustc)
+        .args(["--print", "cfg", "--target", triple])
+        .output()
+        .expect("rustc runs");
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line == "unix")
+    })
+}
+
+/// The values under each key `name` in `node`, at any depth, with the path of
+/// each after `at`: an item of a list under the key, or the value itself.
+fn values_under<'a>(node: &'a Yaml, name: &str, at: &str) -> Vec<(String, &'a Yaml)> {
+    let mut found = Vec::new();
+    match node {
+        Yaml::Hash(entries) => {
+            for (key, value) in entries {
+                let at = format!("{at}.{}", key_name(key));
+                if key.as_str() == Some(name) {
+                    match value {
+                        Yaml::Array(items) => found.extend(
+                            items
+                                .iter()
+                                .enumerate()
+                                .map(|(index, item)| (format!("{at}[{index}]"), item)),
+                        ),
+                        _ => found.push((at.clone(), value)),
+                    }
+                }
+                found.extend(values_under(value, name, &at));
+            }
+        }
+        Yaml::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                found.extend(values_under(item, name, &format!("{at}[{index}]")));
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+/// Whether `value` is a YAML scalar: a string, a number or a boolean.
+fn scalar(value: &Yaml) -> bool {
+    matches!(
+        value,
+        Yaml::String(_) | Yaml::Integer(_) | Yaml::Real(_) | Yaml::Boolean(_)
+    )
+}
+
+/// One line for each configuration that the manifest under `root` declares
+/// and the workflows under it ([`workflows`]) do not run as declared:
+///
+/// - the `strategy.matrix` of job `test` of [`TEST_WORKFLOW`] is the product
+///   of its axes, each value a non-empty list of scalars, and its axis
+///   `features` lists each subset of the keys of `[features]` other than
+///   `default` once, read as a set of comma-separated names, and no other set;
+/// - its `strategy.matrix.toolchain` holds `stable` and the `rust-version`
+///   of the manifest with `.0` appended;
+/// - exactly one job of the workflows has a step whose `run` holds the words
+///   `--lib` and `--target <triple>` or `--target=<triple>` with a triple
+///   that is not a Unix target ([`unix_target`]); a triple that rustc does not
+///   know is a line;
+/// - in job [`PINNED_JOB`] of [`TEST_WORKFLOW`], each value under a key
+///   `toolchain` is a full version not below that `rust-version` with `.0`,
+///   and there is at least one; any other value under a key `toolchain`, at
+///   any depth ([`values_under`]), is that `rust-version` with `.0`,
+///   `stable`, or `${{ matrix.toolchain }}` of a job whose matrix lists
+///   toolchains.
+///
+/// Written for a `rust-version` of the form `MAJOR.MINOR` and at most 16
+/// features; otherwise, the one line that names the assumption.
+fn unexecuted_declarations(root: &Path) -> Vec<String> {
+    let manifest: toml::Table = toml::from_str(
+        &std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml is read"),
+    )
+    .expect("Cargo.toml is read as TOML");
+    let rust_version = manifest
+        .get("package")
+        .and_then(|package| package.get("rust-version"))
+        .and_then(toml::Value::as_str);
+    let toolchain = match rust_version.map(|version| (version, format!("{version}.0"))) {
+        Some((_, toolchain)) if Version::parse(&toolchain).is_ok() => toolchain,
+        _ => {
+            return vec![format!(
+                "Cargo.toml: the rules assume a `rust-version` of the form MAJOR.MINOR; revisit \
+                 them for {rust_version:?}"
+            )];
+        }
+    };
+    let features: Vec<&String> = manifest
+        .get("features")
+        .and_then(toml::Value::as_table)
+        .map(|table| table.keys().filter(|key| *key != "default").collect())
+        .unwrap_or_default();
+    if features.len() > 16 {
+        return vec![
+            "Cargo.toml: the rule lists the subsets of at most 16 features; revisit it".to_string(),
+        ];
+    }
+    let mut problems = Vec::new();
+    let workflows = workflows(root, &mut problems);
+
+    let test = workflows
+        .iter()
+        .find(|workflow| workflow.path == TEST_WORKFLOW)
+        .map(|workflow| &workflow.document["jobs"]["test"]["strategy"]["matrix"]);
+    match test {
+        None => problems.push(format!(
+            "{TEST_WORKFLOW}: no such workflow, so no job `test`"
+        )),
+        Some(matrix) => {
+            match matrix.as_hash() {
+                None => problems.push(format!(
+                    "{TEST_WORKFLOW}: job `test`: `strategy.matrix` is {matrix:?}, not a mapping \
+                     of axes"
+                )),
+                Some(axes) => {
+                    for (key, value) in axes {
+                        let axis = value
+                            .as_vec()
+                            .is_some_and(|items| !items.is_empty() && items.iter().all(scalar));
+                        if !axis {
+                            problems.push(format!(
+                                "{TEST_WORKFLOW}: job `test`: matrix key `{}` is not a list of \
+                                 values; the rule reads a matrix that is the product of its axes",
+                                key_name(key)
+                            ));
+                        }
+                    }
+                }
+            }
+            let subsets: BTreeSet<BTreeSet<String>> = (0..1usize << features.len())
+                .map(|mask| {
+                    (features.iter().enumerate())
+                        .filter(|(index, _)| mask & (1 << index) != 0)
+                        .map(|(_, name)| name.to_string())
+                        .collect()
+                })
+                .collect();
+            let mut runs = std::collections::BTreeMap::<BTreeSet<String>, usize>::new();
+            for item in matrix["features"].as_vec().map_or(&[][..], Vec::as_slice) {
+                match item.as_str() {
+                    Some(list) => {
+                        let names = list
+                            .split(',')
+                            .filter(|_| !list.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                        *runs.entry(names).or_default() += 1;
+                    }
+                    None => problems.push(format!(
+                        "{TEST_WORKFLOW}: job `test`: the rule reads feature sets written as \
+                         strings; revisit it for {item:?}"
+                    )),
+                }
+            }
+            for subset in &subsets {
+                if !runs.contains_key(subset) {
+                    problems.push(format!(
+                        "{TEST_WORKFLOW}: job `test` runs no feature set {}",
+                        feature_set(subset)
+                    ));
+                }
+            }
+            for (names, count) in &runs {
+                if !subsets.contains(names) {
+                    problems.push(format!(
+                        "{TEST_WORKFLOW}: job `test` runs the feature set {}, which is not a set \
+                         of features of Cargo.toml",
+                        feature_set(names)
+                    ));
+                } else if *count > 1 {
+                    problems.push(format!(
+                        "{TEST_WORKFLOW}: job `test` runs the feature set {} {count} times",
+                        feature_set(names)
+                    ));
+                }
+            }
+            let listed: Vec<&str> = matrix["toolchain"]
+                .as_vec()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter_map(Yaml::as_str)
+                .collect();
+            for expected in [toolchain.as_str(), "stable"] {
+                if !listed.contains(&expected) {
+                    problems.push(format!(
+                        "{TEST_WORKFLOW}: job `test` runs no toolchain {expected}"
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut kinds = std::collections::BTreeMap::<String, Option<bool>>::new();
+    let mut outside_unix = Vec::new();
+    for workflow in &workflows {
+        let jobs = workflow.document["jobs"].as_hash().into_iter().flatten();
+        for (name, job) in jobs {
+            let name = key_name(name);
+            let mut checks_the_library = false;
+            for step in job["steps"].as_vec().into_iter().flatten() {
+                let words: Vec<&str> = step["run"]
+                    .as_str()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect();
+                let mut triples = Vec::new();
+                for (index, word) in words.iter().enumerate() {
+                    if *word == "--target" {
+                        match words.get(index + 1) {
+                            Some(triple) => triples.push(*triple),
+                            None => problems.push(format!(
+                                "{}: job `{name}` writes `--target` without a triple",
+                                workflow.path
+                            )),
+                        }
+                    } else if let Some(triple) = word.strip_prefix("--target=") {
+                        triples.push(triple);
+                    }
+                }
+                for triple in triples {
+                    let kind = *kinds
+                        .entry(triple.to_string())
+                        .or_insert_with(|| unix_target(triple));
+                    match kind {
+                        None => problems.push(format!(
+                            "{}: job `{name}` names the target {triple}, which `rustc --print \
+                             cfg` does not know; the rule classifies targets that rustc knows",
+                            workflow.path
+                        )),
+                        Some(false) if words.contains(&"--lib") => checks_the_library = true,
+                        Some(_) => {}
+                    }
+                }
+            }
+            if checks_the_library {
+                outside_unix.push(format!("{}: job `{name}`", workflow.path));
+            }
+        }
+    }
+    if outside_unix.len() != 1 {
+        problems.push(format!(
+            "{} jobs check the library (`--lib`) for a target outside Unix, where one is \
+             expected: [{}]",
+            outside_unix.len(),
+            outside_unix.join(", ")
+        ));
+    }
+
+    let minimum = Version::parse(&toolchain).expect("the toolchain was read as a version");
+    for workflow in &workflows {
+        // Each value with whether `${{ matrix.toolchain }}` may stand there
+        // (in a job whose matrix lists toolchains, outside its `strategy`)
+        // and whether it is in job [`PINNED_JOB`] of [`TEST_WORKFLOW`].
+        let mut found = Vec::new();
+        for (name, job) in workflow.document["jobs"].as_hash().into_iter().flatten() {
+            let name = key_name(name);
+            let at = format!(".jobs.{name}");
+            let strategy = format!("{at}.strategy.");
+            let lists = job["strategy"]["matrix"]["toolchain"].as_vec().is_some();
+            let pinned_job = workflow.path == TEST_WORKFLOW && name == PINNED_JOB;
+            found.extend(
+                values_under(job, "toolchain", &at)
+                    .into_iter()
+                    .map(|(at, value)| {
+                        let matrix = lists && !at.starts_with(&strategy);
+                        (at, value, matrix, pinned_job)
+                    }),
+            );
+        }
+        let outside_jobs: Vec<_> = values_under(&workflow.document, "toolchain", "")
+            .into_iter()
+            .filter(|(_, value)| {
+                !found
+                    .iter()
+                    .any(|(_, seen, _, _)| std::ptr::eq(*seen, *value))
+            })
+            .map(|(at, value)| (at, value, false, false))
+            .collect();
+        found.extend(outside_jobs);
+        let mut pinned_written = false;
+        for (at, value, matrix, pinned_job) in found {
+            if pinned_job {
+                pinned_written = true;
+                let allowed = (value.as_str())
+                    .and_then(|written| Version::parse(written).ok())
+                    .is_some_and(|version| {
+                        version.pre.is_empty() && version.build.is_empty() && version >= minimum
+                    });
+                if !allowed {
+                    problems.push(format!(
+                        "{}: {at} is {value:?}; job `{PINNED_JOB}` runs on a pinned stable \
+                         release, written as a full version not below {toolchain}",
+                        workflow.path
+                    ));
+                }
+                continue;
+            }
+            let allowed = match value.as_str() {
+                Some("stable") => true,
+                Some(written) if written.starts_with("${{") => {
+                    matrix
+                        && written.split_whitespace().collect::<String>() == "${{matrix.toolchain}}"
+                }
+                Some(written) => written == toolchain,
+                None => false,
+            };
+            if !allowed {
+                problems.push(format!(
+                    "{}: {at} is {value:?}; outside job `{PINNED_JOB}` of {TEST_WORKFLOW}, a \
+                     toolchain is written as stable, as {toolchain} (the `rust-version` of \
+                     Cargo.toml with .0), or as `${{{{ matrix.toolchain }}}}` in a job whose \
+                     matrix lists toolchains",
+                    workflow.path
+                ));
+            }
+        }
+        if workflow.path == TEST_WORKFLOW && !pinned_written {
+            problems.push(format!(
+                "{TEST_WORKFLOW}: job `{PINNED_JOB}` writes no toolchain"
+            ));
+        }
+    }
+    problems
+}
+
+/// Whether `reference` names an action by a full commit SHA:
+/// `<name>@<40 lowercase hex digits>`.
+fn pinned(reference: &str) -> bool {
+    reference.rsplit_once('@').is_some_and(|(name, sha)| {
+        !name.is_empty()
+            && sha.len() == 40
+            && sha
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// The values under each key `uses` of a YAML text, at any depth, with the
+/// position of each in the text.
+#[derive(Default)]
+struct UsesValues {
+    /// The open containers, innermost last.
+    open: Vec<Open>,
+    /// Each value, `None` when it is not a scalar, with where it starts.
+    found: Vec<(Option<String>, yaml_rust2::scanner::Marker)>,
+}
+
+/// A container that [`UsesValues`] is in.
+enum Open {
+    Sequence,
+    /// A mapping: `None` while it waits for a key, else its key, `Some(None)`
+    /// when that key is not a scalar.
+    Mapping(Option<Option<String>>),
+}
+
+impl yaml_rust2::parser::MarkedEventReceiver for UsesValues {
+    fn on_event(&mut self, event: yaml_rust2::Event, mark: yaml_rust2::scanner::Marker) {
+        let node = match &event {
+            yaml_rust2::Event::Scalar(value, ..) => Some(value.clone()),
+            yaml_rust2::Event::MappingStart(..)
+            | yaml_rust2::Event::SequenceStart(..)
+            | yaml_rust2::Event::Alias(_) => None,
+            yaml_rust2::Event::MappingEnd | yaml_rust2::Event::SequenceEnd => {
+                self.open.pop();
+                return;
+            }
+            _ => return,
+        };
+        match self.open.last_mut() {
+            Some(Open::Mapping(key @ None)) => *key = Some(node),
+            Some(Open::Mapping(key)) => {
+                if key.take().flatten().as_deref() == Some("uses") {
+                    self.found.push((node, mark));
+                }
+            }
+            Some(Open::Sequence) | None => {}
+        }
+        match event {
+            yaml_rust2::Event::MappingStart(..) => self.open.push(Open::Mapping(None)),
+            yaml_rust2::Event::SequenceStart(..) => self.open.push(Open::Sequence),
+            _ => {}
+        }
+    }
+}
+
+/// One line for each way a workflow under `root` ([`workflows`]) is not
+/// bounded and pinned: the file declares no top-level `concurrency`; a job
+/// has no `timeout-minutes` that is a positive whole number; a job's
+/// `runs-on` is not one image name, is an expression, or ends with
+/// `-latest`; a `uses` anywhere in the document ([`UsesValues`]) does not
+/// name a full commit SHA ([`pinned`]) or is not followed on its line by a
+/// comment.
+fn workflow_problems(root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for workflow in workflows(root, &mut problems) {
+        let path = &workflow.path;
+        if workflow.document["concurrency"].is_badvalue() {
+            problems.push(format!("{path}: no `concurrency`"));
+        }
+        match workflow.document["jobs"].as_hash() {
+            None => problems.push(format!("{path}: no `jobs`")),
+            Some(jobs) => {
+                for (name, job) in jobs {
+                    let name = key_name(name);
+                    match &job["timeout-minutes"] {
+                        Yaml::Integer(minutes) if *minutes > 0 => {}
+                        Yaml::BadValue => {
+                            problems.push(format!("{path}: job `{name}` has no `timeout-minutes`"))
+                        }
+                        other => problems.push(format!(
+                            "{path}: job `{name}`: `timeout-minutes` is {other:?}, not a \
+                             positive whole number"
+                        )),
+                    }
+                    match job["runs-on"].as_str() {
+                        Some(image) if !image.contains("${{") && !image.ends_with("-latest") => {}
+                        _ => problems.push(format!(
+                            "{path}: job `{name}`: `runs-on` is {:?}, not a pinned image",
+                            job["runs-on"]
+                        )),
+                    }
+                }
+            }
+        }
+        let mut uses = UsesValues::default();
+        yaml_rust2::parser::Parser::new_from_str(&workflow.text)
+            .load(&mut uses, true)
+            .expect("`workflows` has read the file as YAML");
+        for (value, mark) in uses.found {
+            // A marker counts lines from 1 and characters of a line from 0.
+            let line = mark.line();
+            match value.as_deref() {
+                Some(reference) if pinned(reference) => {}
+                _ => problems.push(format!(
+                    "{path}:{line}: `uses` is {value:?}, not `<action>@<full commit SHA>`"
+                )),
+            }
+            let rest: String = (workflow.text.lines().nth(line - 1).unwrap_or(""))
+                .chars()
+                .skip(mark.col())
+                .collect();
+            let commented = (value.as_deref())
+                .and_then(|value| rest.strip_prefix(value))
+                .is_some_and(|after| {
+                    after.starts_with(char::is_whitespace)
+                        && (after.trim_start().strip_prefix('#'))
+                            .is_some_and(|comment| !comment.trim().is_empty())
+                });
+            if !commented {
+                problems.push(format!(
+                    "{path}:{line}: `uses` is not followed on its line by `# <version>`"
+                ));
+            }
+        }
+    }
+    problems
+}
+
 fn read(path: &str) -> String {
     std::fs::read_to_string(root().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
@@ -741,6 +1282,14 @@ lets_expect! {
 
     expect(quick_start_problems(&read("README.md"), &read("CHANGELOG.md"))) as the_quick_start_requirement {
         to admits_the_newest_release { equal(Vec::<String>::new()) }
+    }
+
+    expect(unexecuted_declarations(root())) as the_test_matrix {
+        to runs_every_declared_configuration { equal(Vec::<String>::new()) }
+    }
+
+    expect(workflow_problems(root())) as the_workflows {
+        to bound_and_pin_every_job { equal(Vec::<String>::new()) }
     }
 
     expect(walked_paths(root()).contains(path)) as the_walk {

@@ -1,0 +1,9 @@
+about = "job `test` of the CI workflow excludes the feature set cookie from its matrix"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        runtime: [\"\", \"ntex/tokio\"]\n        features: [\"\", \"cookie\","
+replace = "        runtime: [\"\", \"ntex/tokio\"]\n        exclude:\n          - features: \"cookie\"\n        features: [\"\", \"cookie\","

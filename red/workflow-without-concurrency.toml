@@ -1,0 +1,9 @@
+about = "the upstream workflow declares no concurrency"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_workflows::to_bound_and_pin_every_job"]
+
+[[edit]]
+file = ".github/workflows/upstream.yml"
+find = "concurrency:\n  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n\n"
+replace = ""

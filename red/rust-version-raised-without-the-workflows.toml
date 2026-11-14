@@ -1,0 +1,9 @@
+about = "Cargo.toml raises rust-version to 1.90 while the CI workflow still runs Rust 1.88.0"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = "Cargo.toml"
+find = "rust-version = \"1.88\"\n"
+replace = "rust-version = \"1.90\"\n"

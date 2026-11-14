@@ -1,0 +1,9 @@
+about = "the upstream workflow checks out with an action pinned by a tag, written as a flow mapping"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_workflows::to_bound_and_pin_every_job"]
+
+[[edit]]
+file = ".github/workflows/upstream.yml"
+find = "      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1\n        with:\n          persist-credentials: false\n"
+replace = "      - { uses: actions/checkout@v4, with: { persist-credentials: false } }\n"

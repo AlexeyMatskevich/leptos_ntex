@@ -8,6 +8,14 @@ on:
 permissions:
   contents: read
 
+# A run for a pull request is grouped by the pull request's ref, and a newer
+# run cancels the one in progress. A run for any other event has a group of
+# its own, its run id, since in a group without cancellation GitHub keeps one
+# pending run and cancels it when the next one is queued.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -16,14 +24,22 @@ jobs:
   # the ntex crates and of leptos_integration_utils; the step summary shows
   # its table.
   upstream:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           toolchain: stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-
       - name: Report newer releases
         run: cargo test --locked --test newer_releases -- --ignored --nocapture

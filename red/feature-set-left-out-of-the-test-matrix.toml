@@ -1,0 +1,9 @@
+about = "job `test` of the CI workflow no longer runs the feature set tracing,islands-router"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "\"cookie,islands-router\", \"tracing,islands-router\", "
+replace = "\"cookie,islands-router\", "

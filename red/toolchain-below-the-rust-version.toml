@@ -1,0 +1,9 @@
+about = "job `floors` of the CI workflow runs on Rust 1.87.0 instead of the rust-version of Cargo.toml"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "          toolchain: \"1.88.0\"\n      - name: Resolve each direct dependency"
+replace = "          toolchain: \"1.87.0\"\n      - name: Resolve each direct dependency"

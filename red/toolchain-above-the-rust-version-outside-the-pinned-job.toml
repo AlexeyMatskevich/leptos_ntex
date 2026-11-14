@@ -1,0 +1,9 @@
+about = "job `non-unix` of the CI workflow runs on Rust 1.92.0 instead of the rust-version of Cargo.toml"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "          toolchain: \"1.88.0\"\n          targets: x86_64-pc-windows-gnu\n"
+replace = "          toolchain: \"1.92.0\"\n          targets: x86_64-pc-windows-gnu\n"

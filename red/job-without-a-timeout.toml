@@ -1,0 +1,9 @@
+about = "job `quality` of the CI workflow has no timeout-minutes"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_workflows::to_bound_and_pin_every_job"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "    timeout-minutes: 60\n    steps:\n"
+replace = "    steps:\n"

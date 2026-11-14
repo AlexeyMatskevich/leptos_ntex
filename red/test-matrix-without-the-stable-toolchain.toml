@@ -1,0 +1,9 @@
+about = "job `test` of the CI workflow no longer runs on the stable toolchain"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = ".github/workflows/rust.yml"
+find = "        toolchain: [\"1.88.0\", stable]\n        runtime:"
+replace = "        toolchain: [\"1.88.0\"]\n        runtime:"

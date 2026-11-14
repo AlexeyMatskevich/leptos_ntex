@@ -7,13 +7,16 @@ on:
     branches: ["master"]
   schedule:
     - cron: "17 4 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 # A run for a pull request is grouped by the pull request's ref, and a newer
 # run cancels the one in progress. A run for any other event has a group of
-# its own, its run id.
+# its own, its run id: in a group without cancellation GitHub keeps one
+# pending run and cancels it when the next one is queued, so grouping pushes
+# would leave a commit between two others without a result.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -24,7 +27,8 @@ env:
 jobs:
   test:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -35,9 +39,17 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           toolchain: ${{ matrix.toolchain }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-
       - name: Test feature combination, including doctests
         env:
           TEST_FEATURES: ${{ matrix.features }}
@@ -61,7 +73,8 @@ jobs:
   # builds nor runs tests.
   non-unix:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -70,10 +83,18 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           toolchain: "1.88.0"
           targets: x86_64-pc-windows-gnu
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ github.job }}-${{ matrix.features }}-${{ hashFiles('Cargo.lock') }}
       - name: Check that the library compiles outside Unix
         env:
           FEATURE_SET: ${{ matrix.features }}
@@ -85,7 +106,7 @@ jobs:
   # release can change what `cargo update` writes without a commit to this
   # repository.
   runner-latest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -96,11 +117,19 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           toolchain: stable
       - name: Update Cargo.lock
         run: cargo update
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-
       - name: Test
         env:
           FEATURE_SET: ${{ matrix.features }}
@@ -109,14 +138,14 @@ jobs:
 
   # Resolves each direct dependency to the lower bound of its requirement in
   # Cargo.toml, checks that each one resolved there, and runs the tests on
-  # that resolution with Rust 1.88.0, with no features and with all of them.
-  # A lower bound with which these builds or tests fail makes the job fail.
-  # `RUSTC_BOOTSTRAP=1` lets cargo 1.88.0 accept the unstable
-  # `-Z direct-minimal-versions`. With cargo 1.88.0 the update can also move
-  # other dependencies to newer releases, so the job runs on the `schedule`
-  # trigger as well.
+  # that resolution with the minimum supported Rust version, with no features
+  # and with all of them. A lower bound with which these builds or tests fail
+  # makes the job fail. `RUSTC_BOOTSTRAP=1` lets the cargo of that release
+  # accept the unstable `-Z direct-minimal-versions`. With that cargo the
+  # update can also move other dependencies to newer releases, so the job runs
+  # on the `schedule` trigger as well.
   floors:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -126,13 +155,21 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           toolchain: "1.88.0"
       - name: Resolve each direct dependency to its lower bound
         env:
           RUSTC_BOOTSTRAP: "1"
         run: cargo update -Z direct-minimal-versions
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-
       - name: Check that each direct dependency resolved to its lower bound
         env:
           FEATURE_SET: ${{ matrix.features }}
@@ -152,7 +189,7 @@ jobs:
   # trigger, because a dependency release can change what Cargo writes
   # without a commit to this repository.
   consumer:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -164,7 +201,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           toolchain: ${{ matrix.toolchain }}
       - name: Select the starting lockfile
@@ -197,6 +234,14 @@ jobs:
               exit 1
               ;;
           esac
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ github.job }}-${{ matrix.lock }}-${{ hashFiles('Cargo.toml', 'ci/consumer/Cargo.toml', 'ci/consumer/Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-${{ matrix.lock }}-
       - name: Build
         working-directory: ci/consumer
         run: cargo build
@@ -208,22 +253,31 @@ jobs:
   # On a push or a pull request it runs the entries that
   # `scripts/red --changed` selects, comparing with the commit before the
   # push or with the base of the pull request, or every entry when that
-  # commit is not in the clone; on the `schedule` trigger it runs every entry.
+  # commit is not in the clone; on the `schedule` trigger and on a manual run
+  # it runs every entry.
   red:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           toolchain: stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-
       - name: Self-test
         run: scripts/red --self-test
       - name: Entries that the change touches
-        if: github.event_name != 'schedule'
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -233,20 +287,31 @@ jobs:
             scripts/red --all
           fi
       - name: Every entry
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: scripts/red --all
 
   quality:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
-          toolchain: stable
+          # The stable release that formatting, clippy and rustdoc run on. A
+          # newer release is taken by a commit that changes this value.
+          toolchain: "1.92.0"
           components: rustfmt, clippy
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ github.job }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Check formatting of ci/consumer
