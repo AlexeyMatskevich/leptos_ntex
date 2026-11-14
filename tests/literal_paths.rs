@@ -353,6 +353,11 @@ async fn braced_tail() -> Result<String, ServerFnError> {
     Ok("{rest}*".to_owned())
 }
 
+#[server(name = TwoBraces, prefix = "/literal-paths", endpoint = "two{a}/more{b}", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn two_braces() -> Result<String, ServerFnError> {
+    Ok("two{a}/more{b}".to_owned())
+}
+
 #[server(name = WithoutALeadingSlash, prefix = "literal-paths", endpoint = "bare", server = leptos_ntex_unofficial::NtexServerFnBackend)]
 async fn without_a_leading_slash() -> Result<String, ServerFnError> {
     Ok("bare".to_owned())
@@ -422,6 +427,7 @@ fn function_answers(
     register_explicit::<BracedSegment>();
     register_explicit::<OpenBrace>();
     register_explicit::<BracedTail>();
+    register_explicit::<TwoBraces>();
     register_explicit::<WithoutALeadingSlash>();
     register_explicit::<EncodedSpace>();
     register_explicit::<EncodedSlash>();
@@ -496,6 +502,7 @@ lets_expect! {
             "/literal-paths/seg{x}",
             "/literal-paths/open{",
             "/literal-paths/{rest}*",
+            "/literal-paths/two{a}/more{b}",
             "/literal-paths/bare",
         ];
 
@@ -506,6 +513,7 @@ lets_expect! {
                 ("/literal-paths/seg{x}", "\"seg{x}\""),
                 ("/literal-paths/open{", "\"open{\""),
                 ("/literal-paths/{rest}*", "\"{rest}*\""),
+                ("/literal-paths/two{a}/more{b}", "\"two{a}/more{b}\""),
                 ("/literal-paths/bare", "\"bare\""),
             ]))
         }
@@ -521,6 +529,8 @@ lets_expect! {
                 "/literal-paths/segANY",
                 "/literal-paths/seg",
                 "/literal-paths/openX",
+                "/literal-paths/twoX/moreY",
+                "/literal-paths/two{a}/more",
                 "/literal-paths/anything/deep",
                 "/literal-paths/x",
             ];
@@ -576,6 +586,7 @@ lets_expect! {
                 "/literal-paths/seg{x}",
                 "/literal-paths/open{",
                 "/literal-paths/{rest}*",
+                "/literal-paths/two{a}/more{b}",
                 "literal-paths/bare",
                 "/literal-paths/a%20b",
                 "/literal-paths/s%2Fd",
@@ -594,6 +605,7 @@ lets_expect! {
                 "/literal-paths/seg{x}",
                 "/literal-paths/open{",
                 "/literal-paths/{rest}*",
+                "/literal-paths/two{a}/more{b}",
                 "/literal-paths/bare",
                 "/literal-paths/a%20b",
                 "/literal-paths/s%2Fd",
@@ -614,6 +626,7 @@ lets_expect! {
                 "/literal-paths/{_:seg\\x7Bx\\x7D}",
                 "/literal-paths/{_:open\\x7B}",
                 "/literal-paths/{_:\\x7Brest\\x7D\\x2A}",
+                "/literal-paths/{_:two\\x7Ba\\x7D}/{__:more\\x7Bb\\x7D}",
                 "/literal-paths/bare",
                 "/literal-paths/a b",
                 "/literal-paths/s/d",
@@ -631,6 +644,7 @@ lets_expect! {
                 "/literal-paths/seg{x}",
                 "/literal-paths/open{",
                 "/literal-paths/{rest}*",
+                "/literal-paths/two{a}/more{b}",
                 "/literal-paths/bare",
                 "/literal-paths/a%20b",
                 "/literal-paths/s%2Fd",
@@ -646,6 +660,7 @@ lets_expect! {
                     ("/literal-paths/seg{x}", "\"seg{x}\""),
                     ("/literal-paths/open{", "\"open{\""),
                     ("/literal-paths/{rest}*", "\"{rest}*\""),
+                    ("/literal-paths/two{a}/more{b}", "\"two{a}/more{b}\""),
                     ("/literal-paths/bare", "\"bare\""),
                     ("/literal-paths/a%20b", "\"a%20b\""),
                     ("/literal-paths/s%2Fd", "\"s%2Fd\""),

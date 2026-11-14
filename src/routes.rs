@@ -65,8 +65,27 @@ enum Piece<'a> {
     Slash,
     /// The text of a static segment between two `/`, or before the end.
     Text(&'a str),
-    /// A parameter, `{name}`, or a tail match, `{name}*`.
-    Dynamic(String),
+    /// A parameter, with its name in the route.
+    Param(&'a str),
+    /// A tail match, with the name of its wildcard in the route.
+    Tail(&'a str),
+}
+
+/// The names that the parameters of one pattern have so far.
+#[derive(Default)]
+struct Names(HashSet<String>);
+
+impl Names {
+    /// `name` with a `_` after it for as long as a parameter before it in the
+    /// pattern has that name.
+    fn take(&mut self, name: String) -> String {
+        let mut name = name;
+        while self.0.contains(&name) {
+            name.push('_');
+        }
+        self.0.insert(name.clone());
+        name
+    }
 }
 
 impl NtexPattern {
@@ -81,7 +100,8 @@ impl NtexPattern {
     /// part of the text of a static segment is written as `path` describes,
     /// with a `/` before a non-empty text that does not begin with one, a
     /// parameter as `/{name}`, and the first wildcard as `/{name}*`, with the
-    /// segments after it left out. An empty pattern is `/`.
+    /// segments after it left out, each name as `path` describes. An empty
+    /// pattern is `/`.
     ///
     /// The alias is the primary pattern of a route whose path is the
     /// segments before the first wildcard, when it is not `/`.
@@ -157,7 +177,7 @@ impl NtexPattern {
     /// [`NtexPattern::from_segments`] writes a wildcard, without an alias.
     pub(crate) fn tail_match(name: &str) -> Self {
         Self {
-            primary: written(&[Piece::Slash, tail(name)]),
+            primary: written(&[Piece::Slash, Piece::Tail(name)]),
             alias: None,
         }
     }
@@ -234,7 +254,7 @@ fn pieces(segments: &[PathSegment]) -> Vec<Piece<'_>> {
             }
             PathSegment::Splat(name) => {
                 pieces.push(Piece::Slash);
-                pieces.push(tail(name));
+                pieces.push(Piece::Tail(name));
                 continue;
             }
             PathSegment::Param(name) => name,
@@ -248,7 +268,7 @@ fn pieces(segments: &[PathSegment]) -> Vec<Piece<'_>> {
             }
         };
         pieces.push(Piece::Slash);
-        pieces.push(Piece::Dynamic(format!("{{{}}}", ntex_name(name))));
+        pieces.push(Piece::Param(name));
     }
     pieces
 }
@@ -268,11 +288,6 @@ fn text_pieces<'a>(text: &'a str, pieces: &mut Vec<Piece<'a>>) {
     }
 }
 
-/// The piece of a tail match named `name`.
-fn tail(name: &str) -> Piece<'static> {
-    Piece::Dynamic(format!("{{{}}}*", ntex_name(name)))
-}
-
 /// Whether the Leptos router matches `segment` against the empty rest of a
 /// path, which a wildcard before it leaves.
 fn takes_nothing(segment: &PathSegment) -> bool {
@@ -283,30 +298,46 @@ fn takes_nothing(segment: &PathSegment) -> bool {
     }
 }
 
-/// The text of `pieces`.
+/// The name that [`written`] wants for a parameter that matches a static
+/// text.
+const TEXT_NAME: &str = "_";
+
+/// The text of `pieces`, in which each parameter takes its name from one
+/// [`Names`].
 fn written(pieces: &[Piece<'_>]) -> String {
     let last = pieces.len().saturating_sub(1);
+    let mut names = Names::default();
     let mut pattern = String::new();
     for (at, piece) in pieces.iter().enumerate() {
-        match piece {
-            Piece::Slash => pattern.push('/'),
+        let (name, after) = match piece {
+            Piece::Slash => {
+                pattern.push('/');
+                continue;
+            }
             Piece::Text(text) => match compared(text) {
-                None => pattern.push_str("{_:$x}"),
+                None => (TEXT_NAME.to_owned(), ":$x}".to_owned()),
                 Some(text) if text.contains(['{', '/']) || (at == last && text.ends_with('*')) => {
-                    pattern.push_str("{_:");
+                    let mut regex = String::new();
                     for c in text.chars() {
                         if c.is_ascii_alphanumeric() || !c.is_ascii() {
-                            pattern.push(c);
+                            regex.push(c);
                         } else {
-                            pattern.push_str(&format!("\\x{:02X}", u32::from(c)));
+                            regex.push_str(&format!("\\x{:02X}", u32::from(c)));
                         }
                     }
-                    pattern.push('}');
+                    (TEXT_NAME.to_owned(), format!(":{regex}}}"))
                 }
-                Some(text) => pattern.push_str(&text),
+                Some(text) => {
+                    pattern.push_str(&text);
+                    continue;
+                }
             },
-            Piece::Dynamic(dynamic) => pattern.push_str(dynamic),
-        }
+            Piece::Param(name) => (ntex_name(name), "}".to_owned()),
+            Piece::Tail(name) => (ntex_name(name), "}*".to_owned()),
+        };
+        pattern.push('{');
+        pattern.push_str(&names.take(name));
+        pattern.push_str(&after);
     }
     pattern
 }
@@ -671,7 +702,11 @@ impl NtexRouteListing {
     /// is the text with which ntex-router 1.1.0 compares a segment of a
     /// request path spelled as that part. That text is written as it is, or
     /// as a parameter `{_:<regex>}` whose regex matches it alone when it
-    /// holds `{` or `/`, or when it ends the path and ends with `*`.
+    /// holds `{` or `/`, or when it ends the path and ends with `*`. A name
+    /// that a parameter before it in that path already has, `_` of such a
+    /// regex included, gets `_` after it until no parameter before it has
+    /// the name: the route `/:id/:id` is `/{id}/{id_}`, and two parts that
+    /// hold `{` are `{_:<regex>}` and `{__:<regex>}`.
     /// A static segment `/` is left out of that path when a static segment
     /// with a text, a parameter or a wildcard of the path comes after it, so
     /// a route `post` nested in `path!("/blog/")` is `/blog/post`. The route

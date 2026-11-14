@@ -1,4 +1,4 @@
-about = "a part of a literal path that holds { or a last * is written as a parameter named x, which adds an entry other than _ to the match info"
+about = "a part of a literal path that is written as a parameter is named x, which adds an entry other than _ to the match info"
 spec = "src/routes/pattern_specs.rs"
 target = "lib"
 fails = [
@@ -13,8 +13,8 @@ fails = [
 [[edit]]
 file = "src/routes.rs"
 find = """
-                pattern.push_str("{_:");
+const TEXT_NAME: &str = "_";
 """
 replace = """
-                pattern.push_str("{x:");
+const TEXT_NAME: &str = "x";
 """

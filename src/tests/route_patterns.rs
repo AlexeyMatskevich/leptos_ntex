@@ -6,8 +6,9 @@
 //! a path holds without percent-encoding ([`PATH_CHARACTERS`]) in three
 //! positions ([`spellings`]), static segments whose texts hold
 //! percent-encoded octets ([`ENCODED_TEXTS`]), the forms of a wildcard after
-//! a static segment and before each segment of [`After`], and a wildcard at
-//! the root, and routes nested in a parent route whose path ends with `/`
+//! a static segment and before each segment of [`After`], a wildcard at the
+//! root, routes of two segments after `/p` that the adapter would name alike
+//! ([`pairs`]), routes nested in a parent route whose path ends with `/`
 //! ([`Form::UnderASlash`]), and static segments whose texts are those of
 //! the tables of `static_texts` ([`walked_unlike`]). A path with a trailing
 //! slash after a static segment is outside these tables.
@@ -72,6 +73,8 @@ enum Form {
     /// A child route under `path!("/blog/")`, or under `path!("blog/")`
     /// under `path!("/a/")`.
     UnderASlash(Child, Parents),
+    /// `(StaticSegment("p"), first, second)`.
+    Pair(Part, Part),
 }
 
 /// An app whose routes are `form`, with a page that renders [`PAGE`] and a
@@ -137,6 +140,12 @@ fn app(form: Form) -> impl Fn() -> AnyView + Clone + Send + 'static {
                     <ParentRoute path=path!("/blog/") view=Outlet>
                         <Route path=child.segment() view=page/>
                     </ParentRoute>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::Pair(first, second) => view! {
+                <Router><Routes fallback>
+                    <Route path=(StaticSegment("p"), first.segment(), second.segment()) view=page/>
                 </Routes></Router>
             }
             .into_any(),
@@ -235,6 +244,46 @@ enum Parents {
     Two,
 }
 
+/// A segment of [`Form::Pair`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// `StaticSegment(text)`.
+    Text(&'static str),
+    /// `ParamSegment(name)`.
+    Param(&'static str),
+}
+
+impl Part {
+    /// The segment that this value names.
+    fn segment(self) -> Arc<dyn PossibleRouteMatch + Send + Sync> {
+        match self {
+            Self::Text(text) => Arc::new(StaticSegment(text)),
+            Self::Param(name) => Arc::new(ParamSegment(name)),
+        }
+    }
+
+    /// The segment of a URL that this value takes.
+    fn url(self) -> &'static str {
+        match self {
+            Self::Text(text) => text,
+            Self::Param(_) => "v",
+        }
+    }
+}
+
+/// The forms of two segments after `/p` whose names are the same, are the
+/// same once written in a pattern, or are the name that the adapter gives a
+/// static text written as a parameter, and of two such static texts.
+fn pairs() -> Vec<Form> {
+    vec![
+        Form::Pair(Part::Param("id"), Part::Param("id")),
+        Form::Pair(Part::Param("a-b"), Part::Param("a_b")),
+        Form::Pair(Part::Param(""), Part::Param("_")),
+        Form::Pair(Part::Text("a%7Bb"), Part::Text("c%7Bd")),
+        Form::Pair(Part::Text("a%7Bb"), Part::Param("_")),
+    ]
+}
+
 /// Where [`Form::WildcardBefore`] holds the segment after its wildcard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Nesting {
@@ -309,6 +358,14 @@ fn urls(form: Form) -> Vec<(Url, String)> {
             (Url::Exact, format!("/{text}")),
             (Url::Sibling, format!("/{text}x")),
         ],
+        Form::Pair(first, second) => {
+            let (first, second) = (first.url(), second.url());
+            vec![
+                (Url::Exact, format!("/p/{first}/{second}")),
+                (Url::DeepTail, format!("/p/{first}/{second}/w")),
+                (Url::Sibling, format!("/q/{first}/{second}")),
+            ]
+        }
         Form::WildcardBefore(..) => {
             let mut paths = vec![String::new()];
             let mut urls = Vec::new();
@@ -555,6 +612,16 @@ lets_expect! {
             let form = Form::Wildcard("");
             to is_an_underscore_as_a_tail_match { equal(vec!["/p/{_}*".to_owned()]) }
         }
+        when the_route_has_two_parameters_whose_names_are_the_same_once_written {
+            let form = Form::Pair(Part::Param("a-b"), Part::Param("a_b"));
+            to adds_an_underscore_to_the_second_name { equal(vec!["/p/{a_b}/{a_b_}".to_owned()]) }
+        }
+        when the_route_has_two_static_texts_with_an_opening_brace {
+            let form = Form::Pair(Part::Text("a%7Bb"), Part::Text("c%7Bd"));
+            to names_the_second_regex_with_two_underscores {
+                equal(vec!["/p/{_:a\\x7Bb}/{__:c\\x7Bd}".to_owned()])
+            }
+        }
         when a_static_segment_with_text_follows_the_wildcard_of_the_route {
             let form = Form::WildcardBefore(After::Text, Nesting::OneRoute);
             to are_none { equal(Vec::<String>::new()) }
@@ -589,6 +656,10 @@ lets_expect! {
             let forms = names().into_iter().map(Form::Wildcard).collect::<Vec<_>>();
             to have_paths_that_ntex_router_reads { equal(Vec::<String>::new()) }
         }
+        when the_routes_have_two_segments_that_would_be_named_alike {
+            let forms = pairs();
+            to have_paths_that_ntex_router_reads { equal(Vec::<String>::new()) }
+        }
     }
 
     expect(mismatches(forms)) as the_urls_that_the_listings_of_a_route_serve {
@@ -618,6 +689,10 @@ lets_expect! {
         }
         when the_route_is_a_wildcard_at_the_root {
             let forms = vec![Form::RootWildcard];
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when the_route_has_two_segments_that_would_be_named_alike {
+            let forms = pairs();
             to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
         }
         when the_route_is_a_child_of_a_route_whose_path_ends_with_a_slash {

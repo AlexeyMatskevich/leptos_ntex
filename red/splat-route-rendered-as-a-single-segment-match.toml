@@ -5,5 +5,5 @@ fails = ["tests::unit_specs::expect_the_segment_kind_route_paths::when_the_segme
 
 [[edit]]
 file = "src/routes.rs"
-find = "    Piece::Dynamic(format!(\"{{{}}}*\", ntex_name(name)))\n"
-replace = "    Piece::Dynamic(format!(\"{{{}:.*}}\", ntex_name(name)))\n"
+find = "            Piece::Tail(name) => (ntex_name(name), \"}*\".to_owned()),\n"
+replace = "            Piece::Tail(name) => (ntex_name(name), \":.*}\".to_owned()),\n"

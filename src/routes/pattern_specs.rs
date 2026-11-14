@@ -331,6 +331,32 @@ lets_expect! {
             let segments = vec![s("a%7Bb"), s("c")];
             to match_the_text_with_a_regex { equal(owned(&["/{_:a\\x7Bb}/c"])) }
         }
+        when two_parameters_have_the_same_name {
+            let segments = vec![param("id"), param("id")];
+            to add_an_underscore_to_the_second_name { equal(owned(&["/{id}/{id_}"])) }
+        }
+        when the_names_of_two_parameters_are_the_same_once_written {
+            let segments = vec![param("a-b"), param("a_b")];
+            to add_an_underscore_to_the_second_name { equal(owned(&["/{a_b}/{a_b_}"])) }
+            when a_third_parameter_has_the_name_given_to_the_second {
+                let segments = vec![param("a-b"), param("a_b"), param("a_b_")];
+                to add_underscores_until_its_name_is_free { equal(owned(&["/{a_b}/{a_b_}/{a_b__}"])) }
+            }
+        }
+        when two_static_texts_hold_an_opening_brace {
+            let segments = vec![s("a%7Bb"), s("c%7Bd")];
+            to name_the_second_regex_with_two_underscores {
+                equal(owned(&["/{_:a\\x7Bb}/{__:c\\x7Bd}"]))
+            }
+        }
+        when a_parameter_named_with_an_underscore_follows_a_static_text_with_an_opening_brace {
+            let segments = vec![s("a%7Bb"), param("_")];
+            to add_an_underscore_to_the_name_of_the_parameter { equal(owned(&["/{_:a\\x7Bb}/{__}"])) }
+        }
+        when two_static_texts_are_not_utf8_once_percent_decoded {
+            let segments = vec![s("m%FE"), s("n%FF")];
+            to are_none { equal(Vec::<String>::new()) }
+        }
         when the_path_ends_with_a_wildcard {
             let segments = vec![s("files"), splat("any")];
             to are_a_tail_match_and_the_path_before_it { equal(owned(&["/files/{any}*", "/files"])) }
@@ -352,6 +378,12 @@ lets_expect! {
                     equal(owned(&["/a*/{rest}*", "/{_:a\\x2A}"]))
                 }
             }
+            when the_wildcard_is_named_as_a_regex_before_it {
+                let segments = vec![s("a%7Bb"), s("c*"), splat("_")];
+                to give_new_names_in_each_pattern_apart {
+                    equal(owned(&["/{_:a\\x7Bb}/c*/{__}*", "/{_:a\\x7Bb}/{__:c\\x2A}"]))
+                }
+            }
         }
         when a_slash_follows_the_wildcard {
             let segments = vec![s("files"), splat("rest"), s("/")];
@@ -369,6 +401,124 @@ lets_expect! {
             let segments = vec![s("files"), splat("a"), splat("b")];
             to are_the_first_as_a_tail_match_and_the_path_before_it { equal(owned(&["/files/{a}*", "/files"])) }
         }
+    }
+}
+
+/// The segments of the route paths of [`repeated_names`], each with the text
+/// that it takes in a request path: static texts with no part, one part and
+/// two parts that hold `{`, and one that ends with `*`; parameters whose
+/// names are written alike, or as the name of such a part; and wildcards.
+fn named_segments() -> Vec<(PathSegment, &'static str)> {
+    vec![
+        (s("a"), "a"),
+        (s("b%7Bc"), "b{c"),
+        (s("d%7Be/f%7Bg"), "d{e/f{g"),
+        (s("h*"), "h*"),
+        (param(""), "v"),
+        (param("_"), "v"),
+        (param("__"), "v"),
+        (param("a-b"), "v"),
+        (param("a_b"), "v"),
+        (param("a_b_"), "v"),
+        (splat(""), "v/w"),
+        (splat("a-b"), "v/w"),
+    ]
+}
+
+/// Each sequence of one to `length` segments of [`named_segments`].
+fn named_paths(length: usize) -> Vec<Vec<(PathSegment, &'static str)>> {
+    let mut paths = Vec::new();
+    let mut last = vec![Vec::new()];
+    for _ in 0..length {
+        last = last
+            .iter()
+            .flat_map(|path: &Vec<(PathSegment, &'static str)>| {
+                named_segments().into_iter().map(move |segment| {
+                    let mut longer = path.clone();
+                    longer.push(segment);
+                    longer
+                })
+            })
+            .collect();
+        paths.extend(last.iter().cloned());
+    }
+    paths
+}
+
+/// The request path of the texts of `segments` up to their first wildcard,
+/// that wildcard included.
+fn request_path(segments: &[(PathSegment, &'static str)]) -> String {
+    let end = segments
+        .iter()
+        .position(|(segment, _)| matches!(segment, PathSegment::Splat(_)))
+        .map_or(segments.len(), |at| at + 1);
+    let texts: Vec<&str> = segments[..end].iter().map(|(_, text)| *text).collect();
+    format!("/{}", texts.join("/"))
+}
+
+/// For each path of `paths` and each pattern of [`NtexPattern::patterns`] of
+/// [`NtexPattern::from_segments`] of it, the panic of `ResourceDef::new` on
+/// the pattern, or a router of that pattern alone that does not take the
+/// [`request_path`] of the segments of the pattern, or takes it with names
+/// that are not pairwise different; and each path that has no patterns for
+/// another reason than a segment after its wildcard. The segments of the
+/// alias are those before the wildcard.
+fn repeated_names(paths: Vec<Vec<(PathSegment, &'static str)>>) -> Vec<String> {
+    let mut found = Vec::new();
+    for path in paths {
+        let segments: Vec<PathSegment> = path.iter().map(|(segment, _)| segment.clone()).collect();
+        let pattern = match NtexPattern::from_segments(&segments) {
+            Ok(pattern) => pattern,
+            Err(NoListing::AfterWildcard) => continue,
+            Err(refused) => {
+                found.push(format!("{segments:?}: {refused}"));
+                continue;
+            }
+        };
+        let before = path
+            .iter()
+            .position(|(segment, _)| matches!(segment, PathSegment::Splat(_)))
+            .unwrap_or(path.len());
+        let requests = [request_path(&path), request_path(&path[..before])];
+        for (pattern, request) in pattern.patterns().into_iter().zip(requests) {
+            let read = crate::tests::support::panics::quiet(|| {
+                std::panic::catch_unwind(|| ntex::router::ResourceDef::new(pattern.as_str()))
+            });
+            let Ok(definition) = read else {
+                found.push(format!(
+                    "{segments:?}: ResourceDef::new panics on {pattern:?}"
+                ));
+                continue;
+            };
+            let mut router = ntex::router::Router::<()>::builder();
+            router.rdef(definition, ());
+            let router = router.build();
+            let mut matched = ntex::router::Path::new(request.as_str());
+            if router.recognize(&mut matched).is_none() {
+                found.push(format!(
+                    "{segments:?}: {pattern:?} does not take {request:?}"
+                ));
+                continue;
+            }
+            let names: Vec<&str> = matched.iter().map(|(name, _)| name).collect();
+            if !distinct(&names) {
+                found.push(format!(
+                    "{segments:?}: {pattern:?} gives the parameters {names:?}"
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// Whether the names of `names` are pairwise different.
+fn distinct(names: &[&str]) -> bool {
+    names.iter().collect::<HashSet<_>>().len() == names.len()
+}
+
+lets_expect! {
+    expect(repeated_names(named_paths(3))) as the_names_of_the_parameters_of_the_patterns_of_a_route_path {
+        to differ_from_each_other_in_each_pattern { equal(Vec::<String>::new()) }
     }
 }
 
@@ -1077,9 +1227,10 @@ fn probes(path: &str) -> Vec<String> {
 /// The path of a text is the text when it is empty or begins with `/`, and
 /// the text after a `/` otherwise. `Path<&str>` of ntex-router takes a
 /// probe as it is, without percent-decoding. The probe that is the path
-/// also disagrees when its match has a parameter not named `_`, or a number
-/// of parameters other than that of the parts that the `/` of the path
-/// divide it into and that hold `{`, or that end the path and end with `*`.
+/// also disagrees when its match has two parameters of the same name, a
+/// parameter whose name holds a character other than `_`, or a number of
+/// parameters other than that of the parts that the `/` of the path divide
+/// it into and that hold `{`, or that end the path and end with `*`.
 fn misread_literals(texts: Vec<String>) -> Vec<String> {
     texts
         .into_iter()
@@ -1115,7 +1266,7 @@ fn misread_literals(texts: Vec<String>) -> Vec<String> {
                     let names: Vec<&str> = matched.iter().map(|(name, _)| name).collect();
                     if taken
                         && probe == path
-                        && (names.len() != parameters || names.iter().any(|name| *name != "_"))
+                        && (names.len() != parameters || !underscores_apart(&names))
                     {
                         return Some(format!(
                             "{text:?} {probe:?}: {patterns:?} gives the parameters {names:?}"
@@ -1127,6 +1278,12 @@ fn misread_literals(texts: Vec<String>) -> Vec<String> {
                 .collect()
         })
         .collect()
+}
+
+/// Whether the names of `names` are pairwise different and each is made of
+/// `_` alone.
+fn underscores_apart(names: &[&str]) -> bool {
+    distinct(names) && names.iter().all(|name| name.chars().all(|c| c == '_'))
 }
 
 lets_expect! {
@@ -1155,7 +1312,7 @@ lets_expect! {
             let texts = owned(&[
                 "", "/", "//", "/a//b", "/a//", "/{", "/}", "/{}", "/{a}", "/{a}*", "/{a:.*}",
                 "/*", "/a*", "/a.c*", "/{{", "/x{y}z*",
-                "/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{",
+                "/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{/a{", "/a{/b*", "/x{/y{/z*",
             ]);
             to are_none { equal(Vec::<String>::new()) }
         }
@@ -1339,8 +1496,9 @@ fn octet_texts(place: Place, octets: Octets) -> Vec<Encoded> {
 /// For each case of `cases`, the panic of `ResourceDef::new` of ntex-router
 /// on the patterns of [`NtexPattern::literal`] of its text, or each request
 /// path of the case at which a router of those patterns alone, reading the
-/// path as the `Uri` of a request, disagrees with the case, takes it with a
-/// parameter not named `_`, or that `Uri` does not parse.
+/// path as the `Uri` of a request, disagrees with the case, takes it with
+/// two parameters of the same name or a parameter whose name holds a
+/// character other than `_`, or that `Uri` does not parse.
 fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
     cases
         .into_iter()
@@ -1372,7 +1530,7 @@ fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
                     let mut matched = ntex::router::Path::new(uri);
                     let taken = router.recognize(&mut matched).is_some();
                     let names: Vec<&str> = matched.iter().map(|(name, _)| name).collect();
-                    if taken && names.iter().any(|name| *name != "_") {
+                    if taken && !underscores_apart(&names) {
                         return Some(format!(
                             "{text:?} {probe:?}: {patterns:?} gives the parameters {names:?}"
                         ));
@@ -1538,6 +1696,22 @@ lets_expect! {
             let paths: Vec<&str> = vec!["/api/n%FF", "/api/m%FE"];
             to are_one_route_at_the_path_first_in_byte_order {
                 equal(vec![literal_route("/api/{_:$x}", "/api/m%FE", &["/api/n%FF"])])
+            }
+        }
+        when a_path_has_two_parts_that_are_not_utf8_after_percent_decoding {
+            let paths: Vec<&str> = vec!["/api/m%FE/n%FF"];
+            to are_a_route_whose_parameters_have_different_names {
+                equal(vec![literal_route("/api/{_:$x}/{__:$x}", "/api/m%FE/n%FF", &[])])
+            }
+        }
+        when a_path_has_two_parts_that_hold_an_opening_brace {
+            let paths: Vec<&str> = vec!["/api/two{a}/more{b}"];
+            to are_a_route_whose_parameters_have_different_names {
+                equal(vec![literal_route(
+                    "/api/{_:two\\x7Ba\\x7D}/{__:more\\x7Bb\\x7D}",
+                    "/api/two{a}/more{b}",
+                    &[],
+                )])
             }
         }
         when the_same_path_comes_twice {

@@ -339,6 +339,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose binding failed no longer had the generator.
   Migration: write `policy.configure_generator(&generator)?;` in place of
   `let generator = generator.with_static_policy(policy)?;`.
+- Write the path of the listing of a route with a name in each parameter
+  that no parameter before it in the path has, as the rustdoc of
+  `NtexRouteListing::path` gives: the listing of the route `/:id/:id` is
+  `/{id}/{id_}`. In 0.8.0, it was `/{id}/{id}`.
+  Migration: name an excluded route as `NtexRouteListing::path` returns it.
 
 ### Security
 
