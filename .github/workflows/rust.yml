@@ -340,8 +340,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
           # The stable release that formatting, clippy and rustdoc run on. A
-          # newer release is taken by a commit that changes this value.
-          toolchain: "1.92.0"
+          # newer release is taken by a commit that changes this value and
+          # flake.nix.
+          toolchain: "1.100.0"
           components: rustfmt, clippy
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

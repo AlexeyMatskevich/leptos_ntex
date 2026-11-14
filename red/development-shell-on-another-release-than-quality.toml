@@ -1,0 +1,9 @@
+about = "the development shell of flake.nix runs on another stable release than job `quality` of the CI workflow"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
+
+[[edit]]
+file = "flake.nix"
+find = "            (rust-bin.stable.\"1.100.0\".default.override {\n"
+replace = "            (rust-bin.stable.\"1.99.1\".default.override {\n"

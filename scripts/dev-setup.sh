@@ -2,7 +2,7 @@
 # Development environment setup script
 # Called automatically by nix develop shellHook
 
-export PATH="$HOME/.cargo/bin:$(pwd)/scripts:$PATH"
+export PATH="$(pwd)/scripts:$PATH:$HOME/.cargo/bin"
 
 ra_info="$(which rust-analyzer):$(rust-analyzer --version 2>/dev/null || echo 'unknown')"
 nixd_info="$(which nixd):$(nixd --version 2>/dev/null || echo 'unknown')"

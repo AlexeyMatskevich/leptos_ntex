@@ -708,7 +708,9 @@ fn scalar(value: &Yaml) -> bool {
 }
 
 /// One line for each configuration that the manifest under `root` declares
-/// and the workflows under it ([`workflows`]) do not run as declared:
+/// and the workflows under it ([`workflows`]) do not run as declared, and for
+/// a `flake.nix` that does not select the release of job [`PINNED_JOB`] for
+/// its development shell:
 ///
 /// - the `strategy.matrix` of job `test` of [`TEST_WORKFLOW`] is the product
 ///   of its axes, each value a non-empty list of scalars, and its axis
@@ -725,7 +727,10 @@ fn scalar(value: &Yaml) -> bool {
 ///   and there is at least one; any other value under a key `toolchain`, at
 ///   any depth ([`values_under`]), is that `rust-version` with `.0`,
 ///   `stable`, or `${{ matrix.toolchain }}` of a job whose matrix lists
-///   toolchains.
+///   toolchains;
+/// - `flake.nix` holds the text `rust-bin.` once, as `rust-bin.stable."<V>".`
+///   for each value `<V>` that the previous rule admits in job [`PINNED_JOB`];
+///   a `flake.nix` that is not read is a line.
 ///
 /// Written for a `rust-version` of the form `MAJOR.MINOR` and at most 16
 /// features; otherwise, the one line that names the assumption.
@@ -909,6 +914,7 @@ fn unexecuted_declarations(root: &Path) -> Vec<String> {
     }
 
     let minimum = Version::parse(&toolchain).expect("the toolchain was read as a version");
+    let mut pinned_releases = Vec::new();
     for workflow in &workflows {
         // Each value with whether `${{ matrix.toolchain }}` may stand there
         // (in a job whose matrix lists toolchains, outside its `strategy`)
@@ -948,12 +954,13 @@ fn unexecuted_declarations(root: &Path) -> Vec<String> {
                     .is_some_and(|version| {
                         version.pre.is_empty() && version.build.is_empty() && version >= minimum
                     });
-                if !allowed {
-                    problems.push(format!(
+                match value.as_str() {
+                    Some(release) if allowed => pinned_releases.push(release.to_string()),
+                    _ => problems.push(format!(
                         "{}: {at} is {value:?}; job `{PINNED_JOB}` runs on a pinned stable \
                          release, written as a full version not below {toolchain}",
                         workflow.path
-                    ));
+                    )),
                 }
                 continue;
             }
@@ -982,7 +989,113 @@ fn unexecuted_declarations(root: &Path) -> Vec<String> {
             ));
         }
     }
+
+    match std::fs::read_to_string(root.join("flake.nix")) {
+        Err(error) => problems.push(format!(
+            "flake.nix: not read ({error}); the development shell takes its toolchain there"
+        )),
+        Ok(text) => {
+            for release in &pinned_releases {
+                let selection = format!("rust-bin.stable.\"{release}\".");
+                if text.matches("rust-bin.").count() != 1 || text.matches(&selection).count() != 1 {
+                    problems.push(format!(
+                        "flake.nix: the development shell takes its toolchain once, as \
+                         rust-bin.stable.\"{release}\", the release of job `{PINNED_JOB}` of \
+                         {TEST_WORKFLOW}"
+                    ));
+                }
+            }
+        }
+    }
     problems
+}
+
+/// One line for each entry that the shell hook of the `flake.nix` under
+/// `root` puts ahead of the inherited `PATH` outside the directory it runs
+/// in, where `scripts` links to that of `root`, and for a hook that drops
+/// that `PATH` or fails; the hook runs in bash with another `HOME`.
+///
+/// Written for one hook, `shellHook = '' … '';`, without `${` or `''` in its
+/// text; otherwise, the one line that names the assumption.
+fn shell_hook_problems(root: &Path) -> Vec<String> {
+    let text = match std::fs::read_to_string(root.join("flake.nix")) {
+        Ok(text) => text,
+        Err(error) => {
+            return vec![format!(
+                "flake.nix: not read ({error}); the development shell runs its shell hook there"
+            )];
+        }
+    };
+    let hook = match text.split_once("shellHook = ''") {
+        Some((_, rest)) if text.matches("shellHook").count() == 1 => rest
+            .split_once("'';")
+            .map(|(hook, _)| hook)
+            .filter(|hook| !hook.contains("${") && !hook.contains("''")),
+        _ => None,
+    };
+    let Some(hook) = hook else {
+        return vec![
+            "flake.nix: the rule assumes one shell hook, shellHook = '' … '';, without ${ or '' \
+             in its text; revisit it for this flake.nix"
+                .to_string(),
+        ];
+    };
+    let scratch = Scratch::new();
+    let tree = scratch.0.join("tree");
+    let home = scratch.0.join("home");
+    std::fs::create_dir_all(&tree).expect("create the working directory of the hook");
+    std::fs::create_dir_all(&home).expect("create the home of the hook");
+    let tree = std::fs::canonicalize(&tree).expect("canonicalize the working directory");
+    link_to_directory(&root.join("scripts"), &tree.join("scripts"));
+    let output = match Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            "printf '%s\\n' \"$PATH\"\n{hook}\nprintf '\\n%s\\n' \"$PATH\""
+        ))
+        .current_dir(&tree)
+        .env("PWD", &tree)
+        .env("HOME", &home)
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => {
+            return vec![format!(
+                "flake.nix: bash does not run the shell hook ({error})"
+            )];
+        }
+    };
+    if !output.status.success() {
+        return vec![format!(
+            "flake.nix: the shell hook fails in bash ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )];
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let path = stdout.lines().next().unwrap_or_default();
+    let after = stdout.lines().last().unwrap_or_default();
+    let Some(start) = after.find(path) else {
+        return vec![
+            "flake.nix: the shell hook drops the PATH of the development shell, where its \
+             toolchain is"
+                .to_string(),
+        ];
+    };
+    let home = home.to_string_lossy();
+    after[..start]
+        .split(':')
+        .filter(|entry| !entry.is_empty() && !Path::new(entry).starts_with(&tree))
+        .map(|entry| {
+            let entry = match entry.strip_prefix(home.as_ref()) {
+                Some(rest) => format!("$HOME{rest}"),
+                None => entry.to_string(),
+            };
+            format!(
+                "flake.nix: the shell hook puts {entry} ahead of the PATH of the development \
+                 shell, where its toolchain is"
+            )
+        })
+        .collect()
 }
 
 /// Whether `reference` names an action by a full commit SHA:
@@ -1160,6 +1273,21 @@ fn strings(values: &[&str]) -> Vec<String> {
 /// A directory under the system temporary directory, removed when dropped.
 struct Scratch(PathBuf);
 
+impl Scratch {
+    /// An empty directory that no other `Scratch` of this process names.
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "source_claims_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )));
+        let _ = std::fs::remove_dir_all(&scratch.0);
+        std::fs::create_dir_all(&scratch.0).expect("create the scratch directory");
+        scratch
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -1169,14 +1297,7 @@ impl Drop for Scratch {
 /// A git repository with the files `tracked` in its index and the files
 /// `untracked` only on disk.
 fn repository_with(tracked: &[(&str, &str)], untracked: &[(&str, &str)]) -> Scratch {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "source_claims_{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )));
-    let _ = std::fs::remove_dir_all(&scratch.0);
-    std::fs::create_dir_all(&scratch.0).expect("create the scratch directory");
+    let scratch = Scratch::new();
     for (name, contents) in tracked.iter().chain(untracked) {
         let file = scratch.0.join(name);
         std::fs::create_dir_all(file.parent().expect("a file in a directory"))
@@ -1215,6 +1336,37 @@ enum AfterStaging {
     ReplacedByADirectory,
     ReplacedByALinkToNothing,
     RewrittenWithBytesThatAreNotUtf8,
+}
+
+/// Makes `link` a symbolic link to the directory `target`.
+#[cfg(unix)]
+fn link_to_directory(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("create the link");
+}
+
+/// Makes `link` a symbolic link to the directory `target`.
+#[cfg(windows)]
+fn link_to_directory(target: &Path, link: &Path) {
+    std::os::windows::fs::symlink_dir(target, link).expect("create the link");
+}
+
+/// A `flake.nix` with a `shellHook` for each of `hooks`.
+fn flake_with_hooks(hooks: &[&str]) -> String {
+    let hooks: String = hooks
+        .iter()
+        .map(|hook| format!("  shellHook = ''\n    {hook}\n  '';\n"))
+        .collect();
+    format!("{{\n{hooks}}}\n")
+}
+
+/// The lines of [`shell_hook_problems`] for a directory whose `flake.nix`
+/// is `flake`, or that has none.
+fn shell_hook_problems_of(flake: Option<&str>) -> Vec<String> {
+    let directory = Scratch::new();
+    if let Some(flake) = flake {
+        std::fs::write(directory.0.join("flake.nix"), flake).expect("write the flake");
+    }
+    shell_hook_problems(&directory.0)
 }
 
 /// Makes `link` a symbolic link to a path that does not exist.
@@ -1286,6 +1438,74 @@ lets_expect! {
 
     expect(unexecuted_declarations(root())) as the_test_matrix {
         to runs_every_declared_configuration { equal(Vec::<String>::new()) }
+    }
+
+    expect(shell_hook_problems(root())) as the_shell_hook_of_the_development_shell {
+        to puts_only_the_tree_ahead_of_the_toolchain { equal(Vec::<String>::new()) }
+    }
+
+    expect(shell_hook_problems_of(Some(&flake_with_hooks(hooks)))) as a_shell_hook {
+        let hooks = &["export PATH=\"$(pwd)/scripts:$PATH\""];
+        to admits_its_working_directory_ahead_of_the_path { equal(Vec::<String>::new()) }
+
+        when it_puts_a_directory_of_the_home_ahead_of_the_path {
+            let hooks = &["export PATH=\"$HOME/.cargo/bin:$PATH\""];
+            to names_that_directory {
+                equal(strings(&["flake.nix: the shell hook puts $HOME/.cargo/bin ahead of the PATH of the development shell, where its toolchain is"]))
+            }
+        }
+        when it_puts_a_directory_outside_the_home_ahead_of_the_path {
+            let hooks = &["export PATH=\"/opt/bin:$(pwd)/scripts:$PATH\""];
+            to names_that_directory {
+                equal(strings(&["flake.nix: the shell hook puts /opt/bin ahead of the PATH of the development shell, where its toolchain is"]))
+            }
+        }
+        when it_puts_a_directory_of_the_home_after_the_path {
+            let hooks = &["export PATH=\"$PATH:$HOME/.cargo/bin\""];
+            to admits_it { equal(Vec::<String>::new()) }
+        }
+        when it_drops_the_path {
+            let hooks = &["export PATH=\"$(pwd)/scripts\""];
+            to says_so {
+                equal(strings(&["flake.nix: the shell hook drops the PATH of the development shell, where its toolchain is"]))
+            }
+        }
+        when it_fails {
+            let hooks = &["echo broken >&2; exit 3"];
+            to names_its_exit_status_and_its_error {
+                equal(strings(&["flake.nix: the shell hook fails in bash (exit status: 3): broken"]))
+            }
+        }
+        when it_interpolates_a_nix_expression {
+            let hooks = &["echo ${pkgs.hello}"];
+            to names_the_assumption {
+                equal(strings(&["flake.nix: the rule assumes one shell hook, shellHook = '' … '';, without ${ or '' in its text; revisit it for this flake.nix"]))
+            }
+        }
+        when it_escapes_a_character_for_nix {
+            let hooks = &["echo ''$HOME"];
+            to names_the_assumption {
+                equal(strings(&["flake.nix: the rule assumes one shell hook, shellHook = '' … '';, without ${ or '' in its text; revisit it for this flake.nix"]))
+            }
+        }
+        when the_flake_has_no_hook {
+            let hooks: &[&str] = &[];
+            to names_the_assumption {
+                equal(strings(&["flake.nix: the rule assumes one shell hook, shellHook = '' … '';, without ${ or '' in its text; revisit it for this flake.nix"]))
+            }
+        }
+        when the_flake_has_two_hooks {
+            let hooks = &["export PATH=\"$(pwd)/scripts:$PATH\""; 2];
+            to names_the_assumption {
+                equal(strings(&["flake.nix: the rule assumes one shell hook, shellHook = '' … '';, without ${ or '' in its text; revisit it for this flake.nix"]))
+            }
+        }
+    }
+
+    expect(shell_hook_problems_of(None)) as a_directory_without_a_flake {
+        to says_it_is_not_read {
+            equal(strings(&["flake.nix: not read (No such file or directory (os error 2)); the development shell runs its shell hook there"]))
+        }
     }
 
     expect(workflow_problems(root())) as the_workflows {

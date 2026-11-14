@@ -23,7 +23,9 @@
             git
             taplo
             rbw
-            (rust-bin.beta.latest.default.override {
+            # The release that job quality of .github/workflows/rust.yml pins; a
+            # newer release is taken by a commit that changes both.
+            (rust-bin.stable."1.100.0".default.override {
               extensions = [ "rust-analyzer" "rust-src" ];
             })
 

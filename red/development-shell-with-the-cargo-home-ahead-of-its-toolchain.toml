@@ -1,0 +1,9 @@
+about = "the shell hook of the development shell puts $HOME/.cargo/bin ahead of the toolchain that flake.nix selects"
+spec = "tests/source_claims.rs"
+target = "source_claims"
+fails = ["expect_the_shell_hook_of_the_development_shell::to_puts_only_the_tree_ahead_of_the_toolchain"]
+
+[[edit]]
+file = "scripts/dev-setup.sh"
+find = "export PATH=\"$(pwd)/scripts:$PATH:$HOME/.cargo/bin\"\n"
+replace = "export PATH=\"$HOME/.cargo/bin:$(pwd)/scripts:$PATH\"\n"
