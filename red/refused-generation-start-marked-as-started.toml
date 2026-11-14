@@ -1,4 +1,4 @@
-about = "PolicyState::start marks generation into the site root as started before the lease of generation without a policy is refused, so the runtime cannot bind the policy that was being installed"
+about = "PolicyState::start leaves generation into the site root marked as started when the lease of generation without a policy is refused, so the runtime cannot bind the policy that was being installed"
 spec = "src/static_routes/policy_specs.rs"
 target = "lib"
 fails = [
@@ -22,5 +22,5 @@ fails = [
 
 [[edit]]
 file = "src/static_routes/policy.rs"
-find = "        if binding.started.is_none() {\n            binding.started = Some(match binding.policy {\n"
-replace = "        if binding.started.is_none() {\n            binding.started = Some(Started::Bound);\n            binding.started = Some(match binding.policy {\n"
+find = "            Entry::Vacant(entry) => entry.insert(RootState::Unmanaged(UnmanagedLease::take(root)?)),\n"
+replace = "            Entry::Vacant(entry) => match UnmanagedLease::take(root) {\n                Ok(lease) => entry.insert(RootState::Unmanaged(lease)),\n                Err(refusal) => {\n                    root_uses().entry(root.clone()).or_default().unmanaged += 1;\n                    entry.insert(RootState::Unmanaged(UnmanagedLease(root.clone())));\n                    return Err(refusal);\n                }\n            },\n"

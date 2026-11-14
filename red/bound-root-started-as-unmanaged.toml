@@ -1,0 +1,18 @@
+about = "PolicyState::start records a site root that has a bound policy as started without one, so a later binding of a handle of that root is refused as late"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::to_keeps_the_binding",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::when_it_goes_through_the_generator::to_keeps_the_binding",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::when_another_handle_is_supplied::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::expect_static_policy_binding::when_the_root_has_started_generating_under_the_handle::when_another_handle_is_supplied::when_it_goes_through_the_generator::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::start::expect_a_binding_after_the_generation::when_the_handle_that_governs_the_root_is_bound_again::to_succeeds",
+    "static_routes::policy::specs::start::expect_a_binding_after_the_generation::when_the_handle_that_governs_the_root_is_bound_again::when_it_goes_through_the_generator::to_succeeds",
+    "static_routes::policy::specs::start::expect_a_binding_after_the_generation::when_another_handle_is_bound::to_is_refused_as_conflicting",
+    "static_routes::policy::specs::start::expect_a_binding_after_the_generation::when_another_handle_is_bound::when_it_goes_through_the_generator::to_is_refused_as_conflicting",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "            Entry::Occupied(entry) => entry.into_mut(),\n"
+replace = "            Entry::Occupied(mut entry) => {\n                if let RootState::Bound(policy) = entry.get() {\n                    let policy = policy.clone();\n                    entry.insert(RootState::Unmanaged(UnmanagedLease::take(root)?));\n                    return Ok(Some(policy));\n                }\n                entry.into_mut()\n            }\n"

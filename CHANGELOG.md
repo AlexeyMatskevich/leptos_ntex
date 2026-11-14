@@ -1679,6 +1679,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handlers and with the `406` of `file_and_error_handler_with_context`. The
   section "Header fields" of the rustdoc of `ResponseOptions` gives which of
   these responses take the other fields set there.
+- Return `Ok` from `StaticRoutePolicy::configure_routes` and
+  `StaticRoutePolicy::configure_generator` for the handle that is bound for
+  the site root, and `StaticPolicyError::ConflictingPolicy` for another
+  handle, also after the runtime has started generating into that root; the
+  rustdoc of `configure_routes` gives the outcomes. In 0.8.0,
+  `configure_routes` and `StaticRouteGenerator::with_static_policy` returned
+  `StaticPolicyError::AlreadyStarted` for both handles once the runtime had
+  started generating into the root.
 
 ### Removed
 

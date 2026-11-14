@@ -250,13 +250,23 @@ fn poisoned_pool() -> Result<(bool, u64), String> {
     .map_err(|_| "the pool panicked".to_owned())
 }
 
+/// What the runtime holds for the site root when a handle is bound. A root
+/// without a bound handle has no mode with another handle: there, every
+/// handle of the root meets the same state.
 #[cfg(all(test, unix))]
 #[derive(Clone, Copy)]
 enum Binding {
     Initial,
     Repeated,
     Conflict,
+    /// The handle is bound, generation into the root started, and the same
+    /// handle is supplied.
     Started,
+    /// The handle is bound, generation into the root started, and another
+    /// handle is supplied.
+    StartedWithAnotherHandle,
+    /// Generation into the root started without a policy.
+    StartedWithoutAPolicy,
     OtherRoot,
 }
 /// The side of a route list call that a binding goes through.
@@ -307,12 +317,15 @@ fn binding(mode: Binding, through: Through) -> (bool, bool) {
                     &crate::fs_boundary::SiteRoot::existing(&elsewhere).unwrap(),
                 ))
                 .unwrap();
-        } else if !matches!(mode, Binding::Initial) {
+        } else if !matches!(mode, Binding::Initial | Binding::StartedWithoutAPolicy) {
             policy
                 .configure_routes(std::slice::from_ref(&listing))
                 .unwrap();
         }
-        if matches!(mode, Binding::Started) {
+        if matches!(
+            mode,
+            Binding::Started | Binding::StartedWithAnotherHandle | Binding::StartedWithoutAPolicy
+        ) {
             listing
                 .runtime
                 .policy
@@ -323,7 +336,7 @@ fn binding(mode: Binding, through: Through) -> (bool, bool) {
                 ))
                 .unwrap();
         }
-        let supplied = if matches!(mode, Binding::Conflict) {
+        let supplied = if matches!(mode, Binding::Conflict | Binding::StartedWithAnotherHandle) {
             &other
         } else {
             &policy
@@ -349,9 +362,15 @@ fn binding(mode: Binding, through: Through) -> (bool, bool) {
             ));
         let preserved = bound.is_some_and(|bound| Arc::ptr_eq(&bound.0, &policy.0));
         let expected = match mode {
-            Binding::Initial | Binding::Repeated | Binding::OtherRoot => result.is_ok(),
-            Binding::Conflict => matches!(result, Err(StaticPolicyError::ConflictingPolicy)),
-            Binding::Started => matches!(result, Err(StaticPolicyError::AlreadyStarted)),
+            Binding::Initial | Binding::Repeated | Binding::Started | Binding::OtherRoot => {
+                result.is_ok()
+            }
+            Binding::Conflict | Binding::StartedWithAnotherHandle => {
+                matches!(result, Err(StaticPolicyError::ConflictingPolicy))
+            }
+            Binding::StartedWithoutAPolicy => {
+                matches!(result, Err(StaticPolicyError::AlreadyStarted))
+            }
         };
         (expected, preserved)
     })
@@ -593,12 +612,28 @@ lets_expect! {
                 to refuses_and_preserves_the_original { equal((true, true)) }
             }
         }
-        when the_runtime_has_started {
+        when the_root_has_started_generating_under_the_handle {
             let mode = Binding::Started;
-            to refuses_late_configuration { equal((true, true)) }
+            to keeps_the_binding { equal((true, true)) }
             when it_goes_through_the_generator {
                 let through = Through::Generator;
-                to refuses_late_configuration { equal((true, true)) }
+                to keeps_the_binding { equal((true, true)) }
+            }
+            when another_handle_is_supplied {
+                let mode = Binding::StartedWithAnotherHandle;
+                to refuses_and_preserves_the_original { equal((true, true)) }
+                when it_goes_through_the_generator {
+                    let through = Through::Generator;
+                    to refuses_and_preserves_the_original { equal((true, true)) }
+                }
+            }
+        }
+        when the_root_has_started_generating_without_a_policy {
+            let mode = Binding::StartedWithoutAPolicy;
+            to refuses_late_configuration_and_binds_nothing { equal((true, false)) }
+            when it_goes_through_the_generator {
+                let through = Through::Generator;
+                to refuses_late_configuration_and_binds_nothing { equal((true, false)) }
             }
         }
         when the_runtime_already_serves_another_managed_root {
@@ -1559,6 +1594,60 @@ mod start {
         }
     }
 
+    /// The handle that is bound again after the generation.
+    #[derive(Clone, Copy, Debug)]
+    enum Rebound {
+        /// The handle bound before the generation.
+        TheSameHandle,
+        /// Another handle of the same site root.
+        AnotherHandle,
+    }
+
+    /// Binds a handle with the default limits through the listings of a
+    /// route list call, generates with the generator of the call, then binds
+    /// the handle that `handle` names through `through`.
+    async fn rebinding_after_the_generation(handle: Rebound, through: Through) -> Start {
+        let root = crate::tests::temp_site_root("static_generation_rebinding");
+        let first =
+            StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
+                .await
+                .unwrap();
+        let other =
+            StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
+                .await
+                .unwrap();
+        let renders = Arc::new(AtomicUsize::new(0));
+        let (routes, generator) = crate::generate_route_list_with_ssg(app(renders.clone()));
+        first.configure_routes(&routes).unwrap();
+        // The generator is consumed by the generation; a generator of the
+        // same runtime stands for it in the later binding.
+        let later = crate::StaticRouteGenerator::with_runtime(
+            &leptos_router::RouteList::default(),
+            || (),
+            crate::environment::AppContext::new(|| {}),
+            routes[0].runtime.clone(),
+        );
+        renders.store(0, Ordering::SeqCst);
+        let generated = generator
+            .try_generate(&options(&root))
+            .await
+            .map(|report| report.completed)
+            .map_err(|error| error.failures()[0].1.to_string());
+        let supplied = match handle {
+            Rebound::TheSameHandle => &first,
+            Rebound::AnotherHandle => &other,
+        };
+        let bound = match through {
+            Through::Generator => supplied.configure_generator(&later),
+            Through::Listing => supplied.configure_routes(&routes),
+        };
+        Start {
+            generated,
+            bound: Some(bound.map_err(|error| error.to_string())),
+            renders: renders.load(Ordering::SeqCst),
+        }
+    }
+
     const NO_RENDER: &str = "static renders capacity exhausted (limit 0)";
     const STARTED: &str = "static runtime has already started";
     const CONFLICTING: &str = "static runtime already has a different policy";
@@ -1578,6 +1667,16 @@ mod start {
             generated: Err(NO_RENDER.to_owned()),
             bound: Some(Err(CONFLICTING.to_owned())),
             renders: 0,
+        }
+    }
+
+    /// The generation under the handle bound first, and the outcome of the
+    /// binding after it.
+    fn generated_then_bound(bound: Result<(), String>) -> Start {
+        Start {
+            generated: Ok(1),
+            bound: Some(bound),
+            renders: 1,
         }
     }
 
@@ -1686,6 +1785,28 @@ mod start {
             when it_is_refused_through_the_listings {
                 let through = Through::Listing;
                 to is_governed_by_the_handle_bound_before { equal(governed_after_the_refusal()) }
+            }
+        }
+    }
+
+    lets_expect! {
+        expect(crate::tests::run_ntex(rebinding_after_the_generation(handle, through))) as a_binding_after_the_generation {
+            let through = Through::Listing;
+            when the_handle_that_governs_the_root_is_bound_again {
+                let handle = Rebound::TheSameHandle;
+                to succeeds { equal(generated_then_bound(Ok(()))) }
+                when it_goes_through_the_generator {
+                    let through = Through::Generator;
+                    to succeeds { equal(generated_then_bound(Ok(()))) }
+                }
+            }
+            when another_handle_is_bound {
+                let handle = Rebound::AnotherHandle;
+                to is_refused_as_conflicting { equal(generated_then_bound(Err(CONFLICTING.to_owned()))) }
+                when it_goes_through_the_generator {
+                    let through = Through::Generator;
+                    to is_refused_as_conflicting { equal(generated_then_bound(Err(CONFLICTING.to_owned()))) }
+                }
             }
         }
     }

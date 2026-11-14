@@ -6,7 +6,7 @@ use crate::request::RequestAccessError;
 use futures::task::AtomicWaker;
 use or_poisoned::OrPoisoned;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     fmt, io,
     path::Path,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
@@ -111,7 +111,7 @@ pub enum StaticPolicyError {
         /// Configured maximum for this resource.
         limit: u64,
     },
-    /// A runtime has already registered handlers or started generation.
+    /// A runtime has started generating into the site root without a policy.
     AlreadyStarted,
     /// A runtime is already bound to a different handle.
     ConflictingPolicy,
@@ -312,10 +312,13 @@ impl StaticRoutePolicy {
         })))
     }
 
-    /// Binds this policy for its site root on every runtime behind `routes`.
-    /// Repeating the same handle succeeds; binding after that root has started
-    /// generating, or while another handle governs it, fails without changing
-    /// any runtime.
+    /// Binds this policy for its site root on every runtime behind `routes`,
+    /// or on none of them when one refuses it. A runtime where another handle
+    /// is bound for that root refuses with
+    /// [`StaticPolicyError::ConflictingPolicy`], and a runtime that started
+    /// generating into that root without a policy refuses with
+    /// [`StaticPolicyError::AlreadyStarted`]; the handle that is bound is not
+    /// refused, also after the runtime has started generating into the root.
     pub fn configure_routes(
         &self,
         routes: &[crate::routes::NtexRouteListing],
@@ -470,7 +473,7 @@ fn end_use_in(
 }
 
 /// A runtime started generating into the site root of its key without a
-/// policy. The binding of that runtime for the root holds it, so it ends
+/// policy. The entry of that runtime for the root holds it, so it ends
 /// when the runtime is dropped.
 #[derive(Debug)]
 struct UnmanagedLease(RootKey);
@@ -568,68 +571,59 @@ impl Drop for InstallLease {
     }
 }
 
-/// Policy bindings of one runtime, keyed by the [`RootKey`] of the site root
-/// they govern. Roots are the natural identity of static work: two
-/// applications or tests that share a runtime but publish into different
-/// roots never observe each other's bindings or start state.
+/// What one runtime holds for the site roots it has an entry for, keyed by
+/// the [`RootKey`] of the root: the policy bound for the root, or the lease
+/// of generation into it without a policy. Two applications or tests that
+/// share a runtime but publish into different roots never observe each
+/// other's entries.
 #[derive(Debug, Default)]
 pub(super) struct PolicyState {
-    bindings: std::collections::HashMap<RootKey, Binding>,
-}
-#[derive(Debug, Default)]
-struct Binding {
-    policy: Option<StaticRoutePolicy>,
-    started: Option<Started>,
+    roots: HashMap<RootKey, RootState>,
 }
 
-/// How a runtime started generating into a site root.
+/// What a runtime holds for a site root that it has an entry for.
 #[derive(Debug)]
-enum Started {
-    /// With the policy bound for the root.
-    Bound,
-    /// Without a policy.
+enum RootState {
+    /// The policy bound for the root.
+    Bound(StaticRoutePolicy),
+    /// The runtime started generating into the root without a policy.
     Unmanaged(#[allow(dead_code, reason = "held for its drop")] UnmanagedLease),
 }
 impl PolicyState {
     fn check(&self, policy: &StaticRoutePolicy) -> Result<(), StaticPolicyError> {
-        let Some(binding) = self.bindings.get(&policy.key()) else {
-            return Ok(());
-        };
-        if binding.started.is_some() {
-            return Err(StaticPolicyError::AlreadyStarted);
+        match self.roots.get(&policy.key()) {
+            None => Ok(()),
+            Some(RootState::Bound(current)) if Arc::ptr_eq(&current.0, &policy.0) => Ok(()),
+            Some(RootState::Bound(_)) => Err(StaticPolicyError::ConflictingPolicy),
+            Some(RootState::Unmanaged(_)) => Err(StaticPolicyError::AlreadyStarted),
         }
-        if binding
-            .policy
-            .as_ref()
-            .is_some_and(|current| !Arc::ptr_eq(&current.0, &policy.0))
-        {
-            return Err(StaticPolicyError::ConflictingPolicy);
-        }
-        Ok(())
     }
     fn bind(&mut self, policy: &StaticRoutePolicy) {
-        self.bindings.entry(policy.key()).or_default().policy = Some(policy.clone());
+        self.roots
+            .insert(policy.key(), RootState::Bound(policy.clone()));
     }
-    /// Marks generation into the site root of `root` as started and returns
-    /// the policy bound for it. The first start without a policy takes the
-    /// [`UnmanagedLease`] of `root`; when that is refused, generation is not
-    /// marked as started and the error is the refusal.
+    /// The policy bound for the site root of `root`, for generation into it.
+    /// For a root without an entry, takes the [`UnmanagedLease`] of `root`;
+    /// when that is refused, the error is the refusal and no entry is left.
     pub(super) fn start(
         &mut self,
         root: &RootKey,
     ) -> Result<Option<StaticRoutePolicy>, StaticPolicyError> {
-        let binding = self.bindings.entry(root.clone()).or_default();
-        if binding.started.is_none() {
-            binding.started = Some(match binding.policy {
-                Some(_) => Started::Bound,
-                None => Started::Unmanaged(UnmanagedLease::take(root)?),
-            });
-        }
-        Ok(binding.policy.clone())
+        let state = match self.roots.entry(root.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(RootState::Unmanaged(UnmanagedLease::take(root)?)),
+        };
+        Ok(match state {
+            RootState::Bound(policy) => Some(policy.clone()),
+            RootState::Unmanaged(_) => None,
+        })
     }
     #[cfg(test)]
     pub(super) fn bound(&self, root: &RootKey) -> Option<StaticRoutePolicy> {
-        self.bindings.get(root)?.policy.clone()
+        match self.roots.get(root)? {
+            RootState::Bound(policy) => Some(policy.clone()),
+            RootState::Unmanaged(_) => None,
+        }
     }
 }
 
