@@ -29,7 +29,7 @@ use syn::{Meta, MetaList, MetaNameValue, Token, parse::ParseStream, punctuated::
 
 /// The atoms of a predicate, besides `feature = ".."`, that name how the
 /// library is built rather than the target it is built for.
-const BUILD_ATOMS: [&str; 4] = ["test", "doctest", "debug_assertions", "docsrs"];
+const BUILD_ATOMS: [&str; 3] = ["test", "doctest", "debug_assertions"];
 
 /// The only file of src/ whose predicates may name the target.
 const PLATFORM_MODULE: &str = "src/platform.rs";
@@ -40,7 +40,7 @@ const DIAGNOSTICS_MODULE: &str = "src/diag.rs";
 
 /// The atoms of a predicate that hold in no build of the library for an
 /// application.
-const NON_PRODUCTION_ATOMS: [&str; 3] = ["test", "doctest", "docsrs"];
+const NON_PRODUCTION_ATOMS: [&str; 2] = ["test", "doctest"];
 
 /// Where a predicate stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -732,7 +732,6 @@ lets_expect! {
                 let predicates = [
                     "test",
                     "doctest",
-                    "docsrs",
                     "all(test, unix)",
                     "all(test, feature = \"tracing\")",
                     "all(not(debug_assertions), test)",
@@ -847,11 +846,10 @@ lets_expect! {
                 "test",
                 "doctest",
                 "debug_assertions",
-                "docsrs",
                 "feature = \"tracing\"",
                 "not(feature = \"tracing\")",
                 "all(feature = \"tracing\", not(test))",
-                "any(test, docsrs)",
+                "any(test, doctest)",
             ];
             to is_allowed { equal(Vec::<&str>::new()) }
         }
@@ -890,8 +888,10 @@ lets_expect! {
         }
 
         when it_names_an_atom_outside_the_build_atoms {
-            let predicates = ["custom", "panic = \"unwind\"", "all(test(unix))"];
-            to is_refused { equal(vec!["custom", "panic = \"unwind\"", "all(test(unix))"]) }
+            let predicates = ["custom", "docsrs", "panic = \"unwind\"", "all(test(unix))"];
+            to is_refused {
+                equal(vec!["custom", "docsrs", "panic = \"unwind\"", "all(test(unix))"])
+            }
         }
     }
 
@@ -899,7 +899,7 @@ lets_expect! {
         let predicates: [&str; 0] = [];
 
         when it_names_another_feature_or_none {
-            let predicates = ["feature = \"cookie\"", "test", "all(unix, not(docsrs))"];
+            let predicates = ["feature = \"cookie\"", "test", "all(unix, not(doctest))"];
             to is_allowed { equal(Vec::<&str>::new()) }
         }
 

@@ -141,8 +141,7 @@ the commit message which guarantee is dropped.
    vulnerabilities. Inspect new dependency licenses and sources.
 6. Confirm README examples and all `examples/` targets compile. Check hydration
    and client navigation in a browser when their integration changes.
-7. Verify normal rustdoc and the docs.rs `--cfg docsrs` configuration. The latter
-   requires a suitable nightly; a local emulation is not a remote docs.rs build.
+7. Verify rustdoc with the two `cargo doc` commands above.
 8. Inspect `cargo package --locked --list`, then run `cargo package --locked` to
    verify the archive without publishing. Review included files and public API
    compatibility against the previous release.

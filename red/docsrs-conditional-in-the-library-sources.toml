@@ -1,0 +1,12 @@
+about = "the crate root in src/lib.rs carries a cfg_attr on docsrs, an atom that is not among the build atoms"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_conditionals_of_the_library_sources::to_are_confined_to_the_platform_module",
+    "expect_the_attributes_that_compile_production_code_conditionally::to_stand_in_the_diagnostics_and_platform_modules_alone",
+]
+
+[[edit]]
+file = "src/lib.rs"
+find = "#![deny(missing_docs)]"
+replace = "#![deny(missing_docs)]\n#![cfg_attr(docsrs, feature(doc_cfg))]"

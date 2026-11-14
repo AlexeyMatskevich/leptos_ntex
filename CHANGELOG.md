@@ -1746,6 +1746,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestRuntime` implements `block_on` as `ntex-rt` 3.17.2 declares it,
   returning `Result<(), Box<dyn Any + Send>>`. The manifest requires `ntex-rt`
   `~3.17.2`, which excludes 3.15.7 and every other release before 3.17.2.
+- Remove the `docsrs` documentation configuration: the crate attribute
+  `#![cfg_attr(docsrs, feature(doc_cfg))]` and the `rustdoc-args` of
+  `[package.metadata.docs.rs]`. docs.rs still documents all features. In
+  0.8.0, the docs.rs build enabled the nightly feature `doc_cfg`.
 
 ## [0.8.0] - 2026-09-13
 
