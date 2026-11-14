@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "        if patterns.is_empty() {\n            return Err(Unlisted(format!(\"{:?}\", route.path())));\n        }\n"
-replace = ""
+find = "        let patterns = listing_patterns(&expansions).map_err(|cause| Unlisted {\n            name: format!(\"{:?}\", route.path()),\n            cause,\n        })?;\n"
+replace = "        let patterns = listing_patterns(&expansions).unwrap_or_default();\n"

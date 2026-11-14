@@ -1107,7 +1107,7 @@ impl StaticRouteGenerator {
                             }
                             let listed = match crate::routes::ListedRoute::of(route) {
                                 Ok(listed) => listed,
-                                Err(crate::routes::Unlisted(name)) => {
+                                Err(crate::routes::Unlisted { name, .. }) => {
                                     failures.push((name, StaticPolicyError::UnlistedRoute));
                                     continue;
                                 }
@@ -1276,8 +1276,7 @@ impl StaticRouteGenerator {
     ///
     /// Returns [`StaticGenerationError`] when one or more paths have an error;
     /// its [`failures`](StaticGenerationError::failures) lists them. A static
-    /// route whose path has a required parameter, or a static segment with a
-    /// text, after a wildcard is listed with
+    /// route that has no listing is listed with
     /// [`StaticPolicyError::UnlistedRoute`], and its `prerender_params` are
     /// not called. A resolved path that cannot name the file of a static page, such as one
     /// whose last segment is `index`, is listed with

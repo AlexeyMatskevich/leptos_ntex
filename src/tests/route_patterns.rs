@@ -8,8 +8,9 @@
 //! percent-encoded octets ([`ENCODED_TEXTS`]), the forms of a wildcard after
 //! a static segment and before each segment of [`After`], and a wildcard at
 //! the root, and routes nested in a parent route whose path ends with `/`
-//! ([`Form::UnderASlash`]). A path with a trailing slash after a static
-//! segment is outside these tables.
+//! ([`Form::UnderASlash`]), and static segments whose texts are those of
+//! the tables of `static_texts` ([`walked_unlike`]). A path with a trailing
+//! slash after a static segment is outside these tables.
 //!
 //! The URLs that the Leptos router matches are read from the same app behind
 //! one route at `/{tail}*` that renders it ([`matched_by_leptos`]); the URLs
@@ -17,6 +18,7 @@
 //! whose answer to a URL that no resource takes is the empty `404` of ntex.
 
 use crate::LeptosRoutes;
+use crate::routes::pattern_specs::{Outcome, TextClass, other_static_texts, static_texts};
 use leptos::config::LeptosOptions;
 use leptos::prelude::*;
 use leptos_router::{
@@ -435,6 +437,56 @@ fn mismatches(forms: Vec<Form>) -> Vec<String> {
     found
 }
 
+/// Each text of `cases` whose route, a static segment of that text, the walk
+/// does not treat as the case says, with what it does: for
+/// [`Outcome::Served`], `generate_route_list` gives the route a listing,
+/// `/<text>` parses as a `Uri` with that path, and `GET /<text>` to the
+/// routes that `LeptosRoutes` registers for the listing renders [`PAGE`];
+/// for [`Outcome::Unlisted`], `generate_route_list` gives no listing.
+fn walked_unlike(cases: Vec<(String, Outcome)>) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut served = Vec::new();
+    for (text, outcome) in cases {
+        let text: &'static str = Box::leak(text.into_boxed_str());
+        let listings = crate::generate_route_list(app(Form::Static(text)));
+        let paths: Vec<&str> = listings.iter().map(|listing| listing.path()).collect();
+        match outcome {
+            Outcome::Unlisted if !listings.is_empty() => {
+                found.push(format!("{text:?}: listed at {paths:?}"));
+            }
+            Outcome::Unlisted => {}
+            Outcome::Served if listings.is_empty() => {
+                found.push(format!("{text:?}: not listed"));
+            }
+            Outcome::Served => {
+                let uri = format!("/{text}");
+                if ntex::http::Uri::try_from(uri.as_str()).is_ok_and(|parsed| parsed.path() == uri)
+                {
+                    served.push((text, uri, listings));
+                } else {
+                    found.push(format!("{text:?}: {uri:?} is not the path of a Uri"));
+                }
+            }
+        }
+    }
+    found.extend(crate::tests::run_ntex(async move {
+        let mut found = Vec::new();
+        for (text, uri, listings) in served {
+            let form = Form::Static(text);
+            let listed = test::init_service(App::new().leptos_routes(listings, app(form))).await;
+            let response =
+                test::call_service(&listed, test::TestRequest::with_uri(&uri).to_request()).await;
+            let status = response.status().as_u16();
+            let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+            if !body.contains(PAGE) {
+                found.push(format!("{text:?}: GET {uri} answered {status} {body:?}"));
+            }
+        }
+        found
+    }));
+    found
+}
+
 /// The path of each listing of the app of `form`.
 fn listing_paths(form: Form) -> Vec<String> {
     crate::generate_route_list(app(form))
@@ -575,6 +627,51 @@ lets_expect! {
                 let forms = Child::ALL.map(|child| Form::UnderASlash(child, Parents::Two)).to_vec();
                 to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
             }
+        }
+    }
+}
+
+lets_expect! {
+    expect(walked_unlike(cases)) as the_routes_of_static_texts_that_the_walk_serves {
+        let cases = static_texts(TextClass::AsciiCharacter);
+
+        to are_those_of_ascii_characters_that_the_canonical_spelling_writes_as_they_are {
+            equal(Vec::<String>::new())
+        }
+
+        when the_text_holds_an_ascii_octet_as_a_triple_with_uppercase_hex_digits {
+            let cases = static_texts(TextClass::UppercaseAsciiTriple);
+            to are_those_of_octets_that_the_canonical_spelling_does_not_write_as_they_are {
+                equal(Vec::<String>::new())
+            }
+        }
+        when the_text_holds_an_ascii_octet_as_a_triple_with_lowercase_hex_digits {
+            let cases = static_texts(TextClass::LowercaseAsciiTriple);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_an_octet_beyond_ascii_alone {
+            let cases = static_texts(TextClass::OctetBeyondAscii);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_character_beyond_ascii_as_it_is {
+            let cases = static_texts(TextClass::CharacterBeyondAscii);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_character_beyond_ascii_as_triples_with_uppercase_hex_digits {
+            let cases = static_texts(TextClass::UppercaseTriplesOfACharacter);
+            to are_all_of_them { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_character_beyond_ascii_as_triples_with_lowercase_hex_digits {
+            let cases = static_texts(TextClass::LowercaseTriplesOfACharacter);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_percent_sign_that_two_hex_digits_do_not_follow {
+            let cases = static_texts(TextClass::PercentWithoutTwoHexDigits);
+            to are_those_in_the_canonical_spelling { equal(Vec::<String>::new()) }
+        }
+        when the_text_has_other_forms {
+            let cases = other_static_texts();
+            to are_those_in_the_canonical_spelling { equal(Vec::<String>::new()) }
         }
     }
 }

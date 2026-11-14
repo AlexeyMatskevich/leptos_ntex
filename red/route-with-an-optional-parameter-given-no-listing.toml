@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Vec<NtexPattern> {\n"
-replace = "fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Vec<NtexPattern> {\n    if expansions.len() > 1 {\n        return Vec::new();\n    }\n"
+find = "fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Result<Vec<NtexPattern>, NoListing> {\n"
+replace = "fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Result<Vec<NtexPattern>, NoListing> {\n    if expansions.len() > 1 {\n        return Err(NoListing::AfterWildcard);\n    }\n"

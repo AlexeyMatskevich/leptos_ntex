@@ -1,0 +1,11 @@
+about = "try_generate resolves the paths of a static route whose static text is not UTF-8 once percent-decoded"
+spec = "src/tests/static_route_forms.rs"
+target = "lib"
+fails = [
+    "tests::static_route_forms::expect_the_static_routes_whose_generation_disagrees_with_their_listings::when_the_text_of_a_static_segment_is_outside_the_canonical_spelling::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        if compared(canonical).is_none() {\n"
+replace = "        if compared(canonical).is_none() && false {\n"

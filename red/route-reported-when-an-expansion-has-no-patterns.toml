@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "            Ok(listed) => listed,\n            Err(Unlisted(name)) => {\n"
-replace = "            Ok(listed) if listed.patterns().len() < listed.route().path().to_vec().expand_optionals().len() => {\n                crate::diag::report(crate::diag::Level::Warn, || \"an expansion has no patterns\".to_owned());\n                listed\n            }\n            Ok(listed) => listed,\n            Err(Unlisted(name)) => {\n"
+find = "            Ok(listed) => listed,\n            Err(unlisted) => {\n"
+replace = "            Ok(listed) if listed.patterns().len() < listed.route().path().to_vec().expand_optionals().len() => {\n                crate::diag::report(crate::diag::Level::Warn, || \"an expansion has no patterns\".to_owned());\n                listed\n            }\n            Ok(listed) => listed,\n            Err(unlisted) => {\n"

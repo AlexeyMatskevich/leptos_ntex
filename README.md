@@ -489,7 +489,9 @@ empty body. For a route mounted at `/<prefix>/{tail}*`, requests for
 `/<prefix>/%61bout`, `/<prefix>/..\admin` and `/<prefix>/../admin` are
 such requests. When the path of the request is in its canonical spelling, their
 Leptos router reads that path as the request spells it. Link to these pages
-in the canonical spelling. The rustdocs of `handle_response_inner` and
+in the canonical spelling, and write the text of the static segments of a
+route in it: the rustdoc of `generate_route_list` gives the routes that have
+no listing. The rustdocs of `handle_response_inner` and
 `file_and_error_handler_with_context`, and the rustdoc of
 `LeptosServerFnConfig::payload_limit` for the body of the request, give
 answers that come before that refusal or replace it.

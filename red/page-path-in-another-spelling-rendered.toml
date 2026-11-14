@@ -14,5 +14,5 @@ fails = [
 
 [[edit]]
 file = "src/render.rs"
-find = "        if route.as_str() != req.path() {\n"
-replace = "        if route.as_str() != req.path() && false {\n"
+find = "        let route = RoutePath::spelled(req.path())?;\n"
+replace = "        let route = RoutePath::canonical(req.path())?;\n"

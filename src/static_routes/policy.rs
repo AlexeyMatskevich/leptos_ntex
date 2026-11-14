@@ -119,9 +119,9 @@ pub enum StaticPolicyError {
     /// route, gave the caller no outcome; the text is the message of the
     /// error.
     Render(String),
-    /// The adapter writes no listing for the path of the static route: it
-    /// has a required parameter, or a static segment with a text, after a
-    /// wildcard. The paths of the route are not resolved.
+    /// The adapter writes no listing for the path of the static route, as
+    /// the rustdoc of [`generate_route_list`](crate::generate_route_list)
+    /// gives. The paths of the route are not resolved.
     UnlistedRoute,
     /// A request scope was not available to the static work;
     /// [`RequestAccessError`] gives which.
@@ -187,10 +187,7 @@ impl fmt::Display for StaticPolicyError {
             Self::AlreadyStarted => f.write_str("static runtime has already started"),
             Self::ConflictingPolicy => f.write_str("static runtime already has a different policy"),
             Self::Render(error) => f.write_str(error),
-            Self::UnlistedRoute => f.write_str(
-                "the adapter writes no listing for the route path: it has a required parameter, \
-                 or a static segment with a text, after a wildcard",
-            ),
+            Self::UnlistedRoute => f.write_str("the adapter writes no listing for the route path"),
             Self::Request(error) => error.fmt(f),
             Self::Blocking { step } => super::Incomplete { step }.fmt(f),
             Self::InvalidPath => f.write_str("invalid static route path"),

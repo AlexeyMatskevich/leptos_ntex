@@ -1,0 +1,12 @@
+about = "NtexPattern::from_segments writes patterns for a static text that decodes to . or .."
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_routes_of_static_texts_that_have_no_patterns::when_the_text_has_other_forms::to_have_a_cause_that_names_the_text_and_its_spelling",
+    "routes::pattern_specs::expect_the_cause_of_a_route_without_patterns::when_the_text_decodes_to_a_dot_segment::to_names_the_text_and_says_so",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "            return Some(NoListing::Spelling {\n                part: (*part).to_owned(),\n                canonical: None,\n            });\n"
+replace = "            return None;\n"

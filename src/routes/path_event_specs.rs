@@ -49,7 +49,7 @@ fn recorded(work: impl FnOnce()) -> Vec<String> {
 /// The events that the conversion of `segments` emits on this thread.
 fn events_of(segments: Vec<PathSegment>) -> Vec<String> {
     recorded(|| {
-        NtexPattern::from_segments(&segments);
+        let _ = NtexPattern::from_segments(&segments);
     })
 }
 

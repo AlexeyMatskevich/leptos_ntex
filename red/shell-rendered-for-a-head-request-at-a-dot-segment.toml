@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/render.rs"
-find = "        let route = RoutePath::canonical(req.path())?;\n"
-replace = "        if req.method() != ntex::http::Method::GET {\n            return Ok(Self(format!(\"http://leptos{}\", req.path())));\n        }\n        let route = RoutePath::canonical(req.path())?;\n"
+find = "        let route = RoutePath::spelled(req.path())?;\n"
+replace = "        if req.method() != ntex::http::Method::GET {\n            return Ok(Self(format!(\"http://leptos{}\", req.path())));\n        }\n        let route = RoutePath::spelled(req.path())?;\n"

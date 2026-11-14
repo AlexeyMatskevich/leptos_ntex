@@ -1,0 +1,18 @@
+about = "NtexPattern::from_segments checks the segments after a wildcard before the static texts before it, so a route whose static text is outside the canonical spelling is reported for a segment after its wildcard when an expansion has one"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::to_have_the_cause_of_the_text_alone",
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::when_the_text_holds_an_ascii_octet_as_a_triple_with_uppercase_hex_digits::to_have_the_cause_of_the_text_alone",
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::when_the_text_holds_an_ascii_octet_as_a_triple_with_lowercase_hex_digits::to_have_the_cause_of_the_text_alone",
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::when_the_text_holds_an_octet_beyond_ascii_alone::to_have_the_cause_of_the_text_alone",
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::when_the_text_holds_a_character_beyond_ascii_as_it_is::to_have_the_cause_of_the_text_alone",
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::when_the_text_holds_a_character_beyond_ascii_as_triples_with_lowercase_hex_digits::to_have_the_cause_of_the_text_alone",
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::when_the_text_holds_a_percent_sign_that_two_hex_digits_do_not_follow::to_have_the_cause_of_the_text_alone",
+    "routes::pattern_specs::expect_the_routes_around_a_static_text_that_has_no_patterns::when_the_text_has_other_forms::to_have_the_cause_of_the_text_alone",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        if let Some(refused) = refused_part(&pieces(&joined(&segments[..at]))) {\n            return Err(refused);\n        }\n        if !segments[at + 1..].iter().all(takes_nothing) {\n            return Err(NoListing::AfterWildcard);\n        }\n"
+replace = "        if !segments[at + 1..].iter().all(takes_nothing) {\n            return Err(NoListing::AfterWildcard);\n        }\n        if let Some(refused) = refused_part(&pieces(&joined(&segments[..at]))) {\n            return Err(refused);\n        }\n"

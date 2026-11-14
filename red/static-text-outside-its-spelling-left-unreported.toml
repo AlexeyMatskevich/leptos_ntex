@@ -1,0 +1,13 @@
+about = "the walk lists a route whose static text is outside the canonical spelling of a path and reports nothing"
+spec = "src/tests/diagnostic_sites.rs"
+target = "lib"
+fails = [
+    "tests::diagnostic_sites::expect_the_events_of_each_site_under_tracing::to_are_one_event_of_the_diagnostics_module_with_the_level_and_the_text_of_the_site",
+    "tests::diagnostic_sites::expect_the_outcome_of_each_site_under_tracing::to_is_what_the_site_gives_its_caller",
+    "tests::diagnostic_sites::expect_the_outcome_of_each_site_under_tracing::when_the_subscriber_panics_in_event::to_is_what_the_site_gives_its_caller",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        } else if canonical != *part {\n"
+replace = "        } else if canonical != *part && false {\n"

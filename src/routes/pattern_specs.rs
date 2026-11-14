@@ -2,8 +2,8 @@
 //! for the path of a Leptos route, and the names that `ResourceDef::new` of
 //! ntex-router reads.
 
-use super::{LiteralRoute, NtexPattern, PathSegment, compared, listing_patterns};
-use crate::tests::support::characters::{Position, characters, spelled};
+use super::{LiteralRoute, NoListing, NtexPattern, PathSegment, compared, listing_patterns};
+use crate::tests::support::characters::{BEYOND_ASCII, Position, characters, spelled};
 use leptos_router::{
     ExpandOptionals, MatchNestedRoutes, NestedRoute, OptionalParamSegment, ParamSegment,
     PossibleRouteMatch, RouteDefs, StaticSegment, WildcardSegment,
@@ -103,11 +103,19 @@ fn shaped(shape: Shape, value: String) -> Vec<PathSegment> {
 }
 
 /// The segments of `shape` for each character of [`characters`] at each
-/// position.
+/// position, where a text holds the character in the canonical spelling of
+/// a path ([`in_the_spelling`]).
 fn table(shape: Shape) -> Vec<Vec<PathSegment>> {
     characters()
         .into_iter()
-        .flat_map(|c| [Position::First, Position::Middle, Position::Last].map(|at| spelled(c, at)))
+        .flat_map(|c| {
+            Position::ALL.map(|at| match shape {
+                Shape::Param | Shape::Wildcard => spelled(c, at),
+                Shape::LastText | Shape::TextBeforeAParameter | Shape::TextBeforeAWildcard => {
+                    around(&spelling_of(c), at)
+                }
+            })
+        })
         .map(|value| shaped(shape, value))
         .collect()
 }
@@ -167,14 +175,14 @@ lets_expect! {
                 (0..17).map(|n| param(&format!("p{n}"))).collect(),
                 vec![s("p"), PathSegment::OptionalParam("a-b".into())],
                 vec![s("a//b")],
-                vec![s("a{b")],
+                vec![s("a%7Bb")],
                 vec![s("a*")],
                 vec![s("a(*")],
                 vec![s("a*"), s("/")],
                 vec![s("a*"), PathSegment::Unit],
                 vec![s("a*"), s("")],
                 vec![s("a(*"), splat("rest")],
-                vec![s("a{"), splat("rest")],
+                vec![s("a%7B"), splat("rest")],
                 vec![splat("any")],
                 vec![PathSegment::Unit, splat("any")],
                 vec![s("files"), splat("rest"), s("/")],
@@ -190,7 +198,7 @@ lets_expect! {
 /// [`NtexPattern::patterns`] of [`NtexPattern::from_segments`] of
 /// `segments`, none when it gives no patterns.
 fn patterns(segments: Vec<PathSegment>) -> Vec<String> {
-    NtexPattern::from_segments(&segments).map_or_else(Vec::new, |pattern| pattern.patterns())
+    NtexPattern::from_segments(&segments).map_or_else(|_| Vec::new(), |pattern| pattern.patterns())
 }
 
 /// Each of `expected` as a `String`.
@@ -294,7 +302,7 @@ lets_expect! {
             to write_it_as_a_parameter { equal(owned(&["/users/{id}"])) }
         }
         when a_static_text_holds_a_closing_brace_a_colon_or_an_inner_star {
-            let segments = vec![s("a}b"), s("a:b"), s("a*b")];
+            let segments = vec![s("a%7Db"), s("a:b"), s("a*b")];
             to keep_the_texts { equal(owned(&["/a}b/a:b/a*b"])) }
         }
         when a_static_text_ends_with_a_star_before_a_slash {
@@ -306,19 +314,19 @@ lets_expect! {
             to keep_the_text { equal(owned(&["/a*/{id}"])) }
         }
         when a_static_text_ends_the_path_with_a_star {
-            let segments = vec![s("é*")];
+            let segments = vec![s("%C3%A9*")];
             to match_the_text_with_a_regex { equal(owned(&["/{_:é\\x2A}"])) }
             when an_empty_static_segment_follows {
-                let segments = vec![s("é*"), s("")];
+                let segments = vec![s("%C3%A9*"), s("")];
                 to match_the_text_with_a_regex { equal(owned(&["/{_:é\\x2A}"])) }
             }
             when a_unit_segment_follows {
-                let segments = vec![s("é*"), PathSegment::Unit];
+                let segments = vec![s("%C3%A9*"), PathSegment::Unit];
                 to match_the_text_with_a_regex { equal(owned(&["/{_:é\\x2A}"])) }
             }
         }
         when a_static_text_holds_an_opening_brace {
-            let segments = vec![s("a{b"), s("c")];
+            let segments = vec![s("a%7Bb"), s("c")];
             to match_the_text_with_a_regex { equal(owned(&["/{_:a\\x7Bb}/c"])) }
         }
         when the_path_ends_with_a_wildcard {
@@ -465,7 +473,7 @@ fn listing_router<C: MatchNestedRoutes>(
     for pattern in segments
         .iter()
         .cloned()
-        .flat_map(|segments| listing_patterns(&segments.expand_optionals()))
+        .flat_map(|segments| listing_patterns(&segments.expand_optionals()).unwrap_or_default())
     {
         router.rdef(ntex::router::ResourceDef::new(pattern.patterns()), ());
     }
@@ -1414,5 +1422,479 @@ lets_expect! {
 
     expect(routes_unlike_their_patterns(texts_over(&['%', '4', '1', 'A'], 4))) as the_routes_of_each_pair_of_paths_of_up_to_four_characters_of_hex_digits_and_percent_signs {
         to are_one_for_each_pattern_at_the_path_first_in_byte_order { equal(Vec::<String>::new()) }
+    }
+}
+
+/// The ASCII characters that the canonical spelling of a path writes as they
+/// are: those from `!` to `~` other than `"`, `#`, `%`, `/`, `<`, `>`, `?`,
+/// `\`, `` ` ``, `{` and `}`.
+const AS_IT_IS: &str =
+    "!$&'()*+,-.0123456789:;=@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz|~";
+
+/// What the walk of the routes does with a route of one static segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// It gives the route a listing, and a request at the text of the
+    /// segment gets the page of the route.
+    Served,
+    /// It gives the route no listing.
+    Unlisted,
+}
+
+/// A class of the texts of [`static_texts`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TextClass {
+    /// Each ASCII character other than `/`, as it is.
+    AsciiCharacter,
+    /// Each ASCII octet as `%XX` with uppercase hex digits.
+    UppercaseAsciiTriple,
+    /// Each ASCII octet whose hex digits hold a letter, as `%xx` with
+    /// lowercase hex digits.
+    LowercaseAsciiTriple,
+    /// Each octet beyond ASCII as `%XX`, with uppercase and with lowercase hex
+    /// digits.
+    OctetBeyondAscii,
+    /// Each character of [`BEYOND_ASCII`] as it is.
+    CharacterBeyondAscii,
+    /// Each character of [`BEYOND_ASCII`] as the `%XX` of its UTF-8 bytes
+    /// with uppercase hex digits.
+    UppercaseTriplesOfACharacter,
+    /// Each character of [`BEYOND_ASCII`] as the `%xx` of its UTF-8 bytes
+    /// with lowercase hex digits.
+    LowercaseTriplesOfACharacter,
+    /// Each head of [`PERCENT_HEADS`], a `%` that two hex digits do not
+    /// follow, before each tail of [`PERCENT_TAILS`].
+    PercentWithoutTwoHexDigits,
+}
+
+/// Texts that begin with a `%` that two hex digits do not follow.
+const PERCENT_HEADS: [&str; 7] = ["%", "%%", "%z", "%4", "%zz", "%z4", "%4z"];
+
+/// Texts after a head of [`PERCENT_HEADS`].
+const PERCENT_TAILS: [&str; 8] = ["", "41", "FF", "C3%A9", "%41", "%FF", "%C3%A9", "%25"];
+
+/// The texts of `class`, each at each position among letters, with what the
+/// walk does with the route of a static segment of that text: it serves
+/// the texts in the canonical spelling of a path whose percent-decoded bytes
+/// are UTF-8, and lists no other.
+pub(crate) fn static_texts(class: TextClass) -> Vec<(String, Outcome)> {
+    let outcome = |served: bool| {
+        if served {
+            Outcome::Served
+        } else {
+            Outcome::Unlisted
+        }
+    };
+    let units: Vec<(String, Outcome)> = match class {
+        TextClass::AsciiCharacter => characters()
+            .into_iter()
+            .filter(|c| c.is_ascii() && *c != '/')
+            .map(|c| (c.to_string(), outcome(AS_IT_IS.contains(c))))
+            .collect(),
+        TextClass::UppercaseAsciiTriple => (0u8..=0x7F)
+            .map(|octet| {
+                let served = !AS_IT_IS.contains(char::from(octet));
+                (format!("%{octet:02X}"), outcome(served))
+            })
+            .collect(),
+        TextClass::LowercaseAsciiTriple => (0u8..=0x7F)
+            .filter(|octet| format!("{octet:02x}") != format!("{octet:02X}"))
+            .map(|octet| (format!("%{octet:02x}"), Outcome::Unlisted))
+            .collect(),
+        TextClass::OctetBeyondAscii => (0x80u8..=0xFF)
+            .flat_map(|octet| {
+                let uppercase = format!("%{octet:02X}");
+                let lowercase = format!("%{octet:02x}");
+                let differs = lowercase != uppercase;
+                std::iter::once(uppercase).chain(differs.then_some(lowercase))
+            })
+            .map(|triple| (triple, Outcome::Unlisted))
+            .collect(),
+        TextClass::CharacterBeyondAscii => BEYOND_ASCII
+            .into_iter()
+            .map(|c| (c.to_string(), Outcome::Unlisted))
+            .collect(),
+        TextClass::UppercaseTriplesOfACharacter => BEYOND_ASCII
+            .into_iter()
+            .map(|c| (triples(c, true), Outcome::Served))
+            .collect(),
+        TextClass::LowercaseTriplesOfACharacter => BEYOND_ASCII
+            .into_iter()
+            .map(|c| (triples(c, false), Outcome::Unlisted))
+            .collect(),
+        TextClass::PercentWithoutTwoHexDigits => {
+            return PERCENT_HEADS
+                .into_iter()
+                .flat_map(|head| PERCENT_TAILS.map(|tail| format!("{head}{tail}")))
+                .flat_map(|unit| Position::ALL.map(|at| around(&unit, at)))
+                .map(|text| {
+                    let outcome = outcome(in_the_spelling(&text));
+                    (text, outcome)
+                })
+                .collect();
+        }
+    };
+    units
+        .into_iter()
+        .flat_map(|(unit, outcome)| Position::ALL.map(|at| (around(&unit, at), outcome)))
+        .collect()
+}
+
+/// `unit` at `position` among other letters.
+fn around(unit: &str, position: Position) -> String {
+    match position {
+        Position::First => format!("{unit}a"),
+        Position::Middle => format!("a{unit}b"),
+        Position::Last => format!("a{unit}"),
+    }
+}
+
+/// `c` in the canonical spelling of a path: as it is when it is of
+/// [`AS_IT_IS`], and as the `%XX` of its UTF-8 bytes otherwise.
+fn spelling_of(c: char) -> String {
+    if AS_IT_IS.contains(c) {
+        c.to_string()
+    } else {
+        triples(c, true)
+    }
+}
+
+/// Whether `text` is in the canonical spelling of a path and its
+/// percent-decoded bytes are UTF-8: each character is of [`AS_IT_IS`] or
+/// begins a `%XX` with uppercase hex digits of an octet that is not.
+fn in_the_spelling(text: &str) -> bool {
+    let mut decoded = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        if AS_IT_IS.as_bytes().contains(&first) {
+            decoded.push(first);
+            rest = tail;
+            continue;
+        }
+        let digit = |byte: u8| b"0123456789ABCDEF".iter().position(|d| *d == byte);
+        let triple = match rest {
+            [b'%', high, low, ..] => digit(*high).zip(digit(*low)),
+            _ => None,
+        };
+        let Some((high, low)) = triple else {
+            return false;
+        };
+        let octet = u8::try_from(high * 16 + low).expect("two hex digits write an octet");
+        if AS_IT_IS.as_bytes().contains(&octet) {
+            return false;
+        }
+        decoded.push(octet);
+        rest = &rest[3..];
+    }
+    String::from_utf8(decoded).is_ok()
+}
+
+/// The `%XX` of each UTF-8 byte of `c`, with uppercase hex digits when
+/// `uppercase` holds and lowercase ones otherwise.
+fn triples(c: char, uppercase: bool) -> String {
+    c.to_string()
+        .bytes()
+        .map(|byte| {
+            if uppercase {
+                format!("%{byte:02X}")
+            } else {
+                format!("%{byte:02x}")
+            }
+        })
+        .collect()
+}
+
+/// Texts outside the tables of [`static_texts`], with what the walk does
+/// with the route of a static segment of that text.
+pub(crate) fn other_static_texts() -> Vec<(String, Outcome)> {
+    [
+        ("caf%C3%A9", Outcome::Served),
+        ("%E2%82%AC", Outcome::Served),
+        ("%F0%9F%98%80", Outcome::Served),
+        ("a%25zzb", Outcome::Served),
+        ("100%25", Outcome::Served),
+        ("aAb", Outcome::Served),
+        ("%25%C3%A9", Outcome::Served),
+        ("%%FF", Outcome::Unlisted),
+        ("%%C3%A9", Outcome::Unlisted),
+        ("%25%FF", Outcome::Unlisted),
+        ("caf%c3%a9", Outcome::Unlisted),
+        ("caf%C3%a9", Outcome::Unlisted),
+        ("café", Outcome::Unlisted),
+        ("€", Outcome::Unlisted),
+        ("a%41b", Outcome::Unlisted),
+        ("t%2A", Outcome::Unlisted),
+        ("a%26b", Outcome::Unlisted),
+        ("n%FF", Outcome::Unlisted),
+        ("n%C3", Outcome::Unlisted),
+        ("a%zzb", Outcome::Unlisted),
+        ("100%", Outcome::Unlisted),
+        (".", Outcome::Unlisted),
+        ("..", Outcome::Unlisted),
+        ("%2E", Outcome::Unlisted),
+        ("%2e%2E", Outcome::Unlisted),
+    ]
+    .map(|(text, outcome)| (text.to_owned(), outcome))
+    .to_vec()
+}
+
+/// The bytes of `text` percent-decoded as the README gives: from the left,
+/// a `%` that two hex digits of either case follow is the octet that they
+/// write, and every other byte, also a `%` that two hex digits do not
+/// follow, is itself.
+fn percent_decoded(text: &str) -> Vec<u8> {
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let mut decoded = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        if let [b'%', high, low, after @ ..] = rest
+            && let (Some(high), Some(low)) = (digit(*high), digit(*low))
+        {
+            decoded.push(u8::try_from(high * 16 + low).expect("two hex digits write an octet"));
+            rest = after;
+        } else {
+            decoded.push(first);
+            rest = tail;
+        }
+    }
+    decoded
+}
+
+/// Each text of `cases` that [`listing_patterns`] of the route of a static
+/// segment of that text does not treat as the case says, with what it
+/// gives: patterns for [`Outcome::Served`], and for [`Outcome::Unlisted`] a
+/// cause whose text names the text in backticks and that is the one for the
+/// [`percent_decoded`] bytes of the text: that it decodes to `.` or `..`,
+/// that it is not UTF-8, and otherwise a canonical spelling that is
+/// [`in_the_spelling`], decodes to the same bytes and has patterns.
+fn causes_unlike(cases: Vec<(String, Outcome)>) -> Vec<String> {
+    cases
+        .into_iter()
+        .filter_map(|(text, outcome)| {
+            let given = listing_patterns(&[vec![s(&text)]]);
+            let agrees = match (&given, outcome) {
+                (Ok(_), Outcome::Served) => true,
+                (Err(cause), Outcome::Unlisted) => {
+                    let bytes = percent_decoded(&text);
+                    let dot = bytes == b"." || bytes == b"..";
+                    let utf8 = std::str::from_utf8(&bytes).is_ok();
+                    let proposed = match cause {
+                        NoListing::Spelling {
+                            canonical: Some(canonical),
+                            ..
+                        } => {
+                            !dot && utf8
+                                && in_the_spelling(canonical)
+                                && percent_decoded(canonical) == bytes
+                                && listing_patterns(&[vec![s(canonical)]]).is_ok()
+                        }
+                        NoListing::Spelling {
+                            canonical: None, ..
+                        } => dot,
+                        NoListing::NotUtf8 { .. } => !utf8,
+                        NoListing::AfterWildcard => false,
+                    };
+                    proposed && cause.to_string().contains(&format!("`{text}`"))
+                }
+                (Ok(_), Outcome::Unlisted) | (Err(_), Outcome::Served) => false,
+            };
+            (!agrees).then(|| format!("{text:?}: {given:?}"))
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(causes_unlike(cases)) as the_routes_of_static_texts_that_have_no_patterns {
+        let cases = static_texts(TextClass::AsciiCharacter);
+
+        to have_a_cause_that_names_the_text_and_its_spelling { equal(Vec::<String>::new()) }
+
+        when the_text_holds_an_ascii_octet_as_a_triple_with_uppercase_hex_digits {
+            let cases = static_texts(TextClass::UppercaseAsciiTriple);
+            to have_a_cause_that_names_the_text_and_its_spelling { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_an_ascii_octet_as_a_triple_with_lowercase_hex_digits {
+            let cases = static_texts(TextClass::LowercaseAsciiTriple);
+            to have_a_cause_that_names_the_text_and_its_spelling { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_an_octet_beyond_ascii_alone {
+            let cases = static_texts(TextClass::OctetBeyondAscii);
+            to have_a_cause_that_names_the_text { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_character_beyond_ascii_as_it_is {
+            let cases = static_texts(TextClass::CharacterBeyondAscii);
+            to have_a_cause_that_names_the_text_and_its_spelling { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_character_beyond_ascii_as_triples_with_uppercase_hex_digits {
+            let cases = static_texts(TextClass::UppercaseTriplesOfACharacter);
+            to are_none { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_character_beyond_ascii_as_triples_with_lowercase_hex_digits {
+            let cases = static_texts(TextClass::LowercaseTriplesOfACharacter);
+            to have_a_cause_that_names_the_text_and_its_spelling { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_percent_sign_that_two_hex_digits_do_not_follow {
+            let cases = static_texts(TextClass::PercentWithoutTwoHexDigits);
+            to have_a_cause_that_names_the_text_and_its_spelling { equal(Vec::<String>::new()) }
+        }
+        when the_text_has_other_forms {
+            let cases = other_static_texts();
+            to have_a_cause_that_names_the_text_and_its_spelling { equal(Vec::<String>::new()) }
+        }
+    }
+}
+
+/// The text of the cause of [`listing_patterns`] of the route whose path
+/// is `segments`, or `None` when it has patterns.
+fn cause_of(segments: Vec<PathSegment>) -> Option<String> {
+    listing_patterns(&segments.expand_optionals())
+        .err()
+        .map(|cause| cause.to_string())
+}
+
+lets_expect! {
+    expect(cause_of(segments)) as the_cause_of_a_route_without_patterns {
+        let segments = vec![s("a%41b")];
+
+        to names_the_text_and_its_canonical_spelling {
+            equal(Some("the static text `a%41b` is not in the canonical spelling of a path, `aAb`, and no request reaches a page at it".to_owned()))
+        }
+
+        when the_text_holds_a_character_beyond_ascii_as_it_is {
+            let segments = vec![s("café")];
+            to names_the_text_and_its_canonical_spelling {
+                equal(Some("the static text `café` is not in the canonical spelling of a path, `caf%C3%A9`, and no request reaches a page at it".to_owned()))
+            }
+        }
+        when the_text_is_not_utf8_once_percent_decoded {
+            let segments = vec![s("n%FF")];
+            to names_the_text_and_says_so {
+                equal(Some("the static text `n%FF` is not UTF-8 once percent-decoded, and no request reaches a page at it".to_owned()))
+            }
+            when its_hex_digits_are_lowercase {
+                let segments = vec![s("n%ff")];
+                to names_the_text_and_says_so {
+                    equal(Some("the static text `n%ff` is not UTF-8 once percent-decoded, and no request reaches a page at it".to_owned()))
+                }
+            }
+            when a_percent_sign_that_two_hex_digits_do_not_follow_comes_before_the_octet {
+                let segments = vec![s("%%FF")];
+                to names_the_text_and_says_so {
+                    equal(Some("the static text `%%FF` is not UTF-8 once percent-decoded, and no request reaches a page at it".to_owned()))
+                }
+            }
+        }
+        when a_percent_sign_that_two_hex_digits_do_not_follow_comes_before_the_triples_of_a_character {
+            let segments = vec![s("%%C3%A9")];
+            to names_the_text_and_its_canonical_spelling {
+                equal(Some("the static text `%%C3%A9` is not in the canonical spelling of a path, `%25%C3%A9`, and no request reaches a page at it".to_owned()))
+            }
+        }
+        when the_text_decodes_to_a_dot_segment {
+            let segments = vec![s("%2e%2E")];
+            to names_the_text_and_says_so {
+                equal(Some("the static text `%2e%2E` decodes to `.` or `..`, and no request reaches a page at it".to_owned()))
+            }
+        }
+        when the_text_has_parts {
+            let segments = vec![s("a/b%41/c%42")];
+            to names_the_first_part_outside_the_spelling {
+                equal(Some("the static text `b%41` is not in the canonical spelling of a path, `bA`, and no request reaches a page at it".to_owned()))
+            }
+        }
+        when the_text_comes_before_a_wildcard {
+            let segments = vec![s("a%41b"), splat("rest")];
+            to names_the_text_and_its_canonical_spelling {
+                equal(Some("the static text `a%41b` is not in the canonical spelling of a path, `aAb`, and no request reaches a page at it".to_owned()))
+            }
+        }
+        when the_text_comes_before_an_optional_parameter {
+            let segments = vec![s("a%41b"), PathSegment::OptionalParam("o".into())];
+            to names_the_text_and_its_canonical_spelling {
+                equal(Some("the static text `a%41b` is not in the canonical spelling of a path, `aAb`, and no request reaches a page at it".to_owned()))
+            }
+        }
+        when a_static_segment_with_a_text_follows_a_wildcard {
+            let segments = vec![s("files"), splat("rest"), s("edit")];
+            to says_that_a_wildcard_ends_a_pattern {
+                equal(Some("the path has a required parameter, or a static segment with a text, after a wildcard, and the adapter writes a wildcard as the end of a pattern".to_owned()))
+            }
+        }
+        when the_text_is_in_the_canonical_spelling {
+            let segments = vec![s("aAb")];
+            to is_none { equal(None) }
+        }
+    }
+}
+
+/// The paths of routes that hold a static segment of `text` before, after or
+/// between other segments.
+fn forms_around(text: &str) -> Vec<Vec<PathSegment>> {
+    let optional = |name: &str| PathSegment::OptionalParam(name.to_owned().into());
+    vec![
+        vec![s(text), optional("o")],
+        vec![s(text), splat("w")],
+        vec![s(text), splat("w"), optional("o")],
+        vec![s(text), splat("w"), param("p")],
+        vec![s(text), splat("w"), s("edit")],
+        vec![optional("o"), s(text), splat("w"), optional("o2")],
+        vec![s("p"), s(text)],
+    ]
+}
+
+/// Each route of [`forms_around`] a text of `cases` without patterns whose
+/// cause ([`cause_of`]) is not the cause of the route of that text alone,
+/// with both causes.
+fn causes_unlike_that_of_the_text(cases: Vec<(String, Outcome)>) -> Vec<String> {
+    cases
+        .into_iter()
+        .filter(|(_, outcome)| *outcome == Outcome::Unlisted)
+        .flat_map(|(text, _)| {
+            let alone = cause_of(vec![s(&text)]);
+            forms_around(&text)
+                .into_iter()
+                .filter_map(move |segments| {
+                    let given = cause_of(segments.clone());
+                    (given != alone).then(|| format!("{segments:?}: {given:?}, not {alone:?}"))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(causes_unlike_that_of_the_text(cases)) as the_routes_around_a_static_text_that_has_no_patterns {
+        let cases = static_texts(TextClass::AsciiCharacter);
+
+        to have_the_cause_of_the_text_alone { equal(Vec::<String>::new()) }
+
+        when the_text_holds_an_ascii_octet_as_a_triple_with_uppercase_hex_digits {
+            let cases = static_texts(TextClass::UppercaseAsciiTriple);
+            to have_the_cause_of_the_text_alone { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_an_ascii_octet_as_a_triple_with_lowercase_hex_digits {
+            let cases = static_texts(TextClass::LowercaseAsciiTriple);
+            to have_the_cause_of_the_text_alone { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_an_octet_beyond_ascii_alone {
+            let cases = static_texts(TextClass::OctetBeyondAscii);
+            to have_the_cause_of_the_text_alone { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_character_beyond_ascii_as_it_is {
+            let cases = static_texts(TextClass::CharacterBeyondAscii);
+            to have_the_cause_of_the_text_alone { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_character_beyond_ascii_as_triples_with_lowercase_hex_digits {
+            let cases = static_texts(TextClass::LowercaseTriplesOfACharacter);
+            to have_the_cause_of_the_text_alone { equal(Vec::<String>::new()) }
+        }
+        when the_text_holds_a_percent_sign_that_two_hex_digits_do_not_follow {
+            let cases = static_texts(TextClass::PercentWithoutTwoHexDigits);
+            to have_the_cause_of_the_text_alone { equal(Vec::<String>::new()) }
+        }
+        when the_text_has_other_forms {
+            let cases = other_static_texts();
+            to have_the_cause_of_the_text_alone { equal(Vec::<String>::new()) }
+        }
     }
 }

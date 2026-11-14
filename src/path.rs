@@ -203,6 +203,20 @@ impl RoutePath {
         Ok(Self(spelling))
     }
 
+    /// [`RoutePath::canonical`] of `raw` when `raw` is in that spelling.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of `canonical`, and [`PathRefusal::NotCanonical`] when
+    /// `raw` is not the spelling that it gives.
+    pub(crate) fn spelled(raw: &str) -> Result<Self, PathRefusal> {
+        let route = Self::canonical(raw)?;
+        if route.as_str() != raw {
+            return Err(PathRefusal::NotCanonical);
+        }
+        Ok(route)
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }

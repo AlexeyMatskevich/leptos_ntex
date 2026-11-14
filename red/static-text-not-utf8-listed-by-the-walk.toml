@@ -1,0 +1,13 @@
+about = "the walk gives a listing to a route whose static text is not UTF-8 once percent-decoded"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_holds_an_octet_beyond_ascii_alone::to_are_none",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_has_other_forms::to_are_those_in_the_canonical_spelling",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_holds_a_percent_sign_that_two_hex_digits_do_not_follow::to_are_those_in_the_canonical_spelling",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        if compared(canonical).is_none() {\n"
+replace = "        if compared(canonical).is_none() && false {\n"

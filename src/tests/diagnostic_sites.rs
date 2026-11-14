@@ -35,9 +35,12 @@ enum Site {
     /// `Registry::register` of two types of [`Taken`] in a registry of its
     /// own.
     ServerFnReplaced,
+    /// `generate_route_list` of an app whose only route is the static segment
+    /// `a%41b`.
+    UnlistedRoute,
 }
 
-const SITES: [Site; 7] = [
+const SITES: [Site; 8] = [
     Site::UnsupportedSsrModeRoute,
     Site::RedirectToAnInvalidPath,
     Site::RedirectWithAClosedScope,
@@ -45,6 +48,7 @@ const SITES: [Site; 7] = [
     Site::ServerFnContentType,
     Site::ServerFnRedirect,
     Site::ServerFnReplaced,
+    Site::UnlistedRoute,
 ];
 
 /// What the caller of `site` gets.
@@ -79,6 +83,27 @@ fn reach(site: Site) -> String {
             registry.register::<Taken<1>>();
             format!("paths {:?}", registry.paths())
         }
+        Site::UnlistedRoute => {
+            let listings = crate::generate_route_list(unlisted_app);
+            format!("{} listings", listings.len())
+        }
+    }
+}
+
+/// An app whose only route is the static segment `a%41b`, whose canonical
+/// spelling is `aAb`.
+fn unlisted_app() -> impl leptos::IntoView {
+    use leptos::prelude::*;
+    use leptos_router::{
+        StaticSegment,
+        components::{Route, Router, Routes},
+    };
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <Route path=StaticSegment("a%41b") view=|| "page" />
+            </Routes>
+        </Router>
     }
 }
 
@@ -304,6 +329,7 @@ lets_expect! {
                 vec![r#"WARN leptos_ntex_unofficial::diag skipped server-fn Content-Type: "text/html\n" is not a valid header value"#.to_owned()],
                 vec![r#"WARN leptos_ntex_unofficial::diag skipped server-fn redirect: "/target\n" is not a valid Location header value"#.to_owned()],
                 vec!["ERROR leptos_ntex_unofficial::diag two server functions are registered at POST /diagnostic_sites/taken; the one registered last serves it".to_owned()],
+                vec![r#"WARN leptos_ntex_unofficial::diag no route is registered for the route path [Static(""), Static("a%41b")]: the static text `a%41b` is not in the canonical spelling of a path, `aAb`, and no request reaches a page at it"#.to_owned()],
             ])
         }
     }
@@ -320,6 +346,7 @@ lets_expect! {
                 r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
                 r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
                 r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned(),
+                "0 listings".to_owned(),
             ])
         }
 
@@ -334,6 +361,7 @@ lets_expect! {
                     r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
                     r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
                     r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned(),
+                    "0 listings".to_owned(),
                 ])
             }
         }
@@ -458,6 +486,7 @@ lets_expect! {
                 vec![r#"warning: skipped server-fn Content-Type: "text/html\n" is not a valid header value"#.to_owned()],
                 vec![r#"warning: skipped server-fn redirect: "/target\n" is not a valid Location header value"#.to_owned()],
                 vec!["error: two server functions are registered at POST /diagnostic_sites/taken; the one registered last serves it".to_owned()],
+                vec![r#"warning: no route is registered for the route path [Static(""), Static("a%41b")]: the static text `a%41b` is not in the canonical spelling of a path, `aAb`, and no request reaches a page at it"#.to_owned()],
             ])
         }
     }
@@ -474,6 +503,7 @@ lets_expect! {
                 Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
                 Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
                 Some(r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned()),
+                Some("0 listings".to_owned()),
             ])
         }
 
@@ -488,6 +518,7 @@ lets_expect! {
                     Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
                     Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
                     Some(r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned()),
+                    Some("0 listings".to_owned()),
                 ])
             }
         }

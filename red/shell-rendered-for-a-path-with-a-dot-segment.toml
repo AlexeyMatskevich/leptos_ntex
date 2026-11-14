@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/render.rs"
-find = "        let route = RoutePath::canonical(req.path())?;\n"
-replace = "        let Ok(route) = RoutePath::canonical(req.path()) else {\n            return Ok(Self(format!(\"http://leptos{}\", req.path())));\n        };\n"
+find = "        let route = RoutePath::spelled(req.path())?;\n"
+replace = "        let route = match RoutePath::spelled(req.path()) {\n            Err(PathRefusal::NotCanonical) => return Err(PathRefusal::NotCanonical),\n            Err(_) => return Ok(Self(format!(\"http://leptos{}\", req.path()))),\n            Ok(route) => route,\n        };\n"

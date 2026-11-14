@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "        if !segments[at + 1..].iter().all(takes_nothing) {\n            return None;\n        }\n"
-replace = "        if !segments[at + 1..].iter().all(takes_nothing) {\n            return None;\n        }\n        if pieces(&segments[..at]).is_empty() {\n            return Some(Self {\n                primary: written(&pieces(&segments[..=at])).replace(\"}*\", \"}\"),\n                alias: None,\n            });\n        }\n"
+find = "        if !segments[at + 1..].iter().all(takes_nothing) {\n            return Err(NoListing::AfterWildcard);\n        }\n"
+replace = "        if !segments[at + 1..].iter().all(takes_nothing) {\n            return Err(NoListing::AfterWildcard);\n        }\n        if pieces(&segments[..at]).is_empty() {\n            return Ok(Self {\n                primary: written(&pieces(&segments[..=at])).replace(\"}*\", \"}\"),\n                alias: None,\n            });\n        }\n"

@@ -29,14 +29,9 @@ impl PageUrl {
     ///
     /// # Errors
     ///
-    /// The refusal of [`RoutePath::canonical`] of the path of `req`, and
-    /// [`PathRefusal::NotCanonical`] when that path is not the spelling that
-    /// [`RoutePath::canonical`] gives it.
+    /// The refusal of [`RoutePath::spelled`] of the path of `req`.
     pub(crate) fn of(req: &HttpRequest) -> Result<Self, PathRefusal> {
-        let route = RoutePath::canonical(req.path())?;
-        if route.as_str() != req.path() {
-            return Err(PathRefusal::NotCanonical);
-        }
+        let route = RoutePath::spelled(req.path())?;
         Ok(Self::new(&route, req.query_string()))
     }
 

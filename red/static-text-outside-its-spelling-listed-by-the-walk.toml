@@ -1,0 +1,17 @@
+about = "the walk gives a listing to a route whose static text is outside the canonical spelling of a path"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::to_are_those_of_ascii_characters_that_the_canonical_spelling_writes_as_they_are",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_holds_an_ascii_octet_as_a_triple_with_uppercase_hex_digits::to_are_those_of_octets_that_the_canonical_spelling_does_not_write_as_they_are",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_holds_an_ascii_octet_as_a_triple_with_lowercase_hex_digits::to_are_none",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_holds_a_character_beyond_ascii_as_it_is::to_are_none",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_holds_a_character_beyond_ascii_as_triples_with_lowercase_hex_digits::to_are_none",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_has_other_forms::to_are_those_in_the_canonical_spelling",
+    "tests::route_patterns::expect_the_routes_of_static_texts_that_the_walk_serves::when_the_text_holds_a_percent_sign_that_two_hex_digits_do_not_follow::to_are_those_in_the_canonical_spelling",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        } else if canonical != *part {\n"
+replace = "        } else if canonical != *part && false {\n"

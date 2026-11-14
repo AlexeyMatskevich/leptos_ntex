@@ -1,0 +1,14 @@
+about = "the cause of a static text outside the canonical spelling comes from the reading of ntex-router of the text as it is written, so a text with a % that two hex digits do not follow is named not UTF-8 or given a spelling that has no patterns"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_routes_of_static_texts_that_have_no_patterns::when_the_text_holds_a_percent_sign_that_two_hex_digits_do_not_follow::to_have_a_cause_that_names_the_text_and_its_spelling",
+    "routes::pattern_specs::expect_the_routes_of_static_texts_that_have_no_patterns::when_the_text_has_other_forms::to_have_a_cause_that_names_the_text_and_its_spelling",
+    "routes::pattern_specs::expect_the_cause_of_a_route_without_patterns::when_the_text_is_not_utf8_once_percent_decoded::when_a_percent_sign_that_two_hex_digits_do_not_follow_comes_before_the_octet::to_names_the_text_and_says_so",
+    "routes::pattern_specs::expect_the_cause_of_a_route_without_patterns::when_a_percent_sign_that_two_hex_digits_do_not_follow_comes_before_the_triples_of_a_character::to_names_the_text_and_its_canonical_spelling",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        if compared(canonical).is_none() {\n"
+replace = "        if compared(part).is_none() {\n"

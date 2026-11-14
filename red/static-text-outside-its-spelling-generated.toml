@@ -1,0 +1,11 @@
+about = "try_generate resolves and renders the paths of a static route whose static text is outside the canonical spelling of a path"
+spec = "src/tests/static_route_forms.rs"
+target = "lib"
+fails = [
+    "tests::static_route_forms::expect_the_static_routes_whose_generation_disagrees_with_their_listings::when_the_text_of_a_static_segment_is_outside_the_canonical_spelling::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        } else if canonical != *part {\n"
+replace = "        } else if canonical != *part && false {\n"

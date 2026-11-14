@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "                crate::diag::report(crate::diag::Level::Warn, || {\n                    format!(\n                        \"no route is registered"
-replace = "                let _ = (crate::diag::Level::Warn, || {\n                    format!(\n                        \"no route is registered"
+find = "                crate::diag::report(crate::diag::Level::Warn, || unlisted.to_string());\n"
+replace = "                let _ = (crate::diag::Level::Warn, || unlisted.to_string());\n"

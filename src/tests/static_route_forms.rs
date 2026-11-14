@@ -4,7 +4,7 @@
 //! `crate::routes::pattern_specs::slash_parents`, the wildcard `*w` or no
 //! wildcard, and a sequence of `crate::routes::pattern_specs::sequences`,
 //! each held by a route of its own nested in the route of the one before it,
-//! and for each [`Params`] of the route. The walk of the app gives the route
+//! or a form of [`unspelled_forms`], and for each [`Params`] of the route. The walk of the app gives the route
 //! listings or none, and the generator calls the `prerender_params` of the
 //! route for the first only and publishes for it each page that
 //! `leptos_router` resolves, in the file of a path that a listing takes.
@@ -14,7 +14,7 @@ use crate::StaticPolicyError;
 use crate::path::ArtifactPath;
 use crate::routes::pattern_specs::{Segment, prefixes, request_paths, sequences, slash_parents};
 use leptos_router::{
-    ExpandOptionals, PathSegment, PossibleRouteMatch, RouteListing, WildcardSegment,
+    ExpandOptionals, PathSegment, PossibleRouteMatch, RouteListing, StaticSegment, WildcardSegment,
     components::{Outlet, ParentRoute},
     static_routes::StaticParamsMap,
 };
@@ -28,15 +28,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `()`, and the two segments after it.
 type Form = (Segment, Segment, Segment, Segment);
 
+/// The wildcard `*w` and `()`.
+fn wildcards() -> [Segment; 2] {
+    [
+        Arc::new(WildcardSegment("w")) as Segment,
+        Arc::new(()) as Segment,
+    ]
+}
+
 /// Each form of a prefix of [`prefixes`] or [`slash_parents`], the wildcard
 /// `*w` or `()`, and a sequence of [`sequences`].
 fn forms() -> Vec<Form> {
-    let wildcards = || {
-        [
-            Arc::new(WildcardSegment("w")) as Segment,
-            Arc::new(()) as Segment,
-        ]
-    };
     prefixes()
         .into_iter()
         .chain(slash_parents())
@@ -46,6 +48,26 @@ fn forms() -> Vec<Form> {
                 sequences()
                     .into_iter()
                     .map(move |(first, second)| (prefix.clone(), wildcard.clone(), first, second))
+            })
+        })
+        .collect()
+}
+
+/// Each form of a static segment whose text is outside the canonical
+/// spelling of a path or is not UTF-8 once percent-decoded, the wildcard
+/// `*w` or `()`, and no segments after them.
+fn unspelled_forms() -> Vec<Form> {
+    let unit = || Arc::new(()) as Segment;
+    ["a%41b", "caf%c3%a9", "café", "n%FF"]
+        .into_iter()
+        .flat_map(|text| {
+            wildcards().map(|wildcard| {
+                (
+                    Arc::new(StaticSegment(text)) as Segment,
+                    wildcard,
+                    unit(),
+                    unit(),
+                )
             })
         })
         .collect()
@@ -238,9 +260,9 @@ async fn disagreement(form: Form, params: Params) -> Option<String> {
     })
 }
 
-/// The forms of [`forms`] and the [`Params`] for which [`disagreement`]
-/// gives a text, with that text.
-fn disagreements() -> Vec<String> {
+/// The forms of `forms` and the [`Params`] for which [`disagreement`] gives
+/// a text, with that text.
+fn disagreements(forms: Vec<Form>) -> Vec<String> {
     support::panics::under(0, || {
         support::runtime::system(
             "ntex",
@@ -249,7 +271,7 @@ fn disagreements() -> Vec<String> {
         )
         .block_on(async {
             let mut found = Vec::new();
-            for form in forms() {
+            for form in forms {
                 for params in [
                     Params::Absent,
                     Params::OneValue,
@@ -264,7 +286,14 @@ fn disagreements() -> Vec<String> {
 }
 
 lets_expect! {
-    expect(disagreements()) as the_static_routes_whose_generation_disagrees_with_their_listings {
+    expect(disagreements(forms)) as the_static_routes_whose_generation_disagrees_with_their_listings {
+        let forms = forms();
+
         to are_none { equal(Vec::<String>::new()) }
+
+        when the_text_of_a_static_segment_is_outside_the_canonical_spelling {
+            let forms = unspelled_forms();
+            to are_none { equal(Vec::<String>::new()) }
+        }
     }
 }

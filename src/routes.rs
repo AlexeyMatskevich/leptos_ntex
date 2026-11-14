@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::environment::{AppContext, Environment};
-use crate::path::{ArtifactPath, PathRefusal};
+use crate::path::{ArtifactPath, PathRefusal, RoutePath};
 use crate::static_routes::StaticRouteGenerator;
 
 pub(crate) mod walk_gate;
@@ -71,8 +71,9 @@ enum Piece<'a> {
 
 impl NtexPattern {
     /// The patterns of a route whose path is `segments`, after the
-    /// expansion of its optional parameters, or `None` when
-    /// [`takes_nothing`] does not hold for a segment after its first wildcard.
+    /// expansion of its optional parameters, or why the route has none: the
+    /// [`refused_part`] of the static texts before its first wildcard, or a
+    /// segment after that wildcard for which [`takes_nothing`] does not hold.
     ///
     /// The primary pattern is the path that [`NtexRouteListing::path`]
     /// describes, in which a static segment `/` is left out when a static
@@ -84,23 +85,31 @@ impl NtexPattern {
     ///
     /// The alias is the primary pattern of a route whose path is the
     /// segments before the first wildcard, when it is not `/`.
-    pub(crate) fn from_segments(segments: &[PathSegment]) -> Option<Self> {
+    pub(crate) fn from_segments(segments: &[PathSegment]) -> Result<Self, NoListing> {
         let Some(at) = segments
             .iter()
             .position(|segment| matches!(segment, PathSegment::Splat(_)))
         else {
-            return Some(Self {
-                primary: rooted(written(&pieces(&joined(segments)))),
+            let joined = joined(segments);
+            let pieces = pieces(&joined);
+            if let Some(refused) = refused_part(&pieces) {
+                return Err(refused);
+            }
+            return Ok(Self {
+                primary: rooted(written(&pieces)),
                 alias: None,
             });
         };
+        if let Some(refused) = refused_part(&pieces(&joined(&segments[..at]))) {
+            return Err(refused);
+        }
         if !segments[at + 1..].iter().all(takes_nothing) {
-            return None;
+            return Err(NoListing::AfterWildcard);
         }
         let through = joined(&segments[..=at]);
         let before = joined(&segments[..at]);
         let alias = rooted(written(&pieces(&before)));
-        Some(Self {
+        Ok(Self {
             primary: written(&pieces(&through)),
             alias: (alias != "/").then_some(alias),
         })
@@ -336,6 +345,38 @@ fn compared(part: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Why no request reaches a page at the first part of a static text of
+/// `pieces` whose canonical spelling ([`RoutePath::canonical`], the rule by
+/// which a page reads the path of a request) is refused, is not read as
+/// UTF-8 by ntex-router ([`compared`]), or is not the part; `None` when
+/// every part is its canonical spelling and is read so.
+fn refused_part(pieces: &[Piece<'_>]) -> Option<NoListing> {
+    pieces.iter().find_map(|piece| {
+        let Piece::Text(part) = piece else {
+            return None;
+        };
+        let Ok(route) = RoutePath::canonical(&format!("/{part}")) else {
+            return Some(NoListing::Spelling {
+                part: (*part).to_owned(),
+                canonical: None,
+            });
+        };
+        let canonical = &route.as_str()[1..];
+        if compared(canonical).is_none() {
+            Some(NoListing::NotUtf8 {
+                part: (*part).to_owned(),
+            })
+        } else if canonical != *part {
+            Some(NoListing::Spelling {
+                part: (*part).to_owned(),
+                canonical: Some(canonical.to_owned()),
+            })
+        } else {
+            None
+        }
+    })
+}
+
 /// The pattern `pattern` of [`NtexPattern::from_segments`], `/` when it is
 /// empty.
 fn rooted(pattern: String) -> String {
@@ -365,17 +406,89 @@ fn ntex_name(name: &str) -> String {
     }
 }
 
+/// Why a path of a route has no patterns.
+#[derive(Debug)]
+pub(crate) enum NoListing {
+    /// A required parameter, or a static segment with a text, follows a
+    /// wildcard.
+    AfterWildcard,
+    /// A part of a static text is not UTF-8 once percent-decoded.
+    NotUtf8 { part: String },
+    /// A part of a static text is not in the canonical spelling, which is
+    /// `canonical`, or `None` when the part decodes to `.` or `..`.
+    Spelling {
+        part: String,
+        canonical: Option<String>,
+    },
+}
+
+impl std::fmt::Display for NoListing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AfterWildcard => f.write_str(
+                "the path has a required parameter, or a static segment with a text, after a \
+                 wildcard, and the adapter writes a wildcard as the end of a pattern",
+            ),
+            Self::NotUtf8 { part } => write!(
+                f,
+                "the static text `{part}` is not UTF-8 once percent-decoded, and no request \
+                 reaches a page at it"
+            ),
+            Self::Spelling {
+                part,
+                canonical: Some(canonical),
+            } => write!(
+                f,
+                "the static text `{part}` is not in the canonical spelling of a path, \
+                 `{canonical}`, and no request reaches a page at it"
+            ),
+            Self::Spelling {
+                part,
+                canonical: None,
+            } => write!(
+                f,
+                "the static text `{part}` decodes to `.` or `..`, and no request reaches a page \
+                 at it"
+            ),
+        }
+    }
+}
+
 /// A route of the app that has no listing, named by the text that `Debug`
-/// gives for the segments of its path.
-pub(crate) struct Unlisted(pub(crate) String);
+/// gives for the segments of its path, and why.
+pub(crate) struct Unlisted {
+    pub(crate) name: String,
+    cause: NoListing,
+}
+
+impl std::fmt::Display for Unlisted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no route is registered for the route path {}: {}",
+            self.name, self.cause
+        )
+    }
+}
 
 /// The patterns of the listings of a route whose path expands to
-/// `expansions`, one for each expansion that has patterns.
-fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Vec<NtexPattern> {
-    expansions
-        .iter()
-        .filter_map(|path| NtexPattern::from_segments(path))
-        .collect()
+/// `expansions`, one for each expansion that has patterns, or why the first
+/// expansion that has none has none, when no expansion has patterns.
+fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Result<Vec<NtexPattern>, NoListing> {
+    let mut patterns = Vec::new();
+    let mut cause = None;
+    for path in expansions {
+        match NtexPattern::from_segments(path) {
+            Ok(pattern) => patterns.push(pattern),
+            Err(refused) => {
+                cause.get_or_insert(refused);
+            }
+        }
+    }
+    match cause {
+        Some(cause) if patterns.is_empty() => Err(cause),
+        _ => Ok(patterns),
+    }
 }
 
 /// A route of the app with the expansions of its optional parameters and
@@ -392,10 +505,10 @@ impl ListedRoute {
     /// none.
     pub(crate) fn of(route: RouteListing) -> Result<Self, Unlisted> {
         let expansions = route.path().to_vec().expand_optionals();
-        let patterns = listing_patterns(&expansions);
-        if patterns.is_empty() {
-            return Err(Unlisted(format!("{:?}", route.path())));
-        }
+        let patterns = listing_patterns(&expansions).map_err(|cause| Unlisted {
+            name: format!("{:?}", route.path()),
+            cause,
+        })?;
         Ok(Self {
             route,
             expansions,
@@ -474,14 +587,8 @@ impl IntoRouteListing for RouteListing {
     fn into_route_listing(self) -> Vec<Listed> {
         let listed = match ListedRoute::of(self) {
             Ok(listed) => listed,
-            Err(Unlisted(name)) => {
-                crate::diag::report(crate::diag::Level::Warn, || {
-                    format!(
-                        "no route is registered for the route path {name}: the path has a \
-                         required parameter, or a static segment with a text, after a wildcard, \
-                         and the adapter writes a wildcard as the end of a pattern"
-                    )
-                });
+            Err(unlisted) => {
+                crate::diag::report(crate::diag::Level::Warn, || unlisted.to_string());
                 return Vec::new();
             }
         };
@@ -560,8 +667,7 @@ impl NtexRouteListing {
     /// is the text with which ntex-router 1.1.0 compares a segment of a
     /// request path spelled as that part. That text is written as it is, or
     /// as a parameter `{_:<regex>}` whose regex matches it alone when it
-    /// holds `{` or `/`, or when it ends the path and ends with `*`; a part
-    /// whose text is not UTF-8 is a parameter whose regex matches nothing.
+    /// holds `{` or `/`, or when it ends the path and ends with `*`.
     /// A static segment `/` is left out of that path when a static segment
     /// with a text, a parameter or a wildcard of the path comes after it, so
     /// a route `post` nested in `path!("/blog/")` is `/blog/post`. The route
@@ -587,9 +693,15 @@ impl NtexRouteListing {
 /// or [`register_leptos_routes`](crate::register_leptos_routes).
 ///
 /// A route whose path has a required parameter, or a static segment with a
-/// text, after a wildcard has no listing, and the walk reports it with a
-/// warning: a `tracing` event with the target `leptos_ntex_unofficial::diag`
-/// with the `tracing` feature, a line on stderr without it.
+/// text, after a wildcard has no listing, and neither has a route with a
+/// static segment of which a part of the text between `/` decodes to `.` or
+/// `..`, is not UTF-8 once percent-decoded, or is not in the canonical
+/// spelling of a path that the section "Static routes and deployment" of the
+/// README gives, such as `a%41b`, whose canonical spelling is `aAb`, and
+/// `café`, whose canonical spelling is `caf%C3%A9`. The walk reports such a
+/// route with a warning: a `tracing` event with the target
+/// `leptos_ntex_unofficial::diag` with the `tracing` feature, a line on
+/// stderr without it.
 ///
 /// `leptos_router` gives the walk the segments of a route and of the routes
 /// that it is nested in as one path, and the listings of the route are
