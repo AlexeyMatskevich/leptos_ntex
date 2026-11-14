@@ -1278,6 +1278,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExtendResponse::from_app` of `leptos_integration_utils`, and that pipeline
   was compared with `from_app` of 0.8.8 and of 0.8.9. The previous
   requirement, `0.8.8`, was the caret requirement `>=0.8.8, <0.9.0`.
+- Publish only the paths that the `include` list in `Cargo.toml` names and
+  the files that Cargo adds itself, such as `Cargo.lock`. The package of
+  0.8.0 held every file of the repository that its `exclude` list did not
+  name, among them `.github/workflows/rust.yml`, `.gitignore` and
+  `CONTRIBUTING.md`.
 - Start the stderr line of the report about a missing request scope with
   `error: `, as the line of the warning about a foreign executor starts with
   `warning: `; in the default build, 0.8.0 wrote the report without a prefix.

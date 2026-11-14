@@ -11,7 +11,24 @@ readme = "README.md"
 keywords = ["leptos", "ntex", "ssr", "web", "integration"]
 categories = ["web-programming", "web-programming::http-server"]
 authors = ["Aleksey Matskevich"]
-exclude = ["ACTIX_TO_NTEX_NOTES.md", "scripts/", "flake.nix", "flake.lock", ".zed/", ".venv/", "tests/source_claims.rs", "red/"]
+# Besides the files that Cargo adds itself, such as Cargo.lock, the package
+# holds the paths that this list names and no other file of the repository.
+# A file that a packaged test needs is named here. A test that needs a git
+# checkout is left out with `!`; that line stays after "/tests/**", since the
+# last pattern that matches a path decides.
+include = [
+    "/src/**",
+    "/tests/**",
+    "!/tests/source_claims.rs",
+    "/examples/**",
+    "/ci/clippy-production/clippy.toml",
+    "/ci/reviewed-releases.txt",
+    "/.cargo/config.toml",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
 
 [package.metadata.docs.rs]
 all-features = true
