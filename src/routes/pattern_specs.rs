@@ -2,11 +2,13 @@
 //! for the path of a Leptos route, and the names that `ResourceDef::new` of
 //! ntex-router reads.
 
-use super::{LiteralRoute, NoListing, NtexPattern, PathSegment, compared, listing_patterns};
+use super::{
+    ListedRoute, LiteralRoute, NoListing, NtexPattern, PathSegment, compared, listing_patterns,
+};
 use crate::tests::support::characters::{BEYOND_ASCII, Position, characters, spelled};
 use leptos_router::{
     ExpandOptionals, MatchNestedRoutes, NestedRoute, OptionalParamSegment, ParamSegment,
-    PossibleRouteMatch, RouteDefs, StaticSegment, WildcardSegment,
+    PossibleRouteMatch, RouteDefs, RouteListing, StaticSegment, WildcardSegment,
 };
 use lets_expect::lets_expect;
 use std::collections::{BTreeSet, HashSet};
@@ -459,8 +461,8 @@ enum Nesting {
 }
 
 /// The paths of the routes that `routes` generates, and a router of
-/// ntex-router with a resource at each pattern of [`listing_patterns`] of
-/// them.
+/// ntex-router with a resource at each pattern of the listings that
+/// [`ListedRoute::of`] gives them.
 fn listing_router<C: MatchNestedRoutes>(
     routes: &RouteDefs<C>,
 ) -> (Vec<Vec<PathSegment>>, ntex::router::Router<()>) {
@@ -470,12 +472,13 @@ fn listing_router<C: MatchNestedRoutes>(
         .map(|route| route.segments)
         .collect::<Vec<_>>();
     let mut router = ntex::router::Router::<()>::builder();
-    for pattern in segments
+    for listed in segments
         .iter()
-        .cloned()
-        .flat_map(|segments| listing_patterns(&segments.expand_optionals()).unwrap_or_default())
+        .filter_map(|segments| ListedRoute::of(RouteListing::from_path(segments.clone())).ok())
     {
-        router.rdef(ntex::router::ResourceDef::new(pattern.patterns()), ());
+        for pattern in listed.patterns() {
+            router.rdef(ntex::router::ResourceDef::new(pattern.patterns()), ());
+        }
     }
     (segments, router.build())
 }
@@ -782,20 +785,25 @@ fn last_segments() -> Vec<Segment> {
     ]
 }
 
-/// [`directions_of`] of the paths of [`request_paths`] other than those
-/// with a trailing slash after a segment, for each route of a segment of
-/// [`neighbours`], the optional parameter `o`, a segment of [`neighbours`]
-/// and a segment of [`last_segments`], held as `cut` says.
-///
-/// A path with a trailing slash is left out because the Leptos router
-/// matches the route `(a, b)` at `/a/b/`, which its pattern does not take.
-/// A route holds one optional parameter: the listings of the one route
-/// `(o?, a, p?)` already take `/a/k`, which the Leptos router does not match.
-fn optional_parent_directions(cut: OptionalCut) -> BTreeSet<Direction> {
-    let paths: Vec<String> = request_paths()
+/// The paths of [`request_paths`] other than those with a trailing slash
+/// after a segment: the Leptos router matches the route `(a, b)` at
+/// `/a/b/`, which its pattern does not take.
+fn paths_without_a_trailing_slash() -> Vec<String> {
+    request_paths()
         .into_iter()
         .filter(|path| path == "/" || !path.ends_with('/'))
-        .collect();
+        .collect()
+}
+
+/// [`directions_of`] of [`paths_without_a_trailing_slash`] for each route
+/// of a segment of [`neighbours`], the optional parameter `o`, a segment of
+/// [`neighbours`] and a segment of [`last_segments`], held as `cut` says.
+///
+/// A route holds one optional parameter: with two, the listings of one
+/// route can take a path at which the Leptos router does not match it
+/// ([`several_optional_directions`]).
+fn optional_parent_directions(cut: OptionalCut) -> BTreeSet<Direction> {
+    let paths = paths_without_a_trailing_slash();
     let optional = || Arc::new(OptionalParamSegment("o")) as Segment;
     neighbours()
         .into_iter()
@@ -835,6 +843,139 @@ lets_expect! {
             let cut = OptionalCut::ParentHoldsTheOptionalParameter;
             to are_in_both_directions {
                 equal(BTreeSet::from([Direction::OnlyTheRouter, Direction::OnlyAPattern]))
+            }
+        }
+    }
+}
+
+/// A segment of a route of [`several_optional_routes`] before its
+/// wildcard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    StaticA,
+    StaticB,
+    Parameter,
+    OptionalParameter,
+}
+
+/// The segment of `kind` at `position` of a route of
+/// [`several_optional_routes`]; a parameter is named by its position.
+fn segment_of(kind: Kind, position: usize) -> Segment {
+    const PARAMETERS: [&str; 4] = ["x0", "x1", "x2", "x3"];
+    const OPTIONALS: [&str; 4] = ["o0", "o1", "o2", "o3"];
+    match kind {
+        Kind::StaticA => Arc::new(StaticSegment("a")),
+        Kind::StaticB => Arc::new(StaticSegment("b")),
+        Kind::Parameter => Arc::new(ParamSegment(PARAMETERS[position])),
+        Kind::OptionalParameter => Arc::new(OptionalParamSegment(OPTIONALS[position])),
+    }
+}
+
+/// Each sequence of two to four segments of [`Kind`] with at least two
+/// optional parameters, then each of them followed by a wildcard.
+fn several_optional_routes() -> Vec<Vec<Segment>> {
+    let kinds = [
+        Kind::StaticA,
+        Kind::StaticB,
+        Kind::Parameter,
+        Kind::OptionalParameter,
+    ];
+    let mut sequences: Vec<Vec<Kind>> = vec![Vec::new()];
+    let mut routes = Vec::new();
+    for _ in 0..4 {
+        sequences = sequences
+            .iter()
+            .flat_map(|sequence| kinds.map(|kind| sequence.iter().copied().chain([kind]).collect()))
+            .collect();
+        routes.extend(
+            sequences
+                .iter()
+                .filter(|sequence| {
+                    sequence
+                        .iter()
+                        .filter(|&&kind| kind == Kind::OptionalParameter)
+                        .count()
+                        >= 2
+                })
+                .map(|sequence| {
+                    sequence
+                        .iter()
+                        .enumerate()
+                        .map(|(position, &kind)| segment_of(kind, position))
+                        .collect::<Vec<_>>()
+                }),
+        );
+    }
+    routes
+        .into_iter()
+        .flat_map(|route| {
+            let wildcard = route
+                .iter()
+                .cloned()
+                .chain([Arc::new(WildcardSegment("w")) as Segment])
+                .collect();
+            [route, wildcard]
+        })
+        .collect()
+}
+
+/// `segments`, at most five of them, padded with `()` to five.
+fn five(segments: &[Segment]) -> (Segment, Segment, Segment, Segment, Segment) {
+    let at = |index: usize| segments.get(index).cloned().unwrap_or_else(|| Arc::new(()));
+    assert!(segments.len() <= 5, "a route has at most five segments");
+    (at(0), at(1), at(2), at(3), at(4))
+}
+
+/// How a route of [`several_optional_directions`] holds its segments.
+#[derive(Clone, Copy, Debug)]
+enum SeveralOptionalsCut {
+    /// One route holds all of them.
+    OneRoute,
+    /// A parent route holds the first segments, each an optional parameter,
+    /// and its child the others; each such cut is taken.
+    ParentHoldsOnlyOptionalParameters,
+}
+
+/// [`directions_of`] of [`paths_without_a_trailing_slash`] for each route
+/// of [`several_optional_routes`], held as `cut` says.
+fn several_optional_directions(cut: SeveralOptionalsCut) -> BTreeSet<Direction> {
+    let paths = paths_without_a_trailing_slash();
+    several_optional_routes()
+        .into_iter()
+        .flat_map(|segments| match cut {
+            SeveralOptionalsCut::OneRoute => vec![directions_of(
+                RouteDefs::new(NestedRoute::new(five(&segments), ())),
+                &paths,
+            )],
+            SeveralOptionalsCut::ParentHoldsOnlyOptionalParameters => (1..segments.len())
+                .take_while(|&cut| segments[cut - 1].optional())
+                .map(|cut| {
+                    directions_of(
+                        RouteDefs::new(
+                            NestedRoute::new(five(&segments[..cut]), ())
+                                .child(NestedRoute::new(five(&segments[cut..]), ())),
+                        ),
+                        &paths,
+                    )
+                })
+                .collect(),
+        })
+        .flatten()
+        .collect()
+}
+
+lets_expect! {
+    expect(several_optional_directions(cut)) as the_disagreements_of_the_patterns_of_a_route_with_several_optional_parameters_and_the_leptos_router {
+        let cut = SeveralOptionalsCut::OneRoute;
+
+        to are_only_paths_that_a_pattern_takes_and_the_leptos_router_does_not_match {
+            equal(BTreeSet::from([Direction::OnlyAPattern]))
+        }
+
+        when a_parent_route_holds_only_optional_parameters_and_its_child_the_other_segments {
+            let cut = SeveralOptionalsCut::ParentHoldsOnlyOptionalParameters;
+            to are_only_paths_that_a_pattern_takes_and_the_leptos_router_does_not_match {
+                equal(BTreeSet::from([Direction::OnlyAPattern]))
             }
         }
     }

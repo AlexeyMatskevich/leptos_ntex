@@ -503,6 +503,10 @@ pub(crate) struct ListedRoute {
 impl ListedRoute {
     /// `route` with the patterns of its listings, or [`Unlisted`] when it has
     /// none.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the one place that expands the optional parameters of a route"
+    )]
     pub(crate) fn of(route: RouteListing) -> Result<Self, Unlisted> {
         let expansions = route.path().to_vec().expand_optionals();
         let patterns = listing_patterns(&expansions).map_err(|cause| Unlisted {
@@ -705,9 +709,12 @@ impl NtexRouteListing {
 ///
 /// `leptos_router` gives the walk the segments of a route and of the routes
 /// that it is nested in as one path, and the listings of the route are
-/// written from that path, as those of one route with these segments: the
+/// written from that path with each subset of its optional parameters kept
+/// and the others left out, as those of one route with these segments. The
 /// Leptos router can match a route nested in a route with an optional
-/// parameter at other paths than it matches that one route.
+/// parameter at other paths than it matches that one route, and a listing of
+/// one route with two or more optional parameters can take a path at which
+/// the Leptos router does not match that route.
 ///
 /// The app is walked in a reactive scope of its own: a new root reactive
 /// Owner with a shared context for server rendering, and the Owners nested in

@@ -40,6 +40,7 @@ disallowed-methods = [
     { path = "leptos_router::RouteListing::generate_static_files", reason = "the library resolves the static paths of a route with routes::ListedRoute::into_static_paths in src/routes.rs" },
     { path = "leptos_router::RouteList::into_static_paths", reason = "the library resolves the static paths of a route with routes::ListedRoute::into_static_paths in src/routes.rs" },
     { path = "leptos_router::RouteList::generate_static_files", reason = "the library resolves the static paths of a route with routes::ListedRoute::into_static_paths in src/routes.rs" },
+    { path = "leptos_router::ExpandOptionals::expand_optionals", reason = "the library expands the optional parameters of a route with routes::ListedRoute::of in src/routes.rs" },
     { path = "std::fs::create_dir_all", reason = "the library resolves a path into a directory with fs_boundary::SiteRoot::of_with or fs_boundary::Directory::held in src/fs_boundary.rs" },
     { path = "std::io::stderr", reason = "the library writes a diagnostic with diag::report or diag::ReportOnce in src/diag.rs" },
     { path = "std::io::stdout", reason = "the library writes a diagnostic with diag::report or diag::ReportOnce in src/diag.rs" },

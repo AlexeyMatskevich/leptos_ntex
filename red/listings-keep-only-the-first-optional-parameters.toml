@@ -1,0 +1,12 @@
+about = "the listings of a route keep only its first N optional parameters for each N, as the Leptos router tries one route, so a nested route loses paths that the router matches"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_disagreements_of_the_patterns_of_a_route_with_several_optional_parameters_and_the_leptos_router::to_are_only_paths_that_a_pattern_takes_and_the_leptos_router_does_not_match",
+    "routes::pattern_specs::expect_the_disagreements_of_the_patterns_of_a_route_with_several_optional_parameters_and_the_leptos_router::when_a_parent_route_holds_only_optional_parameters_and_its_child_the_other_segments::to_are_only_paths_that_a_pattern_takes_and_the_leptos_router_does_not_match",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        let expansions = route.path().to_vec().expand_optionals();\n"
+replace = "        let optionals = route.path().iter().filter(|segment| matches!(segment, PathSegment::OptionalParam(_))).count();\n        let expansions: Vec<Vec<PathSegment>> = (0..=optionals).rev().map(|kept| {\n            let mut seen = 0;\n            route.path().iter().filter_map(|segment| match segment {\n                PathSegment::OptionalParam(name) => {\n                    seen += 1;\n                    (seen <= kept).then(|| PathSegment::Param(name.clone()))\n                }\n                other => Some(other.clone()),\n            }).collect()\n        }).collect();\n"
