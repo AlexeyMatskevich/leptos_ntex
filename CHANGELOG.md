@@ -1583,8 +1583,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `get_server_fn_service`, out of the future of the service or out of the body
   of its response, and an error of that body did not terminate the connection,
   which 0.8.0 did for the responses of the handlers of the adapter. The service
-  now wraps the function in the `layer` of each middleware at its first run, not
-  in `get_server_fn_service`.
+  now wraps the function in the `layer` of each middleware at its first run
+  with a request that it can read, not in `get_server_fn_service`.
 - Keep a panic in the destructor of a native request inside the root future
   of `RequestRuntime` when the runtime destroys that request on its own
   thread because the last `Request` handle of it was dropped on another

@@ -293,10 +293,11 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// The service runs the function and its middleware under the reactive Owner
 /// and observer that are current where the service is run and its future and
 /// the body of its response are polled. It wraps the function in the `layer`
-/// of each middleware at its first run, and again at its next run when that
-/// wrapping panicked. A panic of application code in a run of the service, in
-/// a poll of its future, or in the `size` of the body of its response is
-/// reported once, and the future of the service returns the response that
+/// of each middleware at its first run with a request that it can read, and
+/// again at its next such run when that wrapping panicked. A panic of
+/// application code in a run of the service, in a poll of its future, or in
+/// the `size` of the body of its response is reported once, and the future of
+/// the service returns the response that
 /// [`PanicResponse`](crate::PanicResponse) gives, the answer to a panic,
 /// unless it cannot read the request, as the next paragraph says. A panic in
 /// a poll of that body after the service returned its response is reported

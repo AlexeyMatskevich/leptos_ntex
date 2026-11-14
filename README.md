@@ -766,9 +766,8 @@ reclaimed before scope closure.
 
 Native requests and response bodies still require polling, access and
 destruction on their origin thread; the rustdoc of `NtexRequest` says how its
-values and those of `NtexServerResponse` move between threads. The future that
-`handle_response_inner` returns is not `Send`, so code that moves it onto
-`tokio::spawn` or a different thread pool does not compile.
+values and those of `NtexServerResponse` move between threads, and the rustdoc
+of `handle_response_inner` says the same of the future that it returns.
 
 ```rust
 use leptos_ntex_unofficial::{Request, RequestScope};
