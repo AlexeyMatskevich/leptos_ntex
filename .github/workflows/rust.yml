@@ -290,6 +290,45 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: scripts/red --all
 
+  # Checks each package of Cargo.lock for RustSec advisories and yanked
+  # releases with scripts/audit-lock, which fails unless cargo audit lists
+  # nothing in its report and prints exactly the status lines of a clean run,
+  # with the exceptions in .cargo/audit.toml, and the licenses, sources and
+  # duplicate versions of the dependency graph with cargo-deny, as deny.toml
+  # sets it. It also runs on the `schedule` trigger, because an advisory or a
+  # yanked release appears without a commit to this repository.
+  supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_AUDIT_VERSION: "0.23.0"
+      CARGO_DENY_VERSION: "0.20.2"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
+        with:
+          toolchain: stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/supply-chain-tools
+          key: cargo-${{ github.job }}-${{ env.CARGO_AUDIT_VERSION }}-${{ env.CARGO_DENY_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-${{ env.CARGO_AUDIT_VERSION }}-${{ env.CARGO_DENY_VERSION }}-
+      - name: Install cargo-audit and cargo-deny
+        run: |
+          cargo install --locked --root "$HOME/supply-chain-tools" cargo-audit --version "$CARGO_AUDIT_VERSION"
+          cargo install --locked --root "$HOME/supply-chain-tools" cargo-deny --version "$CARGO_DENY_VERSION"
+          echo "$HOME/supply-chain-tools/bin" >> "$GITHUB_PATH"
+      - name: Check advisories and yanked releases
+        run: scripts/audit-lock
+      - name: Check licenses, sources and duplicate versions
+        run: cargo deny --locked check bans licenses sources
+
   quality:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04

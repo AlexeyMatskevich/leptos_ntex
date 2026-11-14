@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Check the packages of Cargo.lock with `cargo audit`.
+
+Runs `cargo audit --color never` in the root of the repository, prints its
+output, and exits with status 0 only when cargo audit exits with status 0,
+prints nothing on stdout, where it reports each advisory and yanked release
+it finds, and prints on stderr one line for each word of `STATUS_WORDS` and
+no other line. Otherwise it names each reason and exits with status 1.
+
+The exit status of cargo audit does not suffice: it is 0 when the report
+holds only warnings of a kind that its configuration does not deny, such as
+`notice`, and when the crates.io index or a package could not be read, so
+that a yanked release went unchecked; cargo audit then prints a `warning:`
+or `error:` line, or no `Updating` line. `--json` is not used, as it
+silences the status lines and the warning about the index. Exceptions
+belong in `ignore` of `.cargo/audit.toml`.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# The first words of the stderr lines of a clean run.
+STATUS_WORDS = ("Fetching", "Loaded", "Updating", "Scanning")
+
+
+def reasons(status, stdout, stderr):
+    """The reasons why a run of cargo audit fails the check, none for a pass."""
+    found = []
+    if status != 0:
+        found.append(f"cargo audit exited with status {status}")
+    if stdout:
+        found.append("cargo audit reported advisories or yanked releases")
+    seen = set()
+    for line in stderr.splitlines():
+        words = line.split()
+        if not words:
+            continue
+        if words[0] in STATUS_WORDS:
+            seen.add(words[0])
+        else:
+            found.append(f"cargo audit printed: {line.strip()}")
+    for word in STATUS_WORDS:
+        if word not in seen:
+            found.append(f"cargo audit printed no `{word}` line")
+    return found
+
+
+def main():
+    run = subprocess.run(
+        ["cargo", "audit", "--color", "never"],
+        cwd=ROOT,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    sys.stdout.write(run.stdout)
+    sys.stdout.flush()
+    sys.stderr.write(run.stderr)
+    found = reasons(run.returncode, run.stdout, run.stderr)
+    for reason in found:
+        print(f"scripts/audit-lock: {reason}", file=sys.stderr)
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -57,6 +57,15 @@ separate from behavior changes when practical.
   each entry for the crate that then covers no release the report lists, and
   runs the report with the command in the module documentation of
   `tests/newer_releases.rs`.
+- When an advisory or a yanked release fails the `supply-chain` job, update the
+  package in `Cargo.lock` within the requirements in `Cargo.toml`; for an
+  advisory that no such release fixes, add its ID to `ignore` in
+  `.cargo/audit.toml` with a comment that gives the reason, a review date and
+  when to remove it. Add a license to `allow` in `deny.toml` only after reading
+  its terms. cargo-deny 0.20.2 drops the dependency edges under `cfg(any())`,
+  so it checks no license or source of a package that only the `cfg(any())`
+  tables of `Cargo.toml` reach, such as tokio and mio; `cargo audit` reads
+  every package of `Cargo.lock`.
 - Keep public docs compiling with `RUSTDOCFLAGS="-D warnings"`; this crate uses
   the README as crate-level docs.
 

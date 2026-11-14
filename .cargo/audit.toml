@@ -1,0 +1,18 @@
+# Policy of `cargo audit`, which scripts/audit-lock runs for the
+# `supply-chain` job of .github/workflows/rust.yml. It reads every package
+# that Cargo.lock records, including those that only `cfg(any())` tables of
+# Cargo.toml add.
+
+[advisories]
+# Each entry has no release that fixes it within the requirements of
+# Cargo.toml. Remove an entry once its condition holds.
+ignore = [
+    # paste 1.0.15 is unmaintained; leptos, tachys, reactive_graph,
+    # reactive_stores and either_of depend on it. Review on 2027-02-14;
+    # remove when no leptos crate depends on paste.
+    "RUSTSEC-2024-0436",
+    # proc-macro-error2 2.0.1 is unmaintained; leptos_macro,
+    # leptos_router_macro and syn_derive depend on it. Review on 2027-02-14;
+    # remove when none of them depends on proc-macro-error2.
+    "RUSTSEC-2026-0173",
+]
