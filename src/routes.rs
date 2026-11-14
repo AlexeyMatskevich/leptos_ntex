@@ -75,30 +75,33 @@ impl NtexPattern {
     /// [`takes_nothing`] does not hold for a segment after its first wildcard.
     ///
     /// The primary pattern is the path that [`NtexRouteListing::path`]
-    /// describes, in which each part of the text of a static segment is
-    /// written as `path` describes, with a `/` before a non-empty text that
-    /// does not begin with one, a parameter as
-    /// `/{name}`, and the first wildcard as `/{name}*`, with the segments
-    /// after it left out. An empty pattern is `/`.
+    /// describes, in which a static segment `/` is left out when a static
+    /// segment with a text, a parameter or a wildcard comes after it, each
+    /// part of the text of a static segment is written as `path` describes,
+    /// with a `/` before a non-empty text that does not begin with one, a
+    /// parameter as `/{name}`, and the first wildcard as `/{name}*`, with the
+    /// segments after it left out. An empty pattern is `/`.
     ///
-    /// The alias is the pattern of the segments before the first wildcard,
-    /// written in the same way, when it is not `/`.
+    /// The alias is the primary pattern of a route whose path is the
+    /// segments before the first wildcard, when it is not `/`.
     pub(crate) fn from_segments(segments: &[PathSegment]) -> Option<Self> {
-        let (mut before, wildcard) = pieces(segments);
-        let Some((name, after)) = wildcard else {
+        let Some(at) = segments
+            .iter()
+            .position(|segment| matches!(segment, PathSegment::Splat(_)))
+        else {
             return Some(Self {
-                primary: rooted(written(&before)),
+                primary: rooted(written(&pieces(&joined(segments)))),
                 alias: None,
             });
         };
-        if !after.iter().all(takes_nothing) {
+        if !segments[at + 1..].iter().all(takes_nothing) {
             return None;
         }
-        let alias = rooted(written(&before));
-        before.push(Piece::Slash);
-        before.push(tail(name));
+        let through = joined(&segments[..=at]);
+        let before = joined(&segments[..at]);
+        let alias = rooted(written(&pieces(&before)));
         Some(Self {
-            primary: written(&before),
+            primary: written(&pieces(&through)),
             alias: (alias != "/").then_some(alias),
         })
     }
@@ -183,12 +186,37 @@ impl NtexPattern {
     }
 }
 
-/// The pieces of the pattern of the segments of `segments` before its first
-/// wildcard, as [`NtexPattern::from_segments`] describes them, and the name
-/// of that wildcard with the segments after it.
-fn pieces(segments: &[PathSegment]) -> (Vec<Piece<'_>>, Option<(&str, &[PathSegment])>) {
+/// The segments of `segments` without each static segment `/` before a
+/// segment for which [`writes`] holds: the Leptos router matches such a `/`
+/// without taking a character of the path, and the segment after it writes
+/// its own `/`.
+fn joined(segments: &[PathSegment]) -> Vec<PathSegment> {
+    segments
+        .iter()
+        .enumerate()
+        .filter(|(at, segment)| {
+            !matches!(segment, PathSegment::Static(text) if text == "/")
+                || !segments[at + 1..].iter().any(writes)
+        })
+        .map(|(_, segment)| segment.clone())
+        .collect()
+}
+
+/// Whether `segment` writes a part of a path: a static segment with a text,
+/// a parameter or a wildcard.
+fn writes(segment: &PathSegment) -> bool {
+    match segment {
+        PathSegment::Unit => false,
+        PathSegment::Static(text) => !text.is_empty(),
+        PathSegment::Param(_) | PathSegment::OptionalParam(_) | PathSegment::Splat(_) => true,
+    }
+}
+
+/// The pieces of the pattern of `segments`, as [`NtexPattern::from_segments`]
+/// describes them, with each wildcard as a tail match.
+fn pieces(segments: &[PathSegment]) -> Vec<Piece<'_>> {
     let mut pieces = Vec::new();
-    for (at, segment) in segments.iter().enumerate() {
+    for segment in segments {
         let name = match segment {
             PathSegment::Unit => continue,
             PathSegment::Static(text) => {
@@ -196,7 +224,9 @@ fn pieces(segments: &[PathSegment]) -> (Vec<Piece<'_>>, Option<(&str, &[PathSegm
                 continue;
             }
             PathSegment::Splat(name) => {
-                return (pieces, Some((name.as_ref(), &segments[at + 1..])));
+                pieces.push(Piece::Slash);
+                pieces.push(tail(name));
+                continue;
             }
             PathSegment::Param(name) => name,
             PathSegment::OptionalParam(name) => {
@@ -211,7 +241,7 @@ fn pieces(segments: &[PathSegment]) -> (Vec<Piece<'_>>, Option<(&str, &[PathSegm
         pieces.push(Piece::Slash);
         pieces.push(Piece::Dynamic(format!("{{{}}}", ntex_name(name))));
     }
-    (pieces, None)
+    pieces
 }
 
 /// Pushes to `pieces` the pieces of the static text `text`.
@@ -404,8 +434,12 @@ impl ListedRoute {
         let mut seen = HashSet::new();
         let mut pages = Vec::new();
         for expansion in self.expansions {
-            let listing =
-                RouteListing::new(expansion, SsrMode::Static(static_route.clone()), [], []);
+            let listing = RouteListing::new(
+                joined(&expansion),
+                SsrMode::Static(static_route.clone()),
+                [],
+                [],
+            );
             for path in listing.into_static_paths().await.unwrap_or_default() {
                 let path = path.to_string();
                 let parsed = ArtifactPath::parse(&path);
@@ -528,8 +562,10 @@ impl NtexRouteListing {
     /// as a parameter `{_:<regex>}` whose regex matches it alone when it
     /// holds `{` or `/`, or when it ends the path and ends with `*`; a part
     /// whose text is not UTF-8 is a parameter whose regex matches nothing.
-    /// The route of
-    /// the static segment `a%20b` is `/a b`. For a listing of
+    /// A static segment `/` is left out of that path when a static segment
+    /// with a text, a parameter or a wildcard of the path comes after it, so
+    /// a route `post` nested in `path!("/blog/")` is `/blog/post`. The route
+    /// of the static segment `a%20b` is `/a b`. For a listing of
     /// [`NtexRouteListing::new`], it is the path given there.
     pub fn path(&self) -> &str {
         self.pattern.primary()

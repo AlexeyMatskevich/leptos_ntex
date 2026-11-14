@@ -1,0 +1,12 @@
+about = "the listing of a route nested in path!(\"/blog/\") writes // before a parameter or a wildcard of its child, so it does not serve the paths that the Leptos router matches"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_child_of_a_route_whose_path_ends_with_a_slash::to_are_the_urls_that_the_leptos_router_matches",
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_child_of_a_route_whose_path_ends_with_a_slash::when_that_route_is_a_child_of_another_whose_path_ends_with_a_slash::to_are_the_urls_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        PathSegment::Param(_) | PathSegment::OptionalParam(_) | PathSegment::Splat(_) => true,\n"
+replace = "        PathSegment::Param(_) | PathSegment::OptionalParam(_) | PathSegment::Splat(_) => false,\n"

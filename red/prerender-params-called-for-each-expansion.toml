@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "                RouteListing::new(expansion, SsrMode::Static(static_route.clone()), [], []);\n"
-replace = "                RouteListing::new(expansion, self.route.mode().clone(), [], []);\n"
+find = "                SsrMode::Static(static_route.clone()),\n"
+replace = "                self.route.mode().clone(),\n"

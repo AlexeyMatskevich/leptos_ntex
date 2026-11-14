@@ -2481,6 +2481,104 @@ lets_expect::lets_expect! {
     }
 }
 
+/// What the page of a static child route of [`slash_parent_generation`]
+/// renders.
+const SLASH_CHILD_PAGE: &str = "SLASH-CHILD-PAGE";
+
+/// A parent route `path!("/blog/")` with the static children
+/// `path!("post")` and `path!(":page?")`, whose only prerendered value of
+/// `page` is `2`.
+fn slash_parent_app() -> impl IntoView {
+    use leptos_router::components::{Outlet, ParentRoute};
+    let pages = StaticRoute::new().prerender_params(|| async {
+        let mut params = leptos_router::static_routes::StaticParamsMap::new();
+        params.insert("page", vec!["2".to_owned()]);
+        params
+    });
+    view! {
+        <Router>
+            <Routes fallback=|| "missing">
+                <ParentRoute path=path!("/blog/") view=Outlet>
+                    <Route path=path!("post") ssr=SsrMode::Static(StaticRoute::new()) view=|| SLASH_CHILD_PAGE/>
+                    <Route path=path!(":page?") ssr=SsrMode::Static(pages) view=|| SLASH_CHILD_PAGE/>
+                </ParentRoute>
+            </Routes>
+        </Router>
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SlashParentGeneration {
+    /// What `try_generate` returned: the count of completed pages, or the
+    /// paths that failed.
+    generated: Result<usize, Vec<String>>,
+    /// The pages under the site root.
+    pages: Vec<String>,
+    /// The status of `GET /blog/post` after generation, and whether its
+    /// body is the page of the child.
+    post: (StatusCode, bool),
+    /// The status of `GET /blog//post` after generation.
+    doubled: StatusCode,
+}
+
+/// Runs `try_generate` over [`slash_parent_app`], then requests
+/// `/blog/post` and `/blog//post` of its listings.
+fn slash_parent_generation() -> SlashParentGeneration {
+    run_ntex(async move {
+        let root = temp_site_root("slash_parent_generation");
+        let (routes, generator) = crate::generate_route_list_with_ssg(slash_parent_app);
+        let options = static_options(&root);
+        let generated = match generator.try_generate(&options).await {
+            Ok(report) => Ok(report.completed),
+            Err(error) => Err(error
+                .failures()
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect()),
+        };
+        let pages = pages_under(&root);
+        let app = test::init_service(
+            NtexApp::new()
+                .state(options)
+                .configure(|cfg| register_leptos_routes(cfg, routes.clone(), slash_parent_app)),
+        )
+        .await;
+        let response =
+            test::call_service(&app, test::TestRequest::with_uri("/blog/post").to_request()).await;
+        let status = response.status();
+        let body = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+        let doubled = test::call_service(
+            &app,
+            test::TestRequest::with_uri("/blog//post").to_request(),
+        )
+        .await
+        .status();
+        SlashParentGeneration {
+            generated,
+            pages,
+            post: (status, body.contains(SLASH_CHILD_PAGE)),
+            doubled,
+        }
+    })
+}
+
+lets_expect::lets_expect! {
+    expect(slash_parent_generation()) as the_pages_of_static_children_of_a_route_whose_path_ends_with_a_slash {
+        to are_generated_and_served_at_the_paths_without_a_double_slash {
+            equal(SlashParentGeneration {
+                generated: Ok(3),
+                pages: vec![
+                    "blog/2.html".to_owned(),
+                    "blog/index.html".to_owned(),
+                    "blog/post.html".to_owned(),
+                ],
+                post: (StatusCode::OK, true),
+                doubled: StatusCode::NOT_FOUND,
+            })
+        }
+    }
+}
+
 /// What the page of a static render read from the request it observed.
 #[derive(Debug, PartialEq, Eq)]
 struct ObservedRequest {

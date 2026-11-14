@@ -1,21 +1,25 @@
 //! What `StaticRouteGenerator::try_generate` does with the only static route
 //! of an app, for each form of its path: a segment of
-//! `crate::routes::pattern_specs::prefixes`, the wildcard `*w` or no
+//! `crate::routes::pattern_specs::prefixes` or a path of
+//! `crate::routes::pattern_specs::slash_parents`, the wildcard `*w` or no
 //! wildcard, and a sequence of `crate::routes::pattern_specs::sequences`,
+//! each held by a route of its own nested in the route of the one before it,
 //! and for each [`Params`] of the route. The walk of the app gives the route
 //! listings or none, and the generator calls the `prerender_params` of the
-//! route for the first only.
+//! route for the first only and publishes for it each page that
+//! `leptos_router` resolves, in the file of a path that a listing takes.
 
 use super::*;
 use crate::StaticPolicyError;
 use crate::path::ArtifactPath;
-use crate::routes::pattern_specs::{Segment, prefixes, sequences};
+use crate::routes::pattern_specs::{Segment, prefixes, request_paths, sequences, slash_parents};
 use leptos_router::{
     ExpandOptionals, PathSegment, PossibleRouteMatch, RouteListing, WildcardSegment,
+    components::{Outlet, ParentRoute},
     static_routes::StaticParamsMap,
 };
 use lets_expect::lets_expect;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,8 +28,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `()`, and the two segments after it.
 type Form = (Segment, Segment, Segment, Segment);
 
-/// Each form of a prefix of [`prefixes`], the wildcard `*w` or `()`, and a
-/// sequence of [`sequences`].
+/// Each form of a prefix of [`prefixes`] or [`slash_parents`], the wildcard
+/// `*w` or `()`, and a sequence of [`sequences`].
 fn forms() -> Vec<Form> {
     let wildcards = || {
         [
@@ -35,6 +39,7 @@ fn forms() -> Vec<Form> {
     };
     prefixes()
         .into_iter()
+        .chain(slash_parents())
         .flat_map(|prefix| {
             wildcards().into_iter().flat_map(move |wildcard| {
                 let prefix = prefix.clone();
@@ -93,12 +98,24 @@ fn static_route(map: Option<StaticParamsMap>, calls: Arc<AtomicUsize>) -> Static
 
 /// An app whose only route is the static route at `form` with the
 /// prerendered parameters `params`, which count their calls in `calls`.
+///
+/// Each segment of the form is the path of a route nested in the route of
+/// the segment before it: `leptos_router` 0.8.15 counts a static segment `/`
+/// as matched text without taking it from the path, and panics where the
+/// matched texts of the segments of one route are longer than the path.
 fn one_static_route(form: Form, params: Params, calls: Arc<AtomicUsize>) -> impl IntoView {
     let route = static_route(params.map(), calls);
+    let (prefix, wildcard, first, second) = form;
     view! {
         <Router>
             <Routes fallback=|| "missing">
-                <Route path=form ssr=SsrMode::Static(route) view=|| "page" />
+                <ParentRoute path=prefix view=Outlet>
+                    <ParentRoute path=wildcard view=Outlet>
+                        <ParentRoute path=first view=Outlet>
+                            <Route path=second ssr=SsrMode::Static(route) view=|| "page" />
+                        </ParentRoute>
+                    </ParentRoute>
+                </ParentRoute>
             </Routes>
         </Router>
     }
@@ -130,34 +147,50 @@ fn pages_below(directory: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The pages that `leptos_router` resolves for the expansions of the
-/// optional parameters of `segments` with `params`: the number of distinct
-/// pages of the paths that [`ArtifactPath::parse`] accepts, and the paths
-/// that it refuses.
-async fn upstream_pages(segments: &[PathSegment], params: Params) -> (usize, BTreeSet<String>) {
+/// The number of distinct paths that `leptos_router` resolves for the
+/// expansions of the optional parameters of `segments` with `params`, where
+/// two paths whose percent-decoded texts are equal are one path.
+async fn upstream_paths(segments: &[PathSegment], params: Params) -> usize {
     let route = static_route(params.map(), Arc::new(AtomicUsize::new(0)));
-    let mut pages = HashSet::new();
-    let mut refused = BTreeSet::new();
+    let mut paths = HashSet::new();
     for expansion in segments.to_vec().expand_optionals() {
         let listing = RouteListing::new(expansion, SsrMode::Static(route.clone()), [], []);
         for path in listing.into_static_paths().await.unwrap_or_default() {
             let path = path.to_string();
-            match ArtifactPath::parse(&path) {
-                Ok(artifact) => {
-                    pages.insert(artifact.route().as_str().to_owned());
-                }
-                Err(_) => {
-                    refused.insert(path);
-                }
-            }
+            paths.insert(percent_encoding::percent_decode_str(&path).collect::<Vec<u8>>());
         }
     }
-    (pages.len(), refused)
+    paths.len()
+}
+
+/// The files under `root` of the paths of [`request_paths`] that the path
+/// of a listing of `listings` takes in ntex-router.
+fn files_of_listed_paths(root: &Path, listings: &[crate::NtexRouteListing]) -> HashSet<PathBuf> {
+    let mut router = ntex::router::Router::<()>::builder();
+    for listing in listings {
+        router.rdef(ntex::router::ResourceDef::new(listing.path()), ());
+    }
+    let router = router.build();
+    request_paths()
+        .into_iter()
+        .filter(|path| {
+            router
+                .recognize(&mut ntex::router::Path::new(path.as_str()))
+                .is_some()
+        })
+        .filter_map(|path| ArtifactPath::parse(&path).ok())
+        .map(|artifact| root.join(artifact.file().as_path()))
+        .collect()
 }
 
 /// What `try_generate` did with the route at `form` and `params` against
 /// its listings, when that is not what it does with a route that has
 /// listings or with one that has none.
+///
+/// For a route with listings, it calls the `prerender_params` of the route
+/// once when it has them, refuses no page, and publishes one page for each
+/// path of [`upstream_paths`], each in the file of a path that a listing
+/// takes.
 async fn disagreement(form: Form, params: Params) -> Option<String> {
     let root = temp_site_root("static_route_forms");
     let calls = Arc::new(AtomicUsize::new(0));
@@ -190,21 +223,12 @@ async fn disagreement(form: Form, params: Params) -> Option<String> {
         );
         called == 0 && pages.is_empty() && refused
     } else {
-        let (upstream, refused) = upstream_pages(&segments, params).await;
-        let (completed, failures) = match &generated {
-            Ok(report) => (report.completed, &[][..]),
-            Err(error) => (error.completed(), error.failures()),
-        };
-        let mut failed: Vec<&str> = failures.iter().map(|(path, _)| path.as_str()).collect();
-        failed.sort_unstable();
-        let invalid = failures
-            .iter()
-            .all(|(_, error)| matches!(error, StaticPolicyError::InvalidPath));
+        let upstream = upstream_paths(&segments, params).await;
+        let listed = files_of_listed_paths(&root, &listings);
         called == usize::from(params.map().is_some())
-            && completed == upstream
+            && matches!(&generated, Ok(report) if report.completed == upstream)
             && pages.len() == upstream
-            && failed == refused.iter().map(String::as_str).collect::<Vec<_>>()
-            && invalid
+            && pages.iter().all(|page| listed.contains(page))
     };
     (!agrees).then(|| {
         format!(

@@ -221,7 +221,41 @@ lets_expect! {
         }
         when a_slash_stands_between_two_segments {
             let segments = vec![s("blog"), s("/"), s("post")];
-            to keep_both_slashes { equal(owned(&["/blog//post"])) }
+            to leave_the_slash_out { equal(owned(&["/blog/post"])) }
+            when the_segment_after_it_begins_with_a_slash {
+                let segments = vec![s("blog"), s("/"), s("/post")];
+                to leave_the_slash_out { equal(owned(&["/blog/post"])) }
+            }
+            when the_segment_after_it_is_a_parameter {
+                let segments = vec![s("blog"), s("/"), param("id")];
+                to leave_the_slash_out { equal(owned(&["/blog/{id}"])) }
+            }
+            when the_segment_after_it_is_a_wildcard {
+                let segments = vec![s("blog"), s("/"), splat("rest")];
+                to leave_it_out_of_the_tail_match_and_keep_it_in_the_path_before_it {
+                    equal(owned(&["/blog/{rest}*", "/blog/"]))
+                }
+            }
+            when the_segment_after_it_is_another_slash {
+                let segments = vec![s("blog"), s("/"), s("/")];
+                to write_one_trailing_slash { equal(owned(&["/blog/"])) }
+            }
+            when the_segment_after_it_is_an_empty_static_segment {
+                let segments = vec![s("blog"), s("/"), s("")];
+                to keep_the_trailing_slash { equal(owned(&["/blog/"])) }
+            }
+            when a_unit_segment_follows_it {
+                let segments = vec![s("blog"), s("/"), PathSegment::Unit];
+                to keep_the_trailing_slash { equal(owned(&["/blog/"])) }
+            }
+        }
+        when the_path_begins_with_a_slash_segment {
+            let segments = vec![s("/"), s("post")];
+            to leave_the_slash_out { equal(owned(&["/post"])) }
+            when a_wildcard_follows_it {
+                let segments = vec![s("/"), splat("rest")];
+                to are_a_tail_match_alone { equal(owned(&["/{rest}*"])) }
+            }
         }
         when the_path_is_empty {
             let segments = Vec::<PathSegment>::new();
@@ -331,14 +365,26 @@ lets_expect! {
 /// A segment of the route paths of [`disagreements`].
 pub(crate) type Segment = Arc<dyn PossibleRouteMatch + Send + Sync>;
 
-/// The segments before the wildcard of a route of [`disagreements`]: none,
-/// a static segment, a parameter and an optional parameter.
+/// The segments before the wildcard of a route of [`disagreements`] other
+/// than those of [`slash_parents`]: none, a static segment, a parameter and
+/// an optional parameter.
 pub(crate) fn prefixes() -> Vec<Segment> {
     vec![
         Arc::new(()),
         Arc::new(StaticSegment("a")),
         Arc::new(ParamSegment("x")),
         Arc::new(OptionalParamSegment("o")),
+    ]
+}
+
+/// Paths that end with the static segment `/`, as `path!` writes a path that
+/// ends with `/`: the segment `/` alone, after a static segment and after a
+/// parameter.
+pub(crate) fn slash_parents() -> Vec<Segment> {
+    vec![
+        Arc::new(StaticSegment("/")),
+        Arc::new((StaticSegment("a"), StaticSegment("/"))),
+        Arc::new((ParamSegment("x"), StaticSegment("/"))),
     ]
 }
 
@@ -371,7 +417,7 @@ pub(crate) fn sequences() -> Vec<(Segment, Segment)> {
 
 /// `/` and each path of one to four segments of `a`, `b` and `k`, with and
 /// without a trailing slash.
-fn request_paths() -> Vec<String> {
+pub(crate) fn request_paths() -> Vec<String> {
     let mut paths = vec![String::new()];
     let mut all = vec!["/".to_owned()];
     for _ in 0..4 {
@@ -426,16 +472,30 @@ fn listing_router<C: MatchNestedRoutes>(
     (segments, router.build())
 }
 
+/// Whether the Leptos router matches `routes` at `path`, or `None` when it
+/// panics there.
+///
+/// `leptos_router` 0.8.15 counts a static segment `/` as matched text
+/// without taking it from the path, and panics where the matched texts of
+/// the segments of one route are longer than the path.
+fn matched_by<C: MatchNestedRoutes>(routes: &RouteDefs<C>, path: &str) -> Option<bool> {
+    crate::tests::support::panics::quiet(|| {
+        std::panic::catch_unwind(AssertUnwindSafe(|| routes.match_route(path).is_some()))
+    })
+    .ok()
+}
+
 /// Each path of `paths` at which the Leptos router matches `routes` and no
 /// pattern of [`listing_patterns`] of the routes that `routes` generates
 /// takes it in ntex-router, or such a pattern takes it and the Leptos router
-/// does not match it.
+/// does not match it; a path at which the Leptos router panics
+/// ([`matched_by`]) is left out.
 fn disagreements_of<C: MatchNestedRoutes>(routes: RouteDefs<C>, paths: &[String]) -> Vec<String> {
     let (segments, router) = listing_router(&routes);
     paths
         .iter()
         .filter_map(|path| {
-            let matched = routes.match_route(path).is_some();
+            let matched = matched_by(&routes, path)?;
             let taken = router
                 .recognize(&mut ntex::router::Path::new(path.as_str()))
                 .is_some();
@@ -450,8 +510,8 @@ fn disagreements_of<C: MatchNestedRoutes>(routes: RouteDefs<C>, paths: &[String]
 }
 
 /// [`disagreements_of`] of [`request_paths`] for each route of a prefix of
-/// [`prefixes`], a wildcard and a sequence of [`sequences`], held as
-/// `nesting` says.
+/// [`prefixes`] or [`slash_parents`], a wildcard and a sequence of
+/// [`sequences`], held as `nesting` says.
 ///
 /// A parent route with an optional segment is left out: where its child does
 /// not match the rest of the path, the Leptos router matches the child again
@@ -463,6 +523,7 @@ fn disagreements(nesting: Nesting) -> Vec<String> {
     let wildcard = || Arc::new(WildcardSegment("w")) as Segment;
     prefixes()
         .into_iter()
+        .chain(slash_parents())
         .flat_map(|prefix| {
             sequences()
                 .into_iter()
@@ -523,6 +584,122 @@ lets_expect! {
         }
         when a_parent_route_ends_with_the_first_segment_after_the_wildcard_and_its_child_holds_the_second_one {
             let nesting = Nesting::ParentHoldsTheFirstSegmentAfterTheWildcard;
+            to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+    }
+}
+
+/// How a route of [`slash_disagreements`] holds its segments.
+#[derive(Clone, Copy, Debug)]
+enum SlashCut {
+    /// One route holds all of them.
+    OneRoute,
+    /// A parent route holds the path of [`slash_parents`], and its child
+    /// the segments after it.
+    ParentEndsWithTheSlash,
+    /// A parent route holds the path of [`slash_parents`] and the first
+    /// segment after it, and its child the second one.
+    ParentHoldsTheFirstSegmentAfterTheSlash,
+}
+
+/// [`request_paths`], then each of them with one of its `/` doubled.
+fn paths_with_a_doubled_slash() -> Vec<String> {
+    let mut paths = request_paths();
+    let doubled: Vec<String> = paths
+        .iter()
+        .flat_map(|path| {
+            path.match_indices('/')
+                .map(move |(at, _)| format!("{}/{}", &path[..at], &path[at..]))
+        })
+        .collect();
+    paths.extend(doubled);
+    paths
+}
+
+/// Each path of `paths` that a pattern of [`listing_patterns`] of the routes
+/// that `routes` generates takes in ntex-router and at which the Leptos
+/// router does not match `routes`, or at which the Leptos router matches
+/// `routes` and no such pattern takes it, unless the path ends with a `/`
+/// after a segment and the Leptos router also matches it without that `/`.
+/// A path is left out when the Leptos router panics at it, or at it without
+/// that `/` ([`matched_by`]).
+fn strict_disagreements_of<C: MatchNestedRoutes>(
+    routes: RouteDefs<C>,
+    paths: &[String],
+) -> Vec<String> {
+    let (segments, router) = listing_router(&routes);
+    paths
+        .iter()
+        .filter_map(|path| {
+            let matched = matched_by(&routes, path)?;
+            let taken = router
+                .recognize(&mut ntex::router::Path::new(path.as_str()))
+                .is_some();
+            let lenient = match path.strip_suffix('/') {
+                Some(shorter) if !shorter.is_empty() => matched_by(&routes, shorter)?,
+                _ => false,
+            };
+            ((taken && !matched) || (matched && !taken && !lenient)).then(|| {
+                format!(
+                    "{segments:?} {path}: the Leptos router matches it: {matched}, a pattern \
+                     takes it: {taken}"
+                )
+            })
+        })
+        .collect()
+}
+
+/// [`strict_disagreements_of`] of [`paths_with_a_doubled_slash`] for each
+/// route of a path of [`slash_parents`] and a sequence of [`sequences`],
+/// held as `cut` says; a parent route with an optional segment is left out,
+/// as in [`disagreements`].
+fn slash_disagreements(cut: SlashCut) -> Vec<String> {
+    let paths = paths_with_a_doubled_slash();
+    slash_parents()
+        .into_iter()
+        .flat_map(|parent| {
+            sequences()
+                .into_iter()
+                .map(move |after| (parent.clone(), after))
+        })
+        .flat_map(|(parent, (first, second))| match cut {
+            SlashCut::OneRoute => strict_disagreements_of(
+                RouteDefs::new(NestedRoute::new((parent, first, second), ())),
+                &paths,
+            ),
+            SlashCut::ParentEndsWithTheSlash => strict_disagreements_of(
+                RouteDefs::new(
+                    NestedRoute::new(parent, ()).child(NestedRoute::new((first, second), ())),
+                ),
+                &paths,
+            ),
+            SlashCut::ParentHoldsTheFirstSegmentAfterTheSlash
+                if (parent.clone(), first.clone()).optional() =>
+            {
+                Vec::new()
+            }
+            SlashCut::ParentHoldsTheFirstSegmentAfterTheSlash => strict_disagreements_of(
+                RouteDefs::new(
+                    NestedRoute::new((parent, first), ()).child(NestedRoute::new(second, ())),
+                ),
+                &paths,
+            ),
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(slash_disagreements(cut)) as the_request_paths_that_the_patterns_of_a_route_with_a_slash_segment_take {
+        let cut = SlashCut::OneRoute;
+
+        to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+
+        when a_parent_route_ends_with_the_slash_and_its_child_holds_the_segments_after_it {
+            let cut = SlashCut::ParentEndsWithTheSlash;
+            to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when a_parent_route_ends_with_the_first_segment_after_the_slash_and_its_child_holds_the_second_one {
+            let cut = SlashCut::ParentHoldsTheFirstSegmentAfterTheSlash;
             to are_the_paths_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
         }
     }

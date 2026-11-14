@@ -1,0 +1,15 @@
+about = "NtexPattern::from_segments leaves out a static segment / only before a static text, and writes it before a parameter or a wildcard, so the pattern has // there"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_slash_stands_between_two_segments::when_the_segment_after_it_is_a_parameter::to_leave_the_slash_out",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_slash_stands_between_two_segments::when_the_segment_after_it_is_a_wildcard::to_leave_it_out_of_the_tail_match_and_keep_it_in_the_path_before_it",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_begins_with_a_slash_segment::when_a_wildcard_follows_it::to_are_a_tail_match_alone",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_slash_segment_take::when_a_parent_route_ends_with_the_slash_and_its_child_holds_the_segments_after_it::to_are_the_paths_that_the_leptos_router_matches",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::when_a_parent_route_holds_the_segments_before_the_wildcard_and_its_child_the_wildcard_and_the_segments_after_it::to_are_the_paths_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        PathSegment::Param(_) | PathSegment::OptionalParam(_) | PathSegment::Splat(_) => true,\n"
+replace = "        PathSegment::Param(_) | PathSegment::OptionalParam(_) | PathSegment::Splat(_) => false,\n"

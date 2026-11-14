@@ -1,0 +1,11 @@
+about = "try_generate resolves the pages of the children of path!(\"/blog/\") with //, refuses them and serves nothing at their paths"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_pages_of_static_children_of_a_route_whose_path_ends_with_a_slash::to_are_generated_and_served_at_the_paths_without_a_double_slash",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                joined(&expansion),\n"
+replace = "                expansion,\n"

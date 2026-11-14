@@ -8,7 +8,7 @@ fails = [
     "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_has_two_static_segments::to_separate_them_with_a_slash",
     "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_static_segment_begins_with_a_slash::to_keep_that_slash_alone",
     "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_ends_with_a_slash::to_keep_the_slash",
-    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_slash_stands_between_two_segments::to_keep_both_slashes",
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_slash_stands_between_two_segments::to_leave_the_slash_out",
 ]
 
 [[edit]]

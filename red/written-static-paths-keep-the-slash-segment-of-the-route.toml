@@ -1,0 +1,12 @@
+about = "ListedRoute::into_static_paths resolves the pages of a route from the segments of its expansion with each static segment /, so a page after such a segment has //"
+spec = "src/routes/static_path_specs.rs"
+target = "lib"
+fails = [
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_a_slash_segment_stands_before_a_static_segment::to_are_the_path_without_the_slash_segment",
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_a_slash_segment_stands_before_an_optional_parameter::to_are_the_value_without_the_slash_segment_then_the_path_with_a_trailing_slash",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                joined(&expansion),\n"
+replace = "                expansion,\n"

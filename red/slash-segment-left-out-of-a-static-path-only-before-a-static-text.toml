@@ -1,0 +1,11 @@
+about = "try_generate resolves the pages of a route with a static segment / before a parameter or a wildcard with // there, and refuses them"
+spec = "src/tests/static_route_forms.rs"
+target = "lib"
+fails = [
+    "tests::static_route_forms::expect_the_static_routes_whose_generation_disagrees_with_their_listings::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        PathSegment::Param(_) | PathSegment::OptionalParam(_) | PathSegment::Splat(_) => true,\n"
+replace = "        PathSegment::Param(_) | PathSegment::OptionalParam(_) | PathSegment::Splat(_) => false,\n"

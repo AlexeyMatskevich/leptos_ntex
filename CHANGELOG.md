@@ -271,8 +271,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file of the page `/go` published with the status `302`, with `200`.
 - Write the path of the listing of a route of `generate_route_list*` as the
   rustdoc of `NtexRouteListing::path` gives, and register the route of such
-  a listing, for a route that ends with a wildcard, also at the path before
-  the wildcard, as the rustdoc of `LeptosRoutes` gives. With 0.8.0,
+  a listing, for a route that ends with a wildcard, also at the path that
+  the rustdoc of `LeptosRoutes` gives. With 0.8.0,
   `ResourceDef::new` of ntex-router 1.1.0 panicked on the path of the
   listing of a route whose parameter or wildcard name held `-` or `.`, began
   with a digit or was empty, which `LeptosRoutes` registered; the listings
@@ -280,9 +280,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   route `/a*` served `/a*x`.
   Migration: name an excluded route as `NtexRouteListing::path` returns it,
   `/p/{post_id}` for the route `/p/:post-id`; for a route of the application
-  at the path before a wildcard of a listing to receive the requests whose
-  method that listing lists, register it before `leptos_routes*` or
-  exclude that path.
+  at that second path of a listing to receive the requests whose method
+  that listing lists, register it before `leptos_routes*` or exclude that
+  path.
 - Register the route of a server function at the path of the function, and
   the scope of `site_pkg_dir_service` at `site_pkg_dir`, as text, as the
   rustdoc of `LeptosRoutes` and of `site_pkg_dir_service` gives. In 0.8.0,
@@ -368,6 +368,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Serve `path!("post")` nested in `path!("/blog/")` at `/blog/post`, the
+  path that the Leptos router matches, and publish its page from
+  `try_generate` in `blog/post.html`; the rustdoc of `NtexRouteListing::path`
+  gives when a static segment `/` is left out of a listing. In 0.8.0, the
+  listing of that route was `/blog//post`.
 - Report, as one error that names the method and the path, a server function
   that replaces another at a path and method: two `#[server]` declarations,
   or two types passed to `register_explicit`. The function registered last

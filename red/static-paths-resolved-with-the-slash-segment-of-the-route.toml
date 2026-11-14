@@ -1,0 +1,11 @@
+about = "try_generate resolves the pages of a route from the segments of its expansion with each static segment /, so a page after such a segment has // and is refused"
+spec = "src/tests/static_route_forms.rs"
+target = "lib"
+fails = [
+    "tests::static_route_forms::expect_the_static_routes_whose_generation_disagrees_with_their_listings::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                joined(&expansion),\n"
+replace = "                expansion,\n"

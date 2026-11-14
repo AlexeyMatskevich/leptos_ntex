@@ -24,8 +24,9 @@ use crate::static_routes::handle_static_route;
 /// The route of a listing that is not excluded is registered at its
 /// [`path`](NtexRouteListing::path). The route of a listing that a
 /// `generate_route_list*` function returns for a route that ends with a
-/// wildcard is also registered at the path before the wildcard, `/files`
-/// for `/files/{rest}*`, when that path is not `/` and no listing of the
+/// wildcard is also registered at the [`path`](NtexRouteListing::path) of a
+/// route whose path is the segments before the wildcard, `/files` for the
+/// route `/files/*rest`, when that path is not `/` and no listing of the
 /// same call, excluded or not, has it as its path.
 ///
 /// The route of a listing whose mode is `SsrMode::Static` reads

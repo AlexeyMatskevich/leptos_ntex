@@ -11,5 +11,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "            PathSegment::Splat(name) => {\n                return (pieces, Some((name.as_ref(), &segments[at + 1..])));\n            }\n"
-replace = "            PathSegment::Splat(name)\n                if segments[at + 1..]\n                    .iter()\n                    .any(|later| matches!(later, PathSegment::Splat(_))) =>\n            {\n                name\n            }\n            PathSegment::Splat(name) => {\n                return (pieces, Some((name.as_ref(), &segments[at + 1..])));\n            }\n"
+find = "        let through = joined(&segments[..=at]);\n        let before = joined(&segments[..at]);\n"
+replace = "        let at = segments\n            .iter()\n            .rposition(|segment| matches!(segment, PathSegment::Splat(_)))\n            .unwrap_or(at);\n        let before: Vec<PathSegment> = joined(&segments[..at])\n            .into_iter()\n            .map(|segment| match segment {\n                PathSegment::Splat(name) => PathSegment::Param(name),\n                segment => segment,\n            })\n            .collect();\n        let through = joined(&[before.clone(), vec![segments[at].clone()]].concat());\n"

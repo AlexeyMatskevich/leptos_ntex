@@ -1,0 +1,12 @@
+about = "NtexPattern::from_segments writes the alias of a wildcard after a static segment / without that /, so the alias takes a path that the Leptos router does not match"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_a_slash_stands_between_two_segments::when_the_segment_after_it_is_a_wildcard::to_leave_it_out_of_the_tail_match_and_keep_it_in_the_path_before_it",
+    "routes::pattern_specs::expect_the_request_paths_that_the_patterns_of_a_route_with_a_wildcard_take::when_a_parent_route_holds_the_segments_before_the_wildcard_and_its_child_the_wildcard_and_the_segments_after_it::to_are_the_paths_that_the_leptos_router_matches",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        let before = joined(&segments[..at]);\n"
+replace = "        let before = through[..through.len() - 1].to_vec();\n"

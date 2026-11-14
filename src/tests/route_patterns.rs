@@ -7,8 +7,9 @@
 //! positions ([`spellings`]), static segments whose texts hold
 //! percent-encoded octets ([`ENCODED_TEXTS`]), the forms of a wildcard after
 //! a static segment and before each segment of [`After`], and a wildcard at
-//! the root. A path with a trailing slash after a static segment and a route
-//! with `//` are outside these tables.
+//! the root, and routes nested in a parent route whose path ends with `/`
+//! ([`Form::UnderASlash`]). A path with a trailing slash after a static
+//! segment is outside these tables.
 //!
 //! The URLs that the Leptos router matches are read from the same app behind
 //! one route at `/{tail}*` that renders it ([`matched_by_leptos`]); the URLs
@@ -66,6 +67,9 @@ enum Form {
     FilesWildcard,
     /// `path!("/files")` and `path!("/files/*rest")`.
     PrefixAndWildcard,
+    /// A child route under `path!("/blog/")`, or under `path!("blog/")`
+    /// under `path!("/a/")`.
+    UnderASlash(Child, Parents),
 }
 
 /// An app whose routes are `form`, with a page that renders [`PAGE`] and a
@@ -126,6 +130,24 @@ fn app(form: Form) -> impl Fn() -> AnyView + Clone + Send + 'static {
                 </Routes></Router>
             }
             .into_any(),
+            Form::UnderASlash(child, Parents::One) => view! {
+                <Router><Routes fallback>
+                    <ParentRoute path=path!("/blog/") view=Outlet>
+                        <Route path=child.segment() view=page/>
+                    </ParentRoute>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::UnderASlash(child, Parents::Two) => view! {
+                <Router><Routes fallback>
+                    <ParentRoute path=path!("/a/") view=Outlet>
+                        <ParentRoute path=path!("blog/") view=Outlet>
+                            <Route path=child.segment() view=page/>
+                        </ParentRoute>
+                    </ParentRoute>
+                </Routes></Router>
+            }
+            .into_any(),
         }
     }
 }
@@ -164,6 +186,51 @@ impl After {
             Self::Wildcard => Arc::new(WildcardSegment("more")),
         }
     }
+}
+
+/// The child route of [`Form::UnderASlash`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Child {
+    /// `path!("post")`.
+    Text,
+    /// `path!(":id")`.
+    Param,
+    /// `path!(":id?")`.
+    OptionalParam,
+    /// `path!("*rest")`.
+    Wildcard,
+    /// `path!("")`.
+    Empty,
+}
+
+impl Child {
+    const ALL: [Self; 5] = [
+        Self::Text,
+        Self::Param,
+        Self::OptionalParam,
+        Self::Wildcard,
+        Self::Empty,
+    ];
+
+    /// The path of the child route that this value names.
+    fn segment(self) -> Arc<dyn PossibleRouteMatch + Send + Sync> {
+        match self {
+            Self::Text => Arc::new(path!("post")),
+            Self::Param => Arc::new(path!(":id")),
+            Self::OptionalParam => Arc::new(path!(":id?")),
+            Self::Wildcard => Arc::new(path!("*rest")),
+            Self::Empty => Arc::new(path!("")),
+        }
+    }
+}
+
+/// The parent routes of [`Form::UnderASlash`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parents {
+    /// `path!("/blog/")`.
+    One,
+    /// `path!("/a/")` and, under it, `path!("blog/")`.
+    Two,
 }
 
 /// Where [`Form::WildcardBefore`] holds the segment after its wildcard.
@@ -213,6 +280,12 @@ enum Url {
     Sibling,
     /// A path of one to three segments of `files`, `v` and `edit`.
     Composed,
+    /// The path of the parent routes of [`Form::UnderASlash`], or a path
+    /// below it.
+    BelowTheParent,
+    /// A path below the parent routes of [`Form::UnderASlash`] with `//`
+    /// after their path.
+    DoubledSlash,
 }
 
 /// The URLs asked of `form`.
@@ -265,6 +338,25 @@ fn urls(form: Form) -> Vec<(Url, String)> {
             (Url::EmptyTailWithASlash, "/".to_owned()),
             (Url::DeepTail, "/v/w".to_owned()),
         ],
+        Form::UnderASlash(child, parents) => {
+            let above = match parents {
+                Parents::One => "",
+                Parents::Two => "/a",
+            };
+            let mut urls: Vec<(Url, String)> =
+                ["/blog", "/blog/", "/blog/post", "/blog/v", "/blog/v/w"]
+                    .into_iter()
+                    .map(|path| (Url::BelowTheParent, format!("{above}{path}")))
+                    .chain([(Url::Sibling, format!("{above}/q/post"))])
+                    .collect();
+            if child != Child::Wildcard {
+                urls.extend(
+                    ["/blog//post", "/blog//v"]
+                        .map(|path| (Url::DoubledSlash, format!("{above}{path}"))),
+                );
+            }
+            urls
+        }
     }
 }
 
@@ -475,6 +567,14 @@ lets_expect! {
         when the_route_is_a_wildcard_at_the_root {
             let forms = vec![Form::RootWildcard];
             to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
+        when the_route_is_a_child_of_a_route_whose_path_ends_with_a_slash {
+            let forms = Child::ALL.map(|child| Form::UnderASlash(child, Parents::One)).to_vec();
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+            when that_route_is_a_child_of_another_whose_path_ends_with_a_slash {
+                let forms = Child::ALL.map(|child| Form::UnderASlash(child, Parents::Two)).to_vec();
+                to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+            }
         }
     }
 }

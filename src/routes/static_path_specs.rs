@@ -94,6 +94,19 @@ lets_expect! {
             }
         }
 
+        when a_slash_segment_stands_before_a_static_segment {
+            let segments = vec![fixed("blog"), fixed("/"), fixed("post")];
+            to are_the_path_without_the_slash_segment { equal(paths(&["/blog/post"])) }
+        }
+
+        when a_slash_segment_stands_before_an_optional_parameter {
+            let segments = vec![fixed("blog"), fixed("/"), optional("page")];
+            let mode = prerendering(&[("page", &["1"])]);
+            to are_the_value_without_the_slash_segment_then_the_path_with_a_trailing_slash {
+                equal(paths(&["/blog/1", "/blog/"]))
+            }
+        }
+
         when the_route_has_a_required_parameter {
             let segments = vec![fixed("blog"), param("page")];
 
