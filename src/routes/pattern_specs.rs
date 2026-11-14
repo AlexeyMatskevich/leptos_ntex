@@ -5,8 +5,8 @@
 use super::{LiteralRoute, NtexPattern, PathSegment, compared, listing_patterns};
 use crate::tests::support::characters::{Position, characters, spelled};
 use leptos_router::{
-    MatchNestedRoutes, NestedRoute, OptionalParamSegment, ParamSegment, PossibleRouteMatch,
-    RouteDefs, StaticSegment, WildcardSegment,
+    ExpandOptionals, MatchNestedRoutes, NestedRoute, OptionalParamSegment, ParamSegment,
+    PossibleRouteMatch, RouteDefs, StaticSegment, WildcardSegment,
 };
 use lets_expect::lets_expect;
 use std::collections::{BTreeSet, HashSet};
@@ -419,7 +419,7 @@ fn listing_router<C: MatchNestedRoutes>(
     for pattern in segments
         .iter()
         .cloned()
-        .flat_map(|segments| listing_patterns(segments).unwrap_or_default())
+        .flat_map(|segments| listing_patterns(&segments.expand_optionals()))
     {
         router.rdef(ntex::router::ResourceDef::new(pattern.patterns()), ());
     }

@@ -117,8 +117,8 @@ pub use response::NtexServerResponse;
 /// the page, a stop of the scope of one of these functions, or of each of
 /// them, in the call of the function leaves what that render hands to
 /// `try_generate`, or to the cache miss for which it rendered the page, as it
-/// is when each function returns its stream: `try_generate` counts the path
-/// of the page among its completed paths. The polls of a task that this
+/// is when each function returns its stream: `try_generate` counts the page
+/// among its completed pages. The polls of a task that this
 /// executor starts in the scope of a regeneration function run in that scope
 /// as well while they run under the Owner of the render, as the polls of the
 /// future of `leptos::task::spawn` do; a panic of a task spawned there after

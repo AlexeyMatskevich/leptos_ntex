@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "    if patterns.is_empty() {\n        Err(Unlisted(format!(\"{segments:?}\")))\n"
-replace = "    if patterns.is_empty()\n        || segments\n            .iter()\n            .any(|segment| matches!(segment, PathSegment::OptionalParam(_)))\n    {\n        Err(Unlisted(format!(\"{segments:?}\")))\n"
+find = "fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Vec<NtexPattern> {\n"
+replace = "fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Vec<NtexPattern> {\n    if expansions.len() > 1 {\n        return Vec::new();\n    }\n"

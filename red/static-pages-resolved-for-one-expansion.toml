@@ -1,0 +1,16 @@
+about = "the pages of a static route are resolved only for the expansion that keeps each of its optional parameters"
+spec = "src/routes/static_path_specs.rs"
+target = "lib"
+fails = [
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_the_route_ends_with_an_optional_parameter::when_it_has_no_prerendered_parameters::to_are_the_path_without_the_parameter",
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_the_route_ends_with_an_optional_parameter::when_the_parameter_has_two_values::to_are_each_value_then_the_path_without_the_parameter",
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_the_route_ends_with_an_optional_parameter::when_the_parameter_repeats_a_value::to_are_the_value_once_then_the_path_without_the_parameter",
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_the_route_ends_with_an_optional_parameter::when_the_map_has_no_value_for_the_parameter::to_are_the_path_without_the_parameter",
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_the_route_begins_with_an_optional_parameter::to_are_the_value_then_the_path_without_the_parameter",
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_two_optional_parameters_have_one_value::to_are_each_page_once_in_the_order_of_the_expansions",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        for expansion in self.expansions {\n"
+replace = "        for expansion in self.expansions.into_iter().take(1) {\n"

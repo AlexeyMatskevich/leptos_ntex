@@ -1,0 +1,11 @@
+about = "a path of a static route that names no page is kept once for each time it is resolved"
+spec = "src/routes/static_path_specs.rs"
+target = "lib"
+fails = [
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_the_route_has_a_required_parameter::when_values_give_paths_that_name_no_page::to_are_each_distinct_text_once",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                if seen.insert(page) {\n"
+replace = "                if seen.insert(page.clone()) || page.is_err() {\n"

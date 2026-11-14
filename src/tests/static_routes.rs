@@ -2338,7 +2338,7 @@ fn shown_slug(body: &str) -> Option<String> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct ParamGeneration {
-    /// What `try_generate` returned: the count of completed paths, or the
+    /// What `try_generate` returned: the count of completed pages, or the
     /// paths that failed.
     generated: Result<usize, Vec<String>>,
     /// The value that the page stored as `file` under the site root shows.

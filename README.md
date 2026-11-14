@@ -399,7 +399,7 @@ documentation of `try_generate` says which pages it renders and for which it
 installs regeneration subscriptions. A separate pre-build process cannot
 transfer its callbacks or reactive contexts into the server.
 
-Static generation renders each path in the request scope of the thread that
+Static generation renders each page in the request scope of the thread that
 runs it, in a serving process and in a pre-build process alike. Inside a
 running ntex System, as in the quick start, the adapter opens that scope
 itself; on a thread without one, open a `RequestScope` before calling
@@ -573,8 +573,9 @@ cargo run --locked --example isr_startup -- target/bounded-isr --bounded
 
 Its limits are demonstration values, not recommended capacities or library
 defaults. Choose limits for your route set, assets and publication peak.
-`try_generate` returns the number of completed paths and, when one or more
-paths have a `StaticPolicyError`, the failures that the documentation of
+`try_generate` returns the count of completed pages that the documentation of
+`StaticGenerationReport::completed` describes and, when one or more paths have
+a `StaticPolicyError`, the failures that the documentation of
 `StaticGenerationError::failures` describes; earlier artifacts and
 subscriptions survive a later failure.
 A refused capacity on an HTTP cache miss returns `503`; a configuration fault,

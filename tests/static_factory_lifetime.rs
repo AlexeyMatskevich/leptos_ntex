@@ -164,7 +164,7 @@ impl Drop for Root {
 /// caller that waited for it.
 #[derive(Debug, PartialEq)]
 enum Installed {
-    /// `try_generate` returned the count of completed paths, or the paths of
+    /// `try_generate` returned the count of completed pages, or the paths of
     /// its failures.
     Generated(Result<usize, Vec<String>>),
     /// The cache miss was answered with this status.

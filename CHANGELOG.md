@@ -1126,6 +1126,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settled a redirect of `Res::redirect` on it; and `Accept` in the
   `ResponseOptions` whose `Location` `redirect` sets. 0.8.0 named none of
   them.
+- Generate at startup the pages of a static route with optional parameters,
+  such as `/blog/:page?`, as the rustdoc of
+  `StaticRouteGenerator::try_generate` gives. In 0.8.0, `try_generate`
+  panicked with `not yet implemented` for such a route.
 
 ### Changed
 
@@ -1702,6 +1706,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `configure_routes` and `StaticRouteGenerator::with_static_policy` returned
   `StaticPolicyError::AlreadyStarted` for both handles once the runtime had
   started generating into the root.
+- Render and count once a page that the prerendered parameters of a static
+  route resolve to more than once, such as with `page = [1, 1]`, as the
+  rustdoc of `StaticRouteGenerator::try_generate` gives. In 0.8.0,
+  `try_generate` rendered and counted the page once for each such path.
 
 ### Removed
 

@@ -949,7 +949,8 @@ pub struct StaticRouteGenerator(
 /// completed renders but are returned inline and are not published.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StaticGenerationReport {
-    /// Number of initial paths whose render completed successfully.
+    /// Number of pages whose initial render completed successfully, each
+    /// counted as the rustdoc of [`StaticRouteGenerator::try_generate`] gives.
     pub completed: usize,
 }
 
@@ -962,7 +963,8 @@ pub struct StaticGenerationError {
     failures: Vec<(String, StaticPolicyError)>,
 }
 impl StaticGenerationError {
-    /// Number of paths completed before or alongside the failures.
+    /// Number of pages completed before or alongside the failures, counted as
+    /// [`StaticGenerationReport::completed`] counts them.
     pub fn completed(&self) -> usize {
         self.completed
     }
@@ -980,7 +982,7 @@ impl std::fmt::Display for StaticGenerationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} static generation failures after {} completed paths",
+            "{} static generation failures after {} completed pages",
             self.failures.len(),
             self.completed
         )
@@ -1135,9 +1137,7 @@ impl StaticRouteGenerator {
                                     continue;
                                 }
                             };
-                            for path in paths {
-                                let path = path.to_string();
-                                let parsed = ArtifactPath::parse(&path);
+                            for (path, parsed) in paths {
                                 if let (Ok(artifact), GenerationStart::Pending) = (&parsed, &start)
                                 {
                                     start = runtime
@@ -1225,7 +1225,10 @@ impl StaticRouteGenerator {
     /// Renders the static paths that the prerendered parameters of each static
     /// route resolve to into the site root and returns typed partial failures;
     /// a route that [`StaticPolicyError::UnlistedRoute`] describes has no paths
-    /// resolved.
+    /// resolved. The paths of a route are those of each expansion of its
+    /// optional parameters, and a page that they name more than once, through
+    /// these expansions, repeated values or other spellings, is rendered and
+    /// counted once for that route.
     ///
     /// The pages of these paths that are already stored are rendered again
     /// too. When the render of a page of a route that declares regeneration
@@ -1247,7 +1250,7 @@ impl StaticRouteGenerator {
     /// HTML alone cannot restore Rust callbacks or their reactive owners. Skip
     /// this step for read-only SSG.
     ///
-    /// Each path is rendered in the request scope of this thread, as a served
+    /// Each page is rendered in the request scope of this thread, as a served
     /// request is: inside a running ntex System the adapter opens it, as the
     /// rustdoc of [`RequestScope`](crate::RequestScope) says; on a thread
     /// without one, open a [`RequestScope`](crate::RequestScope) before

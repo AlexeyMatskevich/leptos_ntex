@@ -147,7 +147,7 @@ enum Origin {
 enum Ended {
     /// The request was answered with this status.
     Answered(u16),
-    /// `try_generate` returned this count of completed paths and these
+    /// `try_generate` returned this count of completed pages and these
     /// failures with their text, sorted.
     Generated {
         completed: usize,

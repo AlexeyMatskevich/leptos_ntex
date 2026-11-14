@@ -1,0 +1,11 @@
+about = "two paths of a static route that spell one page are kept as two pages"
+spec = "src/routes/static_path_specs.rs"
+target = "lib"
+fails = [
+    "routes::static_path_specs::expect_the_written_paths_of_the_pages_of_a_route::when_the_route_has_a_required_parameter::when_two_values_spell_one_page::to_are_the_first_spelling",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                    Ok(artifact) => Ok(artifact.route().as_str().to_owned()),\n"
+replace = "                    Ok(_) => Ok(path.clone()),\n"

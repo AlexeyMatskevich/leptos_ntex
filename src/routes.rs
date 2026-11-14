@@ -8,12 +8,13 @@
 use leptos::IntoView;
 use leptos_router::{
     ExpandOptionals, Method, PathSegment, RouteList, RouteListing, SsrMode,
-    static_routes::{RegenerationFn, ResolvedStaticPath},
+    static_routes::{RegenerationFn, StaticRoute},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::environment::{AppContext, Environment};
+use crate::path::{ArtifactPath, PathRefusal};
 use crate::static_routes::StaticRouteGenerator;
 
 pub(crate) mod walk_gate;
@@ -338,26 +339,21 @@ fn ntex_name(name: &str) -> String {
 /// gives for the segments of its path.
 pub(crate) struct Unlisted(pub(crate) String);
 
-/// The patterns of the listings of the route whose path is `segments`,
-/// one for each expansion of its optional parameters that has patterns, or
-/// [`Unlisted`] when none has them; `Ok` is never empty.
-fn listing_patterns(segments: Vec<PathSegment>) -> Result<Vec<NtexPattern>, Unlisted> {
-    let patterns: Vec<NtexPattern> = segments
-        .expand_optionals()
+/// The patterns of the listings of a route whose path expands to
+/// `expansions`, one for each expansion that has patterns.
+fn listing_patterns(expansions: &[Vec<PathSegment>]) -> Vec<NtexPattern> {
+    expansions
         .iter()
         .filter_map(|path| NtexPattern::from_segments(path))
-        .collect();
-    if patterns.is_empty() {
-        Err(Unlisted(format!("{segments:?}")))
-    } else {
-        Ok(patterns)
-    }
+        .collect()
 }
 
-/// A route of the app with the patterns of its listings, which the walk
-/// lists and whose static paths `try_generate` resolves.
+/// A route of the app with the expansions of its optional parameters and
+/// the patterns of their listings, which the walk lists and whose static
+/// pages `try_generate` starts.
 pub(crate) struct ListedRoute {
     route: RouteListing,
+    expansions: Vec<Vec<PathSegment>>,
     patterns: Vec<NtexPattern>,
 }
 
@@ -365,8 +361,16 @@ impl ListedRoute {
     /// `route` with the patterns of its listings, or [`Unlisted`] when it has
     /// none.
     pub(crate) fn of(route: RouteListing) -> Result<Self, Unlisted> {
-        let patterns = listing_patterns(route.path().to_vec())?;
-        Ok(Self { route, patterns })
+        let expansions = route.path().to_vec().expand_optionals();
+        let patterns = listing_patterns(&expansions);
+        if patterns.is_empty() {
+            return Err(Unlisted(format!("{:?}", route.path())));
+        }
+        Ok(Self {
+            route,
+            expansions,
+            patterns,
+        })
     }
 
     /// The route.
@@ -379,14 +383,42 @@ impl ListedRoute {
         &self.patterns
     }
 
-    /// The static paths that the prerendered parameters of the route resolve
-    /// to, or `None` when the route is not static.
+    /// The pages that the prerendered parameters of the route resolve to in
+    /// its expansions, each with its path as first written and its
+    /// [`ArtifactPath::parse`], or `None` when the route is not static. Paths
+    /// are one page when they parse to one route, or are refused and written
+    /// alike.
     #[allow(
         clippy::disallowed_methods,
         reason = "the one place that resolves the static paths of a route"
     )]
-    pub(crate) async fn into_static_paths(self) -> Option<Vec<ResolvedStaticPath>> {
-        self.route.into_static_paths().await
+    pub(crate) async fn into_static_paths(
+        self,
+    ) -> Option<Vec<(String, Result<ArtifactPath, PathRefusal>)>> {
+        let static_route = match self.route.static_route()?.to_prerendered_params().await {
+            None => StaticRoute::new(),
+            Some(params) => {
+                StaticRoute::new().prerender_params(move || std::future::ready(params.clone()))
+            }
+        };
+        let mut seen = HashSet::new();
+        let mut pages = Vec::new();
+        for expansion in self.expansions {
+            let listing =
+                RouteListing::new(expansion, SsrMode::Static(static_route.clone()), [], []);
+            for path in listing.into_static_paths().await.unwrap_or_default() {
+                let path = path.to_string();
+                let parsed = ArtifactPath::parse(&path);
+                let page = match &parsed {
+                    Ok(artifact) => Ok(artifact.route().as_str().to_owned()),
+                    Err(_) => Err(path.clone()),
+                };
+                if seen.insert(page) {
+                    pages.push((path, parsed));
+                }
+            }
+        }
+        Some(pages)
     }
 }
 
@@ -956,3 +988,7 @@ mod path_event_specs;
 #[cfg(test)]
 #[path = "routes/pattern_specs.rs"]
 pub(crate) mod pattern_specs;
+
+#[cfg(test)]
+#[path = "routes/static_path_specs.rs"]
+mod static_path_specs;

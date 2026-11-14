@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "        let patterns = listing_patterns(route.path().to_vec())?;\n"
-replace = "        let patterns = listing_patterns(route.path().to_vec()).unwrap_or_default();\n"
+find = "        if patterns.is_empty() {\n            return Err(Unlisted(format!(\"{:?}\", route.path())));\n        }\n"
+replace = ""

@@ -1,0 +1,11 @@
+about = "try_generate calls the prerender_params of a static route once for each expansion of its optional parameters"
+spec = "src/tests/static_route_forms.rs"
+target = "lib"
+fails = [
+    "tests::static_route_forms::expect_the_static_routes_whose_generation_disagrees_with_their_listings::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                RouteListing::new(expansion, SsrMode::Static(static_route.clone()), [], []);\n"
+replace = "                RouteListing::new(expansion, self.route.mode().clone(), [], []);\n"

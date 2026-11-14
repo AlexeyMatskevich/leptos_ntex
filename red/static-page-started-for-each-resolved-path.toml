@@ -1,0 +1,11 @@
+about = "try_generate renders and counts a page of a static route once for each path that resolves to it"
+spec = "src/tests/static_route_forms.rs"
+target = "lib"
+fails = [
+    "tests::static_route_forms::expect_the_static_routes_whose_generation_disagrees_with_their_listings::to_are_none",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "                if seen.insert(page) {\n"
+replace = "                if seen.insert(page) | true {\n"
