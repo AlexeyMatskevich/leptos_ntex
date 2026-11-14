@@ -37,7 +37,7 @@ pub use render::{
     render_app_to_stream_in_order, render_app_to_stream_in_order_with_context,
     render_app_to_stream_with_context, render_app_to_stream_with_context_and_replace_blocks,
 };
-pub use request::{Request, RequestAccessError, RequestRuntime, RequestScope};
+pub use request::{REQUEST_RUNTIME, Request, RequestAccessError, RequestRuntime, RequestScope};
 pub use response::{PinnedHtmlStream, ResponseOptions, ResponseParts, redirect};
 pub use routes::{
     NtexRouteListing, generate_route_list, generate_route_list_with_exclusions,

@@ -1,0 +1,21 @@
+about = "REQUEST_RUNTIME is the bare DefaultRuntime, so a System that #[ntex::main] builds on it opens no request scope before its root future runs"
+spec = "tests/managed_request.rs"
+target = "managed_request"
+fails = [
+    "expect_runtime_retirement::to_collects_foreign_drop_before_next_poll",
+    "expect_runtime_retirement_of_a_native_request_whose_destructor_panics::to_keeps_the_panic_out_of_the_runtime",
+    "expect_runtime_close::to_closes_native_before_return",
+    "expect_runtime_close::when_root_panics::to_closes_native_during_unwind",
+    "expect_worker_scope::to_installs_scope_on_worker",
+    "expect_pending_shutdown::to_closes_native_without_task_drop",
+]
+
+[[edit]]
+file = "src/request.rs"
+find = """
+pub const REQUEST_RUNTIME: RequestRuntime<ntex::rt::DefaultRuntime> =
+    RequestRuntime::new(ntex::rt::DefaultRuntime);
+"""
+replace = """
+pub const REQUEST_RUNTIME: ntex::rt::DefaultRuntime = ntex::rt::DefaultRuntime;
+"""

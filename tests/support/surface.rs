@@ -70,6 +70,7 @@ surface! {
     render_app_to_stream_in_order_with_context: ApplicationRoute,
     render_app_to_stream_with_context: ApplicationRoute,
     render_app_to_stream_with_context_and_replace_blocks: ApplicationRoute,
+    REQUEST_RUNTIME: No,
     Request: No,
     RequestAccessError: No,
     RequestRuntime: No,

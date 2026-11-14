@@ -20,9 +20,9 @@
 //!
 //! The names of the classes `PlainRoute` and `No` have starts too: the route
 //! of `site_pkg_dir_service` serves a request for a file that is not there,
-//! `RequestRuntime` runs a System that does nothing, and each function of
-//! the class `No` is called once outside a request. The names of
-//! [`NOTHING_TO_START`] have no start.
+//! `RequestRuntime` and `REQUEST_RUNTIME` each run a System that does
+//! nothing, and each function of the class `No` is called once outside a
+//! request. The names of [`NOTHING_TO_START`] have no start.
 
 mod support;
 
@@ -301,6 +301,12 @@ fn start(name: &str) -> Option<fn()> {
         },
         "site_pkg_dir_service" => package_request,
         "RequestRuntime" => || on_ntex(async {}),
+        "REQUEST_RUNTIME" => || {
+            ntex::rt::System::build()
+                .testing()
+                .build(adapter::REQUEST_RUNTIME)
+                .block_on(async {})
+        },
         "extract" => || {
             drop(futures::executor::block_on(adapter::extract::<
                 ntex::web::HttpRequest,

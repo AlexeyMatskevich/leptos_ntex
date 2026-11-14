@@ -295,18 +295,39 @@ async fn yield_once() {
     })
     .await
 }
-fn runtime<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
-    ntex::rt::System::build()
-        .testing()
-        .build(RequestRuntime::new(ntex::rt::DefaultRuntime))
-        .block_on(future)
+/// How the application builds the System whose runner opens the request scope.
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    /// `System::build().build(RequestRuntime::new(DefaultRuntime))`.
+    Build,
+    /// A function under `#[ntex::main(rt = leptos_ntex_unofficial::REQUEST_RUNTIME)]`.
+    NtexMain,
 }
-fn runtime_retirement() -> (usize, bool) {
+const ENTRIES: [Entry; 2] = [Entry::Build, Entry::NtexMain];
+fn runtime<T: 'static>(entry: Entry, future: impl Future<Output = T> + 'static) -> T {
+    match entry {
+        Entry::Build => ntex::rt::System::build()
+            .testing()
+            .build(RequestRuntime::new(ntex::rt::DefaultRuntime))
+            .block_on(future),
+        Entry::NtexMain => under_ntex_main(future),
+    }
+}
+#[ntex::main(rt = leptos_ntex_unofficial::REQUEST_RUNTIME)]
+async fn under_ntex_main<T: 'static>(future: impl Future<Output = T> + 'static) -> T {
+    future.await
+}
+/// [`request`] in the scope current on this thread, or `None` when no scope
+/// is open there.
+fn scoped(seen: &Seen) -> Option<Request> {
+    Request::try_new(&native(seen)).ok()
+}
+fn runtime_retirement(entry: Entry) -> Option<(usize, bool)> {
     let seen = Seen::default();
     let observed = seen.clone();
     let origin = thread::current().id();
-    runtime(async move {
-        let request = request(&observed);
+    runtime(entry, async move {
+        let request = scoped(&observed)?;
         let (sent, ready) = futures::channel::oneshot::channel();
         let foreign = thread::spawn(move || {
             drop(request);
@@ -315,7 +336,7 @@ fn runtime_retirement() -> (usize, bool) {
         ready.await.unwrap();
         yield_once().await;
         foreign.join().unwrap();
-        (observed.count(), observed.all_on(origin))
+        Some((observed.count(), observed.all_on(origin)))
     })
 }
 /// A native value that records the thread of its destructor in `Seen`, and
@@ -332,17 +353,19 @@ impl Drop for PanicsWhenDropped {
 /// destructor panics, while the root future of a runtime waits; whether the
 /// native request was destroyed once, on the thread of the runtime, and
 /// whether the root future returned.
-fn runtime_retirement_of_a_panicking_destructor() -> (usize, bool, bool) {
+fn runtime_retirement_of_a_panicking_destructor(entry: Entry) -> (usize, bool, bool) {
     let seen = Seen::default();
     let observed = seen.clone();
     let origin = thread::current().id();
     let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime(async move {
+        runtime(entry, async move {
             let first = TestRequest::with_uri("/managed").to_http_request();
             first
                 .extensions_mut()
                 .insert(PanicsWhenDropped(observed.clone()));
-            let request = Request::new(&first);
+            let Ok(request) = Request::try_new(&first) else {
+                return;
+            };
             drop(first);
             let (sent, ready) = futures::channel::oneshot::channel();
             let foreign = thread::spawn(move || {
@@ -357,44 +380,48 @@ fn runtime_retirement_of_a_panicking_destructor() -> (usize, bool, bool) {
     .is_ok();
     (seen.count(), seen.all_on(origin), returned)
 }
-fn runtime_close(panic: bool) -> (bool, usize, bool) {
+fn runtime_close(entry: Entry, panic: bool) -> (bool, usize, bool) {
     let seen = Seen::default();
     let observed = seen.clone();
     let retained = Arc::new(Mutex::new(None));
     let retained_in_future = retained.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime(async move {
-            let request = request(&observed);
-            *retained_in_future.lock().unwrap() = Some(request.clone());
+        runtime(entry, async move {
+            let request = scoped(&observed);
+            *retained_in_future.lock().unwrap() = request.clone();
             if panic {
-                panic!("controlled root panic");
+                std::panic::resume_unwind(Box::new("controlled root panic"));
             }
             request
         })
     }));
-    let retained = retained.lock().unwrap().take().unwrap();
-    let closed = retained.with(|_| ()) == Err(AccessError::Closed);
+    let closed = retained
+        .lock()
+        .unwrap()
+        .take()
+        .is_some_and(|retained| retained.with(|_| ()) == Err(AccessError::Closed));
     (result.is_err(), seen.count(), closed)
 }
 
-fn worker_scope() -> (usize, bool, bool) {
+fn worker_scope(entry: Entry) -> Option<(usize, bool, bool)> {
     let seen = Seen::default();
     let observed = seen.clone();
     let parent = thread::current().id();
-    runtime(async move {
+    runtime(entry, async move {
         let mut arbiter = ntex::rt::Arbiter::new();
         let (sent, ready) = futures::channel::oneshot::channel();
         arbiter.handle().spawn(async move {
             let origin = thread::current().id();
-            let request = request(&observed);
-            sent.send((request, origin)).unwrap();
+            let request = scoped(&observed).map(|request| (request, origin));
+            sent.send(request).unwrap();
             ntex::rt::Arbiter::current().stop();
         });
-        let (request, origin) = ready.await.unwrap();
+        let request = ready.await.unwrap();
         arbiter.join().unwrap();
+        let (request, origin) = request?;
         let result = (seen.count(), seen.all_on(origin), origin != parent);
         drop(request);
-        result
+        Some(result)
     })
 }
 struct PendingToken {
@@ -415,13 +442,13 @@ impl Future for PendingToken {
         Pin::new(&mut self.external).poll(cx).map(|_| ())
     }
 }
-fn pending_shutdown() -> (usize, bool) {
+fn pending_shutdown(entry: Entry) -> Option<(usize, bool)> {
     let seen = Seen::default();
     let observed = seen.clone();
     let (external, receiver) = futures::channel::oneshot::channel();
     let origin = thread::current().id();
-    runtime(async move {
-        let request = request(&observed);
+    runtime(entry, async move {
+        let request = scoped(&observed)?;
         let (started, ready) = futures::channel::oneshot::channel();
         ntex::rt::spawn(PendingToken {
             request,
@@ -429,9 +456,10 @@ fn pending_shutdown() -> (usize, bool) {
             external: receiver,
         });
         ready.await.unwrap();
-    });
+        Some(())
+    })?;
     drop(external);
-    (seen.count(), seen.all_on(origin))
+    Some((seen.count(), seen.all_on(origin)))
 }
 #[derive(Clone, Copy)]
 enum DropWindow {
@@ -586,17 +614,17 @@ lets_expect! {
         to closes_all_entries_before_resuming { equal((true, 2, true)) }
         when scope_unwinds { let unwinding = true; to avoids_a_second_panic { equal((true, 2, true)) } }
     }
-    expect(runtime_retirement()) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal((1, true)) } }
-    expect(runtime_retirement_of_a_panicking_destructor()) as runtime_retirement_of_a_native_request_whose_destructor_panics {
-        to keeps_the_panic_out_of_the_runtime { equal((1, true, true)) }
+    expect(ENTRIES.map(runtime_retirement)) as runtime_retirement { to collects_foreign_drop_before_next_poll { equal([Some((1, true)), Some((1, true))]) } }
+    expect(ENTRIES.map(runtime_retirement_of_a_panicking_destructor)) as runtime_retirement_of_a_native_request_whose_destructor_panics {
+        to keeps_the_panic_out_of_the_runtime { equal([(1, true, true), (1, true, true)]) }
     }
-    expect(runtime_close(panic)) as runtime_close {
+    expect(ENTRIES.map(|entry| runtime_close(entry, panic))) as runtime_close {
         let panic = false;
-        to closes_native_before_return { equal((false, 1, true)) }
-        when root_panics { let panic = true; to closes_native_during_unwind { equal((true, 1, true)) } }
+        to closes_native_before_return { equal([(false, 1, true), (false, 1, true)]) }
+        when root_panics { let panic = true; to closes_native_during_unwind { equal([(true, 1, true), (true, 1, true)]) } }
     }
-    expect(worker_scope()) as worker_scope { to installs_scope_on_worker { equal((1, true, true)) } }
-    expect(pending_shutdown()) as pending_shutdown { to closes_native_without_task_drop { equal((1, true)) } }
+    expect(ENTRIES.map(worker_scope)) as worker_scope { to installs_scope_on_worker { equal([Some((1, true, true)), Some((1, true, true))]) } }
+    expect(ENTRIES.map(pending_shutdown)) as pending_shutdown { to closes_native_without_task_drop { equal([Some((1, true)), Some((1, true))]) } }
     expect(wakeup(window)) as retirement_wakeup {
         let window = DropWindow::AfterPending;
         to wakes_the_root_after_pending { equal((0, 1, 1, true)) }

@@ -360,6 +360,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   informational (`1xx`). `PanicResponse::is_answer` tells that response
   apart, for a handler that runs the service of `get_server_fn_service` and
   applies `ResponseOptions` to its response.
+- Add `REQUEST_RUNTIME`, the constant
+  `RequestRuntime::new(ntex::rt::DefaultRuntime)`. The `rt` argument of
+  `#[ntex::main]` takes a path, so
+  `#[ntex::main(rt = leptos_ntex_unofficial::REQUEST_RUNTIME)]` builds the
+  System of `main` on that runner.
 
 ### Fixed
 

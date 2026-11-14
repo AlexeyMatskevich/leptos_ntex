@@ -859,7 +859,9 @@ impl Drop for RequestScope {
 /// says. On the threads that this Runner runs, its scope is open before the
 /// adapter would open one, so the adapter opens none there.
 ///
-/// Pass this Runner to `ntex::rt::System::build().build(...)`. ntex uses the
+/// Pass this Runner to `ntex::rt::System::build().build(...)`, or name
+/// [`REQUEST_RUNTIME`], which is this Runner around `ntex::rt::DefaultRuntime`,
+/// as the `rt` argument of `#[ntex::main]`. ntex uses the
 /// configured Runner on the main runtime and on newly created arbiters/workers.
 /// Wrapping `ntex::rt::DefaultRuntime` preserves its selected Neon/Tokio backend;
 /// this wrapper does not install or replace the Leptos executor.
@@ -881,6 +883,30 @@ impl<R> RequestRuntime<R> {
         Self { inner }
     }
 }
+
+/// [`RequestRuntime`] around `ntex::rt::DefaultRuntime`, as a constant.
+///
+/// The `rt` argument of `#[ntex::main]` takes a path, and
+/// `RequestRuntime::new(ntex::rt::DefaultRuntime)` is a call. This constant is
+/// that value under a path, so the attribute that names it as `rt` builds the
+/// System of the function on that value, with the request scope that the
+/// rustdoc of [`RequestRuntime`] gives: open on a thread of the System before
+/// the first poll of what the runner runs there, where [`Request::try_new`]
+/// returns `Ok` before a route is registered, and closed as that rustdoc says.
+/// Under the attribute without the argument, the adapter opens and closes the
+/// request scope of a thread as the rustdoc of [`RequestScope`] says.
+///
+/// ```
+/// use leptos_ntex_unofficial::Request;
+///
+/// #[ntex::main(rt = leptos_ntex_unofficial::REQUEST_RUNTIME)]
+/// async fn main() {
+///     let request = ntex::web::test::TestRequest::default().to_http_request();
+///     assert!(Request::try_new(&request).is_ok());
+/// }
+/// ```
+pub const REQUEST_RUNTIME: RequestRuntime<ntex::rt::DefaultRuntime> =
+    RequestRuntime::new(ntex::rt::DefaultRuntime);
 impl<R: ntex::rt::Runner> ntex::rt::Runner for RequestRuntime<R> {
     fn block_on(&self, future: ntex::rt::BlockFuture) -> std::thread::Result<()> {
         let scope = RequestScope::new();
