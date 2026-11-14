@@ -32,9 +32,9 @@ pub use response::NtexServerResponse;
 /// [`RequestScope`](crate::RequestScope) says is destroyed without being run.
 ///
 /// The tasks that it spawns on `ntex::rt` run on whatever ntex runtime the
-/// app was compiled against (tokio / compio / default neon), so Suspense work
-/// and router navigations stay on the same arbiter as the request that
-/// triggered them instead of bouncing onto a separate thread pool.
+/// app was compiled against, so Suspense work and router navigations stay on
+/// the same arbiter as the request that triggered them instead of bouncing
+/// onto a separate thread pool.
 ///
 /// Installed automatically from [`generate_route_list`](crate::generate_route_list)
 /// and friends. Installation itself does not require a running arbiter;
