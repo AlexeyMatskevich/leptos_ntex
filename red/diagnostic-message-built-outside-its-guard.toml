@@ -1,0 +1,12 @@
+about = "the message of a diagnostic is built outside the panic guard of its writes"
+spec = "src/tests/diagnostic_sites.rs"
+target = "lib"
+fails = [
+    "tests::diagnostic_sites::expect_a_diagnostic_whose_message_panics::to_returns_to_its_caller",
+    "tests::diagnostic_sites::expect_a_diagnostic_whose_message_panics::when_it_is_an_error::to_returns_to_its_caller",
+]
+
+[[edit]]
+file = "src/diag.rs"
+find = "    attempt(|| {\n        let message = message();\n"
+replace = "    let message = message();\n    attempt(|| {\n"

@@ -572,10 +572,6 @@ pub(crate) fn accept_header_includes_html(accept: &str) -> bool {
 /// Must be called while a [`Request`] and a [`ResponseOptions`] are present
 /// in the current reactive context — i.e. from inside a route handler or a
 /// server function.
-#[cfg_attr(
-    feature = "tracing",
-    tracing::instrument(level = "trace", fields(error), skip_all)
-)]
 pub fn redirect(path: &str) {
     if let (Some(req), Some(res)) = (use_context::<Request>(), use_context::<ResponseOptions>()) {
         // The path is app-controlled (e.g. `<Redirect>` or a `?next=`
@@ -586,22 +582,19 @@ pub fn redirect(path: &str) {
         // abort the request handler. Degrade gracefully instead, matching
         // the conservative `NtexServerResponse::redirect` sibling.
         let Ok(location) = HeaderValue::from_str(path) else {
-            let msg =
-                "redirect() called with a path that is not a valid header value; Location not set.";
-            #[cfg(feature = "tracing")]
-            tracing::warn!("{msg}");
-            #[cfg(not(feature = "tracing"))]
-            eprintln!("{msg}");
+            crate::diag::report(crate::diag::Level::Warn, || {
+                "redirect() called with a path that is not a valid header value; Location not set."
+                    .to_owned()
+            });
             return;
         };
         let accepts_html = req.with(|http| {
             accept(http.headers()).is_some_and(|value| accept_header_includes_html(&value))
         });
         let Ok(accepts_html) = accepts_html else {
-            #[cfg(feature = "tracing")]
-            tracing::warn!("redirect() could not access the current request scope");
-            #[cfg(not(feature = "tracing"))]
-            eprintln!("redirect() could not access the current request scope");
+            crate::diag::report(crate::diag::Level::Warn, || {
+                "redirect() could not access the current request scope".to_owned()
+            });
             return;
         };
         res.write(Write::Header, |parts| {
@@ -618,12 +611,10 @@ pub fn redirect(path: &str) {
             );
         }
     } else {
-        #[cfg(feature = "tracing")]
-        tracing::warn!(
+        crate::diag::report(crate::diag::Level::Warn, || {
             "Couldn't retrieve either Parts or ResponseOptions while trying to redirect()."
-        );
-        #[cfg(not(feature = "tracing"))]
-        eprintln!("Couldn't retrieve either Parts or ResponseOptions while trying to redirect().");
+                .to_owned()
+        });
     }
 }
 

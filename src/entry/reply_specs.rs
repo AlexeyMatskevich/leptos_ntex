@@ -1252,7 +1252,7 @@ fn vary_of_a_page(context: Option<&'static str>) -> Vec<String> {
     vary_members(&response)
 }
 
-#[cfg(feature = "islands-router")]
+#[cfg(all(test, feature = "islands-router"))]
 lets_expect! {
     expect(vary_of_a_page(context)) as the_vary_of_the_reply_of_a_page_with_the_islands_router {
         let context = None;
@@ -1281,7 +1281,7 @@ lets_expect! {
     }
 }
 
-#[cfg(not(feature = "islands-router"))]
+#[cfg(all(test, not(feature = "islands-router")))]
 lets_expect! {
     expect(vary_of_a_page(context)) as the_vary_of_the_reply_of_a_page_without_the_islands_router {
         let context = None;

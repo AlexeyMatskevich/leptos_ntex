@@ -84,11 +84,17 @@ enum Takes {
     Pattern,
 }
 
-/// The packages that Cargo resolves for this package, and their
-/// dependencies.
+/// The packages that Cargo resolves for this package with all its
+/// features, and their dependencies.
 fn metadata() -> Metadata {
     let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--locked", "--format-version", "1"])
+        .args([
+            "metadata",
+            "--locked",
+            "--all-features",
+            "--format-version",
+            "1",
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("cargo metadata runs");
@@ -697,7 +703,7 @@ enum Named {
 const COMPARED: [&str; 2] = ["ntex", "leptos-ntex-unofficial"];
 
 /// Each name by which a path can begin with a library that Cargo resolves
-/// for this package, with whether a package of that library is a package of
+/// for this package with all its features, with whether a package of that library is a package of
 /// [`COMPARED`] or depends on one, directly or through other packages.
 fn library_roots() -> BTreeMap<String, bool> {
     let metadata = metadata();
@@ -1404,6 +1410,10 @@ lets_expect! {
         to are_each_a_disallowed_method_of_the_production_lint { equal(Vec::<String>::new()) }
     }
 
+    expect(library_roots().get("tracing").copied()) as the_library_that_the_tracing_feature_of_this_package_brings {
+        to is_resolved_as_one_that_depends_neither_on_ntex_nor_on_this_package { equal(Some(false)) }
+    }
+
     expect(entry_of(path)) as a_disallowed_method_of_the_production_lint {
         let path = "ntex::web::to";
 
@@ -1427,6 +1437,10 @@ lets_expect! {
         }
         when it_names_a_library_that_does_not_depend_on_ntex_or_on_this_package {
             let path = "leptos_router::location::RequestUrl::new";
+            to is_not_compared { equal(Entry::Unrelated) }
+        }
+        when it_names_a_library_that_only_a_feature_of_this_package_brings {
+            let path = "tracing::Span::enter";
             to is_not_compared { equal(Entry::Unrelated) }
         }
         when it_names_a_function_of_the_standard_library {

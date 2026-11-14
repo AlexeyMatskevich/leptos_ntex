@@ -255,6 +255,8 @@ jobs:
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - name: Clippy over the library with ci/clippy-production/clippy.toml
         run: CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --all-features -- -D warnings
+      - name: Clippy over the library without features with ci/clippy-production/clippy.toml
+        run: CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --no-default-features -- -D warnings
       - name: Clippy over the library tests with ci/clippy-library-tests/clippy.toml
         run: CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings
       - name: Documentation

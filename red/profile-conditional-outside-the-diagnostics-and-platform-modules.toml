@@ -1,0 +1,11 @@
+about = "unsupported_ssr_mode_route in src/render.rs is declared under cfg(debug_assertions), a predicate on the build profile outside src/diag.rs and src/platform.rs"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_attributes_that_compile_production_code_conditionally::to_stand_in_the_diagnostics_and_platform_modules_alone",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "pub(crate) fn unsupported_ssr_mode_route<Err>("
+replace = "#[cfg(debug_assertions)]\npub(crate) fn unsupported_ssr_mode_route<Err>("

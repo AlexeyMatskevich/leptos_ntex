@@ -1,0 +1,11 @@
+about = "redirect carries a tracing span of its own, opened each time it is called"
+spec = "tests/tracing_spans.rs"
+target = "tracing_spans"
+fails = [
+    "expect_a_call_of_redirect::to_opens_no_span_of_the_adapter",
+]
+
+[[edit]]
+file = "src/response.rs"
+find = "pub fn redirect(path: &str) {\n"
+replace = "#[tracing::instrument(level = \"trace\", fields(error), skip_all)]\npub fn redirect(path: &str) {\n"

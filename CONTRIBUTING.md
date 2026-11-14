@@ -12,6 +12,7 @@ cargo test --locked
 cargo test --locked --all-features
 cargo clippy --locked --all-targets --all-features -- -D warnings
 CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --all-features -- -D warnings
+CLIPPY_CONF_DIR=ci/clippy-production cargo clippy --locked --lib --no-default-features -- -D warnings
 CLIPPY_CONF_DIR=ci/clippy-library-tests cargo clippy --locked --lib --profile test --all-features -- -D warnings
 cp Cargo.lock ci/consumer/Cargo.lock
 cargo clippy --manifest-path ci/consumer/Cargo.toml --all-targets -- -D warnings

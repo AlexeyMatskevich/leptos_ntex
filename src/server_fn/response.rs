@@ -114,14 +114,11 @@ impl Res for NtexServerResponse {
                     .insert(header::CONTENT_TYPE, content_type);
             }
             Err(_) => {
-                #[cfg(feature = "tracing")]
-                tracing::warn!(
-                    "skipped server-fn Content-Type: {content_type:?} is not a valid header value"
-                );
-                #[cfg(not(feature = "tracing"))]
-                eprintln!(
-                    "skipped server-fn Content-Type: {content_type:?} is not a valid header value"
-                );
+                crate::diag::report(crate::diag::Level::Warn, || {
+                    format!(
+                        "skipped server-fn Content-Type: {content_type:?} is not a valid header value"
+                    )
+                });
             }
         }
     }
@@ -137,14 +134,11 @@ impl Res for NtexServerResponse {
                 self.0.headers_mut().insert(header::LOCATION, path);
             }
             Err(_) => {
-                #[cfg(feature = "tracing")]
-                tracing::warn!(
-                    "skipped server-fn redirect: {path:?} is not a valid Location header value"
-                );
-                #[cfg(not(feature = "tracing"))]
-                eprintln!(
-                    "skipped server-fn redirect: {path:?} is not a valid Location header value"
-                );
+                crate::diag::report(crate::diag::Level::Warn, || {
+                    format!(
+                        "skipped server-fn redirect: {path:?} is not a valid Location header value"
+                    )
+                });
             }
         }
     }

@@ -700,7 +700,7 @@ lets_expect! {
     }
 }
 
-#[cfg(feature = "islands-router")]
+#[cfg(all(test, feature = "islands-router"))]
 mod keyed_lists {
     use super::*;
     use futures::FutureExt;

@@ -23,7 +23,7 @@ fn selection(with_header: bool) -> (bool, &'static [Selector]) {
     (selection.islands_navigation(), selection.selected_by())
 }
 
-#[cfg(feature = "islands-router")]
+#[cfg(all(test, feature = "islands-router"))]
 lets_expect! {
     expect(selection(with_header)) as the_selection_of_a_page_with_the_islands_router {
         let with_header = false;
@@ -35,7 +35,7 @@ lets_expect! {
     }
 }
 
-#[cfg(not(feature = "islands-router"))]
+#[cfg(all(test, not(feature = "islands-router")))]
 lets_expect! {
     expect(selection(with_header)) as the_selection_of_a_page_without_the_islands_router {
         let with_header = false;
@@ -114,7 +114,7 @@ fn page_vary(entry: PageEntry, with_header: bool) -> (StatusCode, Vec<String>) {
     })
 }
 
-#[cfg(feature = "islands-router")]
+#[cfg(all(test, feature = "islands-router"))]
 lets_expect! {
     expect(page_vary(entry, with_header)) as the_vary_of_a_page_with_the_islands_router {
         let entry = PageEntry::ListedRoute;
@@ -135,7 +135,7 @@ lets_expect! {
     }
 }
 
-#[cfg(not(feature = "islands-router"))]
+#[cfg(all(test, not(feature = "islands-router")))]
 lets_expect! {
     expect(page_vary(entry, with_header)) as the_vary_of_a_page_without_the_islands_router {
         let entry = PageEntry::ListedRoute;

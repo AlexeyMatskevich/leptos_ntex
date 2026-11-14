@@ -1,5 +1,6 @@
-//! The `tracing` spans of the adapter that the registration of a route opens,
-//! and the span in which the future of a request runs.
+//! The `tracing` spans of the adapter that the registration of a route or a
+//! call of `redirect` opens, and the span in which the future of a request
+//! runs.
 //!
 //! The subscriber that records them is the global default of this process,
 //! installed by [`install`] before a leaf registers a route; it writes what
@@ -400,7 +401,18 @@ fn answering(request: Answered) -> Vec<String> {
     })
 }
 
+/// The journal of this thread while `redirect` runs outside a route.
+fn redirected() -> Vec<String> {
+    journal_of(async {
+        adapter::redirect("/target");
+    })
+}
+
 lets_expect! {
+    expect(redirected()) as a_call_of_redirect {
+        to opens_no_span_of_the_adapter { equal(Vec::<String>::new()) }
+    }
+
     expect(registered(registration)) as the_registration_of_a_route {
         let registration = Registration::LeptosRoutes(Rendered::OutOfOrder);
 

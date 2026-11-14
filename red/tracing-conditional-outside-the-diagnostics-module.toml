@@ -1,0 +1,11 @@
+about = "unsupported_ssr_mode_route in src/render.rs is declared under cfg(feature = \"tracing\"), a predicate on the tracing feature outside src/diag.rs that holds outside test builds"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_conditionals_on_the_tracing_feature::to_are_confined_to_the_diagnostics_module_and_test_code",
+]
+
+[[edit]]
+file = "src/render.rs"
+find = "pub(crate) fn unsupported_ssr_mode_route<Err>("
+replace = "#[cfg(feature = \"tracing\")]\npub(crate) fn unsupported_ssr_mode_route<Err>("

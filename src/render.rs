@@ -104,10 +104,9 @@ pub(crate) fn unsupported_ssr_mode_route<Err>(method: Method, mode: &SsrMode) ->
 where
     Err: ErrorRenderer,
 {
-    #[cfg(feature = "tracing")]
-    tracing::error!("unsupported SSR mode {mode:?} for this route; serving 500");
-    #[cfg(not(feature = "tracing"))]
-    eprintln!("unsupported SSR mode {mode:?} for this route; serving 500");
+    crate::diag::report(crate::diag::Level::Error, || {
+        format!("unsupported SSR mode {mode:?} for this route; serving 500")
+    });
 
     crate::entry::plain_route(Methods::of(method), |_, ()| async move {
         Reply::refused(Refusal::UnsupportedSsrMode, None)

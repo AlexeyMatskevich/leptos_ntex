@@ -673,7 +673,7 @@ lets_expect! {
     }
 }
 
-#[cfg(feature = "islands-router")]
+#[cfg(all(test, feature = "islands-router"))]
 lets_expect! {
     expect(observe(entry, islands)) as the_contexts_of_a_navigation_of_the_islands_router {
         let islands = true;

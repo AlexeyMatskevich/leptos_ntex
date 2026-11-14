@@ -1,5 +1,4 @@
-//! Diagnostics the adapter emits about its configuration and its static
-//! generation.
+//! Diagnostics the adapter emits.
 //!
 //! There are two sinks: stderr, where a diagnostic is one line
 //! `warning: <message>` or `error: <message>`, and, when the `tracing`
@@ -8,7 +7,10 @@
 //! `<message>`. [`report`] and [`ReportOnce`] say which sinks they write to.
 //! Building the message and the writes run inside one panic guard, and a
 //! failed write to stderr is ignored, so emitting a diagnostic does not
-//! panic.
+//! panic. No other file under src/ has a `cfg` predicate on the `tracing`
+//! feature that holds outside test builds, as the specification
+//! `the_conditionals_on_the_tracing_feature` in
+//! tests/platform_conditionals.rs holds.
 
 use std::io::Write as _;
 use std::panic::AssertUnwindSafe;
@@ -53,6 +55,10 @@ impl ReportOnce {
 /// Writes `message` to stderr when `to_stderr` holds, and to `tracing` when
 /// the feature is enabled, inside one panic guard. The line on stderr is
 /// written before `emit` returns.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "this function writes the diagnostics of the library"
+)]
 fn emit(level: Level, message: impl FnOnce() -> String, to_stderr: bool) {
     attempt(|| {
         let message = message();
@@ -103,6 +109,11 @@ fn attempt<T>(f: impl FnOnce() -> T) -> Option<T> {
 /// future gives what `work` gives; a panic of a poll or of the destruction
 /// of `work` leaves the returned future after the span was exited.
 #[cfg(feature = "tracing")]
+#[allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    reason = "this function opens the span of a request"
+)]
 pub(crate) fn request<F: std::future::Future>(
     req: &ntex::web::HttpRequest,
     work: F,
@@ -123,6 +134,10 @@ pub(crate) fn request<F: std::future::Future>(_: &ntex::web::HttpRequest, work: 
 
 /// The future of [`request`].
 #[cfg(feature = "tracing")]
+#[allow(
+    clippy::disallowed_types,
+    reason = "this future holds the span of a request"
+)]
 struct InSpan<F> {
     /// The span of the request; `None` when its creation panicked, or once
     /// it is closed.
@@ -135,6 +150,10 @@ struct InSpan<F> {
 impl<F> InSpan<F> {
     /// Runs `f` with the span entered when its entry did not panic, then
     /// exits the span; a panic of `f` is resumed after the exit.
+    #[allow(
+        clippy::disallowed_types,
+        reason = "this function enters and exits the span of a request"
+    )]
     fn inside<T>(span: Option<&tracing::Span>, f: impl FnOnce() -> T) -> T {
         let entered = span
             .and_then(|span| attempt(|| span.with_subscriber(|(id, dispatch)| dispatch.enter(id))))

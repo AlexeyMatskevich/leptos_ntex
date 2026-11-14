@@ -1,0 +1,11 @@
+about = "entry::enter, an item whose allow of clippy::disallowed_methods stands for another entry of the lint, takes a handle to stderr"
+spec = "tests/platform_conditionals.rs"
+target = "platform_conditionals"
+fails = [
+    "expect_the_files_that_name_an_output_function::to_are_the_diagnostics_module_and_test_code",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "pub(crate) fn enter(req: &HttpRequest) -> Result<Entered, Refusal> {\n"
+replace = "pub(crate) fn enter(req: &HttpRequest) -> Result<Entered, Refusal> {\n    let _ = std::io::stderr();\n"

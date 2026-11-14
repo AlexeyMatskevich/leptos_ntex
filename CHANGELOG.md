@@ -1445,6 +1445,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it with the target `leptos_ntex_unofficial::routes`. Without it, it is a
   stderr line that starts with `error: `, and a failed write to stderr is
   ignored; 0.8.0 wrote it without a prefix through `eprintln!`.
+- Write the error that starts with `unsupported SSR mode` and the warnings
+  of `redirect` and `NtexServerResponse` through the diagnostics of the
+  adapter: with `tracing`, as events with the target
+  `leptos_ntex_unofficial::diag`; without it, as stderr lines that start
+  with `error: ` or `warning: `. `redirect` opens no span. 0.8.0 used the
+  targets `leptos_ntex_unofficial::render`, `leptos_ntex_unofficial::response`
+  and `leptos_ntex_unofficial::server_fn::response` respectively, or
+  `eprintln!` without a prefix, outside a panic guard, so a failed write to
+  stderr or, when panics unwind, a panicking subscriber panicked the caller;
+  `redirect` opened a `TRACE` span named `redirect`.
 - Run without a current reactive Owner the `on_cleanup` hooks that run when
   the adapter ends a reactive scope of a request that the documentation of
   `NtexExecutor` lists, or the reactive scope in which a static route renders
