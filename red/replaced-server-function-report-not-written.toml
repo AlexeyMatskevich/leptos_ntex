@@ -1,0 +1,11 @@
+about = "the report of a replaced server function is not handed to the diagnostics module"
+spec = "src/tests/diagnostic_sites.rs"
+target = "lib"
+fails = [
+    "tests::diagnostic_sites::expect_the_events_of_each_site_under_tracing::to_are_one_event_of_the_diagnostics_module_with_the_level_and_the_text_of_the_site",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "crate::diag::report(crate::diag::Level::Error, message);"
+replace = "let _ = message;"

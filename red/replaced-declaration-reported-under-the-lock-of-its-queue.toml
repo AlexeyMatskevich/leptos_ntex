@@ -1,0 +1,12 @@
+about = "the reports of the replacements of the pass over the inventory registry run while the queue of those replacements is locked"
+spec = "src/server_fn/registry_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::registry::specs::expect_the_locks_of_a_registry_at_a_report_of_a_replacement::when_it_reports_the_pass_over_the_inventory_registry::to_are_free_at_its_one_report",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "let displaced = std::mem::take(&mut *self.displaced.lock().or_poisoned());"
+replace = """let mut queue = self.displaced.lock().or_poisoned();
+        let displaced = std::mem::take(&mut *queue);"""

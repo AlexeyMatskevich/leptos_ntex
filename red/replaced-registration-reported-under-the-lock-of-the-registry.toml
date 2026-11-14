@@ -1,0 +1,12 @@
+about = "the report of a server function that register_explicit replaced runs while the registry holds its write lock"
+spec = "src/server_fn/registry_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::registry::specs::expect_the_locks_of_a_registry_at_a_report_of_a_replacement::when_it_reports_the_registration_of_another_type::to_are_free_at_its_one_report",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "let displaced = put(&mut self.0.write().or_poisoned(), function, origin);"
+replace = """let mut map = self.0.write().or_poisoned();
+        let displaced = put(&mut map, function, origin);"""

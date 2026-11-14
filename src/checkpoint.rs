@@ -29,7 +29,8 @@ use crate::tests::support::gate::Pass;
 /// What identifies one use of a place.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
-    /// A path of the file system, as the library spells it at the place.
+    /// A path of the file system, as the library spells it at the place, or
+    /// the path of a server function.
     Path(PathBuf),
     /// The address of a value, as [`Key::address`] takes it.
     Address(usize),
@@ -190,6 +191,11 @@ pub(crate) enum Observed {
     /// The listing of a directory for its case rule hands out the name of
     /// an entry; the key is the [`Key::Object`] of the directory.
     CaseRuleNameRead,
+    /// The registry of server functions hands the report that an entry of
+    /// another function replaced an entry to [`crate::diag::report`] next;
+    /// the key is the path of the entry, and the line of the pass is the
+    /// text of the report.
+    ServerFnDisplaced,
 }
 
 /// Passes `step` for `key`: runs the first action armed there, if any.

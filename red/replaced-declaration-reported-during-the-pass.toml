@@ -1,0 +1,12 @@
+about = "the pass over the inventory registry reports each replacement itself, inside the initialization of the registry of the process"
+spec = "src/server_fn/registry_specs.rs"
+target = "lib"
+fails = [
+    "server_fn::registry::specs::expect_the_replacements_of_the_pass_over_the_inventory_registry::to_are_reported_once_at_the_first_access_after_the_pass",
+    "server_fn::registry::specs::expect_the_locks_of_a_registry_at_a_report_of_a_replacement::when_it_reports_the_pass_over_the_inventory_registry::to_are_free_at_its_one_report",
+]
+
+[[edit]]
+file = "src/server_fn/registry.rs"
+find = "displaced.extend(put(&mut map, function, Origin::Collected));"
+replace = "displaced.extend(put(&mut map, function, Origin::Collected).inspect(report).filter(|_| false));"

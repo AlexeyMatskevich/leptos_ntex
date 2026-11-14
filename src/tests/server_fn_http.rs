@@ -109,16 +109,34 @@ async fn counted() -> Result<String, ServerFnError> {
     Ok("ran".into())
 }
 
-// Two functions at one path and method: the registry holds the one registered
-// last. No other specification calls them.
+// A function at a path and method that [`Replacement`] also takes. No other
+// specification calls it.
 #[server(name = Replaceable, prefix = "/api", endpoint = "replaceable", server = crate::NtexServerFnBackend)]
 async fn replaceable() -> Result<String, ServerFnError> {
     Ok("registered first".into())
 }
 
-#[server(name = Replacement, prefix = "/api", endpoint = "replaceable", server = crate::NtexServerFnBackend)]
-async fn replacement() -> Result<String, ServerFnError> {
-    Ok("registered later".into())
+/// A server function at the path and method of [`Replaceable`]. The
+/// `#[server]` macro did not declare it, so it is not in the `inventory`
+/// registry: the registry of the adapter holds it only after
+/// `register_explicit::<Replacement>()`. No other specification registers it.
+#[derive(Clone, server_fn::serde::Serialize, server_fn::serde::Deserialize)]
+#[serde(crate = "server_fn::serde")]
+struct Replacement {}
+
+impl ServerFn for Replacement {
+    const PATH: &'static str = "/api/replaceable";
+    type Client = <NoLayers as ServerFn>::Client;
+    type Server = <NoLayers as ServerFn>::Server;
+    type Protocol = server_fn::Http<server_fn::codec::PostUrl, server_fn::codec::Json>;
+    type Output = String;
+    type Error = ServerFnError;
+    type InputStreamError = ServerFnError;
+    type OutputStreamError = ServerFnError;
+
+    async fn run_body(self) -> Result<String, ServerFnError> {
+        Ok("registered later".into())
+    }
 }
 
 // A function at a path of its own that takes `POST`; [`GainedGet`] adds `GET`
@@ -852,7 +870,7 @@ fn factory_runs_of_a_call_without_a_scope() -> Vec<(Mount, (StatusCode, usize))>
 
 /// What a call of `register_explicit` that follows the build of the
 /// applications of [`answers_after_a_late_registration`] does to the
-/// registry, by the outcome of `upsert` and of the entry of its path.
+/// registry, by the entry that it writes and the entry of its path.
 #[derive(Clone, Copy, Debug)]
 enum LateRegistration {
     /// [`Replacement`] replaces [`Replaceable`], the function of `POST` at a

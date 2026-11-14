@@ -4,12 +4,14 @@
 use ntex::http::Method as HttpMethod;
 use or_poisoned::OrPoisoned;
 use server_fn::{
-    Protocol, ServerFn, ServerFnTraitObj,
+    ServerFn, ServerFnTraitObj,
     middleware::{BoxedService, Layer},
 };
 use std::{
+    any::TypeId,
     collections::HashMap,
-    sync::{Arc, LazyLock, RwLock},
+    fmt,
+    sync::{Arc, LazyLock, Mutex, RwLock},
 };
 
 use crate::entry::{Refusal, terminating};
@@ -23,48 +25,201 @@ use send_wrapper::SendWrapper;
 use server_fn::{error::ServerFnErrorErr, middleware::Service};
 use std::{future::Future, pin::Pin};
 
-/// Indexes server functions by their `&'static str` path, so per-request
-/// lookup doesn't need to allocate a `String` to build the map key.
-/// Multiple methods under the same path are supported by a small `Vec`
-/// (typical server-fn apps have one method per path).
-pub(crate) type LazyServerFnMap<Req, Res> =
-    LazyLock<RwLock<HashMap<&'static str, Vec<(HttpMethod, ServerFnTraitObj<Req, Res>)>>>>;
+/// A server function as the registry holds it.
+type Function = ServerFnTraitObj<NtexRequest, NtexServerResponse>;
 
-pub(crate) static REGISTERED_SERVER_FUNCTIONS: LazyServerFnMap<NtexRequest, NtexServerResponse> =
-    LazyLock::new(|| {
-        let mut map = HashMap::new();
-        for obj in server_fn::inventory::iter::<ServerFnTraitObj<NtexRequest, NtexServerResponse>>
-            .into_iter()
-        {
-            let entries = map.entry(obj.path()).or_insert_with(Vec::new);
-            // Dedup the inventory pass on `(path, method)` too — NOT just
-            // `register_explicit`. Two inventory entries colliding on the same
-            // path+method (a duplicate `submit!`, an aliased endpoint) would
-            // otherwise accumulate as duplicate `server_fn_paths()` rows, and
-            // a later `register_explicit` would replace only the first slot,
-            // orphaning the rest.
-            upsert(entries, obj.method(), obj.clone());
+/// Where an entry of the registry comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// The `inventory` registry, whose entries do not tell the type of their
+    /// function.
+    Collected,
+    /// [`register_explicit`] of the type of this id.
+    Explicit(TypeId),
+}
+
+impl Origin {
+    /// Whether an entry of this origin that replaces an entry of `held` is
+    /// known to hold another function.
+    fn is_known_to_differ_from(self, held: Self) -> bool {
+        match (held, self) {
+            (Self::Collected, Self::Collected) => true,
+            (Self::Explicit(held), Self::Explicit(new)) => held != new,
+            (Self::Collected, Self::Explicit(_)) | (Self::Explicit(_), Self::Collected) => false,
         }
-        RwLock::new(map)
-    });
-
-/// Inserts or replaces the entry for `(path, method)` in a path's method Vec,
-/// last-writer-wins — the single write-site invariant that keeps both the
-/// `inventory` init and [`register_explicit`] from accumulating duplicate
-/// `(path, method)` slots. Mirrors the reference `server_fn` axum/actix maps,
-/// which key on `(path, method)` and `insert`.
-fn upsert(
-    entries: &mut Vec<(
-        HttpMethod,
-        ServerFnTraitObj<NtexRequest, NtexServerResponse>,
-    )>,
-    method: HttpMethod,
-    obj: ServerFnTraitObj<NtexRequest, NtexServerResponse>,
-) {
-    match entries.iter_mut().find(|(m, _)| *m == method) {
-        Some(slot) => slot.1 = obj,
-        None => entries.push((method, obj)),
     }
+}
+
+/// The function of one method at a path, and where it comes from.
+struct Entry {
+    method: HttpMethod,
+    function: Function,
+    origin: Origin,
+}
+
+/// The path and the method at which an entry of another function replaced
+/// an entry; its `Display` is the text of the report.
+#[must_use]
+struct Displaced {
+    path: &'static str,
+    method: HttpMethod,
+}
+
+impl fmt::Display for Displaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "two server functions are registered at {} {}; the one registered last serves it",
+            self.method, self.path
+        )
+    }
+}
+
+/// The server functions of the adapter, by path and method.
+pub(crate) struct Registry(RwLock<HashMap<&'static str, Vec<Entry>>>);
+
+/// The registry of the process, collected from the `inventory` registry.
+fn process_registry() -> &'static Registry {
+    static COLLECTED: LazyLock<Collected> = LazyLock::new(|| {
+        Collected::of(server_fn::inventory::iter::<Function>.into_iter().cloned())
+    });
+    COLLECTED.registry()
+}
+
+/// A registry collected from the `inventory` registry, and the replacements
+/// that it has not reported yet.
+pub(crate) struct Collected {
+    registry: Registry,
+    displaced: Mutex<Vec<Displaced>>,
+}
+
+impl Collected {
+    /// Collects `functions` in the order of their iteration.
+    pub(crate) fn of(functions: impl IntoIterator<Item = Function>) -> Self {
+        let mut map = HashMap::new();
+        let mut displaced = Vec::new();
+        for function in functions {
+            displaced.extend(put(&mut map, function, Origin::Collected));
+        }
+        Self {
+            registry: Registry(RwLock::new(map)),
+            displaced: Mutex::new(displaced),
+        }
+    }
+
+    /// The registry, after a report of each replacement not reported yet.
+    pub(crate) fn registry(&self) -> &Registry {
+        let displaced = std::mem::take(&mut *self.displaced.lock().or_poisoned());
+        for displaced in &displaced {
+            report(displaced);
+        }
+        &self.registry
+    }
+}
+
+impl Registry {
+    /// Writes the function `T` as [`register_explicit`] says.
+    pub(crate) fn register<T>(&self)
+    where
+        T: ServerFn<
+                Server: server_fn::server::Server<
+                    T::Error,
+                    T::InputStreamError,
+                    T::OutputStreamError,
+                    Request = NtexRequest,
+                    Response = NtexServerResponse,
+                >,
+            > + 'static,
+    {
+        let function = ServerFnTraitObj::new::<T>(|req| Box::pin(T::run_on_server(req)));
+        let origin = Origin::Explicit(TypeId::of::<T>());
+        let displaced = put(&mut self.0.write().or_poisoned(), function, origin);
+        if let Some(displaced) = displaced {
+            report(&displaced);
+        }
+    }
+
+    /// The `(path, method)` pairs of the entries.
+    pub(crate) fn paths(&self) -> Vec<(&'static str, HttpMethod)> {
+        self.0
+            .read()
+            .or_poisoned()
+            .iter()
+            .flat_map(|(path, entries)| {
+                entries
+                    .iter()
+                    .map(move |entry| (*path, entry.method.clone()))
+            })
+            .collect()
+    }
+
+    /// The function of the entry for `path` and `method`.
+    fn lookup(&self, path: &str, method: &HttpMethod) -> Option<Function> {
+        let guard = self.0.read().or_poisoned();
+        let entries = guard.get(path)?;
+        entries
+            .iter()
+            .find(|entry| entry.method == *method)
+            .map(|entry| entry.function.clone())
+    }
+
+    /// The methods of the entries for `path`.
+    fn methods(&self, path: &str) -> Vec<HttpMethod> {
+        let mut methods = Vec::new();
+        if let Some(entries) = self.0.read().or_poisoned().get(path) {
+            for entry in entries {
+                if !methods.contains(&entry.method) {
+                    methods.push(entry.method.clone());
+                }
+            }
+        }
+        methods
+    }
+}
+
+/// The one write of a registry: puts `function` at its path and method, in
+/// place of the entry there; gives them when that entry is known to hold
+/// another function.
+fn put(
+    map: &mut HashMap<&'static str, Vec<Entry>>,
+    function: Function,
+    origin: Origin,
+) -> Option<Displaced> {
+    let path = function.path();
+    let method = function.method();
+    let entries = map.entry(path).or_default();
+    let entry = Entry {
+        method: method.clone(),
+        function,
+        origin,
+    };
+    match entries.iter_mut().find(|held| held.method == method) {
+        Some(held) => {
+            let displaced = origin
+                .is_known_to_differ_from(held.origin)
+                .then_some(Displaced { path, method });
+            *held = entry;
+            displaced
+        }
+        None => {
+            entries.push(entry);
+            None
+        }
+    }
+}
+
+/// Reports `displaced` as an error through [`crate::diag::report`]. The caller
+/// holds no lock or initialization of a registry: this runs a `tracing`
+/// subscriber of the application.
+fn report(displaced: &Displaced) {
+    let message = || displaced.to_string();
+    #[cfg(test)]
+    crate::checkpoint::noted(
+        crate::checkpoint::Observed::ServerFnDisplaced,
+        crate::checkpoint::Key::path(std::path::Path::new(displaced.path)),
+        message,
+    );
+    crate::diag::report(crate::diag::Level::Error, message);
 }
 
 /// Explicitly registers a server function with this integration.
@@ -78,6 +233,15 @@ fn upsert(
 /// does not work (wasm/edge runtimes like Cloudflare Workers or Deno
 /// Deploy), or when you need to register a type defined outside the normal
 /// macro flow.
+///
+/// The function registered last for a path and method serves them. When this
+/// call replaces a function of another type that this function registered,
+/// the adapter reports one error that names the method and the path. Calling
+/// it again with the same type, or replacing a function of the `inventory`
+/// registry, is not reported: an entry of that registry does not tell the type
+/// of its function. Two `#[server]` declarations of one path and method are
+/// reported once, at the first use of the registry, and the one that
+/// `inventory` yields last serves them.
 pub fn register_explicit<T>()
 where
     T: ServerFn<
@@ -90,53 +254,21 @@ where
             >,
         > + 'static,
 {
-    let obj = ServerFnTraitObj::new::<T>(|req| Box::pin(T::run_on_server(req)));
-    let method = T::Protocol::METHOD;
-    let mut guard = REGISTERED_SERVER_FUNCTIONS.write().or_poisoned();
-    let entries = guard.entry(T::PATH).or_default();
-    // Idempotent and last-writer-wins via the shared `upsert`: a repeated or
-    // explicit registration REPLACES the entry for that `(path, method)`
-    // instead of appending a duplicate. Without this, an explicit registration
-    // on a native target where `inventory` already populated the map would be
-    // dead (the first match wins in `lookup_server_fn`) and `server_fn_paths()`
-    // would emit duplicates.
-    upsert(entries, method, obj);
+    process_registry().register::<T>();
 }
 
 /// Returns an iterator over the `(path, method)` pairs of every server
 /// function that has been registered with this integration.
 pub fn server_fn_paths() -> impl Iterator<Item = (&'static str, HttpMethod)> {
-    let paths: Vec<_> = REGISTERED_SERVER_FUNCTIONS
-        .read()
-        .or_poisoned()
-        .iter()
-        .flat_map(|(path, entries)| entries.iter().map(move |(m, _)| (*path, m.clone())))
-        .collect();
-    paths.into_iter()
+    process_registry().paths().into_iter()
 }
 
-pub(crate) fn lookup_server_fn(
-    path: &str,
-    method: &HttpMethod,
-) -> Option<ServerFnTraitObj<NtexRequest, NtexServerResponse>> {
-    let guard = REGISTERED_SERVER_FUNCTIONS.read().or_poisoned();
-    let entries = guard.get(path)?;
-    entries
-        .iter()
-        .find(|(m, _)| m == method)
-        .map(|(_, f)| f.clone())
+pub(crate) fn lookup_server_fn(path: &str, method: &HttpMethod) -> Option<Function> {
+    process_registry().lookup(path, method)
 }
 
 pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
-    let mut methods = Vec::new();
-    if let Some(entries) = REGISTERED_SERVER_FUNCTIONS.read().or_poisoned().get(path) {
-        for (method, _) in entries {
-            if !methods.contains(method) {
-                methods.push(method.clone());
-            }
-        }
-    }
-    methods
+    process_registry().methods(path)
 }
 
 /// Returns the service of the server function registered at the given path
@@ -476,3 +608,7 @@ impl Service<NtexRequest, NtexServerResponse> for FormRedirects {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "registry_specs.rs"]
+mod specs;

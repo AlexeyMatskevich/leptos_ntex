@@ -198,7 +198,7 @@ monitoring honest.
 ## Server-fn dispatch
 
 `handle_server_fns()` / `handle_server_fns_with_context()` mount at a single
-wildcard route and look the target up in `REGISTERED_SERVER_FUNCTIONS` per
+wildcard route and look the target up in the registry of server functions per
 request. Mount it at the ntex tail pattern `/api/{tail}*` — **not** actix's
 `/api/{tail:.*}`, which matches only a single segment in ntex-router and would
 404 any server-fn endpoint containing a slash. Useful for prefix-style mounting

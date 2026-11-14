@@ -351,7 +351,8 @@ const fn listed_observed(point: Observed) {
         | Observed::DirectoryUnsynced
         | Observed::InventoryTaken
         | Observed::DirectoryListed
-        | Observed::CaseRuleNameRead => (),
+        | Observed::CaseRuleNameRead
+        | Observed::ServerFnDisplaced => (),
     }
 }
 const _: fn(Observed) = listed_observed;

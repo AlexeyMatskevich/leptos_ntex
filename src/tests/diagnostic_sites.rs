@@ -32,15 +32,19 @@ enum Site {
     ServerFnContentType,
     /// `Res::redirect` to `/target\n` on a server function response.
     ServerFnRedirect,
+    /// `Registry::register` of two types of [`Taken`] in a registry of its
+    /// own.
+    ServerFnReplaced,
 }
 
-const SITES: [Site; 6] = [
+const SITES: [Site; 7] = [
     Site::UnsupportedSsrModeRoute,
     Site::RedirectToAnInvalidPath,
     Site::RedirectWithAClosedScope,
     Site::RedirectWithoutContexts,
     Site::ServerFnContentType,
     Site::ServerFnRedirect,
+    Site::ServerFnReplaced,
 ];
 
 /// What the caller of `site` gets.
@@ -68,6 +72,34 @@ fn reach(site: Site) -> String {
         Site::ServerFnRedirect => {
             server_fn_response(|response| Res::redirect(response, "/target\n"))
         }
+        Site::ServerFnReplaced => {
+            let collected = crate::server_fn::registry::Collected::of([]);
+            let registry = collected.registry();
+            registry.register::<Taken<0>>();
+            registry.register::<Taken<1>>();
+            format!("paths {:?}", registry.paths())
+        }
+    }
+}
+
+/// A server function at `/diagnostic_sites/taken` that takes `POST`; each
+/// `N` is a type of its own.
+#[derive(Clone, server_fn::serde::Serialize, server_fn::serde::Deserialize)]
+#[serde(crate = "server_fn::serde")]
+struct Taken<const N: usize> {}
+
+impl<const N: usize> server_fn::ServerFn for Taken<N> {
+    const PATH: &'static str = "/diagnostic_sites/taken";
+    type Client = server_fn::client::browser::BrowserClient;
+    type Server = crate::NtexServerFnBackend;
+    type Protocol = server_fn::Http<server_fn::codec::PostUrl, server_fn::codec::Json>;
+    type Output = ();
+    type Error = server_fn::error::ServerFnError;
+    type InputStreamError = server_fn::error::ServerFnError;
+    type OutputStreamError = server_fn::error::ServerFnError;
+
+    async fn run_body(self) -> Result<(), server_fn::error::ServerFnError> {
+        Ok(())
     }
 }
 
@@ -271,6 +303,7 @@ lets_expect! {
                 vec!["WARN leptos_ntex_unofficial::diag Couldn't retrieve either Parts or ResponseOptions while trying to redirect().".to_owned()],
                 vec![r#"WARN leptos_ntex_unofficial::diag skipped server-fn Content-Type: "text/html\n" is not a valid header value"#.to_owned()],
                 vec![r#"WARN leptos_ntex_unofficial::diag skipped server-fn redirect: "/target\n" is not a valid Location header value"#.to_owned()],
+                vec!["ERROR leptos_ntex_unofficial::diag two server functions are registered at POST /diagnostic_sites/taken; the one registered last serves it".to_owned()],
             ])
         }
     }
@@ -286,6 +319,7 @@ lets_expect! {
                 "Location None, status None, client redirect header false".to_owned(),
                 r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
                 r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
+                r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned(),
             ])
         }
 
@@ -299,6 +333,7 @@ lets_expect! {
                     "Location None, status None, client redirect header false".to_owned(),
                     r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
                     r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned(),
+                    r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned(),
                 ])
             }
         }
@@ -422,6 +457,7 @@ lets_expect! {
                 vec!["warning: Couldn't retrieve either Parts or ResponseOptions while trying to redirect().".to_owned()],
                 vec![r#"warning: skipped server-fn Content-Type: "text/html\n" is not a valid header value"#.to_owned()],
                 vec![r#"warning: skipped server-fn redirect: "/target\n" is not a valid Location header value"#.to_owned()],
+                vec!["error: two server functions are registered at POST /diagnostic_sites/taken; the one registered last serves it".to_owned()],
             ])
         }
     }
@@ -437,6 +473,7 @@ lets_expect! {
                 Some("Location None, status None, client redirect header false".to_owned()),
                 Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
                 Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
+                Some(r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned()),
             ])
         }
 
@@ -450,6 +487,7 @@ lets_expect! {
                     Some("Location None, status None, client redirect header false".to_owned()),
                     Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
                     Some(r#"status 200, Content-Type Some("text/plain"), Location None"#.to_owned()),
+                    Some(r#"paths [("/diagnostic_sites/taken", POST)]"#.to_owned()),
                 ])
             }
         }

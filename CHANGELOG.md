@@ -368,6 +368,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report, as one error that names the method and the path, a server function
+  that replaces another at a path and method: two `#[server]` declarations,
+  or two types passed to `register_explicit`. The function registered last
+  still serves them; the rustdoc of `register_explicit` says which
+  replacements are not reported. In 0.8.0, the later function replaced the
+  earlier one without a report.
 - Write the first wildcard of a route as the tail match of the path of its
   listing, and give no listing to a route whose path has a required
   parameter, or a static segment with a text, after a wildcard, as the

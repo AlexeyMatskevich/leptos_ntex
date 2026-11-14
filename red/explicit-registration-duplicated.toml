@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/registry.rs"
-find = "find(|(m, _)| *m == method)"
-replace = "find(|(m, _)| *m == method && false)"
+find = "find(|held| held.method == method)"
+replace = "find(|held| held.method == method && false)"
