@@ -130,7 +130,7 @@ async fn run() -> std::io::Result<()> {
     };
     let (routes, generator) =
         generate_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, || {});
-    let generator = if bounded {
+    if bounded {
         let policy = StaticRoutePolicy::open(
             &*options.site_root,
             StaticStorageLimits::new()
@@ -146,12 +146,10 @@ async fn run() -> std::io::Result<()> {
         policy
             .configure_routes(&routes)
             .map_err(std::io::Error::other)?;
-        generator
-            .with_static_policy(policy)
-            .map_err(std::io::Error::other)?
-    } else {
-        generator
-    };
+        policy
+            .configure_generator(&generator)
+            .map_err(std::io::Error::other)?;
+    }
     if prebuilt {
         drop(generator);
     } else {

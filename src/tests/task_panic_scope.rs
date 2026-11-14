@@ -498,7 +498,7 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
         if matches!(scope, Scope::ContextOfTryGenerate) {
             *armed.lock().unwrap() = Some(armed_payload);
         }
-        let generator = if matches!(
+        if matches!(
             scope,
             Scope::RouteOfTryGenerateUnderAPolicyWhileItsPageRenders
         ) {
@@ -509,12 +509,10 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
             )
             .await
             .expect("the policy opens");
-            generator
-                .with_static_policy(policy)
-                .expect("the policy binds")
-        } else {
-            generator
-        };
+            policy
+                .configure_generator(&generator)
+                .expect("the policy binds");
+        }
         let ended = match scope {
             Scope::PageOfARequest | Scope::StaticPageOfACacheMiss => {
                 let app =

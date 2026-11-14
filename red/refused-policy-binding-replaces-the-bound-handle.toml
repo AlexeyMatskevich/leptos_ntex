@@ -1,0 +1,14 @@
+about = "a binding of a policy that the runtime refuses still replaces the handle bound for the site root"
+spec = "src/static_routes/policy_specs.rs"
+target = "lib"
+fails = [
+    "static_routes::policy::specs::expect_static_policy_binding::when_another_handle_is_supplied::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::expect_static_policy_binding::when_another_handle_is_supplied::when_it_goes_through_the_generator::to_refuses_and_preserves_the_original",
+    "static_routes::policy::specs::start::expect_the_generation_after_another_handle_is_refused::to_is_governed_by_the_handle_bound_before",
+    "static_routes::policy::specs::start::expect_the_generation_after_another_handle_is_refused::when_it_is_refused_through_the_listings::to_is_governed_by_the_handle_bound_before",
+]
+
+[[edit]]
+file = "src/static_routes/policy.rs"
+find = "        for guard in &guards {\n            guard.check(self)?;\n        }\n"
+replace = "        let mut refused = Ok(());\n        for guard in &mut guards {\n            refused = refused.and(guard.check(self));\n            guard.bind(self);\n        }\n        refused?;\n"

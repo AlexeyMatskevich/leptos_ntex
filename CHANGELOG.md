@@ -316,6 +316,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wrapped error from `source()`.
   Migration: match the new variants, write `StaticPolicyError::Render(text)`
   for `text.into()`, and match `StaticStorageError::Io` for the `io::Error`.
+- Replace `StaticRouteGenerator::with_static_policy` with
+  `StaticRoutePolicy::configure_generator`, which borrows the generator and
+  the policy. In 0.8.0, `with_static_policy` took both by value, and a caller
+  whose binding failed no longer had the generator.
+  Migration: write `policy.configure_generator(&generator)?;` in place of
+  `let generator = generator.with_static_policy(policy)?;`.
 
 ### Security
 

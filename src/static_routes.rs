@@ -1222,12 +1222,6 @@ impl StaticRouteGenerator {
         )
     }
 
-    /// Binds this generator to a shared policy before its runtime starts.
-    pub fn with_static_policy(self, policy: StaticRoutePolicy) -> Result<Self, StaticPolicyError> {
-        policy.bind(&self.1)?;
-        Ok(self)
-    }
-
     /// Renders the static paths that the prerendered parameters of each static
     /// route resolve to into the site root and returns typed partial failures;
     /// a route that [`StaticPolicyError::UnlistedRoute`] describes has no paths
@@ -1343,6 +1337,34 @@ pub struct GenerationOutcome;
 /// ```
 #[cfg(doctest)]
 pub struct GenerationFuture;
+
+/// [`StaticRoutePolicy::configure_generator`] borrows the policy and the
+/// generator, which stay with the caller whatever the outcome of the binding:
+///
+/// ```no_run
+/// # async fn prebuild(policy: leptos_ntex_unofficial::StaticRoutePolicy, generator: leptos_ntex_unofficial::StaticRouteGenerator, options: leptos::prelude::LeptosOptions) {
+/// let bound = policy.configure_generator(&generator);
+/// let _outcome = generator.try_generate(&options).await;
+/// let _policy = policy;
+/// let _ = bound;
+/// # }
+/// ```
+///
+/// and the generator has no public method `with_static_policy`, which took
+/// both by value: the path names the function of the trait only while the
+/// type has no public function of that name:
+///
+/// ```no_run
+/// # use leptos_ntex_unofficial::StaticRouteGenerator;
+/// struct Absent;
+/// trait Fallback {
+///     fn with_static_policy(_: Absent) {}
+/// }
+/// impl Fallback for StaticRouteGenerator {}
+/// let _: fn(Absent) = StaticRouteGenerator::with_static_policy;
+/// ```
+#[cfg(doctest)]
+pub struct PolicyBinding;
 
 /// The status of a static render when it is an ERROR status, which must NOT
 /// be cached to disk: when it returns `Some`, the rendered HTML is sent back
@@ -4090,7 +4112,7 @@ mod waiter_registration_contract {
                 )
                 .await
                 .unwrap();
-                policy.bind(&runtime).unwrap();
+                policy.bind([&runtime]).unwrap();
                 Some(policy)
             }
         };

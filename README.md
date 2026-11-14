@@ -554,7 +554,7 @@ limits, open one `StaticRoutePolicy` per process and bind it to the route
 listings or their generator before that site root starts generating. Listings
 and generators produced by one `generate_route_list*` call share a runtime, as
 do all listings and generators composed by hand; binding the policy through
-`with_static_policy` or `configure_routes` on either side governs both.
+`configure_generator` or `configure_routes` on either side governs both.
 Where no ntex System runs, `futures::executor::block_on` can await
 `StaticRoutePolicy::open`; its rustdoc says on which thread the installation
 runs. `StaticStorageLimits`

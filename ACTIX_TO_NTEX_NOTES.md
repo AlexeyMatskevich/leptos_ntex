@@ -106,10 +106,10 @@ The public API of this crate that has no counterpart in either `leptos_actix` or
 - **`try_init_executor()`.**  Fallible executor installation that
   returns `AlreadySet` instead of panicking, for apps that mix
   runtimes and want to fail fast at startup.
-- **`StaticRoutePolicy` and `StaticRouteGenerator::with_static_policy`.** Opt-in
-  limits for one static site root, built from `StaticStorageLimits` and
-  `StaticWorkLimits`, to which `with_static_policy` binds a generator; "Optional
-  static admission" below describes them.
+- **`StaticRoutePolicy`.** Opt-in limits for one static site root, built from
+  `StaticStorageLimits` and `StaticWorkLimits`, which `configure_generator`
+  binds to the runtime of a generator; "Optional static admission" below
+  describes them.
 - **`RequestScope` and `RequestRuntime`.**  The scope that owns the native
   requests of a thread for a bounded lifetime, and the optional ntex runner that
   adds such a scope to a runtime backend; "Managed request lifetime" below

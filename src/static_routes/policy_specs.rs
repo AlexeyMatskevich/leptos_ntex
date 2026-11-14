@@ -259,8 +259,17 @@ enum Binding {
     Started,
     OtherRoot,
 }
+/// The side of a route list call that a binding goes through.
 #[cfg(all(test, unix))]
-fn binding(mode: Binding) -> (bool, bool) {
+#[derive(Clone, Copy, Debug)]
+enum Through {
+    /// `configure_routes` with a listing.
+    Listing,
+    /// `configure_generator` with the generator.
+    Generator,
+}
+#[cfg(all(test, unix))]
+fn binding(mode: Binding, through: Through) -> (bool, bool) {
     crate::tests::run_ntex(async move {
         let root = crate::tests::temp_site_root("static_policy_binding");
         let policy =
@@ -319,7 +328,17 @@ fn binding(mode: Binding) -> (bool, bool) {
         } else {
             &policy
         };
-        let result = supplied.configure_routes(std::slice::from_ref(&listing));
+        let result = match through {
+            Through::Listing => supplied.configure_routes(std::slice::from_ref(&listing)),
+            Through::Generator => {
+                supplied.configure_generator(&crate::StaticRouteGenerator::with_runtime(
+                    &leptos_router::RouteList::default(),
+                    || (),
+                    crate::environment::AppContext::new(|| {}),
+                    listing.runtime.clone(),
+                ))
+            }
+        };
         let bound = listing
             .runtime
             .policy
@@ -550,24 +569,45 @@ lets_expect! {
 
 #[cfg(all(test, unix))]
 lets_expect! {
-    expect(binding(mode)) as static_policy_binding {
+    expect(binding(mode, through)) as static_policy_binding {
         let mode = Binding::Initial;
+        let through = Through::Listing;
         to binds_the_shared_runtime { equal((true, true)) }
+        when it_goes_through_the_generator {
+            let through = Through::Generator;
+            to binds_the_shared_runtime { equal((true, true)) }
+        }
         when the_same_handle_is_repeated {
             let mode = Binding::Repeated;
             to keeps_the_binding { equal((true, true)) }
+            when it_goes_through_the_generator {
+                let through = Through::Generator;
+                to keeps_the_binding { equal((true, true)) }
+            }
         }
         when another_handle_is_supplied {
             let mode = Binding::Conflict;
             to refuses_and_preserves_the_original { equal((true, true)) }
+            when it_goes_through_the_generator {
+                let through = Through::Generator;
+                to refuses_and_preserves_the_original { equal((true, true)) }
+            }
         }
         when the_runtime_has_started {
             let mode = Binding::Started;
             to refuses_late_configuration { equal((true, true)) }
+            when it_goes_through_the_generator {
+                let through = Through::Generator;
+                to refuses_late_configuration { equal((true, true)) }
+            }
         }
         when the_runtime_already_serves_another_managed_root {
             let mode = Binding::OtherRoot;
             to binds_this_root_independently { equal((true, true)) }
+            when it_goes_through_the_generator {
+                let through = Through::Generator;
+                to binds_this_root_independently { equal((true, true)) }
+            }
         }
     }
 }
@@ -641,10 +681,10 @@ mod route_list {
     /// The side of the call that a policy is bound through first.
     #[derive(Clone, Copy, Debug)]
     enum Order {
-        /// `configure_routes` with the listing, then `with_static_policy`
-        /// of the generator with another handle.
+        /// `configure_routes` with the listing, then `configure_generator`
+        /// with the generator and another handle.
         ListingFirst,
-        /// `with_static_policy` of the generator, then `configure_routes`
+        /// `configure_generator` with the generator, then `configure_routes`
         /// with the listing and another handle.
         GeneratorFirst,
     }
@@ -706,10 +746,10 @@ mod route_list {
             Ok(match order {
                 Order::ListingFirst => (
                     outcome(first.configure_routes(found)),
-                    outcome(generator.with_static_policy(other)),
+                    outcome(other.configure_generator(&generator)),
                 ),
                 Order::GeneratorFirst => (
-                    outcome(generator.with_static_policy(first)),
+                    outcome(first.configure_generator(&generator)),
                     outcome(other.configure_routes(found)),
                 ),
             })
@@ -1405,30 +1445,33 @@ mod start {
         .map_err(|error| error.to_string())
     }
 
+    /// The app of the static route `/page`, whose renders count in `renders`.
+    fn app(renders: Arc<AtomicUsize>) -> impl Fn() -> AnyView + Clone + Send + 'static {
+        move || {
+            let renders = renders.clone();
+            view! {
+                <Router>
+                    <Routes fallback=|| ()>
+                        <Route
+                            path=path!("/page")
+                            ssr=SsrMode::Static(StaticRoute::new())
+                            view=move || {
+                                renders.fetch_add(1, Ordering::SeqCst);
+                                "page"
+                            }
+                        />
+                    </Routes>
+                </Router>
+            }
+            .into_any()
+        }
+    }
+
     async fn start(root: Root, starter: Starter, binding: Binding) -> Start {
         let layout = Layout::new(root, "static_generation_start");
         let (configured, policy_root) = (&layout.configured, &layout.policy_root);
         let renders = Arc::new(AtomicUsize::new(0));
-        let app_fn = {
-            let renders = renders.clone();
-            move || {
-                let renders = renders.clone();
-                view! {
-                    <Router>
-                        <Routes fallback=|| ()>
-                            <Route
-                                path=path!("/page")
-                                ssr=SsrMode::Static(StaticRoute::new())
-                                view=move || {
-                                    renders.fetch_add(1, Ordering::SeqCst);
-                                    "page"
-                                }
-                            />
-                        </Routes>
-                    </Router>
-                }
-            }
-        };
+        let app_fn = app(renders.clone());
         let (routes, generator) = match starter {
             Starter::TryGenerate => {
                 let (routes, generator) = crate::generate_route_list_with_ssg(app_fn.clone());
@@ -1480,13 +1523,60 @@ mod start {
         }
     }
 
+    /// Binds a handle that allows no render through the listings of a
+    /// route list call, then refuses another handle, which allows renders,
+    /// through `through`, and generates with the generator of the call.
+    async fn after_a_refusal(through: Through) -> Start {
+        let root = crate::tests::temp_site_root("static_generation_after_a_refusal");
+        let first = StaticRoutePolicy::open(
+            &*root,
+            StaticStorageLimits::new(),
+            StaticWorkLimits::new().with_renders(0),
+        )
+        .await
+        .unwrap();
+        let other =
+            StaticRoutePolicy::open(&*root, StaticStorageLimits::new(), StaticWorkLimits::new())
+                .await
+                .unwrap();
+        let renders = Arc::new(AtomicUsize::new(0));
+        let (routes, generator) = crate::generate_route_list_with_ssg(app(renders.clone()));
+        first.configure_routes(&routes).unwrap();
+        let refused = match through {
+            Through::Generator => other.configure_generator(&generator),
+            Through::Listing => other.configure_routes(&routes),
+        };
+        renders.store(0, Ordering::SeqCst);
+        let generated = generator
+            .try_generate(&options(&root))
+            .await
+            .map(|report| report.completed)
+            .map_err(|error| error.failures()[0].1.to_string());
+        Start {
+            generated,
+            bound: Some(refused.map_err(|error| error.to_string())),
+            renders: renders.load(Ordering::SeqCst),
+        }
+    }
+
     const NO_RENDER: &str = "static renders capacity exhausted (limit 0)";
     const STARTED: &str = "static runtime has already started";
+    const CONFLICTING: &str = "static runtime already has a different policy";
 
     fn governed() -> Start {
         Start {
             generated: Err(NO_RENDER.to_owned()),
             bound: Some(Ok(())),
+            renders: 0,
+        }
+    }
+
+    /// The generation under the handle bound first, after the refusal of
+    /// another handle.
+    fn governed_after_the_refusal() -> Start {
+        Start {
+            generated: Err(NO_RENDER.to_owned()),
+            bound: Some(Err(CONFLICTING.to_owned())),
             renders: 0,
         }
     }
@@ -1585,6 +1675,17 @@ mod start {
                     let root = Root::BelowAnUnsearchableDirectory;
                     to fails_before_rendering { equal(unresolved("Permission denied (os error 13)")) }
                 }
+            }
+        }
+    }
+
+    lets_expect! {
+        expect(crate::tests::run_ntex(after_a_refusal(through))) as the_generation_after_another_handle_is_refused {
+            let through = Through::Generator;
+            to is_governed_by_the_handle_bound_before { equal(governed_after_the_refusal()) }
+            when it_is_refused_through_the_listings {
+                let through = Through::Listing;
+                to is_governed_by_the_handle_bound_before { equal(governed_after_the_refusal()) }
             }
         }
     }

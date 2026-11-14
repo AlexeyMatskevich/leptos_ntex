@@ -668,7 +668,7 @@ async fn overlong_path_at_startup(site: Site, bounded: bool, view: View) -> Gene
     let (routes, generator) = crate::generate_route_list_with_ssg(app_fn);
     let reports =
         crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
-    let generator = if bounded {
+    if bounded {
         let policy = StaticRoutePolicy::open(
             root.as_path(),
             StaticStorageLimits::new(),
@@ -676,12 +676,10 @@ async fn overlong_path_at_startup(site: Site, bounded: bool, view: View) -> Gene
         )
         .await
         .expect("the policy opens");
-        generator
-            .with_static_policy(policy)
-            .expect("the policy binds")
-    } else {
-        generator
-    };
+        policy
+            .configure_generator(&generator)
+            .expect("the policy binds");
+    }
     let failures = match generator.try_generate(&options(&root)).await {
         Ok(_) => Vec::new(),
         Err(error) => error

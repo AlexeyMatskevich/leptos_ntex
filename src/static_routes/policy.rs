@@ -320,10 +320,26 @@ impl StaticRoutePolicy {
         &self,
         routes: &[crate::routes::NtexRouteListing],
     ) -> Result<(), StaticPolicyError> {
-        let mut runtimes = routes
-            .iter()
-            .map(|route| &route.runtime)
-            .collect::<Vec<_>>();
+        self.bind(routes.iter().map(|route| &route.runtime))
+    }
+
+    /// Binds this policy for its site root on the runtime of `generator`,
+    /// with the outcome that [`configure_routes`](Self::configure_routes)
+    /// has for a listing of that runtime.
+    pub fn configure_generator(
+        &self,
+        generator: &super::StaticRouteGenerator,
+    ) -> Result<(), StaticPolicyError> {
+        self.bind([&generator.1])
+    }
+
+    /// Binds this policy for its site root on each of `runtimes`, or on none
+    /// of them when one refuses it.
+    pub(super) fn bind<'a>(
+        &self,
+        runtimes: impl IntoIterator<Item = &'a Arc<StaticRuntime>>,
+    ) -> Result<(), StaticPolicyError> {
+        let mut runtimes = runtimes.into_iter().collect::<Vec<_>>();
         runtimes.sort_unstable_by_key(|runtime| Arc::as_ptr(runtime));
         runtimes.dedup_by_key(|runtime| Arc::as_ptr(runtime));
         let mut guards = runtimes
@@ -336,13 +352,6 @@ impl StaticRoutePolicy {
         for guard in &mut guards {
             guard.bind(self);
         }
-        Ok(())
-    }
-
-    pub(super) fn bind(&self, runtime: &StaticRuntime) -> Result<(), StaticPolicyError> {
-        let mut state = runtime.policy.lock().or_poisoned();
-        state.check(self)?;
-        state.bind(self);
         Ok(())
     }
     /// The key of the site root this policy governs.

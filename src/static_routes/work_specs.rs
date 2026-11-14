@@ -307,11 +307,8 @@ async fn startup(case: StartupCase) -> (usize, usize, bool) {
         }
     };
     let (_, generator) = crate::generate_route_list_with_ssg(app_fn);
-    let result = generator
-        .with_static_policy(policy)
-        .unwrap()
-        .try_generate(&options(&root))
-        .await;
+    policy.configure_generator(&generator).unwrap();
+    let result = generator.try_generate(&options(&root)).await;
     let (completed, failures) = match result {
         Ok(report) => (report.completed, 0),
         Err(error) => {
@@ -455,12 +452,8 @@ async fn startup_with_an_early_refresh(renders: u64) -> EarlyRefresh {
     let (_, generator) = crate::generate_route_list_with_ssg(app_fn);
     let runtime = generator.1.clone();
     let options = options(&root);
-    let mut generate = std::pin::pin!(
-        generator
-            .with_static_policy(policy)
-            .unwrap()
-            .try_generate(&options)
-    );
+    policy.configure_generator(&generator).unwrap();
+    let mut generate = std::pin::pin!(generator.try_generate(&options));
     let mut released_for_a_waiting_generation = false;
     let result = futures::future::poll_fn(|cx| {
         if let Poll::Ready(result) = generate.as_mut().poll(cx) {
@@ -544,7 +537,7 @@ async fn hand_composed(bind_generator: bool) -> (Vec<StatusCode>, usize) {
     )];
     let generator = StaticRouteGenerator::new(&RouteList::new(), app_fn.clone(), || {});
     if bind_generator {
-        generator.with_static_policy(policy).unwrap();
+        policy.configure_generator(&generator).unwrap();
     } else {
         policy.configure_routes(&routes).unwrap();
     }
@@ -656,7 +649,7 @@ async fn cancelled_render(waiter_only: bool) -> (bool, bool) {
     .await
     .unwrap();
     let runtime = Arc::new(StaticRuntime::default());
-    policy.bind(&runtime).unwrap();
+    policy.bind([&runtime]).unwrap();
     let (started_tx, started_rx) = oneshot::channel();
     let started_tx = Arc::new(Mutex::new(Some(started_tx)));
     let (release_tx, release_rx) = oneshot::channel::<()>();
@@ -1070,7 +1063,7 @@ async fn publication_fails_first(
         let signals = signals.clone();
         move || regenerated_page(signals.clone())
     };
-    let (routes, mut generator) = crate::generate_route_list_with_ssg(app_fn);
+    let (routes, generator) = crate::generate_route_list_with_ssg(app_fn);
     let reports =
         crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
     if bounded {
@@ -1083,7 +1076,7 @@ async fn publication_fails_first(
         )
         .await
         .unwrap();
-        generator = generator.with_static_policy(policy).unwrap();
+        policy.configure_generator(&generator).unwrap();
     }
     let _failure = crate::checkpoint::arm_blocking(
         crate::checkpoint::BlockingStep::DigestStarting,
@@ -1463,7 +1456,7 @@ async fn gated_page(waiters: u64) -> GatedPage {
     .await
     .unwrap();
     let runtime = Arc::new(StaticRuntime::default());
-    policy.bind(&runtime).unwrap();
+    policy.bind([&runtime]).unwrap();
     let (started_tx, started) = oneshot::channel();
     let started_tx = Arc::new(Mutex::new(Some(started_tx)));
     let (release, release_rx) = oneshot::channel::<()>();

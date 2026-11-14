@@ -2716,7 +2716,7 @@ fn startup_calls(routes: StartupRoutes, bounded: bool) -> Vec<StartupCall> {
         };
         let (_routes, generator) =
             crate::generate_route_list_with_exclusions_and_ssg_and_context(app_fn, None, context);
-        let generator = if bounded {
+        if bounded {
             let policy = crate::StaticRoutePolicy::open(
                 &*root,
                 crate::StaticStorageLimits::new(),
@@ -2724,12 +2724,10 @@ fn startup_calls(routes: StartupRoutes, bounded: bool) -> Vec<StartupCall> {
             )
             .await
             .expect("the policy opens");
-            generator
-                .with_static_policy(policy)
-                .expect("the policy binds")
-        } else {
-            generator
-        };
+            policy
+                .configure_generator(&generator)
+                .expect("the policy binds");
+        }
         // The walk of the routes calls the callback too.
         calls.lock().unwrap().clear();
         generator
