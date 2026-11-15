@@ -3,7 +3,10 @@
 //! response before the first call, the number of calls, and whether the
 //! target of the last call has the origin of the request; and, for one call,
 //! by the `Host` field lines of the request, the forwarding field that it
-//! carries, the authority of its URI and its version. And the mark that it
+//! carries, the authority of its URI and its version, and by the form of the
+//! target against the origin of a request under the default `WebAppConfig`;
+//! `src/tests/form_redirect_origin.rs` gives that origin over HTTP/1.1 under
+//! other configurations. And the mark that it
 //! puts on a response, by the number of calls of `Res::redirect` on it and
 //! whether the target of the last call has the origin of the request.
 
@@ -106,23 +109,12 @@ fn settled_against(head: Head, target: &str) -> (u16, Option<String>) {
 }
 
 lets_expect! {
-    expect(settled_against(Head { uri, version: Version::HTTP_11, hosts, forwarding }, target)) as a_redirect_settled_against_the_host_of_the_request {
+    expect(settled_against(Head { uri, version: Version::HTTP_11, hosts, forwarding: None }, target)) as a_redirect_settled_against_the_host_of_the_request {
         let uri = "/api/f";
         let hosts: &'static [&'static str] = &["example.test"];
-        let forwarding: Option<(&'static str, &'static str)> = None;
         let target = "http://example.test/next";
 
         to keeps_a_target_with_the_host_of_its_host_line { equal((302, Some(OWN.to_owned()))) }
-        when x_forwarded_host_names_another_host {
-            let forwarding = Some(("x-forwarded-host", "other.test"));
-            let target = FOREIGN;
-            to keeps_a_target_with_the_forwarded_host { equal((302, Some(OWN.to_owned()))) }
-        }
-        when forwarded_names_another_host {
-            let forwarding = Some(("forwarded", "host=other.test"));
-            let target = FOREIGN;
-            to keeps_a_target_with_the_forwarded_host { equal((302, Some(OWN.to_owned()))) }
-        }
         when the_request_has_no_host_line {
             let hosts: &'static [&'static str] = &[];
             let target = "http://localhost:8080/next";
@@ -227,6 +219,111 @@ lets_expect! {
         when the_target_is_a_path {
             let targets: &[&str] = &[OWN];
             to keeps_the_redirect { each_be((302, Some(OWN))) }
+        }
+    }
+}
+
+/// Requests with one `Host` field line or none, each with its origin under
+/// the default `WebAppConfig`: the authority of an absolute URI comes before
+/// the `Host` value, a `Host` value that is not a `host[:port]` is skipped,
+/// and the host of the configuration is `localhost:8080`.
+const ORIGINS: [(Head, &str); 10] = {
+    const fn head(uri: &'static str, hosts: &'static [&'static str]) -> Head {
+        Head {
+            uri,
+            version: Version::HTTP_11,
+            hosts,
+            forwarding: None,
+        }
+    }
+    const HOST: &[&str] = &["example.test"];
+    const NO_HOST: &[&str] = &[];
+    const NOT_A_HOST: &[&str] = &["user@example.test"];
+    const WITH_A_PORT: &[&str] = &["example.test:8080"];
+    const OF_THE_HOST: &str = "http://example.test/api/f";
+    const OF_ANOTHER_HOST: &str = "http://uri.test/api/f";
+    [
+        (head("/api/f", HOST), "http://example.test"),
+        (head("/api/f", NO_HOST), "http://localhost:8080"),
+        (head("/api/f", NOT_A_HOST), "http://localhost:8080"),
+        (head("/api/f", WITH_A_PORT), "http://example.test:8080"),
+        (head(OF_THE_HOST, HOST), "http://example.test"),
+        (head(OF_THE_HOST, NO_HOST), "http://example.test"),
+        (head(OF_THE_HOST, NOT_A_HOST), "http://example.test"),
+        (head(OF_ANOTHER_HOST, HOST), "http://uri.test"),
+        (head(OF_ANOTHER_HOST, NO_HOST), "http://uri.test"),
+        (head(OF_ANOTHER_HOST, NOT_A_HOST), "http://uri.test"),
+    ]
+};
+
+/// A form of the target of `Res::redirect` for a request of the origin
+/// `scheme://authority`.
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    /// `scheme://authority/next`.
+    OfTheOrigin,
+    /// `SCHEME://authority/next`.
+    SchemeInUpperCase,
+    /// `scheme://user@authority/next`.
+    WithUserinfo,
+    /// [`OWN`].
+    Path,
+    /// [`FOREIGN`].
+    OfAnotherOrigin,
+    /// `http://[::1/next`, which is not a URI.
+    NotAUri,
+}
+
+impl Form {
+    fn of(self, origin: &str) -> String {
+        let (scheme, authority) = origin.split_once("://").unwrap();
+        match self {
+            Self::OfTheOrigin => format!("{origin}/next"),
+            Self::SchemeInUpperCase => format!("{}://{authority}/next", scheme.to_uppercase()),
+            Self::WithUserinfo => format!("{scheme}://user@{authority}/next"),
+            Self::Path => OWN.to_owned(),
+            Self::OfAnotherOrigin => FOREIGN.to_owned(),
+            Self::NotAUri => "http://[::1/next".to_owned(),
+        }
+    }
+}
+
+/// Each request of [`ORIGINS`], with what [`settled_against`] leaves for it
+/// and the target of `form` for its origin.
+fn by_form(form: Form) -> Settled {
+    ORIGINS
+        .iter()
+        .map(|(head, origin)| {
+            let target = form.of(origin);
+            let cell = format!("{head:?} -> {target}");
+            (cell, settled_against(*head, &target))
+        })
+        .collect()
+}
+
+lets_expect! {
+    expect(by_form(form)) as a_redirect_settled_against_the_origin_of_the_request {
+        let form = Form::OfTheOrigin;
+        to keeps_the_redirect { each_be((302, Some(OWN))) }
+        when the_scheme_of_the_target_is_in_upper_case {
+            let form = Form::SchemeInUpperCase;
+            to keeps_the_redirect { each_be((302, Some(OWN))) }
+        }
+        when the_target_is_a_path {
+            let form = Form::Path;
+            to keeps_the_redirect { each_be((302, Some(OWN))) }
+        }
+        when the_target_has_userinfo {
+            let form = Form::WithUserinfo;
+            to gives_back_the_status_before_the_redirect_without_a_location { each_be((500, None)) }
+        }
+        when the_target_has_another_origin {
+            let form = Form::OfAnotherOrigin;
+            to gives_back_the_status_before_the_redirect_without_a_location { each_be((500, None)) }
+        }
+        when the_target_is_not_a_uri {
+            let form = Form::NotAUri;
+            to gives_back_the_status_before_the_redirect_without_a_location { each_be((500, None)) }
         }
     }
 }

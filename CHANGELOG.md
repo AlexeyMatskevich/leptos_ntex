@@ -37,6 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the `default_service` of the `App`, as the rustdoc of `LeptosRoutes`
     says. With 0.8.0, `PUT /app/page` to a page of `GET` registered in the
     scope `/app` went to the `default_service` of the `App`.
+- Read a form redirect of a server function against the origin that ntex 4
+  gives, as the section "Form redirect" of the rustdoc of
+  `get_server_fn_service` says. With 0.8.0, `Forwarded` and `X-Forwarded-*`
+  were trusted, `Host` came before the authority of an absolute-form target,
+  and a `Host` that is not a `host[:port]` was taken: a form post with
+  `X-Forwarded-Proto: https` kept a redirect to its `https://` page, which
+  now loses its `Location` by default.
+  Migration: behind a reverse proxy, call `WebAppConfig::set_forwarded` on the
+  `WebAppConfig` that carries the values of the adapter.
 - Return `Pin<Box<dyn Future<Output = HttpResponse>>>`, which is not `Send`,
   from `handle_response_inner`: code that requires `Send` of the future, such
   as `tokio::spawn`, no longer compiles. With 0.8.0 the future had a `Send`

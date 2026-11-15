@@ -482,8 +482,22 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 /// back to the page of its form, that service settles the redirect before the
 /// middleware gets the response. It reads the `Location` against the origin
 /// of the request: none when the request has more than one `Host` field line,
-/// and otherwise the scheme and the host that ntex's `ConnectionInfo` gives
-/// for it (see the crate-level "Proxy headers" note):
+/// and otherwise the scheme and the host that `HttpRequest::connection_info`
+/// gives for it. ntex 4.8 takes them from the request and its `WebAppConfig`,
+/// the one given to `App::with_config` or, without that call, the one of the
+/// `SharedCfg` of the listener:
+///
+/// - The scheme is the one of the request target when it has one, otherwise
+///   `https` after `WebAppConfig::set_secure` and `http` without it.
+/// - The host is the host and port of the request target when it has them,
+///   otherwise the `Host` value when it is a `host[:port]`, otherwise the host
+///   of the configuration: `localhost:8080`, or the one given to
+///   `WebAppConfig::set_host`.
+/// - `Forwarded`, `X-Forwarded-Proto` and `X-Forwarded-Host` take part only
+///   when `WebAppConfig::set_forwarded` gave a policy that trusts them, and
+///   then come first.
+///
+/// The `Location` is then settled:
 ///
 /// - A `Location` that begins with `/` names itself; an absolute URI whose
 ///   scheme and authority equal those of that origin, ignoring ASCII case,

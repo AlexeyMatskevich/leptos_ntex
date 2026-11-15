@@ -361,7 +361,6 @@ struct RequestSpec {
     referer: Option<&'static str>,
     /// The `Host` field lines of the request, in their order.
     hosts: Vec<&'static str>,
-    scheme: Option<&'static str>,
     limit: usize,
     declared: Option<&'static str>,
 }
@@ -374,7 +373,6 @@ impl Default for RequestSpec {
             accept: vec!["application/json"],
             referer: None,
             hosts: vec!["example.test:8080"],
-            scheme: None,
             limit: crate::DEFAULT_PAYLOAD_LIMIT,
             declared: None,
         }
@@ -537,9 +535,6 @@ async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapsh
     }
     if let Some(value) = spec.referer {
         request = request.header(header::REFERER, value);
-    }
-    if let Some(value) = spec.scheme {
-        request = request.header("X-Forwarded-Proto", value);
     }
     if let Some(value) = spec.declared {
         request = request.header(header::CONTENT_LENGTH, value);
@@ -1325,9 +1320,6 @@ lets_expect! {
         to omit_location { have_status(StatusCode::OK), have_header("location", None) }
         when referer_is_a_path { let referer = Some("/form"); to keep_the_path { have_status(StatusCode::FOUND), have_header("location", Some("/form")) } }
         when the_function_fails { let error = true; to preserve_error_status { have_status(StatusCode::INTERNAL_SERVER_ERROR), have_header("location", None) } }
-    }
-    expect(support::runtime::run(move || response(RequestSpec { scheme: Some("https"), ..form_spec("text/html", Some("http://example.test:8080/form"), false) }, Mount::CatchAll))) as different_scheme_form {
-        to omit_location { have_status(StatusCode::OK), have_header("location", None) }
     }
     expect(support::runtime::run(move || response(form_spec(accept, referer, true), mount))) as failed_form_fallback {
         let accept = "text/html";

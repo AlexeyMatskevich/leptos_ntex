@@ -542,15 +542,6 @@ where
 /// client are handled by this server function handler — both paths need
 /// to see the same context.
 ///
-/// # Proxy headers
-///
-/// The service of the function takes the origin of the request for its form
-/// redirect, when the request has one, from ntex's `ConnectionInfo`, which
-/// trusts `Forwarded` / `X-Forwarded-Host` / `X-Forwarded-Proto`. Behind a
-/// reverse proxy, strip any client-supplied forwarding headers and set trusted
-/// values at the proxy before the request reaches ntex (see the crate-level
-/// "Proxy headers" note).
-///
 /// # Panics
 ///
 /// On a thread without a running ntex System and without an open
@@ -626,6 +617,16 @@ mod tests {
 
             when the_value_targets_a_different_host {
                 let value = "http://evil.test/form";
+                to is_rejected { equal(None) }
+            }
+
+            when the_value_has_userinfo {
+                let value = "http://user@example.test:8080/form";
+                to is_rejected { equal(None) }
+            }
+
+            when the_value_is_not_a_uri {
+                let value = "http://[::1/form";
                 to is_rejected { equal(None) }
             }
 

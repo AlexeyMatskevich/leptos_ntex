@@ -825,14 +825,13 @@ making those calls, polls and destructions.
 
 ### Proxy headers
 
-ntex's `ConnectionInfo` trusts `Forwarded`, `X-Forwarded-Host`, and
-`X-Forwarded-Proto` when resolving the request host and scheme. If the
-application runs behind a reverse proxy, configure the proxy to strip any
-client-supplied forwarding headers and set trusted values itself before the
-request reaches ntex. The service of a server function takes the origin of the
-request for its form redirect, when the request has one, from that host and
-scheme; the section "Form redirect" of the rustdoc of `get_server_fn_service`
-gives the rule.
+The `ConnectionInfo` of ntex 4.8 uses `Forwarded`, `X-Forwarded-Host`, and
+`X-Forwarded-Proto` only when the `WebAppConfig` of the request trusts them,
+which it does not by default. Behind a reverse proxy, call
+`WebAppConfig::set_forwarded` on the `WebAppConfig` that carries the values of
+the adapter, and have the proxy overwrite these fields. The section "Form
+redirect" of the rustdoc of `get_server_fn_service` gives the origin against
+which the service of a server function reads a form redirect.
 
 ## Development
 
