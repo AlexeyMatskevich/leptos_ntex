@@ -1,0 +1,14 @@
+about = "compared reads a % that two hex digits do not follow with the two bytes after it, as ntex-router 1.1.0 did, unlike ntex-router 2.3"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_texts_of_up_to_six_characters_of_hex_digits_and_percent_signs_read_unlike_ntex_router::to_are_none",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_percent_signs_takes::when_a_percent_sign_of_the_path_begins_no_triple::to_are_its_own_and_its_spellings",
+    "routes::pattern_specs::expect_the_text_with_which_ntex_router_compares_a_segment::when_a_percent_sign_stands_before_a_triple::to_keeps_that_percent_sign_before_the_byte_of_the_triple",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_of_up_to_three_pieces_of_percent_signs_and_hex_digits_takes::to_are_those_whose_segments_decode_once_to_the_same_utf8",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    crate::path::decoded(part).ok()\n"
+replace = "    let hex = |byte: u8| {\n        char::from(byte)\n            .to_digit(16)\n            .and_then(|d| u8::try_from(d).ok())\n    };\n    let mut out = Vec::with_capacity(part.len());\n    let mut rest = part.as_bytes();\n    loop {\n        match rest {\n            [b'%', high, low, tail @ ..] => {\n                match (hex(*high), hex(*low)) {\n                    (Some(high), Some(low)) => out.push((high << 4) | low),\n                    _ => out.extend_from_slice(&rest[..3]),\n                }\n                rest = tail;\n            }\n            [byte, tail @ ..] => {\n                out.push(*byte);\n                rest = tail;\n            }\n            [] => break,\n        }\n    }\n    String::from_utf8(out).ok()\n"

@@ -1,0 +1,12 @@
+about = "entry::scope registers the package scope without the guard of NtexPattern::prefix_misreads"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_holds_an_encoded_percent_sign_before_hex_digits::when_the_path_writes_each_encoded_percent_sign_of_the_directory_as_a_percent_sign::to_are_those_of_the_default_service",
+    "expect_the_answers_to_the_paths_around_the_package_directory::when_the_directory_holds_an_encoded_percent_sign_before_hex_digits::when_the_path_names_a_file_below_it_that_writes_each_encoded_percent_sign_of_the_directory_as_a_percent_sign::to_are_those_of_the_default_service_where_ntex_router_reads_that_file_as_the_directory",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    match ReadAsWritten::prefix(pattern) {\n"
+replace = "    match ReadAsWritten::prefix(pattern).filter(|_| false) {\n"

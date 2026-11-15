@@ -3,10 +3,9 @@ spec = "src/routes/pattern_specs.rs"
 target = "lib"
 fails = [
     "routes::pattern_specs::expect_the_patterns_of_a_route_path::when_the_path_ends_with_a_wildcard::when_the_text_before_it_ends_with_a_star::to_match_that_text_with_a_regex_in_the_path_before_it",
-    "routes::pattern_specs::expect_the_route_paths_whose_patterns_ntex_router_does_not_read::when_the_path_has_other_forms::to_are_none",
 ]
 
 [[edit]]
 file = "src/routes.rs"
-find = "        let alias = rooted(written(&pieces(&before)));\n        Ok(Self {\n            primary: written(&pieces(&through)),\n            alias: (alias != \"/\").then_some(alias),\n        })\n"
-replace = "        let primary = written(&pieces(&through));\n        let alias = primary\n            .rsplit_once('/')\n            .map_or(String::new(), |(before, _)| before.to_owned());\n        Ok(Self {\n            alias: (!alias.is_empty()).then_some(alias),\n            primary,\n        })\n"
+find = "        let alias = rooted(written(&pieces(&before)));\n        let through = pieces(&through);\n        Ok(Self {\n            primary: written(&through),\n            alias: (alias != \"/\").then_some(alias),\n            percent_parts: percent_parts(&through),\n            tail: true,\n        })\n"
+replace = "        let through = pieces(&through);\n        let primary = written(&through);\n        let alias = primary\n            .rsplit_once('/')\n            .map_or(String::new(), |(before, _)| before.to_owned());\n        Ok(Self {\n            alias: (!alias.is_empty()).then_some(alias),\n            primary,\n            percent_parts: percent_parts(&through),\n            tail: true,\n        })\n"

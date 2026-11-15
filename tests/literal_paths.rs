@@ -14,7 +14,9 @@ use leptos_ntex_unofficial as adapter;
 use futures::FutureExt;
 use leptos::config::LeptosOptions;
 use leptos::prelude::*;
-use leptos_ntex_unofficial::{LeptosRoutes, register_explicit, site_pkg_dir_service};
+use leptos_ntex_unofficial::{
+    LeptosRoutes, leptos_routes_service, register_explicit, site_pkg_dir_service,
+};
 use lets_expect::*;
 use ntex::http::{Method, header};
 use ntex::web::{App, HttpResponse, test};
@@ -112,6 +114,10 @@ enum Directories {
     /// Names with `%` and two hex digits, whose request paths are sent as
     /// they are written rather than percent-encoded.
     PercentEncoded,
+    /// Names with `%25` before two hex digits that, with `%` in place of
+    /// that `%25`, are not the name once percent-decoded; their request
+    /// paths are sent as they are written.
+    EncodedPercentSignBeforeHexDigits,
 }
 
 /// A request path of [`package_answers`] for the path `/<directory>`, the
@@ -131,13 +137,19 @@ enum Probe {
     AShorterName,
     /// `/<directory>/app.js` with `%25` in place of each `%`.
     AFileWithEachPercentSignEncoded,
+    /// `/<directory>/app.js` with `%` in place of each `%25`.
+    AFileWithEachEncodedPercentSignAsItIs,
+    /// `/<directory>/<directory>`, the second with `%` in place of each
+    /// `%25`.
+    AFileNamedAsTheDirectoryWithEachEncodedPercentSignAsItIs,
 }
 
 /// The answers of an application with the package scope of each directory
 /// of `directories` under a site root without files, and a default service,
 /// to a `GET` of the path of `probe`, with that path percent-encoded
-/// ([`percent_encoded`]) unless `table` is [`Directories::PercentEncoded`],
-/// each after the directory and the path.
+/// ([`percent_encoded`]) unless `table` is [`Directories::PercentEncoded`]
+/// or [`Directories::EncodedPercentSignBeforeHexDigits`], each after the
+/// directory and the path.
 fn package_answers(table: Directories, probe: Probe) -> Vec<(String, Answer)> {
     let directories = match table {
         Directories::OfEachCharacter => characters()
@@ -150,6 +162,11 @@ fn package_answers(table: Directories, probe: Probe) -> Vec<(String, Answer)> {
         Directories::PercentEncoded => ["a%20b", "a%2Fb", "a%25b", "a%7Bb", "caf%C3%A9s"]
             .map(str::to_owned)
             .to_vec(),
+        Directories::EncodedPercentSignBeforeHexDigits => {
+            ["p%25FE", "p%25C3", "p%25ff", "p%25C3%25A9"]
+                .map(str::to_owned)
+                .to_vec()
+        }
     };
     directories
         .into_iter()
@@ -166,6 +183,12 @@ fn package_answers(table: Directories, probe: Probe) -> Vec<(String, Answer)> {
                 Probe::AFileWithEachPercentSignEncoded => {
                     format!("{path}/app.js").replace('%', "%25")
                 }
+                Probe::AFileWithEachEncodedPercentSignAsItIs => {
+                    format!("{path}/app.js").replace("%25", "%")
+                }
+                Probe::AFileNamedAsTheDirectoryWithEachEncodedPercentSignAsItIs => {
+                    format!("{path}{}", path.replace("%25", "%"))
+                }
             };
             let options = LeptosOptions::builder()
                 .output_name("literal_paths")
@@ -173,8 +196,12 @@ fn package_answers(table: Directories, probe: Probe) -> Vec<(String, Answer)> {
                 .site_pkg_dir(directory.as_str())
                 .build();
             let uri = match table {
-                Directories::PercentEncoded => path.clone(),
-                _ => percent_encoded(&path),
+                Directories::PercentEncoded | Directories::EncodedPercentSignBeforeHexDigits => {
+                    path.clone()
+                }
+                Directories::OfEachCharacter | Directories::InTheGrammarOfPatterns => {
+                    percent_encoded(&path)
+                }
             };
             let answer = built(
                 async move {
@@ -276,6 +303,28 @@ lets_expect! {
             when the_path_writes_each_percent_sign_of_the_directory_as_percent_25 {
                 let probe = Probe::AFileWithEachPercentSignEncoded;
                 to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+            }
+        }
+
+        when the_directory_holds_an_encoded_percent_sign_before_hex_digits {
+            let directories = Directories::EncodedPercentSignBeforeHexDigits;
+
+            to are_those_of_the_package_scope_for_a_file_below_it { each_answered_by(Answer::PackageScope) }
+
+            when the_path_writes_each_encoded_percent_sign_of_the_directory_as_a_percent_sign {
+                let probe = Probe::AFileWithEachEncodedPercentSignAsItIs;
+                to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+            }
+            when the_path_names_a_file_below_it_that_writes_each_encoded_percent_sign_of_the_directory_as_a_percent_sign {
+                let probe = Probe::AFileNamedAsTheDirectoryWithEachEncodedPercentSignAsItIs;
+                to are_those_of_the_default_service_where_ntex_router_reads_that_file_as_the_directory {
+                    equal(vec![
+                        ("\"p%25FE\" /p%25FE/p%FE".to_owned(), Answer::DefaultService),
+                        ("\"p%25C3\" /p%25C3/p%C3".to_owned(), Answer::DefaultService),
+                        ("\"p%25ff\" /p%25ff/p%ff".to_owned(), Answer::PackageScope),
+                        ("\"p%25C3%25A9\" /p%25C3%25A9/p%C3%A9".to_owned(), Answer::PackageScope),
+                    ])
+                }
             }
         }
     }
@@ -407,6 +456,11 @@ async fn encoded_non_utf8() -> Result<String, ServerFnError> {
     Ok("n%FF".to_owned())
 }
 
+#[server(name = EncodedPercentSignBeforeHexDigits, prefix = "/literal-paths", endpoint = "m%25FE", server = leptos_ntex_unofficial::NtexServerFnBackend)]
+async fn encoded_percent_sign_before_hex_digits() -> Result<String, ServerFnError> {
+    Ok("m%25FE".to_owned())
+}
+
 #[server(name = EncodedLetter, prefix = "/literal-paths", endpoint = "c%41", server = leptos_ntex_unofficial::NtexServerFnBackend)]
 async fn encoded_letter() -> Result<String, ServerFnError> {
     Ok("c%41".to_owned())
@@ -417,12 +471,25 @@ async fn decoded_letter() -> Result<String, ServerFnError> {
     Ok("cA".to_owned())
 }
 
+/// Where [`function_answers`] registers the routes of `leptos_routes`.
+#[derive(Clone, Copy, Debug)]
+enum Mount {
+    /// On the application.
+    OnTheApplication,
+    /// In `web::scope("/{tenant}")` of the application, as the service of
+    /// `leptos_routes_service`, with the default service of the application
+    /// as that of the scope too: a scope of ntex does not hand a request that
+    /// none of its services take to the default service of the application.
+    UnderAScopeWithAParameter,
+}
+
 /// The answers of an application with the routes of `leptos_routes` for the
 /// server functions of this target and for the listings of an app without
-/// routes that exclude `excluded`, and a default service, to a `POST`
-/// without arguments of each path of `paths`, spelled with `{` as `%7B` and
-/// `}` as `%7D`.
+/// routes that exclude `excluded`, registered as `mount` says, and a
+/// default service, to a `POST` without arguments of each path of `paths`,
+/// spelled with `{` as `%7B` and `}` as `%7D`.
 fn function_answers(
+    mount: Mount,
     paths: &'static [&'static str],
     excluded: &'static [&'static str],
 ) -> Vec<(String, Answer)> {
@@ -441,6 +508,7 @@ fn function_answers(
     register_explicit::<EncodedBeyondAscii>();
     register_explicit::<LastPercentSign>();
     register_explicit::<EncodedNonUtf8>();
+    register_explicit::<EncodedPercentSignBeforeHexDigits>();
     register_explicit::<EncodedLetter>();
     register_explicit::<DecodedLetter>();
     let answers = built(
@@ -449,12 +517,16 @@ fn function_answers(
                 || (),
                 Some(excluded.iter().map(|path| (*path).to_owned()).collect()),
             );
-            test::init_service(
-                App::new()
-                    .leptos_routes(listings, || ())
-                    .default_service(ntex::web::to(|| async { HttpResponse::Ok().body(DEFAULT) })),
-            )
-            .await
+            let default = || ntex::web::to(|| async { HttpResponse::Ok().body(DEFAULT) });
+            let app = match mount {
+                Mount::OnTheApplication => App::new().leptos_routes(listings, || ()),
+                Mount::UnderAScopeWithAParameter => App::new().service(
+                    ntex::web::scope("/{tenant}")
+                        .service(leptos_routes_service(listings, || ()))
+                        .default_service(default()),
+                ),
+            };
+            test::init_service(app.default_service(default())).await
         },
         move |app| async move {
             let mut answers = Vec::new();
@@ -498,7 +570,8 @@ fn function_answered(answers: &[(&str, &str)]) -> Vec<(String, Answer)> {
 }
 
 lets_expect! {
-    expect(function_answers(paths, excluded)) as the_answers_to_the_paths_of_server_functions {
+    expect(function_answers(mount, paths, excluded)) as the_answers_to_the_paths_of_server_functions {
+        let mount = Mount::OnTheApplication;
         let excluded: &[&str] = &[];
         let paths: &[&str] = &[
             "/literal-paths/tail*",
@@ -550,6 +623,7 @@ lets_expect! {
                 "/literal-paths/t%2A",
                 "/literal-paths/caf%C3%A9",
                 "/literal-paths/i%",
+                "/literal-paths/m%25FE",
             ];
             to are_those_of_the_function_of_each_path {
                 equal(function_answered(&[
@@ -560,8 +634,32 @@ lets_expect! {
                     ("/literal-paths/t%2A", "\"t%2A\""),
                     ("/literal-paths/caf%C3%A9", "\"caf%C3%A9\""),
                     ("/literal-paths/i%", "\"i%\""),
+                    ("/literal-paths/m%25FE", "\"m%25FE\""),
                 ]))
             }
+        }
+        when the_paths_write_as_a_triple_an_octet_that_the_path_of_a_function_writes_after_an_encoded_percent_sign {
+            let paths: &[&str] = &["/literal-paths/m%FE", "/literal-paths/m%fe"];
+            to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+        }
+        when the_routes_are_under_a_scope_with_a_parameter {
+            let mount = Mount::UnderAScopeWithAParameter;
+            let paths: &[&str] = &["/x/literal-paths/m%25FE", "/m%FE/literal-paths/m%25FE"];
+            to are_those_of_the_function_of_each_path_whatever_segment_the_parameter_takes {
+                equal(function_answered(&[
+                    ("/x/literal-paths/m%25FE", "\"m%25FE\""),
+                    ("/m%FE/literal-paths/m%25FE", "\"m%25FE\""),
+                ]))
+            }
+
+            when the_paths_write_as_a_triple_an_octet_that_the_path_of_a_function_writes_after_an_encoded_percent_sign {
+                let paths: &[&str] = &["/x/literal-paths/m%FE"];
+                to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
+            }
+        }
+        when the_paths_are_paths_of_functions_that_are_not_utf8_once_percent_decoded {
+            let paths: &[&str] = &["/literal-paths/n%FF"];
+            to are_those_of_the_default_service { each_answered_by(Answer::DefaultService) }
         }
         when the_paths_spell_the_paths_of_functions_with_percent_signs_otherwise {
             let paths: &[&str] = &[

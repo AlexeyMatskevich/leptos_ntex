@@ -80,7 +80,11 @@ use crate::routes::NtexPattern;
 /// `options.site_pkg_dir` without a `/` at either end, and the pattern of
 /// the scope is that name after a `/`, written as
 /// [`LeptosRoutes`](crate::LeptosRoutes) says for the path of a server
-/// function. The route of the empty pattern answers `GET` and `HEAD` with `404 Not Found`. The handlers
+/// function, and, as [`NtexRouteListing::path`](crate::NtexRouteListing::path)
+/// says for the route of a listing whose path ends with a wildcard, the
+/// scope of the name `p%25FE` takes neither `/p%FE/app.js` nor
+/// `/p%25FE/p%FE`. The route of the empty pattern answers `GET` and
+/// `HEAD` with `404 Not Found`. The handlers
 /// of the routes answer a request whose method is neither `GET` nor `HEAD`
 /// with `405 Method Not Allowed` and the field `Allow: GET, HEAD`. The
 /// rustdoc of

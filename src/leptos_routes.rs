@@ -59,10 +59,11 @@ use crate::static_routes::handle_static_route;
 /// grammar of the patterns of ntex-router. The route of the path
 /// `/api/a%20b` thus takes `/api/a%20b` and not `/api/a%2520b`, and a route
 /// whose path has a part that is not UTF-8 after that reading takes no
-/// request. Paths that are not excluded and whose patterns are equal have
-/// one route, that of the path first in byte order, and the registration
-/// reports them as an error. The
-/// route takes every method of its path. A route that the application
+/// request. As [`NtexRouteListing::path`] says for the route of a listing,
+/// the route of the path `/api/m%25FE` does not take `/api/m%FE`. Paths
+/// that are not excluded and whose patterns are equal have one route, that
+/// of the path first in byte order, and the registration reports them as an
+/// error. The route takes every method of its path. A route that the application
 /// registers with `App::route` for another method at that path, or at the
 /// pattern that puts a parameter (`{name}`) or a tail match (`{tail}*`) in
 /// place of the last segment of that path, is reached by a request to that

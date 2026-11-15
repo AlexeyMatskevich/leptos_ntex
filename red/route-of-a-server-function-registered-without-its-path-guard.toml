@@ -1,0 +1,11 @@
+about = "entry::resource registers the route of a server function without the guard of NtexPattern::resource_misreads"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_to_the_paths_of_server_functions::when_the_paths_write_as_a_triple_an_octet_that_the_path_of_a_function_writes_after_an_encoded_percent_sign::to_are_those_of_the_default_service",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    if let Some(guard) = ReadAsWritten::resource(pattern) {\n"
+replace = "    if let Some(guard) = ReadAsWritten::resource(pattern).filter(|_| false) {\n"

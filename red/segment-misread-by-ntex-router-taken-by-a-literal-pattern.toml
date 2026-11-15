@@ -1,0 +1,18 @@
+about = "misread_as holds for no segment, so a pattern with an encoded % before hex digits takes a request whose segment writes those hex digits as a triple that is not UTF-8"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_of_up_to_three_pieces_of_percent_signs_and_hex_digits_takes::to_are_those_whose_segments_decode_once_to_the_same_utf8",
+    "routes::pattern_specs::expect_the_request_paths_that_the_pattern_of_a_literal_path_with_percent_signs_takes::when_an_encoded_percent_sign_of_the_path_comes_before_hex_digits::to_are_its_own_and_its_spellings_and_not_raw_triples_that_are_not_utf8",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_a_parameter_comes_after_the_text::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_a_parameter_comes_before_the_text::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_another_text_comes_after_the_text::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_a_slash_comes_after_the_text::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_a_wildcard_comes_after_the_text::to_are_among_those_whose_segments_before_the_wildcard_decode_once_to_the_route_path",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "    crate::path::decoded(segment).is_err()\n"
+replace = "    crate::path::decoded(segment).is_err() && false\n"

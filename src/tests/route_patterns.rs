@@ -5,9 +5,11 @@
 //! one static segment, whose name or text is taken from the characters that
 //! a path holds without percent-encoding ([`PATH_CHARACTERS`]) in three
 //! positions ([`spellings`]), static segments whose texts hold
-//! percent-encoded octets ([`ENCODED_TEXTS`]), the forms of a wildcard after
-//! a static segment and before each segment of [`After`], a wildcard at the
-//! root, routes of two segments after `/p` that the adapter would name alike
+//! percent-encoded octets ([`ENCODED_TEXTS`]) or an encoded `%` before the
+//! hex digits of an octet beyond ASCII ([`encoded_percent_texts`]), the
+//! forms of a wildcard after
+//! a static segment and before each segment of [`After`], a wildcard after
+//! a static segment ([`Form::WildcardAfter`]), a wildcard at the root, routes of two segments after `/p` that the adapter would name alike
 //! ([`pairs`]), routes nested in a parent route whose path ends with `/`
 //! ([`Form::UnderASlash`]), and static segments whose texts are those of
 //! the tables of `static_texts` ([`walked_unlike`]). A path with a trailing
@@ -42,6 +44,16 @@ const PATH_CHARACTERS: [char; 17] = [
 /// canonical spelling of a path, outside which a page is not rendered.
 const ENCODED_TEXTS: [&str; 3] = ["a%20b", "caf%C3%A9", "a%2Fb"];
 
+/// Texts of static segments of `a`, `%25` and the uppercase hex digits of
+/// every eighth octet beyond ASCII and of `0xFE` and `0xFF`, which no
+/// character of UTF-8 holds.
+fn encoded_percent_texts() -> Vec<&'static str> {
+    (0x80..=0xFFu8)
+        .filter(|octet| octet % 8 == 0 || *octet >= 0xFE)
+        .map(|octet| &*Box::leak(format!("a%25{octet:02X}").into_boxed_str()))
+        .collect()
+}
+
 /// What the page of a route renders.
 const PAGE: &str = "ROUTE-MARKER";
 /// What the page of the static route `/files` of [`Form::PrefixAndWildcard`]
@@ -75,6 +87,8 @@ enum Form {
     UnderASlash(Child, Parents),
     /// `(StaticSegment("p"), first, second)`.
     Pair(Part, Part),
+    /// `(StaticSegment(text), WildcardSegment("rest"))`.
+    WildcardAfter(&'static str),
 }
 
 /// An app whose routes are `form`, with a page that renders [`PAGE`] and a
@@ -146,6 +160,12 @@ fn app(form: Form) -> impl Fn() -> AnyView + Clone + Send + 'static {
             Form::Pair(first, second) => view! {
                 <Router><Routes fallback>
                     <Route path=(StaticSegment("p"), first.segment(), second.segment()) view=page/>
+                </Routes></Router>
+            }
+            .into_any(),
+            Form::WildcardAfter(text) => view! {
+                <Router><Routes fallback>
+                    <Route path=(StaticSegment(text), WildcardSegment("rest")) view=page/>
                 </Routes></Router>
             }
             .into_any(),
@@ -329,6 +349,8 @@ enum Url {
     DeepTail,
     /// A URL that differs from the route in its last segment.
     Sibling,
+    /// The URL that the route names, with `%` in place of each `%25`.
+    EncodedPercentSignsAsTheyAre,
     /// A path of one to three segments of `files`, `v` and `edit`.
     Composed,
     /// The path of the parent routes of [`Form::UnderASlash`], or a path
@@ -354,10 +376,19 @@ fn urls(form: Form) -> Vec<(Url, String)> {
             (Url::DeepTail, "/p/v/w".to_owned()),
             (Url::Sibling, "/q/v".to_owned()),
         ],
-        Form::Static(text) => vec![
-            (Url::Exact, format!("/{text}")),
-            (Url::Sibling, format!("/{text}x")),
-        ],
+        Form::Static(text) => {
+            let mut urls = vec![
+                (Url::Exact, format!("/{text}")),
+                (Url::Sibling, format!("/{text}x")),
+            ];
+            if text.contains("%25") {
+                urls.push((
+                    Url::EncodedPercentSignsAsTheyAre,
+                    format!("/{}", text.replace("%25", "%")),
+                ));
+            }
+            urls
+        }
         Form::Pair(first, second) => {
             let (first, second) = (first.url(), second.url());
             vec![
@@ -390,6 +421,13 @@ fn urls(form: Form) -> Vec<(Url, String)> {
             (Url::EmptyTailWithoutASlash, "/files".to_owned()),
             (Url::EmptyTailWithASlash, "/files/".to_owned()),
             (Url::DeepTail, "/files/v/w".to_owned()),
+            (Url::Sibling, "/q/v".to_owned()),
+        ],
+        Form::WildcardAfter(text) => vec![
+            (Url::Exact, format!("/{text}/v")),
+            (Url::EmptyTailWithoutASlash, format!("/{text}")),
+            (Url::EmptyTailWithASlash, format!("/{text}/")),
+            (Url::DeepTail, format!("/{text}/v/w")),
             (Url::Sibling, "/q/v".to_owned()),
         ],
         Form::RootWildcard => vec![
@@ -680,6 +718,10 @@ lets_expect! {
             let forms = ENCODED_TEXTS.map(Form::Static).to_vec();
             to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
         }
+        when the_route_is_a_static_segment_with_an_encoded_percent_sign_before_the_hex_digits_of_an_octet_beyond_ascii {
+            let forms = encoded_percent_texts().into_iter().map(Form::Static).collect::<Vec<_>>();
+            to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
+        }
         when the_route_is_a_wildcard_before_another_segment {
             let forms = After::ALL.map(|after| Form::WildcardBefore(after, Nesting::OneRoute)).to_vec();
             to are_the_urls_that_the_leptos_router_matches { equal(Vec::<String>::new()) }
@@ -915,7 +957,64 @@ async fn answer_beside_the_file_fallback(
     (status, allow, answer)
 }
 
+/// The body of an answer of [`listed_answer`].
+#[derive(Debug, PartialEq, Eq)]
+enum Body {
+    /// A body that renders [`PAGE`].
+    Page,
+    /// The empty body.
+    Empty,
+    /// Another body.
+    Other(String),
+}
+
+/// The status and the body of the answer of the listings of the app of
+/// `form`, which `LeptosRoutes` registers alone, to `GET uri`.
+async fn listed_answer(form: Form, uri: &'static str) -> (u16, Body) {
+    let listings = crate::generate_route_list(app(form));
+    let listed = test::init_service(App::new().leptos_routes(listings, app(form))).await;
+    let response = test::call_service(&listed, test::TestRequest::with_uri(uri).to_request()).await;
+    let status = response.status().as_u16();
+    let body = String::from_utf8_lossy(&test::read_body(response).await).into_owned();
+    let body = if body.contains(PAGE) {
+        Body::Page
+    } else if body.is_empty() {
+        Body::Empty
+    } else {
+        Body::Other(body)
+    };
+    (status, body)
+}
+
 lets_expect! {
+    expect(crate::tests::support::runtime::run(move || listed_answer(form, uri))) as the_answer_to_a_parameter_after_a_static_segment_with_an_encoded_percent_sign_before_hex_digits {
+        let form = Form::Pair(Part::Text("m%25FE"), Part::Param("id"));
+        let uri = "/p/m%25FE/v";
+
+        to is_the_page { equal((200, Body::Page)) }
+
+        when the_parameter_is_written_as_ntex_router_reads_that_static_segment {
+            let uri = "/p/m%25FE/m%FE";
+            to is_the_page { equal((200, Body::Page)) }
+        }
+        when the_static_segment_is_written_as_a_triple_that_is_not_utf8 {
+            let uri = "/p/m%FE/v";
+            to is_the_empty_404_of_ntex { equal((404, Body::Empty)) }
+        }
+    }
+
+    expect(crate::tests::support::runtime::run(move || listed_answer(form, uri))) as the_answer_to_a_wildcard_after_a_static_segment_with_an_encoded_percent_sign_before_hex_digits {
+        let form = Form::WildcardAfter("m%25FE");
+        let uri = "/m%25FE/x/y";
+
+        to is_the_page { equal((200, Body::Page)) }
+
+        when a_segment_of_the_tail_is_written_as_ntex_router_reads_that_static_segment {
+            let uri = "/m%25FE/x/m%FE";
+            to is_the_empty_404_of_ntex { equal((404, Body::Empty)) }
+        }
+    }
+
     expect(crate::tests::support::runtime::run(move || post_to_the_prefix_of_the_pair(order))) as a_post_to_the_prefix_of_a_wildcard_that_another_route_names {
         let order = Order::AsListed;
 

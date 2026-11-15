@@ -1335,8 +1335,8 @@ fn texts_over(alphabet: &[char], length: usize) -> Vec<String> {
 
 /// Each text of `texts` for which [`compared`] gives a text other than
 /// `unquote` of the `Url` of ntex-router, with both. A text for which
-/// `compared` gives `None` is left out: `unquote` builds its `String` with
-/// `from_utf8_unchecked`.
+/// `compared` gives `None` is left out: `unquote` reads it with `%XX` left in
+/// it, which [`NtexPattern::resource_misreads`] answers for.
 fn readings_unlike_those_of_ntex_router(texts: Vec<String>) -> Vec<String> {
     texts
         .into_iter()
@@ -1372,7 +1372,7 @@ lets_expect! {
         }
         when a_percent_sign_stands_before_a_triple {
             let part = "%%41";
-            to keeps_the_three_bytes_from_the_first_percent_sign { equal(Some("%%41".to_owned())) }
+            to keeps_that_percent_sign_before_the_byte_of_the_triple { equal(Some("%A".to_owned())) }
         }
         when two_bytes_after_a_percent_sign_are_not_hex_digits {
             let part = "a%zz";
@@ -1497,8 +1497,9 @@ fn octet_texts(place: Place, octets: Octets) -> Vec<Encoded> {
 /// For each case of `cases`, the panic of `ResourceDef::new` of ntex-router
 /// on the patterns of [`NtexPattern::literal`] of its text, or each request
 /// path of the case at which a router of those patterns alone, reading the
-/// path as the `Url` of a request, disagrees with the case, takes it with
-/// two parameters of the same name or a parameter whose name holds a
+/// path as the `Url` of a request, with the guard of
+/// [`NtexPattern::resource_misreads`], disagrees with the case, takes it
+/// with two parameters of the same name or a parameter whose name holds a
 /// character other than `_`, or that `Url` does not parse.
 fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
     cases
@@ -1509,7 +1510,8 @@ fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
                 taken,
                 refused,
             } = case;
-            let patterns = NtexPattern::literal(&text).patterns();
+            let pattern = NtexPattern::literal(&text);
+            let patterns = pattern.patterns();
             let read = crate::tests::support::panics::quiet(|| {
                 std::panic::catch_unwind(|| ntex::router::ResourceDef::new(patterns.clone()))
             });
@@ -1530,8 +1532,9 @@ fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
                     else {
                         return Some(format!("{text:?} {probe:?}: Url does not parse it"));
                     };
+                    let misread = pattern.resource_misreads(uri.path().as_str());
                     let mut matched = ntex::router::Path::new(uri);
-                    let taken = router.recognize(&mut matched).is_some();
+                    let taken = router.recognize(&mut matched).is_some() && !misread;
                     let names: Vec<&str> = matched.iter().map(|(name, _)| name).collect();
                     if taken && !underscores_apart(&names) {
                         return Some(format!(
@@ -1611,10 +1614,27 @@ lets_expect! {
                 encoded("/a%", &["/a%", "/a%25"], &["/a", "/a%x", "/a%/x"]),
                 encoded("/a%4", &["/a%4", "/a%254"], &["/a%40", "/a%4x", "/a"]),
                 encoded("/a%zz", &["/a%zz", "/a%25zz"], &["/a%z", "/a%zzx"]),
-                encoded("/a%%41", &["/a%%41", "/a%25%2541"], &["/a%A", "/a%25A", "/a%%4"]),
-                encoded("/a%4%41", &["/a%4%41", "/a%254%2541"], &["/a%4A", "/a%4%4"]),
+                encoded(
+                    "/a%%41",
+                    &["/a%%41", "/a%A", "/a%25A", "/a%25%41"],
+                    &["/a%25%2541", "/a%%4", "/a%41"],
+                ),
+                encoded(
+                    "/a%4%41",
+                    &["/a%4%41", "/a%254A", "/a%254%41"],
+                    &["/a%254%2541", "/a%4A", "/a%4%4"],
+                ),
             ];
             to are_its_own_and_its_spellings { equal(Vec::<String>::new()) }
+        }
+        when an_encoded_percent_sign_of_the_path_comes_before_hex_digits {
+            let cases = vec![
+                encoded("/m%25FE", &["/m%25FE"], &["/m%FE", "/m%fe", "/m%25fe", "/m%25FEx"]),
+                encoded("/m%25C3", &["/m%25C3"], &["/m%C3", "/m%C3%2541"]),
+                encoded("/x%25C3%25A9", &["/x%25C3%25A9"], &["/x%C3%25A9", "/x%25C3%A9", "/x%C3%A9"]),
+                encoded("/a/m%25FE/b", &["/a/m%25FE/b"], &["/a/m%FE/b"]),
+            ];
+            to are_its_own_and_its_spellings_and_not_raw_triples_that_are_not_utf8 { equal(Vec::<String>::new()) }
         }
         when the_triples_of_the_path_write_bytes_that_are_not_utf8 {
             let cases = vec![
@@ -1623,6 +1643,290 @@ lets_expect! {
                 encoded("/n%C3%28", &[], &["/n%25C3%2528", "/n(", "/n%2528"]),
             ];
             to are_none { equal(Vec::<String>::new()) }
+        }
+    }
+}
+
+/// The pieces of the texts and request paths of
+/// [`takings_unlike_one_decoding`]: a `%` alone, triples that write `%`, a
+/// byte that begins no character, the two bytes of `é`, and hex digits.
+const PERCENT_PIECES: [&str; 9] = ["%", "%25", "%FE", "%C3", "%A9", "A", "9", "F", "E"];
+
+/// Each text of at most `count` pieces of `pieces`, once each.
+fn pieces_over(pieces: &[&str], count: usize) -> Vec<String> {
+    let mut texts = BTreeSet::from([String::new()]);
+    let mut last = vec![String::new()];
+    for _ in 0..count {
+        last = last
+            .iter()
+            .flat_map(|text| pieces.iter().map(move |piece| format!("{text}{piece}")))
+            .collect();
+        texts.extend(last.iter().cloned());
+    }
+    texts.into_iter().collect()
+}
+
+/// The segments of `path` percent-decoded once, or `None` when one of them
+/// is not UTF-8 then.
+fn decoded_once(path: &str) -> Option<Vec<String>> {
+    path.split('/')
+        .map(|segment| {
+            percent_encoding::percent_decode_str(segment)
+                .decode_utf8()
+                .ok()
+                .map(|decoded| decoded.into_owned())
+        })
+        .collect()
+}
+
+/// Each pair of a text of `texts` and a request path of `probes`, each
+/// after `/x`, at which a router of the patterns of [`NtexPattern::literal`]
+/// of the text alone, reading the request path as the `Url` of a request,
+/// with the guard of [`NtexPattern::resource_misreads`], takes the request
+/// path when the segments of the two do not decode once ([`decoded_once`])
+/// to the same UTF-8, or does not take it when they do.
+fn takings_unlike_one_decoding(texts: &[String], probes: &[String]) -> Vec<String> {
+    let probes: Vec<(String, ntex::url::Url)> = probes
+        .iter()
+        .map(|probe| {
+            let path = format!("/x{probe}");
+            let uri = ntex::url::Url::parse_target(ntex::util::ByteString::from(path.as_str()))
+                .expect("the request path parses");
+            (path, uri)
+        })
+        .collect();
+    let mut unlike = Vec::new();
+    for text in texts {
+        let text = format!("/x{text}");
+        let pattern = NtexPattern::literal(&text);
+        let mut router = ntex::router::Router::<()>::builder();
+        router.resource(ntex::router::ResourceDef::new(pattern.patterns()), ());
+        let router = router.build();
+        let own = decoded_once(&text);
+        for (path, uri) in &probes {
+            let expected = own.is_some() && decoded_once(path) == own;
+            let taken = router
+                .recognize(&mut ntex::router::Path::new(uri.clone()))
+                .is_some()
+                && !pattern.resource_misreads(uri.path().as_str());
+            if taken != expected {
+                unlike.push(format!("{text:?} {path:?}: taken: {taken}"));
+            }
+        }
+    }
+    unlike
+}
+
+lets_expect! {
+    expect(takings_unlike_one_decoding(&texts, &texts)) as the_request_paths_that_the_pattern_of_a_literal_path_of_up_to_three_pieces_of_percent_signs_and_hex_digits_takes {
+        let texts = pieces_over(&PERCENT_PIECES, 3);
+
+        to are_those_whose_segments_decode_once_to_the_same_utf8 { equal(Vec::<String>::new()) }
+    }
+}
+
+/// The pieces of the static texts and of the request path segments of
+/// [`placed_takings_unlike_one_decoding`]: a triple that writes `%`, a byte
+/// that begins no character, the first byte of `é`, and two hex digits.
+const PLACED_PIECES: [&str; 4] = ["%25", "%FE", "%C3", "FE"];
+
+/// A route path of [`placed_takings_unlike_one_decoding`].
+#[derive(Clone, Copy, Debug)]
+enum Placement {
+    /// `/<text>`.
+    Text,
+    /// `/<text>/:id`.
+    TextBeforeAParameter,
+    /// `/:id/<text>`.
+    ParameterBeforeText,
+    /// `/<text>/<text>`.
+    TwoTexts,
+    /// `/<text>/`.
+    TextBeforeASlash,
+    /// `/<text>/*rest`.
+    TextBeforeAWildcard,
+}
+
+/// What stands at a segment of the route path of a [`Placement`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// A static text.
+    Text,
+    /// A parameter.
+    Param,
+    /// The empty segment after a last `/`.
+    Empty,
+    /// A wildcard.
+    Tail,
+}
+
+impl Placement {
+    /// The slots of the route path, in order.
+    fn slots(self) -> &'static [Slot] {
+        match self {
+            Self::Text => &[Slot::Text],
+            Self::TextBeforeAParameter => &[Slot::Text, Slot::Param],
+            Self::ParameterBeforeText => &[Slot::Param, Slot::Text],
+            Self::TwoTexts => &[Slot::Text, Slot::Text],
+            Self::TextBeforeASlash => &[Slot::Text, Slot::Empty],
+            Self::TextBeforeAWildcard => &[Slot::Text, Slot::Tail],
+        }
+    }
+}
+
+/// Each choice of one value of `values` for each of `count` places.
+fn product(values: &[String], count: usize) -> Vec<Vec<String>> {
+    (0..count).fold(vec![Vec::new()], |chosen, _| {
+        chosen
+            .iter()
+            .flat_map(|before| {
+                values.iter().map(move |value| {
+                    let mut next = before.clone();
+                    next.push(value.clone());
+                    next
+                })
+            })
+            .collect()
+    })
+}
+
+/// Whether the request path segments `segments`, decoded once, are taken by
+/// the route path of `slots` whose static texts are `texts`: each segment in
+/// the place of a static text is UTF-8 that is the text decoded once, a
+/// segment in the place of a parameter is not empty, and the segment after a
+/// last `/` is empty. Slots without a segment are not asked about.
+fn one_decoding_takes(slots: &[Slot], texts: &[String], segments: &[String]) -> bool {
+    let decoded = |text: &str| {
+        percent_encoding::percent_decode_str(text)
+            .decode_utf8()
+            .ok()
+            .map(|decoded| decoded.into_owned())
+    };
+    let mut texts = texts.iter();
+    slots
+        .iter()
+        .zip(segments)
+        .all(|(slot, segment)| match slot {
+            Slot::Text => {
+                let text = texts.next().expect("a text for each static slot");
+                decoded(segment).is_some() && decoded(segment) == decoded(text)
+            }
+            Slot::Param => !segment.is_empty(),
+            Slot::Empty => segment.is_empty(),
+            Slot::Tail => true,
+        })
+}
+
+/// For the route path of `placement`, with each text of the values of at
+/// most two pieces of [`PLACED_PIECES`] that is UTF-8 once decoded in each
+/// place of a static text, each request path of one such value or none
+/// before a path of one value for each segment of the route path, at which
+/// the decision differs from [`one_decoding_takes`] of the segments after
+/// that first value. The decision is that a router of the patterns of
+/// [`NtexPattern::from_segments`] takes the path after the first value, and
+/// that [`NtexPattern::resource_misreads`] of the whole path does not hold.
+/// For a route path that ends with a wildcard, whose patterns are also
+/// asked about its alias, only a decision to take is compared.
+fn placed_takings_unlike_one_decoding(placement: Placement) -> Vec<String> {
+    let values = pieces_over(&PLACED_PIECES, 2);
+    let texts: Vec<String> = values
+        .iter()
+        .filter(|text| !text.is_empty() && decoded_once(text).is_some())
+        .cloned()
+        .collect();
+    let prefixes: Vec<String> = std::iter::once(String::new())
+        .chain(
+            values
+                .iter()
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("/{value}")),
+        )
+        .collect();
+    let slots = placement.slots();
+    let tail = slots.last() == Some(&Slot::Tail);
+    let mut probes = product(&values, slots.len());
+    if tail {
+        probes.extend(product(&values, slots.len() - 1));
+    }
+    let probes: Vec<(Vec<String>, String, ntex::url::Url)> = probes
+        .into_iter()
+        .map(|segments| {
+            let path = format!("/{}", segments.join("/"));
+            let uri = ntex::url::Url::parse_target(ntex::util::ByteString::from(path.as_str()))
+                .expect("the request path parses");
+            (segments, path, uri)
+        })
+        .collect();
+    let count = slots.iter().filter(|slot| **slot == Slot::Text).count();
+    let mut unlike = Vec::new();
+    for chosen in product(&texts, count) {
+        let mut chosen_texts = chosen.iter();
+        let segments: Vec<PathSegment> = slots
+            .iter()
+            .map(|slot| match slot {
+                Slot::Text => PathSegment::Static(
+                    chosen_texts
+                        .next()
+                        .expect("a text for each static slot")
+                        .clone()
+                        .into(),
+                ),
+                Slot::Param => PathSegment::Param("id".into()),
+                Slot::Empty => PathSegment::Static("/".into()),
+                Slot::Tail => PathSegment::Splat("rest".into()),
+            })
+            .collect();
+        let Ok(pattern) = NtexPattern::from_segments(&segments) else {
+            unlike.push(format!("{placement:?} {chosen:?}: no pattern"));
+            continue;
+        };
+        let mut router = ntex::router::Router::<()>::builder();
+        router.resource(ntex::router::ResourceDef::new(pattern.patterns()), ());
+        let router = router.build();
+        for (segments, path, uri) in &probes {
+            let routed = router
+                .recognize(&mut ntex::router::Path::new(uri.clone()))
+                .is_some();
+            let expected = one_decoding_takes(slots, &chosen, segments);
+            for prefix in &prefixes {
+                let whole = format!("{prefix}{path}");
+                let taken = routed && !pattern.resource_misreads(&whole);
+                if taken != expected && (taken || !tail) {
+                    unlike.push(format!(
+                        "{placement:?} {chosen:?} {whole:?}: taken: {taken}"
+                    ));
+                }
+            }
+        }
+    }
+    unlike
+}
+
+lets_expect! {
+    expect(placed_takings_unlike_one_decoding(placement)) as the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take {
+        let placement = Placement::Text;
+
+        to are_those_whose_segments_decode_once_to_the_route_path { equal(Vec::<String>::new()) }
+
+        when a_parameter_comes_after_the_text {
+            let placement = Placement::TextBeforeAParameter;
+            to are_those_whose_segments_decode_once_to_the_route_path { equal(Vec::<String>::new()) }
+        }
+        when a_parameter_comes_before_the_text {
+            let placement = Placement::ParameterBeforeText;
+            to are_those_whose_segments_decode_once_to_the_route_path { equal(Vec::<String>::new()) }
+        }
+        when another_text_comes_after_the_text {
+            let placement = Placement::TwoTexts;
+            to are_those_whose_segments_decode_once_to_the_route_path { equal(Vec::<String>::new()) }
+        }
+        when a_slash_comes_after_the_text {
+            let placement = Placement::TextBeforeASlash;
+            to are_those_whose_segments_decode_once_to_the_route_path { equal(Vec::<String>::new()) }
+        }
+        when a_wildcard_comes_after_the_text {
+            let placement = Placement::TextBeforeAWildcard;
+            to are_among_those_whose_segments_before_the_wildcard_decode_once_to_the_route_path { equal(Vec::<String>::new()) }
         }
     }
 }

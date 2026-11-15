@@ -119,7 +119,7 @@ impl Relative {
 }
 
 /// The percent-decoded name of a path segment.
-fn decoded(segment: &str) -> Result<String, PathRefusal> {
+pub(crate) fn decoded(segment: &str) -> Result<String, PathRefusal> {
     percent_encoding::percent_decode_str(segment)
         .decode_utf8()
         .map(Cow::into_owned)

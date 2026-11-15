@@ -12,5 +12,5 @@ fails = [
 
 [[edit]]
 file = "src/routes.rs"
-find = "    String::from_utf8(out).ok()\n"
-replace = "    drop(out);\n    Some(part.to_owned())\n"
+find = "    crate::path::decoded(part).ok()\n"
+replace = "    Some(part.to_owned())\n"

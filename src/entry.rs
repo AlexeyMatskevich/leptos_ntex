@@ -696,6 +696,38 @@ impl ntex::web::guard::Guard for ListedOrPassed {
     }
 }
 
+/// The guard of an [`NtexPattern`] against the paths that it misreads.
+enum ReadAsWritten {
+    /// Of a resource.
+    Resource(NtexPattern),
+    /// Of a scope.
+    Prefix(NtexPattern),
+}
+
+impl ReadAsWritten {
+    /// Of a resource; `None` when it takes every request.
+    fn resource(pattern: &NtexPattern) -> Option<Self> {
+        pattern
+            .can_misread()
+            .then(|| Self::Resource(pattern.clone()))
+    }
+
+    /// Of a scope; `None` when it takes every request.
+    fn prefix(pattern: &NtexPattern) -> Option<Self> {
+        pattern.can_misread().then(|| Self::Prefix(pattern.clone()))
+    }
+}
+
+impl ntex::web::guard::Guard for ReadAsWritten {
+    fn check(&self, request: &RequestHead) -> bool {
+        let path = request.uri.path().as_str();
+        match self {
+            Self::Resource(pattern) => !pattern.resource_misreads(path),
+            Self::Prefix(pattern) => !pattern.prefix_misreads(path),
+        }
+    }
+}
+
 /// The methods that the guards of the resources of [`Unlisted::ToFallback`]
 /// that did not take a request added to its extensions: the methods of each
 /// such guard that a router of ntex asked about the request, in the order in
@@ -749,7 +781,8 @@ pub(crate) enum Unlisted {
 /// with the guard of [`Bound::into_route`], in their order, and which does
 /// with a request whose method no route takes what `unlisted` says. When a
 /// route of `routes` is of [`Methods::Any`], the resource takes a request of
-/// every method, whatever `unlisted` says.
+/// every method, whatever `unlisted` says. It has the guard
+/// [`ReadAsWritten::Resource`].
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn resource<St: State, In: 'static>(
     pattern: &NtexPattern,
@@ -770,7 +803,12 @@ pub(crate) fn resource<St: State, In: 'static>(
             allow
         });
     let mut routes: Vec<Route<St, In>> = routes.into_iter().map(Bound::into_route).collect();
-    let resource = Resource::new(pattern.patterns());
+    let mut resource = Resource::new(pattern.patterns());
+    // Before the guard of the methods, which records them in the `Passed`
+    // of a request that it does not take.
+    if let Some(guard) = ReadAsWritten::resource(pattern) {
+        resource = resource.guard(guard);
+    }
     let resource = match (listed, unlisted) {
         (None, _) => resource,
         (Some(listed), Unlisted::ToFallback) => resource.guard(ListedOrPassed(listed)),
@@ -782,10 +820,15 @@ pub(crate) fn resource<St: State, In: 'static>(
     resource.route(routes)
 }
 
-/// A scope of the patterns of `pattern`.
+/// A scope of the patterns of `pattern` with the guard
+/// [`ReadAsWritten::Prefix`].
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn scope<St: State, In: 'static>(pattern: &NtexPattern) -> Scope<St, In> {
-    Scope::new(pattern.patterns())
+    let scope = Scope::new(pattern.patterns());
+    match ReadAsWritten::prefix(pattern) {
+        Some(guard) => scope.guard(guard),
+        None => scope,
+    }
 }
 
 /// The route that answers each request with [`Refusal::UnlistedMethod`]

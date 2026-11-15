@@ -49,6 +49,11 @@ pub struct NtexRouteListing {
 pub(crate) struct NtexPattern {
     primary: String,
     alias: Option<String>,
+    /// The texts with `%` of the static parts, each after the number of `/`
+    /// that follow.
+    percent_parts: Vec<(usize, String)>,
+    /// Whether the primary pattern has a tail match.
+    tail: bool,
 }
 
 /// A pattern of [`NtexPattern::literals`]: the path first in byte order
@@ -120,6 +125,8 @@ impl NtexPattern {
             return Ok(Self {
                 primary: rooted(written(&pieces)),
                 alias: None,
+                percent_parts: percent_parts(&pieces),
+                tail: false,
             });
         };
         if let Some(refused) = refused_part(&pieces(&joined(&segments[..at]))) {
@@ -131,9 +138,12 @@ impl NtexPattern {
         let through = joined(&segments[..=at]);
         let before = joined(&segments[..at]);
         let alias = rooted(written(&pieces(&before)));
+        let through = pieces(&through);
         Ok(Self {
-            primary: written(&pieces(&through)),
+            primary: written(&through),
             alias: (alias != "/").then_some(alias),
+            percent_parts: percent_parts(&through),
+            tail: true,
         })
     }
 
@@ -147,6 +157,8 @@ impl NtexPattern {
         Self {
             primary: written(&pieces),
             alias: None,
+            percent_parts: percent_parts(&pieces),
+            tail: false,
         }
     }
 
@@ -181,6 +193,8 @@ impl NtexPattern {
         Self {
             primary: written(&[Piece::Slash, Piece::Tail(name)]),
             alias: None,
+            percent_parts: Vec::new(),
+            tail: true,
         }
     }
 
@@ -190,6 +204,8 @@ impl NtexPattern {
         Self {
             primary: pattern,
             alias: None,
+            percent_parts: Vec::new(),
+            tail: false,
         }
     }
 
@@ -206,7 +222,38 @@ impl NtexPattern {
                 .alias
                 .clone()
                 .filter(|alias| !claimed.contains(alias.as_str())),
+            percent_parts: self.percent_parts.clone(),
+            tail: self.tail,
         }
+    }
+
+    /// Whether a resource of these patterns refuses `path`: with a tail
+    /// match, [`NtexPattern::prefix_misreads`]; otherwise whether the segment
+    /// in the place of a part, counted from the end, is [`misread_as`] its
+    /// text.
+    pub(crate) fn resource_misreads(&self, path: &str) -> bool {
+        if self.tail {
+            return self.prefix_misreads(path);
+        }
+        self.percent_parts.iter().any(|(after, text)| {
+            path.rsplit('/')
+                .nth(*after)
+                .is_some_and(|segment| misread_as(segment, text))
+        })
+    }
+
+    /// Whether any segment of `path` is [`misread_as`] the text of a part.
+    pub(crate) fn prefix_misreads(&self, path: &str) -> bool {
+        path.split('/').any(|segment| {
+            self.percent_parts
+                .iter()
+                .any(|(_, text)| misread_as(segment, text))
+        })
+    }
+
+    /// Whether a static part holds `%`; neither question holds otherwise.
+    pub(crate) fn can_misread(&self) -> bool {
+        !self.percent_parts.is_empty()
     }
 
     /// The primary pattern, then the alias.
@@ -345,44 +392,45 @@ fn written(pieces: &[Piece<'_>]) -> String {
 }
 
 /// The text with which ntex-router compares a segment of a request path
-/// spelled as `part`, or `None` when that text is not UTF-8.
-///
-/// It is the rule of `requote` of ntex-router 1.1.0: from the left, a `%`
-/// with the two bytes after it is the byte that they write when both are hex
-/// digits, and those three bytes otherwise; a `%` with fewer bytes after it
-/// stays.
+/// spelled as `part` when that segment is UTF-8 once percent-decoded: `part`
+/// percent-decoded, where a `%` that two hex digits do not follow stays the
+/// character `%`; `None` when it is not UTF-8.
 fn compared(part: &str) -> Option<String> {
-    let hex = |byte: u8| {
-        char::from(byte)
-            .to_digit(16)
-            .and_then(|d| u8::try_from(d).ok())
-    };
-    let mut out = Vec::with_capacity(part.len());
-    let mut rest = part.as_bytes();
-    loop {
-        match rest {
-            [b'%', high, low, tail @ ..] => {
-                match (hex(*high), hex(*low)) {
-                    (Some(high), Some(low)) => out.push((high << 4) | low),
-                    _ => out.extend_from_slice(&rest[..3]),
-                }
-                rest = tail;
-            }
-            [byte, tail @ ..] => {
-                out.push(*byte);
-                rest = tail;
-            }
-            [] => break,
-        }
-    }
-    String::from_utf8(out).ok()
+    crate::path::decoded(part).ok()
+}
+
+/// The `percent_parts` of [`NtexPattern`] for `pieces`.
+fn percent_parts(pieces: &[Piece<'_>]) -> Vec<(usize, String)> {
+    pieces
+        .iter()
+        .enumerate()
+        .filter_map(|(at, piece)| match piece {
+            Piece::Text(text) => compared(text)
+                .filter(|text| text.contains('%'))
+                .map(|text| {
+                    let after = pieces[at + 1..]
+                        .iter()
+                        .filter(|piece| matches!(piece, Piece::Slash))
+                        .count();
+                    (after, text)
+                }),
+            Piece::Slash | Piece::Param(_) | Piece::Tail(_) => None,
+        })
+        .collect()
+}
+
+/// Whether ntex-router reads `segment`, not UTF-8 once percent-decoded, as
+/// `text`.
+fn misread_as(segment: &str, text: &str) -> bool {
+    crate::path::decoded(segment).is_err()
+        && <ntex::url::Url as ntex::router::ResourcePath>::unquote(segment) == text
 }
 
 /// Why no request reaches a page at the first part of a static text of
 /// `pieces` whose canonical spelling ([`RoutePath::canonical`], the rule by
-/// which a page reads the path of a request) is refused, is not read as
-/// UTF-8 by ntex-router ([`compared`]), or is not the part; `None` when
-/// every part is its canonical spelling and is read so.
+/// which a page reads the path of a request) is refused, is not UTF-8 once
+/// percent-decoded ([`compared`]), or is not the part; `None` when every
+/// part is its canonical spelling and is UTF-8 so.
 fn refused_part(pieces: &[Piece<'_>]) -> Option<NoListing> {
     pieces.iter().find_map(|piece| {
         let Piece::Text(part) = piece else {
@@ -701,8 +749,8 @@ impl NtexRouteListing {
     /// neither `_` nor a character of `char::is_alphabetic` (`:post-id` is
     /// `{post_id}`, `:1st` is `{_1st}`, and an empty name is `{_}`), and in
     /// which each part that the `/` divide the text of a static segment into
-    /// is the text with which ntex-router 1.1.0 compares a segment of a
-    /// request path spelled as that part. That text is written as it is, or
+    /// is that part percent-decoded, where a `%` that two hex digits do not
+    /// follow stays the character `%`. That text is written as it is, or
     /// as a parameter `{_:<regex>}` whose regex matches it alone when it
     /// holds `{` or `/`, or when it ends the path and ends with `*`. A name
     /// that a parameter before it in that path already has, `_` of such a
@@ -712,8 +760,16 @@ impl NtexRouteListing {
     /// A static segment `/` is left out of that path when a static segment
     /// with a text, a parameter or a wildcard of the path comes after it, so
     /// a route `post` nested in `path!("/blog/")` is `/blog/post`. The route
-    /// of the static segment `a%20b` is `/a b`. For a listing of
-    /// [`NtexRouteListing::new`], it is the path given there.
+    /// of the static segment `a%20b` is `/a b`. ntex-router reads a segment of
+    /// a request path that is not UTF-8 once percent-decoded with each byte
+    /// outside a character left as `%XX`; the route of such a listing does
+    /// not take a request whose path has such a segment that ntex-router
+    /// reads as one of those parts, in the place of that part or, when the
+    /// path of the listing ends with a wildcard, anywhere, and the request
+    /// goes on to the services after it as when its path does not match:
+    /// `/a%FF` does not reach the route of the static segment `a%25FF`,
+    /// which `/a%25FF` reaches. For a
+    /// listing of [`NtexRouteListing::new`], it is the path given there.
     pub fn path(&self) -> &str {
         self.pattern.primary()
     }

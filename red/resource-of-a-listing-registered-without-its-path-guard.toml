@@ -1,0 +1,13 @@
+about = "entry::resource registers the resource of a listing without the guard of NtexPattern::resource_misreads"
+spec = "src/tests/route_patterns.rs"
+target = "lib"
+fails = [
+    "tests::route_patterns::expect_the_urls_that_the_listings_of_a_route_serve::when_the_route_is_a_static_segment_with_an_encoded_percent_sign_before_the_hex_digits_of_an_octet_beyond_ascii::to_are_the_urls_that_the_leptos_router_matches",
+    "tests::route_patterns::expect_the_answer_to_a_parameter_after_a_static_segment_with_an_encoded_percent_sign_before_hex_digits::when_the_static_segment_is_written_as_a_triple_that_is_not_utf8::to_is_the_empty_404_of_ntex",
+    "tests::route_patterns::expect_the_answer_to_a_wildcard_after_a_static_segment_with_an_encoded_percent_sign_before_hex_digits::when_a_segment_of_the_tail_is_written_as_ntex_router_reads_that_static_segment::to_is_the_empty_404_of_ntex",
+]
+
+[[edit]]
+file = "src/entry.rs"
+find = "    if let Some(guard) = ReadAsWritten::resource(pattern) {\n"
+replace = "    if let Some(guard) = ReadAsWritten::resource(pattern).filter(|_| false) {\n"

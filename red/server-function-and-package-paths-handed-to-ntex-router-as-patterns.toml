@@ -26,6 +26,8 @@ find = """
         Self {
             primary: written(&pieces),
             alias: None,
+            percent_parts: percent_parts(&pieces),
+            tail: false,
         }
     }
 """

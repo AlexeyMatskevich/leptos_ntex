@@ -1,0 +1,15 @@
+about = "NtexPattern::resource_misreads asks about every segment of the path, as prefix_misreads does, so a pattern without a tail match refuses a request whose segment outside the places of its static parts ntex-router reads as one of them"
+spec = "src/routes/pattern_specs.rs"
+target = "lib"
+fails = [
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_a_parameter_comes_after_the_text::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_a_parameter_comes_before_the_text::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_another_text_comes_after_the_text::to_are_those_whose_segments_decode_once_to_the_route_path",
+    "routes::pattern_specs::expect_the_request_paths_under_a_prefix_of_at_most_one_segment_that_the_patterns_of_a_route_with_texts_of_percent_signs_and_hex_digits_take::when_a_slash_comes_after_the_text::to_are_those_whose_segments_decode_once_to_the_route_path",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        if self.tail {\n            return self.prefix_misreads(path);\n"
+replace = "        if self.tail || !self.tail {\n            return self.prefix_misreads(path);\n"

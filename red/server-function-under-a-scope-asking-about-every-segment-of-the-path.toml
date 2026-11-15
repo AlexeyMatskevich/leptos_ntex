@@ -1,0 +1,11 @@
+about = "NtexPattern::resource_misreads asks about every segment of the path, as prefix_misreads does, so a pattern without a tail match refuses a request whose segment outside the places of its static parts ntex-router reads as one of them"
+spec = "tests/literal_paths.rs"
+target = "literal_paths"
+fails = [
+    "expect_the_answers_to_the_paths_of_server_functions::when_the_routes_are_under_a_scope_with_a_parameter::to_are_those_of_the_function_of_each_path_whatever_segment_the_parameter_takes",
+]
+
+[[edit]]
+file = "src/routes.rs"
+find = "        if self.tail {\n            return self.prefix_misreads(path);\n"
+replace = "        if self.tail || !self.tail {\n            return self.prefix_misreads(path);\n"
