@@ -751,16 +751,32 @@ impl MemoryPeer {
         S::InitError: IntoFailure,
         S::Res: Into<Response>,
     {
+        let connect = Self::connector(SharedCfg::default(), app);
+        std::array::from_fn(|_| connect())
+    }
+
+    /// A maker of peers that one HTTP/1 service of `app` serves on the
+    /// current runtime, each over a new transport whose server half carries
+    /// `shared` as its configuration, from which the service reads its
+    /// `HttpServiceConfig`.
+    pub fn connector<U, S>(shared: SharedCfg, app: U) -> impl Fn() -> Self
+    where
+        U: IntoServiceFactory<S, (), Request>,
+        S: ServiceFactory<(), Request> + 'static,
+        S::Error: ResponseError + 'static,
+        S::InitError: IntoFailure,
+        S::Res: Into<Response>,
+    {
         let service = std::rc::Rc::new(Pipeline::new((), HttpService::<_, Io, S::Error>::h1(app)));
-        std::array::from_fn(|_| {
+        move || {
             let (client, server) = IoTest::create();
-            let io = Io::new(server, SharedCfg::default());
+            let io = Io::new(server, shared.clone());
             let service = std::rc::Rc::clone(&service);
             ntex::rt::spawn(async move {
                 let _ = service.call(io).await;
             });
             Self::over(client)
-        })
+        }
     }
 
     /// A peer over `client`, the client half of a transport whose server

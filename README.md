@@ -498,6 +498,18 @@ answers that come before that refusal or replace it.
 `file_and_error_handler_with_context` searches for a file before that
 refusal.
 
+The paths of the two paragraphs above are the paths that ntex hands to the
+application; by default, ntex 4.8.0 hands on the request target as received.
+With `HttpServiceConfig::set_request_target_normalization(true)`, ntex answers
+a malformed target, such as `/%ZZ` or a raw `/café`, with `400`, as
+`set_request_target_validation(true)` alone does, and normalizes a valid one:
+it removes dot segments, decodes percent-encoded ASCII letters, digits, `-`,
+`.`, `_` and `~`, and writes other escapes with uppercase hex digits, so
+`/<prefix>/x/../about` and `/<prefix>/%61bout` reach the page of
+`/<prefix>/about`; `%2F` and empty segments stay. It also percent-encodes `[`,
+`]`, `^` and `|`, which the canonical spelling writes as they are, so a page
+whose path has one of them is then answered with `404` in any spelling.
+
 Static routes match `index` and `.html` in any ASCII case and without the code
 points that HFS Plus ignores in names (U+200C to U+200F, U+202A to U+202E,
 U+206A to U+206F and U+FEFF). On a file system that opens one file for names

@@ -12,6 +12,8 @@ use futures::{FutureExt, channel::oneshot};
 use leptos_ntex_unofficial::{Request, RequestAccessError, RequestRuntime};
 use lets_expect::*;
 use ntex::{
+    SharedCfg,
+    http::HttpServiceConfig,
     io::testing::IoTest,
     rt::DefaultRuntime,
     util::{Bytes, BytesMut},
@@ -1385,6 +1387,33 @@ fn settled_write(call: Call) -> Ended<SettledWrite> {
     })
 }
 
+/// The body of the answer to `GET /%61` that a peer of `MemoryPeer::connector`
+/// with `shared` reads from an application that answers with the path of
+/// the request.
+fn path_served_with(shared: SharedCfg) -> Ended<String> {
+    ended(|| {
+        run(move || async move {
+            let connect = MemoryPeer::connector(
+                shared,
+                App::new().default_service(ntex::web::to(async |request: HttpRequest| {
+                    HttpResponse::Ok().body(request.path().to_owned())
+                })),
+            );
+            let mut peer = connect();
+            let call = get_on("/%61");
+            peer.send(&wire::request(
+                &call,
+                Version::Http11,
+                Framing::ContentLength,
+            ));
+            match peer.response(&call).await.body {
+                Body::Complete(bytes) => String::from_utf8(bytes).unwrap(),
+                Body::Forbidden => panic!("a GET response with status 200 has a body"),
+            }
+        })
+    })
+}
+
 /// What a service in process received.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Delivered {
@@ -2286,6 +2315,15 @@ lets_expect! {
             to are_none {
                 equal(Ended::Returned(SettledWrite { status_line: None, read_after: None }))
             }
+        }
+    }
+
+    expect(path_served_with(shared)) as the_path_of_a_request_served_in_memory {
+        let shared = SharedCfg::default();
+        to is_the_target_as_sent { equal(Ended::Returned("/%61".to_owned())) }
+        when the_configuration_of_the_transport_normalizes_targets {
+            let shared = SharedCfg::from(HttpServiceConfig::new().set_request_target_normalization(true));
+            to is_the_normalized_target { equal(Ended::Returned("/a".to_owned())) }
         }
     }
 
