@@ -32,7 +32,11 @@ use std::{
     },
     time::Duration,
 };
-use support::root::TempRoot;
+use support::{
+    http::Call,
+    root::TempRoot,
+    wire::{self, Framing, TcpPeer, Version},
+};
 
 const EVENT_PREFIX: &str = "ISR_EVENT ";
 const CHILD_ROLE: &str = "LEPTOS_NTEX_ISR_CHILD";
@@ -155,21 +159,28 @@ async fn child_worker(role: String, root: String) {
                 );
             }
             "read" => {
-                let response = server
-                    .get("/isr")
-                    .send()
-                    .await
-                    .expect("request persisted route over TCP");
-                let status = response.status().as_u16();
-                let values = response
-                    .headers()
-                    .iter()
-                    .filter(|(name, _)| name.as_str() == "x-isr-value")
-                    .map(|(_, value)| value.to_str().unwrap().to_owned())
+                let call = Call::get("/isr").header("host", server.addr().to_string());
+                let mut peer = TcpPeer::connect(server.addr());
+                peer.send(&wire::request(
+                    &call,
+                    Version::Http11,
+                    Framing::ContentLength,
+                ))
+                .expect("the server takes the request");
+                let wire::Framed { head, body } = peer.response(&call);
+                let wire::Body::Complete(body) = body else {
+                    panic!(
+                        "the worker reads responses that have a body; revisit it for the status {}",
+                        head.status
+                    )
+                };
+                let status = head.status;
+                let values = head
+                    .values("x-isr-value")
+                    .into_iter()
+                    .map(|value| String::from_utf8(value.to_vec()).unwrap())
                     .collect::<Vec<_>>();
-                let body =
-                    String::from_utf8(response.body().await.expect("read HTTP body").to_vec())
-                        .unwrap();
+                let body = String::from_utf8(body).unwrap();
                 emit(
                     json!({"event":"page", "status":status, "values":values, "body":body, "subscriptions":state.subscriptions.load(Ordering::SeqCst)}),
                 );

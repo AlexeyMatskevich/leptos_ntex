@@ -1,0 +1,9 @@
+about = "Contained reports an empty body for a reply to HEAD, so the response to HEAD declares content-length: 0 where the body of the response to GET has the length of the file"
+spec = "tests/integration.rs"
+target = "integration"
+fails = ["expect_wire_head_parity::when_endpoint_is_package_asset::to_keeps_the_content_length_of_get"]
+
+[[edit]]
+file = "src/entry/reply.rs"
+find = "    fn size(&self) -> BodySize {\n        self.size\n    }\n"
+replace = "    fn size(&self) -> BodySize {\n        if self.head_only {\n            return BodySize::Empty;\n        }\n        self.size\n    }\n"
