@@ -11,7 +11,7 @@ use crate::server_fn::request::carries_connection;
 use crate::static_routes::RenderedPage;
 use ntex::{
     http::{
-        ConnectionType, Method, Payload, ResponseHead, StatusCode, Version,
+        Method, Payload, ResponseHead, StatusCode, Version,
         body::{Body, BodySize, MessageBody, ResponseBody},
         error::PayloadError,
         header::{self, HeaderMap, HeaderName, HeaderValue},
@@ -441,44 +441,25 @@ fn sent(
     )
 }
 
-/// Whether [`frame`] turns off chunked coding and sets the connection type
-/// `Close` for the response to a request of `version` whose body, as
-/// [`contain`] hands it out, has `size`, so that the close of the connection
-/// ends that body: for `Version::HTTP_10` and `BodySize::Stream`.
+/// Leaves the framing of a response whose body, as [`contain`] hands it out,
+/// has `size` to the encoder of ntex: removes the `Transfer-Encoding` and
+/// `Content-Length` lines from `head`, and, for the size `BodySize::Stream`
+/// and a status that is neither informational (`1xx`) nor one for which
+/// [`forbids_content`] holds, turns the chunked coding of `head` on, also
+/// when the head turned it off (`ResponseHead::no_chunking`). Otherwise it
+/// leaves the chunked coding of `head` as it is. The version of the request
+/// and the end of the connection after the response are left to ntex.
 ///
-/// A server must not send `Transfer-Encoding` in a response to a request
-/// of HTTP/1.0 (RFC 9112, section 6.1), and without chunked coding only the
-/// close of the connection delimits a body of unknown length (RFC 9112,
-/// section 6.3).
-fn delimited_by_close(version: Version, size: BodySize) -> bool {
-    version == Version::HTTP_10 && size == BodySize::Stream
-}
-
-/// Leaves the framing of a response to a request of `version` whose body,
-/// as [`contain`] hands it out, has `size` to the encoder of ntex: removes
-/// the `Transfer-Encoding` and `Content-Length` lines from `head`, and, for
-/// the size `BodySize::Stream`, sets the chunked coding of `head` from
-/// `version` and the status of `head`:
-///
-/// - when [`delimited_by_close`] holds, it turns chunked coding off and sets
-///   the connection type `Close`, whatever the status;
-/// - otherwise, when the status is neither informational (`1xx`) nor one
-///   for which [`forbids_content`] holds, it turns chunked coding on, also
-///   when the head turned it off (`ResponseHead::no_chunking`);
-/// - otherwise it leaves the chunked coding of `head` as it is.
-///
-/// For another size it leaves the chunked coding of `head` as it is. The
-/// end of the connection after the response is left to ntex: a body layer of
-/// the application can write after the end of the body that [`contain`]
-/// hands out, or read that body to its end before the head is written.
-///
-/// The HTTP/1 encoder of ntex 3.12.3 does not take the version of the
-/// request into account when it chooses chunked coding for a streamed body.
-/// It writes the framing of a body from its size, and for a streamed body
-/// that it does not chunk it also writes the `Transfer-Encoding` and
-/// `Content-Length` lines of the head, so the head keeps none of them. It
-/// writes nothing that ends such a body, so over a connection of HTTP/1.1
-/// that stays open a client reads the next response as part of that body.
+/// The HTTP/1 encoder of ntex 4.8 writes the `Transfer-Encoding` and
+/// `Content-Length` lines of the head of a streamed body that it does not
+/// chunk, frames that body by that `Content-Length` line, and refuses to
+/// encode the head when that line is repeated or not a number, so the head
+/// keeps none of them. Without chunks and a length, a streamed body to a
+/// request of HTTP/1.1 would end with the connection. That encoder chunks
+/// no body of a response to a request of HTTP/1.0: it ends a streamed body
+/// without a length that it writes there with the close of the connection,
+/// sends `connection: close`, and leaves a request that the client sent
+/// before that close unanswered.
 ///
 /// A response with an informational status, or with a status for which
 /// [`forbids_content`] holds, has no content whose end chunks would mark
@@ -487,21 +468,13 @@ fn delimited_by_close(version: Version, size: BodySize) -> bool {
 /// `Transfer-Encoding: chunked`, which a server must not send in a
 /// response with an informational status (RFC 9112, section 6.1), and
 /// writes the bytes that follow the switch of protocols in chunks.
-///
-/// A client of HTTP/1.0 that asks to keep the connection on a request without a
-/// body, and then sends its next request without a body before the end of the
-/// body of the response, which the close of the connection delimits, reads the
-/// answer of ntex 3.12.3 to that request right after the body.
-fn frame(head: &mut ResponseHead, version: Version, size: BodySize) {
+fn frame(head: &mut ResponseHead, size: BodySize) {
     head.headers.remove(header::TRANSFER_ENCODING);
     head.headers.remove(header::CONTENT_LENGTH);
     if size != BodySize::Stream {
         return;
     }
-    if delimited_by_close(version, size) {
-        head.no_chunking(true);
-        head.set_connection_type(ConnectionType::Close);
-    } else if !(head.status.is_informational() || forbids_content(head.status)) {
+    if !(head.status.is_informational() || forbids_content(head.status)) {
         head.no_chunking(false);
     }
 }
@@ -572,8 +545,8 @@ enum Exit {
 /// poll, when that function gives one; otherwise with its body inside
 /// [`Contained`], given `io` as [`held`] gives it, `period` for its
 /// [`Probe`], and, at [`Exit::Reply`], its `head_only` and its `request`.
-/// At each exit its head is framed by [`frame`] for `version` and the size
-/// of the body that this function hands out.
+/// At each exit its head is framed by [`frame`] for the size of the body
+/// that this function hands out.
 fn contain(
     version: Version,
     io: Option<IoRef>,
@@ -595,7 +568,7 @@ fn contain(
             Some(bodiless) => ResponseBody::Other(bodiless),
             None => contained(body, io, head_only, period, request),
         };
-        frame(head, version, body.size());
+        frame(head, body.size());
         body
     })
 }
@@ -647,9 +620,10 @@ fn contained(
 ///   HEAD, but polls a sized or streamed body to its end.
 /// - When that body fails and `io`, the connection of an HTTP/1 request, is
 ///   present, the connection is terminated before the error is returned.
-///   The HTTP/1 dispatcher of ntex 3.12.3 (`poll_send_payload`) answers a
-///   body error with `ctl_proto_err` after the head was written, which
-///   would put a second response into the started one.
+///   After the head was written, the HTTP/1 dispatcher of ntex 4.8 answers a
+///   body error with the orderly close of the connection, which also ends a
+///   whole body that the close delimits; the termination resets the
+///   connection, so the client tells a cut body from a whole one.
 ///
 /// When that body ends, and at once for HEAD, it drops that body, then, at
 /// [`Exit::Reply`], polls [`RequestBody::poll_discard`] of `request`, and

@@ -1,9 +1,0 @@
-about = "the head of a streamed body to a request of HTTP/1.0 keeps the connection type that the request asked for"
-spec = "src/entry/reply_specs.rs"
-target = "lib"
-fails = ["entry::reply::specs::expect_the_framing_of_a_response_handed_to_ntex::when_the_request_is_http_10::to_frames_no_chunks_and_closes_the_connection"]
-
-[[edit]]
-file = "src/entry/reply.rs"
-find = "        head.set_connection_type(ConnectionType::Close);\n"
-replace = "        let _ = ConnectionType::Close;\n"

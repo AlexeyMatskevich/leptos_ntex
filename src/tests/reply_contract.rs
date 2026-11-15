@@ -477,7 +477,7 @@ async fn framed_by_its_middleware() -> Result<String, ServerFnError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layer {
     /// Wraps the body in [`Suffixed`] and turns chunked coding back on, as
-    /// the `Compress` middleware of ntex 3.12.3 does with a body that it
+    /// the `Compress` middleware of ntex 4.8 does with a body that it
     /// encodes.
     Reencoding,
     /// Wraps the body in [`Suffixed`].
@@ -2075,6 +2075,8 @@ enum Http10Form {
     KeepAlive,
     /// With the method HEAD.
     Head,
+    /// With the method HEAD and `connection: keep-alive`.
+    HeadKeepAlive,
 }
 
 impl Http10Form {
@@ -2087,7 +2089,18 @@ impl Http10Form {
                 method: "HEAD",
                 ..call
             },
+            Self::HeadKeepAlive => Self::Head.of(call).header("connection", "keep-alive"),
         }
+    }
+
+    /// Whether the client sends a next request after the request in this form.
+    fn keeps_the_connection(self) -> bool {
+        matches!(self, Self::KeepAlive | Self::HeadKeepAlive)
+    }
+
+    /// Whether the request in this form has the method HEAD.
+    fn is_head(self) -> bool {
+        matches!(self, Self::Head | Self::HeadKeepAlive)
     }
 }
 
@@ -2113,10 +2126,10 @@ struct ReadOverHttp1 {
 }
 
 /// What a client of HTTP/1.0 reads of the response to `call` in `form`, sent
-/// with `framing` to the application of `entry` and, when `form` is
-/// [`Http10Form::KeepAlive`], followed on the connection by `call` as it is, by
-/// [`read_of`]. A client that does not ask to keep the connection sends nothing
-/// after its request.
+/// with `framing` to the application of `entry` and, when `form` keeps the
+/// connection, followed on the connection by `call` as it is, by [`read_of`].
+/// A client that does not ask to keep the connection sends nothing after its
+/// request.
 fn read_over_http_10(
     entry: Entry,
     form: Http10Form,
@@ -2127,7 +2140,7 @@ fn read_over_http_10(
 }
 
 /// Sends `call` in `form` with `framing` over HTTP/1.0 to `peer` and, when
-/// `form` is [`Http10Form::KeepAlive`], `call` as it is after it, and reads the
+/// `form` keeps the connection, `call` as it is after it, and reads the
 /// connection to its end with [`read_of`].
 async fn read_from(
     mut peer: MemoryPeer,
@@ -2136,11 +2149,11 @@ async fn read_from(
     framing: Framing,
 ) -> Result<ReadOverHttp1, String> {
     let mut bytes = wire::request(&form.of(call.clone()), Version::Http10, framing);
-    if form == Http10Form::KeepAlive {
+    if form.keeps_the_connection() {
         bytes.extend(wire::request(&call, Version::Http10, framing));
     }
     peer.send(&bytes);
-    read_of(peer.read_to_end().await, form == Http10Form::Head)
+    read_of(peer.read_to_end().await, form.is_head())
 }
 
 /// What a client reads of the response that `ended` carried first, to a
@@ -2261,42 +2274,38 @@ impl Producer {
     }
 }
 
-/// The producers among `producers` whose entry, for [`Http10Form::Head`],
-/// has the method [`Methods::GetAndHead`], and whose response to their
+/// The producers among `producers` whose entry, for a form with the method
+/// HEAD, has the method [`Methods::GetAndHead`], and whose response to their
 /// request in `form` over HTTP/1.0 is read by [`read_over_http_10`]
 /// otherwise than this; each with what differs:
 ///
 /// - It has no `transfer-encoding` line.
-/// - Its body has as many bytes as the body of the response to the request
-///   over HTTP/1.1, and for HEAD none. Two renders of a page differ in
-///   their nonces, so the bytes themselves are not compared. Without a
+/// - For a form other than HEAD, its body has as many bytes as the body of
+///   the response to the request over HTTP/1.1. Two renders of a page differ
+///   in their nonces, so the bytes themselves are not compared. Without a
 ///   `content-length` line, the body runs to the end of the connection, so
-///   chunk lines make it longer.
-/// - When its status allows a body and it has no `content-length` line, it
-///   has no `connection: keep-alive` line.
-/// - In [`Http10Form::KeepAlive`], for a request without a body, a status
-///   line follows its body: when its status forbids a body or it has a
-///   `content-length` line, right after that body, and else right after as
-///   many bytes as the body over HTTP/1.1 has: ntex 3.12.3 answers that
-///   next request also right after a body that the end of the connection
-///   delimits. After a request with a body, whether the connection is
-///   kept depends on how much of that body was read, which this leaf does
-///   not set.
+///   chunk lines or the bytes of another response make it longer.
+/// - For HEAD, no byte follows its head, and with `connection: keep-alive`
+///   a status line follows its head.
+/// - Its `connection` lines are `close` alone when the form does not keep
+///   the connection, or when its status allows a body, it has no
+///   `content-length` line and the form is not HEAD. Otherwise, for a request
+///   without a body, they are `keep-alive` alone, and for a form other than
+///   HEAD a status line follows its body. After a request with a body,
+///   whether the connection is kept depends on how much of that body was
+///   read, which this leaf does not set.
 fn misframed_over_http_10(producers: &[Producer], form: Http10Form) -> Vec<(Producer, String)> {
     producers
         .iter()
         .copied()
         .map(|producer| (producer, producer.request()))
-        .filter(|(_, (entry, _, _))| {
-            form != Http10Form::Head || method(*entry) == Methods::GetAndHead
-        })
+        .filter(|(_, (entry, _, _))| !form.is_head() || method(*entry) == Methods::GetAndHead)
         .filter_map(|(producer, (entry, call, framing))| {
             let without_a_body = call.body.iter().all(Vec::is_empty);
-            let reference = match form {
-                Http10Form::Head => Ok(String::new()),
-                Http10Form::Plain | Http10Form::KeepAlive => {
-                    body_over_http_11(entry, call.clone(), framing)
-                }
+            let reference = if form.is_head() {
+                Ok(String::new())
+            } else {
+                body_over_http_11(entry, call.clone(), framing)
             };
             let observed = reference.and_then(|reference| {
                 read_over_http_10(entry, form, call, framing).map(|read| (reference, read))
@@ -2309,46 +2318,55 @@ fn misframed_over_http_10(producers: &[Producer], form: Http10Form) -> Vec<(Prod
             if !read.transfer_encoding.is_empty() {
                 found.push(format!("transfer-encoding {:?}", read.transfer_encoding));
             }
-            let bodiless = wire::forbids_a_body(read.status);
-            let delimited_by_close = read.content_length.is_empty() && !bodiless;
-            let (body, after_body) = if delimited_by_close && form == Http10Form::KeepAlive {
-                let (body, after_body) = read
-                    .body
-                    .as_bytes()
-                    .split_at(reference.len().min(read.body.len()));
-                (body, Some(after_body))
+            let by_close = read.content_length.is_empty()
+                && !wire::forbids_a_body(read.status)
+                && !form.is_head();
+            // `read_of` reads every byte after the head of HEAD as its body,
+            // unless the status forbids a body.
+            let answered_after_the_head = wire::is_status_line(read.body.as_bytes())
+                || (read.body.is_empty() && read.next_answered);
+            match form {
+                Http10Form::Head if !read.body.is_empty() => {
+                    found.push(format!("bytes after the head of HEAD, {:?}", read.body));
+                }
+                Http10Form::HeadKeepAlive if !answered_after_the_head => {
+                    found.push(format!(
+                        "no status line right after the head of HEAD, but {:?}",
+                        read.body
+                    ));
+                }
+                Http10Form::Head | Http10Form::HeadKeepAlive => {}
+                Http10Form::Plain | Http10Form::KeepAlive => {
+                    if read.body.len() != reference.len() {
+                        found.push(format!(
+                            "a body of {} bytes, {:?}, where the body over HTTP/1.1 has {}, {reference:?}",
+                            read.body.len(),
+                            read.body,
+                            reference.len()
+                        ));
+                    }
+                }
+            }
+            let kept = form.keeps_the_connection() && !by_close;
+            let connection = if !kept {
+                Some(["close".to_owned()])
+            } else if without_a_body {
+                Some(["keep-alive".to_owned()])
             } else {
-                (read.body.as_bytes(), None)
+                None
             };
-            if body.len() != reference.len() {
+            if let Some(connection) = connection
+                && read.connection != connection
+            {
                 found.push(format!(
-                    "a body of {} bytes, {:?}, where the body over HTTP/1.1 has {}, {reference:?}",
-                    body.len(),
-                    String::from_utf8_lossy(body),
-                    reference.len()
+                    "connection {:?} where {connection:?} is due",
+                    read.connection
                 ));
             }
-            if delimited_by_close
-                && read
-                    .connection
-                    .iter()
-                    .any(|value| value.eq_ignore_ascii_case("keep-alive"))
-            {
-                found.push(
-                    "connection: keep-alive with a body that the end of the connection delimits"
-                        .to_owned(),
-                );
-            }
-            let next_answered = match after_body {
-                Some(after_body) => wire::is_status_line(after_body),
-                None => read.next_answered,
-            };
-            if form == Http10Form::KeepAlive && without_a_body && !next_answered {
+            if kept && without_a_body && !form.is_head() && !read.next_answered {
                 found.push(format!(
-                    "no status line follows the body of a {} with content-length {:?}, after which the connection carried {:?}",
-                    read.status,
-                    read.content_length,
-                    after_body.map(String::from_utf8_lossy)
+                    "no status line follows the body of a {} with content-length {:?}",
+                    read.status, read.content_length
                 ));
             }
             (!found.is_empty()).then(|| (producer, found.join("; ")))
@@ -2846,12 +2864,12 @@ fn read_of_a_finished_service_response(
 }
 
 /// What a client of HTTP/1.0 reads of the response to the
-/// [`request_over_http_10`] of [`Entry::FunctionStream`], sent to its
-/// application under [`BodyLayer`] of `layer`, by [`read_of`].
-fn read_under_layer_over_http_10(layer: Layer) -> Result<ReadOverHttp1, String> {
+/// [`request_over_http_10`] of [`Entry::FunctionStream`] in `form`, sent to
+/// its application under [`BodyLayer`] of `layer`, by [`read_from`].
+fn read_under_layer_over_http_10(layer: Layer, form: Http10Form) -> Result<ReadOverHttp1, String> {
     let (call, framing) = request_over_http_10(Entry::FunctionStream);
     exchanged_under(Entry::FunctionStream, layer, move |peer| {
-        read_from(peer, Http10Form::Plain, call, framing)
+        read_from(peer, form, call, framing)
     })?
 }
 
@@ -3346,38 +3364,49 @@ lets_expect! {
         }
         when the_client_asks_to_keep_the_connection {
             let form = Http10Form::KeepAlive;
-            to answer_the_next_request_right_after_each_body {
+            to keep_the_connection_after_each_body_but_one_that_its_end_delimits {
                 equal(Vec::<(Producer, String)>::new())
             }
         }
         when the_request_is_head {
             let form = Http10Form::Head;
             to carry_no_transfer_coding_and_no_body { equal(Vec::<(Producer, String)>::new()) }
+            when the_client_asks_to_keep_the_connection {
+                let form = Http10Form::HeadKeepAlive;
+                to keep_the_connection_after_the_head { equal(Vec::<(Producer, String)>::new()) }
+            }
         }
     }
-    expect(read_under_layer_over_http_10(layer)) as the_streamed_answer_of_a_handler_under_a_body_layer_of_the_application_over_http_10 {
+    expect(read_under_layer_over_http_10(layer, form)) as the_streamed_answer_of_a_handler_under_a_body_layer_of_the_application_over_http_10 {
         let layer = Layer::Reencoding;
-        to carries_the_chunks_of_the_layer_to_the_last_one {
-            equal(Ok(ReadOverHttp1 {
-                status: 200,
-                transfer_encoding: vec!["chunked".to_owned()],
-                content_length: vec![],
-                connection: vec![],
-                body: format!("{STREAMED_REPLY_BODY}{LAYER_SUFFIX}"),
-                next_answered: false,
-            }))
+        let form = Http10Form::Plain;
+        let delimited_by_close = ReadOverHttp1 {
+            status: 200,
+            transfer_encoding: vec![],
+            content_length: vec![],
+            connection: vec!["close".to_owned()],
+            body: format!("{STREAMED_REPLY_BODY}{LAYER_SUFFIX}"),
+            next_answered: false,
+        };
+        to carries_the_body_and_what_the_layer_appends_to_the_end_of_the_connection {
+            equal(Ok(delimited_by_close.clone()))
+        }
+        when the_client_asks_to_keep_the_connection {
+            let form = Http10Form::KeepAlive;
+            to carries_the_body_and_what_the_layer_appends_to_the_end_of_the_connection {
+                equal(Ok(delimited_by_close.clone()))
+            }
         }
         when the_layer_appends_without_chunks {
             let layer = Layer::Appending;
             to carries_the_body_and_what_the_layer_appends_to_the_end_of_the_connection {
-                equal(Ok(ReadOverHttp1 {
-                    status: 200,
-                    transfer_encoding: vec![],
-                    content_length: vec![],
-                    connection: vec![],
-                    body: format!("{STREAMED_REPLY_BODY}{LAYER_SUFFIX}"),
-                    next_answered: false,
-                }))
+                equal(Ok(delimited_by_close.clone()))
+            }
+            when the_client_asks_to_keep_the_connection {
+                let form = Http10Form::KeepAlive;
+                to carries_the_body_and_what_the_layer_appends_to_the_end_of_the_connection {
+                    equal(Ok(delimited_by_close.clone()))
+                }
             }
         }
         when the_layer_buffers_the_body {
@@ -3387,37 +3416,48 @@ lets_expect! {
                     status: 200,
                     transfer_encoding: vec![],
                     content_length: vec![STREAMED_REPLY_BODY.len().to_string()],
-                    connection: vec![],
+                    connection: vec!["close".to_owned()],
                     body: STREAMED_REPLY_BODY.to_owned(),
                     next_answered: false,
                 }))
+            }
+            when the_client_asks_to_keep_the_connection {
+                let form = Http10Form::KeepAlive;
+                to carries_the_body_with_its_length_and_answers_the_next_request {
+                    equal(Ok(ReadOverHttp1 {
+                        status: 200,
+                        transfer_encoding: vec![],
+                        content_length: vec![STREAMED_REPLY_BODY.len().to_string()],
+                        connection: vec!["keep-alive".to_owned()],
+                        body: STREAMED_REPLY_BODY.to_owned(),
+                        next_answered: true,
+                    }))
+                }
             }
         }
     }
     expect(read_of_own_framing_over_http_10(form, returned_by)) as the_streamed_answer_of_a_middleware_with_framing_lines_of_its_own_over_http_10 {
         let form = Http10Form::Plain;
         let returned_by = ReturnedBy::TheAdapter;
-        to is_delimited_by_the_end_of_the_connection_alone {
-            equal(Ok(ReadOverHttp1 {
-                status: 200,
-                transfer_encoding: vec![],
-                content_length: vec![],
-                connection: vec![],
-                body: "framed by its end".to_owned(),
-                next_answered: false,
-            }))
+        let delimited_by_close = ReadOverHttp1 {
+            status: 200,
+            transfer_encoding: vec![],
+            content_length: vec![],
+            connection: vec!["close".to_owned()],
+            body: "framed by its end".to_owned(),
+            next_answered: false,
+        };
+        to is_delimited_by_the_end_of_the_connection_alone { equal(Ok(delimited_by_close.clone())) }
+        when the_client_asks_to_keep_the_connection {
+            let form = Http10Form::KeepAlive;
+            to is_delimited_by_the_end_of_the_connection_alone { equal(Ok(delimited_by_close.clone())) }
         }
         when a_handler_of_the_application_returns_it_from_the_service_of_the_function {
             let returned_by = ReturnedBy::AHandlerOfTheApplication;
-            to is_delimited_by_the_end_of_the_connection_alone {
-                equal(Ok(ReadOverHttp1 {
-                    status: 200,
-                    transfer_encoding: vec![],
-                    content_length: vec![],
-                    connection: vec![],
-                    body: "framed by its end".to_owned(),
-                    next_answered: false,
-                }))
+            to is_delimited_by_the_end_of_the_connection_alone { equal(Ok(delimited_by_close.clone())) }
+            when the_client_asks_to_keep_the_connection {
+                let form = Http10Form::KeepAlive;
+                to is_delimited_by_the_end_of_the_connection_alone { equal(Ok(delimited_by_close.clone())) }
             }
         }
     }

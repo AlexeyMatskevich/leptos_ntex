@@ -1302,3 +1302,98 @@ lets_expect! {
         }
     }
 }
+
+/// The chunks of the streamed body that the middleware of
+/// [`WholeStreamToHttp10`] answers with.
+const WHOLE_STREAM_CHUNKS: [&str; 2] = ["whole ", "body"];
+
+/// A streamed `200` of [`WHOLE_STREAM_CHUNKS`].
+fn answer_with_a_whole_stream() -> MwRes {
+    MwRes::from(web::HttpResponse::Ok().streaming(
+        futures::stream::iter(WHOLE_STREAM_CHUNKS.map(|chunk| {
+            Ok::<_, std::io::Error>(ntex::util::Bytes::from_static(chunk.as_bytes()))
+        })),
+    ))
+}
+
+/// A streamed `200` whose body yields a chunk and then an error.
+fn answer_with_a_failing_stream() -> MwRes {
+    MwRes::from(web::HttpResponse::Ok().streaming(futures::stream::iter([
+        Ok(ntex::util::Bytes::from_static(b"cut ")),
+        Err(std::io::Error::other("the body fails")),
+    ])))
+}
+
+#[server(
+    name = WholeStreamToHttp10,
+    prefix = "/response-contract",
+    endpoint = "whole_stream_to_http_10",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_with_a_whole_stream))]
+async fn whole_stream_to_http_10() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
+#[server(
+    name = FailingStreamToHttp10,
+    prefix = "/response-contract",
+    endpoint = "failing_stream_to_http_10",
+    server = crate::NtexServerFnBackend
+)]
+#[middleware(ShortCircuitLayer(answer_with_a_failing_stream))]
+async fn failing_stream_to_http_10() -> Result<String, ServerFnError> {
+    Ok("unreachable: the middleware answers before the function runs".into())
+}
+
+/// What a client of HTTP/1.0 reads over TCP of the response to a POST of
+/// `path` without a body.
+#[derive(Debug)]
+struct StreamedToHttp10 {
+    end: End,
+    /// Every byte after the first response head.
+    body: String,
+    status_lines: usize,
+}
+
+/// [`StreamedToHttp10`] for the server function at `path`.
+async fn streamed_to_http_10(path: &'static str) -> StreamedToHttp10 {
+    register_explicit::<WholeStreamToHttp10>();
+    register_explicit::<FailingStreamToHttp10>();
+    let server = test::server(async |_: &()| {
+        App::new().route("/response-contract/{tail}*", handle_server_fns())
+    });
+    let call = Call::post(path)
+        .header("host", "localhost")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body([""]);
+    let mut peer = TcpPeer::connect(server.addr());
+    let sent = peer.send(&wire::request(
+        &call,
+        Version::Http10,
+        Framing::ContentLength,
+    ));
+    let ended = peer.read_to_end(sent);
+    StreamedToHttp10 {
+        end: ended.end,
+        body: String::from_utf8_lossy(&ended.after_head).into_owned(),
+        status_lines: ended.status_lines,
+    }
+}
+
+lets_expect! {
+    expect(support::runtime::run(move || streamed_to_http_10(path))) as a_streamed_response_to_http_10_over_tcp {
+        let path = WholeStreamToHttp10::PATH;
+        to ends_its_body_with_an_orderly_close {
+            have(end) equal(End::Eof),
+            have(status_lines) equal(1),
+            have(body) equal("whole body".to_owned()),
+        }
+        when its_body_fails {
+            let path = FailingStreamToHttp10::PATH;
+            // ntex may not flush even the head before the error ends the
+            // connection, so the bytes before the reset are not set.
+            to is_aborted_by_the_server { have(end) equal(End::Reset) }
+        }
+    }
+}

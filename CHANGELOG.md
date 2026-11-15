@@ -950,21 +950,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the body of a page is dropped without a poll. 0.8.0 sent the response
   with that status. The sections "Status" and "Header fields" of the
   rustdoc of `ResponseOptions` give the rule.
-- Hand ntex a streamed response of a handler of the adapter to an HTTP/1.0
-  request without chunked transfer coding, which a response to HTTP/1.0 must not
-  use (RFC 9112, section 6.1), and with the connection type `Close`, so that the
-  close of the connection ends its body. 0.8.0 sent such a response in chunks,
-  with `transfer-encoding: chunked`. The `Compress` middleware of ntex 3.12.3
-  turns chunked coding back on for a body that it encodes. An HTTP/1.0 client
-  that sends a request without a body with `connection: keep-alive`, and then
-  its next request without a body before the end of such a body, reads the
-  response to that request right after the body. The head of the response that a
-  handler of the adapter hands to ntex no longer carries `Transfer-Encoding` or
-  `Content-Length` lines.
+- Send a streamed response of a handler of the adapter to an HTTP/1.0
+  request without chunked transfer coding, which a response to HTTP/1.0 must
+  not use (RFC 9112, section 6.1): ntex 4.8 writes the status line of a
+  response to HTTP/1.0 as `HTTP/1.1`, and when it sends a streamed body
+  without a length there, it sends `connection: close`, the close of the
+  connection ends that body, and a request that the client sent before that
+  close gets no response. 0.8.0 sent such a response in chunks, with
+  `transfer-encoding: chunked`.
+  The head of the response that a handler of the adapter hands to ntex no
+  longer carries `Transfer-Encoding` or `Content-Length` lines.
 - Remove the `Transfer-Encoding` and `Content-Length` lines from the head of
-  the response that the service of `get_server_fn_service` returns, and turn
-  off chunked coding on that head for a streamed body to an HTTP/1.0
-  request. The rustdoc of `get_server_fn_service` gives the rule. 0.8.0
+  the response that the service of `get_server_fn_service` returns. The
+  rustdoc of `get_server_fn_service` gives the rule. 0.8.0
   returned that response with the head that the function or its middleware
   gave it.
 - Turn chunked coding on for a streamed body to an HTTP/1.1 request when

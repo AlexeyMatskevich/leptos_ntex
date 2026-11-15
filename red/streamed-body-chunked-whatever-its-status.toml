@@ -10,5 +10,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    } else if !(head.status.is_informational() || forbids_content(head.status)) {\n"
-replace = "    } else {\n"
+find = "    if !(head.status.is_informational() || forbids_content(head.status)) {\n"
+replace = "    {\n"

@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/entry/reply.rs"
-find = "    } else if !(head.status.is_informational() || forbids_content(head.status)) {\n        head.no_chunking(false);\n    }\n"
-replace = "    }\n"
+find = "    if !(head.status.is_informational() || forbids_content(head.status)) {\n        head.no_chunking(false);\n    }\n"
+replace = ""

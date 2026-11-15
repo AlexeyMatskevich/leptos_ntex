@@ -2139,8 +2139,9 @@ struct HeadFraming {
 ///
 /// The lines are varied for a streamed body alone: the head that is handed
 /// out keeps none of them whatever the size of the body, and the HTTP/1
-/// encoder of ntex 3.12.3 writes them only for a streamed body that it does
-/// not chunk.
+/// encoder of ntex 4.8 writes them only for a streamed body that it does
+/// not chunk. A request of HTTP/1.0 is left out: the version of a request
+/// does not reach `frame`, so it gets the head of HTTP/1.1.
 fn framing_handed_to_ntex(
     producer: HandedOutBy,
     version: Version,
@@ -2172,15 +2173,6 @@ fn left_to_ntex() -> HeadFraming {
     HeadFraming {
         chunked: true,
         closes: false,
-        lines: vec![],
-    }
-}
-
-/// The framing of a head whose body the close of the connection ends.
-fn delimited_by_the_close() -> HeadFraming {
-    HeadFraming {
-        chunked: false,
-        closes: true,
         lines: vec![],
     }
 }
@@ -2318,66 +2310,6 @@ lets_expect! {
                 to keeps_chunks_turned_off { equal(left_to_ntex_with_chunks_turned_off()) }
             }
         }
-        when the_request_is_http_10 {
-            let version = Version::HTTP_10;
-            to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-            when the_head_carries_only_transfer_encoding {
-                let lines = FramingLines::TransferEncoding;
-                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-            }
-            when the_head_carries_only_content_length {
-                let lines = FramingLines::ContentLength;
-                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-            }
-            when the_head_carries_no_framing_line {
-                let lines = FramingLines::Neither;
-                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-            }
-            when the_body_has_a_length {
-                let body = SizeOfTheBody::Sized;
-                to is_left_to_ntex { equal(left_to_ntex()) }
-            }
-            when the_body_is_empty {
-                let body = SizeOfTheBody::Empty;
-                to is_left_to_ntex { equal(left_to_ntex()) }
-            }
-            when there_is_no_body {
-                let body = SizeOfTheBody::None;
-                to is_left_to_ntex { equal(left_to_ntex()) }
-            }
-            when the_status_forbids_content {
-                let status = 204;
-                to is_left_to_ntex { equal(left_to_ntex()) }
-            }
-            when the_application_turned_chunks_off {
-                let chunking = Chunking::TurnedOff;
-                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                when the_head_carries_only_transfer_encoding {
-                    let lines = FramingLines::TransferEncoding;
-                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                }
-                when the_head_carries_only_content_length {
-                    let lines = FramingLines::ContentLength;
-                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                }
-                when the_head_carries_no_framing_line {
-                    let lines = FramingLines::Neither;
-                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                }
-                when the_body_has_a_length {
-                    let body = SizeOfTheBody::Sized;
-                    to keeps_chunks_turned_off { equal(left_to_ntex_with_chunks_turned_off()) }
-                }
-                when the_body_is_empty {
-                    let body = SizeOfTheBody::Empty;
-                    to keeps_chunks_turned_off { equal(left_to_ntex_with_chunks_turned_off()) }
-                }
-                when there_is_no_body {
-                    let body = SizeOfTheBody::None;
-                    to keeps_chunks_turned_off { equal(left_to_ntex_with_chunks_turned_off()) }
-                }
-            }
-        }
         when the_request_is_http_2 {
             let version = Version::HTTP_2;
             to is_left_to_ntex { equal(left_to_ntex()) }
@@ -2468,62 +2400,6 @@ lets_expect! {
                 when there_is_no_body {
                     let body = SizeOfTheBody::None;
                     to keeps_chunks_turned_off { equal(left_to_ntex_with_chunks_turned_off()) }
-                }
-            }
-            when the_request_is_http_10 {
-                let version = Version::HTTP_10;
-                to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                when the_head_carries_only_transfer_encoding {
-                    let lines = FramingLines::TransferEncoding;
-                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                }
-                when the_head_carries_only_content_length {
-                    let lines = FramingLines::ContentLength;
-                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                }
-                when the_head_carries_no_framing_line {
-                    let lines = FramingLines::Neither;
-                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                }
-                when the_body_has_a_length {
-                    let body = SizeOfTheBody::Sized;
-                    to is_left_to_ntex { equal(left_to_ntex()) }
-                }
-                when the_body_is_empty {
-                    let body = SizeOfTheBody::Empty;
-                    to is_left_to_ntex { equal(left_to_ntex()) }
-                }
-                when there_is_no_body {
-                    let body = SizeOfTheBody::None;
-                    to is_left_to_ntex { equal(left_to_ntex()) }
-                }
-                when the_application_turned_chunks_off {
-                    let chunking = Chunking::TurnedOff;
-                    to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                    when the_head_carries_only_transfer_encoding {
-                        let lines = FramingLines::TransferEncoding;
-                        to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                    }
-                    when the_head_carries_only_content_length {
-                        let lines = FramingLines::ContentLength;
-                        to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                    }
-                    when the_head_carries_no_framing_line {
-                        let lines = FramingLines::Neither;
-                        to frames_no_chunks_and_closes_the_connection { equal(delimited_by_the_close()) }
-                    }
-                    when the_body_has_a_length {
-                        let body = SizeOfTheBody::Sized;
-                        to keeps_chunks_turned_off { equal(left_to_ntex_with_chunks_turned_off()) }
-                    }
-                    when the_body_is_empty {
-                        let body = SizeOfTheBody::Empty;
-                        to keeps_chunks_turned_off { equal(left_to_ntex_with_chunks_turned_off()) }
-                    }
-                    when there_is_no_body {
-                        let body = SizeOfTheBody::None;
-                        to keeps_chunks_turned_off { equal(left_to_ntex_with_chunks_turned_off()) }
-                    }
                 }
             }
             when the_request_is_http_2 {
@@ -2627,36 +2503,6 @@ lets_expect! {
                 }
             }
         }
-        when the_request_is_http_10 {
-            let version = Version::HTTP_10;
-            to closes_the_connection_after_a_streamed_body_and_keeps_chunks_on_otherwise {
-                equal(vec![
-                    (200, delimited_by_the_close()),
-                    (302, delimited_by_the_close()),
-                    (500, delimited_by_the_close()),
-                    (101, delimited_by_the_close()),
-                    (103, delimited_by_the_close()),
-                    (204, left_to_ntex()),
-                    (205, left_to_ntex()),
-                    (304, left_to_ntex()),
-                ])
-            }
-            when the_application_turned_chunks_off {
-                let chunking = Chunking::TurnedOff;
-                to closes_the_connection_after_a_streamed_body_and_keeps_chunks_off_otherwise {
-                    equal(vec![
-                        (200, delimited_by_the_close()),
-                        (302, delimited_by_the_close()),
-                        (500, delimited_by_the_close()),
-                        (101, delimited_by_the_close()),
-                        (103, delimited_by_the_close()),
-                        (204, left_to_ntex_with_chunks_turned_off()),
-                        (205, left_to_ntex_with_chunks_turned_off()),
-                        (304, left_to_ntex_with_chunks_turned_off()),
-                    ])
-                }
-            }
-        }
         when it_is_the_response_of_the_service_of_a_server_function {
             let producer = HandedOutBy::Service;
 
@@ -2713,36 +2559,6 @@ lets_expect! {
                             (204, left_to_ntex_with_chunks_turned_off()),
                             (205, left_to_ntex_with_chunks_turned_off()),
                             (304, left_to_ntex_with_chunks_turned_off()),
-                        ])
-                    }
-                }
-            }
-            when the_request_is_http_10 {
-                let version = Version::HTTP_10;
-                to closes_the_connection_after_a_streamed_body {
-                    equal(vec![
-                        (200, delimited_by_the_close()),
-                        (302, delimited_by_the_close()),
-                        (500, delimited_by_the_close()),
-                        (101, delimited_by_the_close()),
-                        (103, delimited_by_the_close()),
-                        (204, delimited_by_the_close()),
-                        (205, delimited_by_the_close()),
-                        (304, delimited_by_the_close()),
-                    ])
-                }
-                when the_application_turned_chunks_off {
-                    let chunking = Chunking::TurnedOff;
-                    to closes_the_connection_after_a_streamed_body {
-                        equal(vec![
-                            (200, delimited_by_the_close()),
-                            (302, delimited_by_the_close()),
-                            (500, delimited_by_the_close()),
-                            (101, delimited_by_the_close()),
-                            (103, delimited_by_the_close()),
-                            (204, delimited_by_the_close()),
-                            (205, delimited_by_the_close()),
-                            (304, delimited_by_the_close()),
                         ])
                     }
                 }

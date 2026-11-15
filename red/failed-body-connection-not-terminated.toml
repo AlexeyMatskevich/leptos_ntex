@@ -2,8 +2,7 @@ about = "Contained no longer terminates the HTTP/1 connection of a reply whose b
 spec = "src/tests/protocol_contract.rs"
 target = "lib"
 fails = [
-    "tests::protocol_contract::expect_response_stream_contract::when_input_fails_after_wire_commit::to_abort_the_original_response",
-    "tests::protocol_contract::expect_streaming_input_in_first_response_poll::when_input_exceeds_limit::to_terminates_the_stream_without_replacing_the_response",
+    "tests::protocol_contract::expect_a_streamed_response_to_http_10_over_tcp::when_its_body_fails::to_is_aborted_by_the_server",
 ]
 
 [[edit]]

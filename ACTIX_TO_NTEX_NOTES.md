@@ -375,7 +375,8 @@ representations, including their captured headers, and must not contain
 request-specific private data or nonce values.
 
 Response-body I/O errors preserve their original error and terminate an HTTP/1
-connection before ntex's error handler can serialize a second HTTP response.
+connection, so the client sees a reset and not the orderly close with which
+ntex 4.8 also ends a whole body that the close of the connection delimits.
 HTTP/2 retains ntex's native stream-error handling.
 Remove this containment and extra WS checks
 only after supported dependency versions satisfy the corresponding wire and
