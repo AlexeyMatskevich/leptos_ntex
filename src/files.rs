@@ -764,16 +764,16 @@ pub(crate) fn serve(
 /// The field names `GET, HEAD`, first, when a `GET` request to the path would
 /// find a file of the site, and the methods of each page among the routes of
 /// `leptos_routes_service*`, [`LeptosRoutes`](crate::LeptosRoutes) and
-/// [`register_leptos_routes`](crate::register_leptos_routes) that the router
-/// of the `App` tried for the request, a path pattern of it matching the
-/// path of the request, and that did not take the request by its method; it
+/// [`register_leptos_routes`](crate::register_leptos_routes) that a router
+/// of ntex asked about the request, a path pattern of it matching the path
+/// of the request, and that did not take the request by its method; it
 /// names each method once.
 ///
 /// A route that the application registers with `App::route` after this
 /// route receives a request whose method is neither `GET` nor `HEAD`, at a
 /// path that this route takes, only when the router of the `App` tries it
 /// before this route, in the order in which `Tree::insert_path` of
-/// ntex-router 1.1.0 places their patterns. With this route at `/{tail}*`,
+/// ntex-router 2.3.0 places their patterns. With this route at `/{tail}*`,
 /// a route that the application registers with `App::route` after it at
 /// `/{tail}*` receives no such request.
 ///

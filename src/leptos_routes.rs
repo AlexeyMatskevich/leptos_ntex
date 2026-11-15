@@ -35,6 +35,21 @@ use crate::static_routes::handle_static_route;
 /// route `/files/*rest`, when that path is not `/` and no listing of the
 /// same call, excluded or not, has it as its path.
 ///
+/// The route of a listing takes the methods of the listing, `HEAD` with
+/// `GET`. A request of another method that no other service takes goes to
+/// the default service of the router that holds these routes: the `App` for
+/// routes registered on the `App` or on a `ServiceConfig` of
+/// `App::configure`, the scope for routes registered in a scope. An `App` or
+/// a scope of ntex 4.8.0 without a default service answers it with an empty
+/// `404`, and the scope does not hand it to the default service of the
+/// `App`. [`file_and_error_handler`](crate::file_and_error_handler) there
+/// answers as the section "Methods" of
+/// [`file_and_error_handler_with_context`](crate::file_and_error_handler_with_context)
+/// says, with these methods in the `Allow` field of its `405`, and the example
+/// of [`leptos_routes_service`] gives it to a scope. To a request that a route
+/// which the application registers itself does not take by its method, it
+/// answers as it would without that route.
+///
 /// The route of a listing whose mode is `SsrMode::Static` reads
 /// `LeptosOptions`, and answers without them, as described for
 /// [`file_and_error_handler`](crate::file_and_error_handler).
@@ -189,16 +204,22 @@ where
 /// The routes that [`LeptosRoutes::leptos_routes`] registers, as one
 /// service that the application registers with the `service` method of an
 /// `App`, a `ServiceConfig` or a scope, before or after their first service.
+/// Here the scope has `file_and_error_handler` as its default service:
 ///
 /// ```no_run
-/// use leptos::prelude::*;
-/// use leptos_ntex_unofficial::{generate_route_list, leptos_routes_service};
+/// use leptos::{config::LeptosOptions, prelude::*};
+/// use leptos_ntex_unofficial::{file_and_error_handler, generate_route_list, leptos_routes_service};
 /// use ntex::web::{self, App};
 ///
 /// # fn app() -> impl IntoView { "" }
+/// # fn shell(_: LeptosOptions) -> impl IntoView { app() }
 /// # fn run() {
 /// let routes = generate_route_list(app);
-/// let _ = App::default().service(web::scope("/app").service(leptos_routes_service(routes, app)));
+/// let _ = App::default().service(
+///     web::scope("/app")
+///         .service(leptos_routes_service(routes, app))
+///         .default_service(file_and_error_handler(shell)),
+/// );
 /// # }
 /// ```
 ///
@@ -351,7 +372,9 @@ fn registration<R>(register: impl FnOnce() -> R) -> R {
 /// Convenience function that calls [`LeptosRoutes::leptos_routes`] on a
 /// configuration object, for use from inside an [`App::configure`] closure.
 /// It hides the verbose `App<St, In, Out, M, F>` bounds, so this is the
-/// registration path most applications should copy.
+/// registration path most applications should copy. In `Scope::configure`,
+/// the scope holds the routes in the sense of the rustdoc of
+/// [`LeptosRoutes`].
 ///
 /// ```no_run
 /// use leptos::prelude::*;

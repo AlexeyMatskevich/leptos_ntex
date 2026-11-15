@@ -730,8 +730,9 @@ impl ntex::web::guard::Guard for ReadAsWritten {
 
 /// The methods that the guards of the resources of [`Unlisted::ToFallback`]
 /// that did not take a request added to its extensions: the methods of each
-/// such guard that a router of ntex asked about the request, in the order in
-/// which it asked them.
+/// such guard, once for each time that a router of ntex asked it about the
+/// request, in the order in which it asked. A router of ntex may ask one
+/// guard about one request more than once.
 struct Passed(Vec<Method>);
 
 /// The methods of the [`Passed`] in the extensions of `req`, in their

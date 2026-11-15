@@ -129,15 +129,24 @@ safe file hit from `site_root`, to which it renders the Leptos shell with
 `404 Not Found`, and to which it answers otherwise.
 
 The documentation of `file_and_error_handler` names the methods that its
-route takes. In ntex 3.12.3, a request that no service of an `App` takes, or
-that a scope of it, at any depth, without a `default_service` of its own
-takes by its path while no service of the scope takes it, goes to the
-`default_service` of the `App` (`AppRouting::call`, `Scope::register`,
-`ScopeRouter::call`), and an `App` without one answers it with an empty `404`
-without reading its body. A scope with a `default_service` of its own hands
-such a request to that service, and a resource that takes a request by its
+route takes. In ntex 4.8.0, a request that no service of an `App` takes goes
+to the `default_service` of the `App`, and an `App` without one answers it
+with an empty `404` (`AppFactory::new`, `WebServiceRouter::call`). A scope
+that takes a request by its path while no service of the scope takes it
+hands it to the `default_service` of the scope; a scope without one answers
+it with an empty `404` and does not hand it to the `default_service` of the
+`App` (`ScopeServices::register`). A resource that takes a request by its
 path and has no route for its method answers it as the documentation of
 `Resource::default_service` says.
+
+The rustdoc of `LeptosRoutes` gives which service answers a request of a
+method that a listing does not take. Give a scope that holds the routes
+`.default_service(file_and_error_handler(shell))`: without it, `PUT /app/page`
+to a page of `GET` in the scope `/app` gets an empty `404`, as `PUT /page` to
+such a page on an `App` without a `default_service` does; with it,
+`405 Method Not Allowed` with `Allow: GET, HEAD`. Either way, `PUT /app/x` to
+a route of `GET` that the application registers itself at `/x` in that scope
+gets an empty `404` when no page and no file of the site is at `/app/x`.
 
 The `Compress` middleware of ntex 3.12.3 does not encode a response that has a
 `Content-Encoding` field, and to a response that it encodes it adds

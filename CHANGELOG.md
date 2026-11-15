@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     routes with `.service(leptos_routes_service(paths, app_fn))`.
   - `extract_with_err` is removed; `extract` takes `T: FromRequest<()>`, and
     `extract_with_state(&state)` takes `T: FromRequest<St>`.
+  - Give a scope that holds the routes
+    `.default_service(file_and_error_handler(shell))`: a scope without a
+    `default_service` answers a request that none of its services takes with
+    an empty `404`, as an `App` without one does, and no longer hands it to
+    the `default_service` of the `App`, as the rustdoc of `LeptosRoutes`
+    says. With 0.8.0, `PUT /app/page` to a page of `GET` registered in the
+    scope `/app` went to the `default_service` of the `App`.
 - Return `Pin<Box<dyn Future<Output = HttpResponse>>>`, which is not `Send`,
   from `handle_response_inner`: code that requires `Send` of the future, such
   as `tokio::spawn`, no longer compiles. With 0.8.0 the future had a `Send`
@@ -278,9 +285,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answers a request of another method, and the rustdoc of
   `LeptosServerFnConfig::payload_limit` what it does with the body of an
   HTTP/1 request that nothing reads. Such a request no longer passes the
-  route by; the section "Recommended ntex wiring" of the README says what
-  the `default_service` of an `App` of ntex 3.12.3 does with a request that
-  it receives. With the route of `file_and_error_handler*` registered at
+  route by. With the route of `file_and_error_handler*` registered at
   `/{tail}*`, a route that
   the application registers with `App::route` after it receives a request
   whose method is neither `GET` nor `HEAD` only as the section "Methods"
@@ -1017,8 +1022,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the served directory without a trailing `/`: `/pkg` or `/pkg?x=1` with the
   `site_pkg_dir` `pkg`, `/pkg`, `pkg/` or `/pkg/`, and `/a/pkg` or
   `/a/pkg?x=1` with `a/pkg`. In 0.8.0 no route of the scope answered such a
-  request, which ntex 3.12.3 then sent on as the section "Recommended ntex
-  wiring" of the README says. The section "Methods other than `GET` and
+  request, which ntex 3.12.3 then sent on to the `default_service` of the
+  `App`. The section "Methods other than `GET` and
   `HEAD`" of the rustdoc of `site_pkg_dir_service` gives the routes of the
   scope and how they answer.
 - Answer a request whose head has the upgrade flag that

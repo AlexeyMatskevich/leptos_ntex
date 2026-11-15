@@ -31,14 +31,21 @@
 //! service of the application, and reads the response that follows on the
 //! same connection.
 //!
-//! The third table registers a route of ntex for `GET` by each method of
-//! ntex that registers a route and asks it for `PUT`.
+//! The third table registers a route of ntex for `GET` in each form of
+//! registration of ntex, asks it for `PUT`, and records the `Allow` field of
+//! the answer.
 //!
 //! The fourth table mounts with `App::route`, beside the default service
 //! that answers [`DEFAULT`], the route of each builder of [`builder_route`]
 //! for each variant of `leptos_router::Method`. [`builder_names`] takes the
 //! builders from the names of the class `ApplicationRoute` of the public
 //! surface, less those of [`NOT_BUILDERS`].
+//!
+//! The fifth table registers the routes of `leptos_routes_service` and
+//! `site_pkg_dir_service` in each place of [`Mount`], with a route of the
+//! application for `GET` in the same place, beside each default service of
+//! the application of [`ApplicationDefault`], and asks each kind of path
+//! with a method that its route takes and with one that it does not.
 
 use crate::entry::{Bound, Methods, Refusal, Reply, Unlisted};
 use crate::tests::support;
@@ -734,8 +741,18 @@ fn the_default_service_of_the_application() -> Vec<OnTheConnection> {
     ]
 }
 
-/// The type whose method `route` registers the route of
-/// [`ntex_route_answers`].
+/// The status of the default service that the application gives a scope or
+/// a resource.
+const INNER_DEFAULT: u16 = 298;
+
+/// The default service that answers [`INNER_DEFAULT`].
+fn inner_default() -> ntex::web::Route<()> {
+    ntex::web::to(|| async {
+        HttpResponse::builder(StatusCode::from_u16(INNER_DEFAULT).unwrap()).build()
+    })
+}
+
+/// How the application registers the route of [`ntex_route_answers`].
 #[derive(Clone, Copy, Debug)]
 enum RegisteredBy {
     /// `App::route`.
@@ -744,15 +761,27 @@ enum RegisteredBy {
     ServiceConfig,
     /// `Scope::route`, in the scope `/scope` registered with `App::service`.
     Scope,
+    /// `Scope::route`, in the scope `/scope` whose default service answers
+    /// [`INNER_DEFAULT`].
+    ScopeWithADefaultService,
     /// `Resource::route`, in a resource registered with `App::service`.
     Resource,
+    /// `Resource::route`, in a resource registered with `Scope::service` in
+    /// the scope `/scope`.
+    ResourceInAScope,
+    /// `Resource::route`, in a resource whose default service answers
+    /// [`INNER_DEFAULT`].
+    ResourceWithADefaultService,
+    /// `web::service` with the method `GET`, in place of a route.
+    Service,
 }
 
 /// The statuses of the answers to a `GET` and to a `PUT` to
-/// `/scope/guarded` from an application whose default service answers
-/// [`DEFAULT`] and which registers there, by `registered_by`, the route
-/// `ntex::web::get()` that answers `200`.
-async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16) {
+/// `/scope/guarded`, and the `Allow` field of the answer to the `PUT`, from
+/// an application whose default service answers [`DEFAULT`] and which
+/// registers there, as `registered_by` says, the route `ntex::web::get()`
+/// that answers `200`.
+async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16, Option<String>) {
     let get = || ntex::web::get().to(|| async { HttpResponse::Ok().build() });
     let app = App::new();
     let app = match registered_by {
@@ -761,22 +790,242 @@ async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16) {
             cfg.route("/scope/guarded", get());
         }),
         RegisteredBy::Scope => app.service(ntex::web::scope("/scope").route("/guarded", get())),
+        RegisteredBy::ScopeWithADefaultService => app.service(
+            ntex::web::scope("/scope")
+                .route("/guarded", get())
+                .default_service(inner_default()),
+        ),
         RegisteredBy::Resource => app.service(ntex::web::resource("/scope/guarded").route(get())),
+        RegisteredBy::ResourceInAScope => app.service(
+            ntex::web::scope("/scope").service(ntex::web::resource("/guarded").route(get())),
+        ),
+        RegisteredBy::ResourceWithADefaultService => app.service(
+            ntex::web::resource("/scope/guarded")
+                .route(get())
+                .default_service(inner_default()),
+        ),
+        RegisteredBy::Service => app.service(
+            ntex::web::service("/scope/guarded")
+                .method(Method::GET)
+                .build(ntex::web::to(|| async { HttpResponse::Ok().build() })),
+        ),
     };
     let app = test::init_service(app.default_service(ntex::web::to(|| async {
         HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
     })))
     .await;
-    let mut statuses = Vec::new();
+    let mut answers = Vec::new();
     for method in [Method::GET, Method::PUT] {
         let request = test::TestRequest::with_uri("/scope/guarded")
             .method(method)
             .to_request();
         let response = test::call_service(&app, request).await;
-        statuses.push(response.status().as_u16());
+        let allow = response
+            .headers()
+            .get(ntex::http::header::ALLOW)
+            .map(|value| value.to_str().unwrap().to_owned());
+        answers.push((response.status().as_u16(), allow));
         let _ = test::read_body(response).await;
     }
-    (statuses[0], statuses[1])
+    (answers[0].0, answers[1].0, answers[1].1.clone())
+}
+
+/// Where the application of [`mounted_answers`] registers the routes of the
+/// adapter: those of `leptos_routes_service` and `site_pkg_dir_service`.
+#[derive(Clone, Copy, Debug)]
+enum Mount {
+    /// `LeptosRoutes` and `App::service`.
+    App,
+    /// `LeptosRoutes` and `ServiceConfig::service`, in `App::configure`.
+    ServiceConfig,
+    /// `Scope::service`, in the scope `/app` without a default service.
+    Scope,
+    /// The scope `/app` whose default service is `file_and_error_handler`.
+    ScopeWithTheFileFallback,
+    /// The scope `/app` whose default service answers [`INNER_DEFAULT`].
+    ScopeWithADefaultOfItsOwn,
+    /// `register_leptos_routes` and `ServiceConfig::service`, in
+    /// `Scope::configure` of the scope `/app` whose default service is
+    /// `file_and_error_handler`.
+    ScopeConfiguredWithTheFileFallback,
+}
+
+/// The default service of the application of [`mounted_answers`].
+#[derive(Clone, Copy, Debug)]
+enum ApplicationDefault {
+    /// None: ntex answers what reaches it.
+    OfNtex,
+    /// `file_and_error_handler`.
+    FileAndErrorHandler,
+    /// One that answers [`DEFAULT`].
+    OfItsOwn,
+}
+
+/// The requests of [`mounted_answers`]: the name, the method, the path, and
+/// whether the path is below the prefix of the routes of the adapter.
+const MOUNTED_REQUESTS: [(&str, &str, &str, bool); 11] = [
+    ("GET the page", "GET", "/page", true),
+    ("PUT the page", "PUT", "/page", true),
+    ("POST the function", "POST", "/api/no_layers", true),
+    ("PUT the function", "PUT", "/api/no_layers", true),
+    ("GET the package file", "GET", "/pkg/app.js", true),
+    ("PUT the package file", "PUT", "/pkg/app.js", true),
+    ("GET a path without a route", "GET", "/missing", true),
+    ("PUT a path without a route", "PUT", "/missing", true),
+    ("GET the route of the application", "GET", "/own", true),
+    ("PUT the route of the application", "PUT", "/own", true),
+    ("GET a path outside the prefix", "GET", "/outside", false),
+];
+
+/// What a client receives: the status, the `Allow` field, and whether the
+/// body is not empty.
+type Seen = (u16, Option<&'static str>, bool);
+
+/// An answer of [`mounted_answers`]: the name of its request and what a
+/// client receives.
+type Mounted = (&'static str, u16, Option<String>, bool);
+
+/// The answer of ntex where no service takes the request.
+const EMPTY_404: Seen = (404, None, false);
+/// The shell of `file_and_error_handler`.
+const SHELL_404: Seen = (404, None, true);
+/// The `405` of `file_and_error_handler` for the page of `GET`.
+const PAGE_405: Seen = (405, Some("GET, HEAD"), false);
+/// The default service of the application that answers [`DEFAULT`].
+const OF_THE_APPLICATION: Seen = (418, None, false);
+/// The default service of the scope that answers [`INNER_DEFAULT`].
+const OF_THE_SCOPE: Seen = (298, None, false);
+
+/// The answers of [`mounted_answers`] to the requests of
+/// [`MOUNTED_REQUESTS`], in their order: the page to `GET`, the server
+/// function to `POST` and its `405` with a message to `PUT`, the package
+/// file to `GET` and its `405` to `PUT`, `page`, `missing_get` and
+/// `missing_put`, the route of the application to `GET`, `missing_put` to a
+/// `PUT` to that route, and `outside`.
+fn mounted(page: Seen, missing_get: Seen, missing_put: Seen, outside: Seen) -> Vec<Mounted> {
+    let seen = [
+        (200, None, true),
+        page,
+        (200, None, true),
+        (405, Some("POST"), true),
+        (200, None, true),
+        (405, Some("GET, HEAD"), false),
+        missing_get,
+        missing_put,
+        (200, None, true),
+        missing_put,
+        outside,
+    ];
+    MOUNTED_REQUESTS
+        .iter()
+        .zip(seen)
+        .map(|((name, ..), (status, allow, body))| (*name, status, allow.map(str::to_owned), body))
+        .collect()
+}
+
+/// The shell of `file_and_error_handler` in [`mounted_answers`].
+fn shell(_: LeptosOptions) -> impl leptos::IntoView {
+    "shell"
+}
+
+/// What a client receives for each request of [`MOUNTED_REQUESTS`], with
+/// the prefix `/app` before a path below the prefix of a scope, from an
+/// application whose configuration holds `LeptosOptions`, whose default
+/// service is that of `default`, and which registers, as `mount` says, the
+/// routes of `leptos_routes_service` for a listing of `GET` at `/page`,
+/// which include the route of the server function at `/api/no_layers` for
+/// `POST`, `site_pkg_dir_service` for the directory `pkg`, whose site holds
+/// `pkg/app.js`, and a route of its own for `GET` at `/own`.
+async fn mounted_answers(mount: Mount, default: ApplicationDefault) -> Vec<Mounted> {
+    let root = crate::tests::support::root::TempRoot::new("method_ownership_mounted");
+    std::fs::create_dir(root.join("pkg")).unwrap();
+    std::fs::write(root.join("pkg/app.js"), "console.log(1);").unwrap();
+    let options = LeptosOptions::builder()
+        .output_name("method_ownership")
+        .site_root(root.to_string_lossy().into_owned())
+        .site_pkg_dir("pkg")
+        .build();
+    let listings = || {
+        vec![NtexRouteListing::new(
+            "/page".to_owned(),
+            SsrMode::Async,
+            [Listed::Get],
+            Vec::new(),
+        )]
+    };
+    let package = || crate::site_pkg_dir_service::<(), ()>(&options);
+    let own = || ntex::web::get().to(|| async { HttpResponse::Ok().body("own") });
+    let scope = || {
+        ntex::web::scope("/app")
+            .service(crate::leptos_routes_service(listings(), page))
+            .service(package())
+            .route("/own", own())
+    };
+    let app = App::new().with_config(ntex::web::WebAppConfig::new().set_value(options.clone()));
+    let app = match mount {
+        Mount::App => app
+            .leptos_routes(listings(), page)
+            .service(package())
+            .route("/own", own()),
+        Mount::ServiceConfig => app.configure(|cfg| {
+            cfg.leptos_routes(listings(), page);
+            cfg.service(package());
+            cfg.route("/own", own());
+        }),
+        Mount::Scope => app.service(scope()),
+        Mount::ScopeWithTheFileFallback => {
+            app.service(scope().default_service(crate::file_and_error_handler(shell)))
+        }
+        Mount::ScopeWithADefaultOfItsOwn => app.service(scope().default_service(inner_default())),
+        Mount::ScopeConfiguredWithTheFileFallback => app.service(
+            ntex::web::scope("/app")
+                .configure(|cfg| {
+                    crate::register_leptos_routes(cfg, listings(), page);
+                    cfg.service(package());
+                    cfg.route("/own", own());
+                })
+                .default_service(crate::file_and_error_handler(shell)),
+        ),
+    };
+    let app = match default {
+        ApplicationDefault::OfNtex => app,
+        ApplicationDefault::FileAndErrorHandler => {
+            app.default_service(crate::file_and_error_handler(shell))
+        }
+        ApplicationDefault::OfItsOwn => app.default_service(ntex::web::to(|| async {
+            HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
+        })),
+    };
+    let app = test::init_service(app).await;
+    let prefix = match mount {
+        Mount::App | Mount::ServiceConfig => "",
+        Mount::Scope
+        | Mount::ScopeWithTheFileFallback
+        | Mount::ScopeWithADefaultOfItsOwn
+        | Mount::ScopeConfiguredWithTheFileFallback => "/app",
+    };
+    let mut answers = Vec::new();
+    for (name, method, path, below) in MOUNTED_REQUESTS {
+        let uri = if below {
+            format!("{prefix}{path}")
+        } else {
+            path.to_owned()
+        };
+        let request = test::TestRequest::with_uri(&uri)
+            .method(Method::from_bytes(method.as_bytes()).unwrap())
+            .header(ntex::http::header::ACCEPT, "application/json")
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        let status = response.status().as_u16();
+        let allow = response
+            .headers()
+            .get(ntex::http::header::ALLOW)
+            .map(|value| value.to_str().unwrap().to_owned());
+        let body = test::read_body(response).await;
+        answers.push((name, status, allow, !body.is_empty()));
+    }
+    drop(root);
+    answers
 }
 
 /// The names of the class `ApplicationRoute` of the public surface that the
@@ -1538,23 +1787,42 @@ lets_expect! {
     // `entry::resource` relies on the guards of a route deciding whether
     // `Resource::route` takes a request inside the resource, and the routes
     // that an application registers with `App::route` rely on them deciding
-    // whether the resource takes it.
+    // whether the resource takes it. The table also records which answer of
+    // ntex to a method that no route takes carries an `Allow` field.
     expect(support::runtime::run(move || ntex_route_answers(registered_by))) as a_put_to_a_route_of_ntex_for_get {
         when the_route_is_registered_by_app_route {
             let registered_by = RegisteredBy::App;
-            to passes_its_resource_by { equal((200, 418)) }
+            to passes_its_resource_by { equal((200, 418, None)) }
         }
         when the_route_is_registered_by_service_config_route {
             let registered_by = RegisteredBy::ServiceConfig;
-            to passes_its_resource_by { equal((200, 418)) }
+            to passes_its_resource_by { equal((200, 418, None)) }
         }
+        // The scope answers with its own `404`, and not with the default
+        // service of the application.
         when the_route_is_registered_by_scope_route {
             let registered_by = RegisteredBy::Scope;
-            to passes_its_resource_by { equal((200, 418)) }
+            to passes_its_resource_by { equal((200, 404, None)) }
+        }
+        when the_route_is_registered_by_scope_route_in_a_scope_with_a_default_service {
+            let registered_by = RegisteredBy::ScopeWithADefaultService;
+            to passes_its_resource_by { equal((200, 298, None)) }
         }
         when the_route_is_registered_by_resource_route {
             let registered_by = RegisteredBy::Resource;
-            to is_answered_405_by_its_resource { equal((200, 405)) }
+            to is_answered_405_by_its_resource { equal((200, 405, None)) }
+        }
+        when the_route_is_registered_by_resource_route_in_a_scope {
+            let registered_by = RegisteredBy::ResourceInAScope;
+            to is_answered_405_by_its_resource { equal((200, 405, None)) }
+        }
+        when the_route_is_registered_by_resource_route_in_a_resource_with_a_default_service {
+            let registered_by = RegisteredBy::ResourceWithADefaultService;
+            to is_answered_by_the_default_service_of_its_resource { equal((200, 298, None)) }
+        }
+        when the_route_is_registered_by_web_service_with_its_method {
+            let registered_by = RegisteredBy::Service;
+            to is_answered_405_that_allows_it_by_the_service { equal((200, 405, Some("GET".to_owned()))) }
         }
     }
 
@@ -1585,6 +1853,87 @@ lets_expect! {
             let listed = Listed::Patch;
             to is_the_route_for_patch_and_the_default_service_otherwise {
                 each_equal(vec![("GET", 418), ("HEAD", 418), ("POST", 418), ("PUT", 418), ("DELETE", 418), ("PATCH", 200), ("OPTIONS", 418), ("PURGE", 418)])
+            }
+        }
+    }
+
+    // The default service of the application answers in each scope only
+    // the request to a path outside the prefix of the scope.
+    expect(support::runtime::run(move || mounted_answers(mount, default))) as the_answer_to_each_request_by_where_the_routes_of_the_adapter_are_registered {
+        let mount = Mount::App;
+        let default = ApplicationDefault::OfNtex;
+        to is_the_404_of_ntex_where_no_route_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, EMPTY_404)) }
+        when the_application_has_the_file_fallback_as_its_default_service {
+            let default = ApplicationDefault::FileAndErrorHandler;
+            to is_the_file_fallback_where_no_route_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, SHELL_404)) }
+        }
+        when the_application_has_a_default_service_of_its_own {
+            let default = ApplicationDefault::OfItsOwn;
+            to is_that_default_service_where_no_route_takes_the_request { equal(mounted(OF_THE_APPLICATION, OF_THE_APPLICATION, OF_THE_APPLICATION, OF_THE_APPLICATION)) }
+        }
+
+        when the_routes_are_registered_on_a_service_config {
+            let mount = Mount::ServiceConfig;
+            to is_the_404_of_ntex_where_no_route_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, EMPTY_404)) }
+            when the_application_has_the_file_fallback_as_its_default_service {
+                let default = ApplicationDefault::FileAndErrorHandler;
+                to is_the_file_fallback_where_no_route_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, SHELL_404)) }
+            }
+            when the_application_has_a_default_service_of_its_own {
+                let default = ApplicationDefault::OfItsOwn;
+                to is_that_default_service_where_no_route_takes_the_request { equal(mounted(OF_THE_APPLICATION, OF_THE_APPLICATION, OF_THE_APPLICATION, OF_THE_APPLICATION)) }
+            }
+        }
+
+        when the_routes_are_registered_in_a_scope_without_a_default_service {
+            let mount = Mount::Scope;
+            to is_the_404_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, EMPTY_404)) }
+            when the_application_has_the_file_fallback_as_its_default_service {
+                let default = ApplicationDefault::FileAndErrorHandler;
+                to is_the_404_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, SHELL_404)) }
+            }
+            when the_application_has_a_default_service_of_its_own {
+                let default = ApplicationDefault::OfItsOwn;
+                to is_the_404_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(EMPTY_404, EMPTY_404, EMPTY_404, OF_THE_APPLICATION)) }
+            }
+        }
+
+        when the_routes_are_registered_in_a_scope_whose_default_service_is_the_file_fallback {
+            let mount = Mount::ScopeWithTheFileFallback;
+            to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, EMPTY_404)) }
+            when the_application_has_the_file_fallback_as_its_default_service {
+                let default = ApplicationDefault::FileAndErrorHandler;
+                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, SHELL_404)) }
+            }
+            when the_application_has_a_default_service_of_its_own {
+                let default = ApplicationDefault::OfItsOwn;
+                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, OF_THE_APPLICATION)) }
+            }
+        }
+
+        when the_routes_are_registered_by_register_leptos_routes_in_a_scope_whose_default_service_is_the_file_fallback {
+            let mount = Mount::ScopeConfiguredWithTheFileFallback;
+            to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, EMPTY_404)) }
+            when the_application_has_the_file_fallback_as_its_default_service {
+                let default = ApplicationDefault::FileAndErrorHandler;
+                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, SHELL_404)) }
+            }
+            when the_application_has_a_default_service_of_its_own {
+                let default = ApplicationDefault::OfItsOwn;
+                to is_the_file_fallback_where_no_route_of_the_scope_takes_the_request { equal(mounted(PAGE_405, SHELL_404, EMPTY_404, OF_THE_APPLICATION)) }
+            }
+        }
+
+        when the_routes_are_registered_in_a_scope_with_a_default_service_of_its_own {
+            let mount = Mount::ScopeWithADefaultOfItsOwn;
+            to is_the_default_service_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, EMPTY_404)) }
+            when the_application_has_the_file_fallback_as_its_default_service {
+                let default = ApplicationDefault::FileAndErrorHandler;
+                to is_the_default_service_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, SHELL_404)) }
+            }
+            when the_application_has_a_default_service_of_its_own {
+                let default = ApplicationDefault::OfItsOwn;
+                to is_the_default_service_of_the_scope_where_no_route_of_the_scope_takes_the_request { equal(mounted(OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_SCOPE, OF_THE_APPLICATION)) }
             }
         }
     }
