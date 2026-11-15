@@ -26,11 +26,13 @@ mod synthetic;
 pub use config::{
     DEFAULT_PAYLOAD_LIMIT, DEFAULT_WS_CHANNEL_BUFFER, LeptosServerFnConfig, PanicResponse,
 };
-pub use extract::extract;
+pub use extract::{extract, extract_with_state};
 pub use files::{
     file_and_error_handler, file_and_error_handler_with_context, site_pkg_dir_service,
 };
-pub use leptos_routes::{LeptosRoutes, register_leptos_routes};
+pub use leptos_routes::{
+    LeptosRoutes, leptos_routes_service, leptos_routes_service_with_context, register_leptos_routes,
+};
 pub use render::{
     handle_response_inner, render_app_async, render_app_async_with_context, render_app_to_stream,
     render_app_to_stream_in_order, render_app_to_stream_in_order_with_context,

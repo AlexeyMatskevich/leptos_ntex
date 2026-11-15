@@ -332,14 +332,14 @@ enum Routes {
 }
 
 /// A route of `methods` that answers [`ROUTE`].
-fn answering(methods: Methods) -> Bound<()> {
+fn answering(methods: Methods) -> Bound<(), ()> {
     crate::entry::plain_route(methods, |_, ()| async move {
         Reply::refused(Refusal::NotAcceptable, None)
     })
 }
 
 /// A route of `methods` that answers [`ANY_ROUTE`].
-fn answering_any(methods: Methods) -> Bound<()> {
+fn answering_any(methods: Methods) -> Bound<(), ()> {
     crate::entry::plain_route(methods, |_, ()| async move {
         Reply::refused(Refusal::NotFound, None)
     })
@@ -507,7 +507,7 @@ async fn package_answers(path: &'static str) -> Vec<(&'static str, u16, Option<S
             .default_service(ntex::web::to(|| async {
                 HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
             }))
-            .service(crate::site_pkg_dir_service::<()>(
+            .service(crate::site_pkg_dir_service::<(), ()>(
                 &LeptosOptions::builder()
                     .output_name("method_ownership")
                     .site_root(root.to_string_lossy().into_owned())
@@ -605,7 +605,7 @@ async fn on_one_connection(
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("app.js"), "console.log(1);").unwrap();
     let app = App::new()
-        .service(crate::site_pkg_dir_service::<()>(
+        .service(crate::site_pkg_dir_service::<(), ()>(
             &LeptosOptions::builder()
                 .output_name("method_ownership")
                 .site_root(root.to_string_lossy().into_owned())
@@ -781,10 +781,12 @@ async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16) {
 
 /// The names of the class `ApplicationRoute` of the public surface that the
 /// fourth table leaves out.
-const NOT_BUILDERS: [&str; 7] = [
+const NOT_BUILDERS: [&str; 9] = [
     // Their routes are for the methods of listings.
     "LeptosRoutes",
     "register_leptos_routes",
+    "leptos_routes_service",
+    "leptos_routes_service_with_context",
     // They take no `leptos_router::Method`.
     "file_and_error_handler",
     "file_and_error_handler_with_context",

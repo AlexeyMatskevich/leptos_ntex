@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/server_fn/handlers.rs"
-find = "pub fn handle_server_fns<St>() -> Route<St>\n"
-replace = "#[tracing::instrument(level = \"trace\", fields(error), skip_all)]\npub fn handle_server_fns<St>() -> Route<St>\n"
+find = "pub fn handle_server_fns<St, In>() -> Route<St, In>\n"
+replace = "#[tracing::instrument(level = \"trace\", fields(error), skip_all)]\npub fn handle_server_fns<St, In>() -> Route<St, In>\n"

@@ -5,13 +5,13 @@
 //!
 //! [`routes`] takes the routes from the names of the class
 //! `ApplicationRoute` of the public surface: each listing of a mode of
-//! [`MODES`] for each method of [`LISTED`] by `LeptosRoutes` on the `App`
-//! and by `register_leptos_routes`, the route of each `render_app_*`
-//! builder for each method of [`LISTED`], a handler of the application
-//! that calls `handle_response_inner`, and the route of each
-//! `file_and_error_handler*` at a path without a file. Each is mounted at
-//! `<its prefix>/{tail}*` in one application, whose pages render
-//! [`Located`]. A request of a method asks each route that takes that
+//! [`MODES`] for each method of [`LISTED`] by `LeptosRoutes` on the `App`,
+//! by `register_leptos_routes` and by each `leptos_routes_service*`, the
+//! route of each `render_app_*` builder for each method of [`LISTED`], a
+//! handler of the application that calls `handle_response_inner`, and the
+//! route of each `file_and_error_handler*` at a path without a file. Each
+//! is mounted at `<its prefix>/{tail}*` in one application, whose pages
+//! render [`Located`]. A request of a method asks each route that takes that
 //! method, by [`Mounted::takes`], for its prefix followed by the rest of a
 //! path, on each stand of [`Stand::ALL`]. The last table asks
 //! `PageUrl::of` for the URL of a request target.
@@ -121,6 +121,9 @@ enum Renders {
     OnTheApp(SsrMode, Listed),
     /// A listing of `mode` for the method by `register_leptos_routes`.
     Registered(SsrMode, Listed),
+    /// A listing of `mode` for the method by `leptos_routes_service` or,
+    /// with `true`, by `leptos_routes_service_with_context`.
+    Service(SsrMode, Listed, bool),
     /// The route of the builder `name` of the public surface for the
     /// method. `render_app_to_stream_with_context_and_replace_blocks` is
     /// called with `replace_blocks` set.
@@ -165,6 +168,7 @@ impl Mounted {
         match &self.renders {
             Renders::OnTheApp(_, listed)
             | Renders::Registered(_, listed)
+            | Renders::Service(_, listed, _)
             | Renders::Builder(_, listed) => match listed {
                 Listed::Get => &["GET", "HEAD"],
                 Listed::Post => &["POST"],
@@ -212,6 +216,18 @@ fn routes() -> Vec<Mounted> {
                     renders: Renders::Registered(mode.clone(), listed),
                 })
             })),
+            "leptos_routes_service" | "leptos_routes_service_with_context" => {
+                routes.extend(MODES.iter().flat_map(|mode| {
+                    LISTED.map(|listed| Mounted {
+                        prefix: format!("/{name}-{}-{}", mode_name(mode), listed_name(listed)),
+                        renders: Renders::Service(
+                            mode.clone(),
+                            listed,
+                            *name == "leptos_routes_service_with_context",
+                        ),
+                    })
+                }))
+            }
             "render_app_to_stream"
             | "render_app_to_stream_in_order"
             | "render_app_async"
@@ -299,10 +315,27 @@ fn configure(cfg: &mut ServiceConfig, routes: &[Mounted]) {
         })
         .collect();
     crate::register_leptos_routes(cfg, registered, LocatedApp);
+    let served = |with_context: bool| {
+        routes
+            .iter()
+            .filter_map(|mounted| match &mounted.renders {
+                Renders::Service(mode, listed, context) if *context == with_context => {
+                    Some(listing(&mounted.prefix, mode, *listed))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    cfg.service(crate::leptos_routes_service(served(false), LocatedApp));
+    cfg.service(crate::leptos_routes_service_with_context(
+        served(true),
+        || {},
+        LocatedApp,
+    ));
     for mounted in routes {
         let pattern = format!("{}/{{tail}}*", mounted.prefix);
         match &mounted.renders {
-            Renders::OnTheApp(..) | Renders::Registered(..) => {}
+            Renders::OnTheApp(..) | Renders::Registered(..) | Renders::Service(..) => {}
             Renders::Builder(name, listed) => {
                 cfg.route(&pattern, builder_route(name, *listed));
             }

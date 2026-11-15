@@ -93,7 +93,7 @@ fn page_vary(entry: PageEntry, with_header: bool) -> (StatusCode, Vec<String>) {
                         .with_config(ntex::web::WebAppConfig::new().set_value(options))
                         .route(
                             "/{tail}*",
-                            crate::file_and_error_handler::<_, ()>(move |_| page()),
+                            crate::file_and_error_handler::<_, (), ()>(move |_| page()),
                         ),
                 )
                 .await,

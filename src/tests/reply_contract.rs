@@ -3755,7 +3755,7 @@ fn responses_after_a_handler_that_panicked(framing: Framing) -> (Framing, usize)
             )
             .route(
                 "/",
-                crate::entry::plain_route::<(), _, _, _>(
+                crate::entry::plain_route::<(), (), _, _, _>(
                     crate::entry::Methods::Any,
                     |_, ()| async {
                         std::panic::resume_unwind(Box::new("the handler of the route unwinds"))

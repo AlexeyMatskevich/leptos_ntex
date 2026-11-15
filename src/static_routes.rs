@@ -1,5 +1,5 @@
 //! Static (SSG) route generation and the internal catch-all route used by
-//! [`LeptosRoutes`](crate::LeptosRoutes).
+//! [`leptos_routes_service_with_context`](crate::leptos_routes_service_with_context).
 //!
 //! Hosts [`StaticRouteGenerator`] (which writes every
 //! [`SsrMode::Static`](leptos_router::SsrMode) route to disk), the
@@ -2026,15 +2026,16 @@ impl std::fmt::Display for Incomplete {
 
 impl std::error::Error for Incomplete {}
 
-pub(crate) fn handle_static_route<IV, St>(
+pub(crate) fn handle_static_route<IV, St, In>(
     method: leptos_router::Method,
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     regenerate: Vec<RegenerationFn>,
     runtime: Arc<StaticRuntime>,
-) -> crate::entry::Bound<St>
+) -> crate::entry::Bound<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     // The site root, which the first read that resolves it keeps for the
@@ -2153,7 +2154,7 @@ where
             crate::files::serve(file, req, parts)
         }
     };
-    crate::entry::route::<St, _, _, _>(crate::entry::Methods::of(method), move || handler)
+    crate::entry::route::<St, In, _, _, _>(crate::entry::Methods::of(method), move || handler)
 }
 
 /// What a read of the stored page of a static route found.

@@ -471,7 +471,7 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                         .with_config(ntex::web::WebAppConfig::new().set_value(options))
                         .route(
                             "/{tail}*",
-                            crate::file_and_error_handler_with_context::<_, ()>(
+                            crate::file_and_error_handler_with_context::<_, (), ()>(
                                 move || context.context(),
                                 |_| view! { <p>"missing"</p> },
                             ),

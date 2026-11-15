@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/render.rs"
-find = "pub(crate) fn unsupported_ssr_mode_route<St>("
-replace = "#[cfg(feature = \"tracing\")]\npub(crate) fn unsupported_ssr_mode_route<St>("
+find = "pub(crate) fn unsupported_ssr_mode_route<St, In>("
+replace = "#[cfg(feature = \"tracing\")]\npub(crate) fn unsupported_ssr_mode_route<St, In>("

@@ -13,5 +13,5 @@ fails = [
 
 [[edit]]
 file = "src/files.rs"
-find = "    crate::entry::route::<St, _, _, _>(crate::entry::Methods::Any, move || handler).into_route()"
-replace = "    crate::entry::route::<St, _, _, _>(crate::entry::Methods::GetAndHead, move || handler).into_route()"
+find = "    crate::entry::route::<St, In, _, _, _>(crate::entry::Methods::Any, move || handler).into_route()"
+replace = "    crate::entry::route::<St, In, _, _, _>(crate::entry::Methods::GetAndHead, move || handler).into_route()"

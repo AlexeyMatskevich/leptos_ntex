@@ -13,19 +13,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `rust-version` of both; an application depends on `ntex = "4"`. With 0.8.0,
   the crate required `ntex` 3, `ntex-files` 3 and Rust 1.88.
   Migration:
-  - Type parameters `Err: ErrorRenderer` are now `St: State`; drop
+  - Type parameters `Err: ErrorRenderer` are now `St: State`, and the
+    functions that build an ntex route or service also take `In`, the
+    request state of the place that registers them; drop
     `::<_, DefaultError>`.
   - Replace `App::state(value)` with
     `App::with_config(WebAppConfig::new().set_value(value))`, with every
     value in one `WebAppConfig`.
   - `LeptosRoutes` gains the associated type `Routed`; on `App` it is
     `AppServices`.
-  - `site_pkg_dir_service` returns `ScopeServices`, which has no `guard` and
-    no `middleware`.
+  - `site_pkg_dir_service` returns
+    `ScopeServices<St, In, In, Identity, Filter<St, In>>`, which has no
+    `guard` and no `middleware`.
   - `App::service` and `App::configure` return `AppServices`, which has no
-    `configure` and no `leptos_routes`: register `site_pkg_dir_service` and
-    the routes inside one `App::configure`.
-  - `extract_with_err` is removed; `extract` takes `T: FromRequest<()>`.
+    `configure` and no `leptos_routes`: there, and in a scope, register the
+    routes with `.service(leptos_routes_service(paths, app_fn))`.
+  - `extract_with_err` is removed; `extract` takes `T: FromRequest<()>`, and
+    `extract_with_state(&state)` takes `T: FromRequest<St>`.
 - Return `Pin<Box<dyn Future<Output = HttpResponse>>>`, which is not `Send`,
   from `handle_response_inner`: code that requires `Send` of the future, such
   as `tokio::spawn`, no longer compiles. With 0.8.0 the future had a `Send`
@@ -404,6 +408,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[ntex::main]` takes a path, so
   `#[ntex::main(rt = leptos_ntex_unofficial::REQUEST_RUNTIME)]` builds the
   System of `main` on that runner.
+- Add `leptos_routes_service` and `leptos_routes_service_with_context`, which
+  return the routes of `LeptosRoutes` as one service, and
+  `extract_with_state`, which runs an extractor with an application state
+  that the application passes.
 
 ### Fixed
 

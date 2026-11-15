@@ -232,6 +232,25 @@ fn row(name: &str) -> Option<Row> {
             },
             call: Call::Get("/register_leptos_routes"),
         },
+        "leptos_routes_service" => Row {
+            mount: |cfg, _| {
+                cfg.service(adapter::leptos_routes_service(
+                    listing("/leptos_routes_service"),
+                    Page,
+                ));
+            },
+            call: Call::Get("/leptos_routes_service"),
+        },
+        "leptos_routes_service_with_context" => Row {
+            mount: |cfg, _| {
+                cfg.service(adapter::leptos_routes_service_with_context(
+                    listing("/leptos_routes_service_with_context"),
+                    || {},
+                    Page,
+                ));
+            },
+            call: Call::Get("/leptos_routes_service_with_context"),
+        },
         "handle_response_inner" => Row {
             mount: |cfg, _| {
                 cfg.route(
@@ -487,34 +506,35 @@ async fn served_under_ntex_test() {
 /// `LeptosRoutes`.
 fn register(name: &str) -> Option<fn()> {
     Some(match name {
-        "render_app_async" => || drop(adapter::render_app_async::<_, ()>(Page, Method::Get)),
+        "render_app_async" => || drop(adapter::render_app_async::<_, (), ()>(Page, Method::Get)),
         "render_app_async_with_context" => || {
-            drop(adapter::render_app_async_with_context::<_, ()>(
+            drop(adapter::render_app_async_with_context::<_, (), ()>(
                 || {},
                 Page,
                 Method::Get,
             ))
         },
-        "render_app_to_stream" => {
-            || drop(adapter::render_app_to_stream::<_, ()>(Page, Method::Get))
-        }
+        "render_app_to_stream" => || {
+            drop(adapter::render_app_to_stream::<_, (), ()>(
+                Page,
+                Method::Get,
+            ))
+        },
         "render_app_to_stream_in_order" => || {
-            drop(adapter::render_app_to_stream_in_order::<_, ()>(
+            drop(adapter::render_app_to_stream_in_order::<_, (), ()>(
                 Page,
                 Method::Get,
             ))
         },
         "render_app_to_stream_in_order_with_context" => || {
-            drop(
-                adapter::render_app_to_stream_in_order_with_context::<_, ()>(
-                    || {},
-                    Page,
-                    Method::Get,
-                ),
-            )
+            drop(adapter::render_app_to_stream_in_order_with_context::<
+                _,
+                (),
+                (),
+            >(|| {}, Page, Method::Get))
         },
         "render_app_to_stream_with_context" => || {
-            drop(adapter::render_app_to_stream_with_context::<_, ()>(
+            drop(adapter::render_app_to_stream_with_context::<_, (), ()>(
                 || {},
                 Page,
                 Method::Get,
@@ -522,7 +542,7 @@ fn register(name: &str) -> Option<fn()> {
         },
         "render_app_to_stream_with_context_and_replace_blocks" => || {
             drop(
-                adapter::render_app_to_stream_with_context_and_replace_blocks::<_, ()>(
+                adapter::render_app_to_stream_with_context_and_replace_blocks::<_, (), ()>(
                     || {},
                     Page,
                     Method::Get,
@@ -531,19 +551,19 @@ fn register(name: &str) -> Option<fn()> {
             )
         },
         "file_and_error_handler" => || {
-            drop(adapter::file_and_error_handler::<_, ()>(
+            drop(adapter::file_and_error_handler::<_, (), ()>(
                 |_: LeptosOptions| Page(),
             ))
         },
         "file_and_error_handler_with_context" => || {
-            drop(adapter::file_and_error_handler_with_context::<_, ()>(
+            drop(adapter::file_and_error_handler_with_context::<_, (), ()>(
                 || {},
                 |_: LeptosOptions| Page(),
             ))
         },
-        "handle_server_fns" => || drop(adapter::handle_server_fns::<()>()),
+        "handle_server_fns" => || drop(adapter::handle_server_fns::<(), ()>()),
         "handle_server_fns_with_context" => {
-            || drop(adapter::handle_server_fns_with_context::<()>(|| {}))
+            || drop(adapter::handle_server_fns_with_context::<(), ()>(|| {}))
         }
         "LeptosRoutes" => || {
             drop(App::default().leptos_routes(listing("/leptos_routes"), Page));
@@ -553,9 +573,22 @@ fn register(name: &str) -> Option<fn()> {
                 adapter::register_leptos_routes(cfg, listing("/register_leptos_routes"), Page)
             }));
         },
+        "leptos_routes_service" => || {
+            drop(adapter::leptos_routes_service::<_, (), ()>(
+                listing("/leptos_routes_service"),
+                Page,
+            ));
+        },
+        "leptos_routes_service_with_context" => || {
+            drop(adapter::leptos_routes_service_with_context::<_, (), ()>(
+                listing("/leptos_routes_service_with_context"),
+                || {},
+                Page,
+            ));
+        },
         "site_pkg_dir_service" => || {
             let (_root, options) = site();
-            drop(adapter::site_pkg_dir_service::<()>(&options));
+            drop(adapter::site_pkg_dir_service::<(), ()>(&options));
         },
         _ => return None,
     })
@@ -721,7 +754,10 @@ fn asks_of(name: &str) -> Option<&'static [Ask]> {
             Ask::UnknownServerFn,
             Ask::MethodNotAllowed,
         ],
-        "LeptosRoutes" | "register_leptos_routes" => &[
+        "LeptosRoutes"
+        | "register_leptos_routes"
+        | "leptos_routes_service"
+        | "leptos_routes_service_with_context" => &[
             Ask::Application,
             Ask::OversizedBody,
             Ask::MethodNotAllowed,
@@ -843,6 +879,19 @@ fn answer_after_the_scope_closed(name: &str, ask: &str) -> u16 {
             with_page(&generated, "/register_leptos_routes"),
             two_pages,
         ),
+        "leptos_routes_service" => {
+            cfg.service(adapter::leptos_routes_service(
+                with_page(&generated, "/leptos_routes_service"),
+                two_pages,
+            ));
+        }
+        "leptos_routes_service_with_context" => {
+            cfg.service(adapter::leptos_routes_service_with_context(
+                with_page(&generated, "/leptos_routes_service_with_context"),
+                || {},
+                two_pages,
+            ));
+        }
         other => (row(other).expect("a row for each name with asks").mount)(cfg, &mount_options),
     });
     let app = futures::executor::block_on(test::init_service(app));

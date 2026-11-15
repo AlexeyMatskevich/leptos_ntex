@@ -99,7 +99,7 @@ Most applications want three ntex registrations:
 ```rust,no_run
 use leptos::{config::LeptosOptions, prelude::*};
 use leptos_ntex_unofficial::{
-    file_and_error_handler, register_leptos_routes, site_pkg_dir_service,
+    file_and_error_handler, leptos_routes_service, site_pkg_dir_service,
     LeptosServerFnConfig, NtexRouteListing,
 };
 use ntex::web::{App as NtexApp, WebAppConfig};
@@ -115,10 +115,8 @@ let _app = NtexApp::default()
                 .with_ws_channel_buffer(512),
         ),
     )
-    .configure(move |cfg| {
-        cfg.service(site_pkg_dir_service(&options));
-        register_leptos_routes(cfg, routes.clone(), app);
-    })
+    .service(site_pkg_dir_service(&options))
+    .service(leptos_routes_service(routes, app))
     .route("/{tail}*", file_and_error_handler(shell));
 # }
 ```
@@ -163,11 +161,13 @@ carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 | `generate_route_list_with_ssg` | Same, also returns a static-site generator |
 | `LeptosRoutes::leptos_routes` | Extension trait on `ntex::web::App` to mount routes |
 | `register_leptos_routes` | `ServiceConfig`-style alternative for composable setup |
+| `leptos_routes_service` | The same routes as one service, for the `service` method of an `App`, a `ServiceConfig` or a scope |
 | `handle_server_fns` | Returns a `Route` that dispatches all registered server functions |
 | `file_and_error_handler` | Serves files from `site_root`, falls back to a shell on 404 or answers otherwise, as its documentation gives |
 | `site_pkg_dir_service` | Serves `cargo-leptos`-produced JS/WASM/CSS bundle, including `.br`/`.gz` siblings |
 | `NtexServerFnBackend` | Use as `server = leptos_ntex_unofficial::NtexServerFnBackend` on `#[server]` |
 | `extract` | Extract ntex extractors (e.g. `HttpRequest`) from a server function |
+| `extract_with_state` | Same, for an extractor that needs an application state the application passes |
 | `redirect(path)` | Issue a redirect from inside a server function |
 | `ResponseOptions` | Mutate response headers/status from inside a server function |
 | `LeptosServerFnConfig` | Configure payload limit, WebSocket buffer, WS subprotocol |
@@ -474,9 +474,9 @@ percent-encoding, whose canonical spelling is `/caf%C3%A9`. Link to static
 pages in the canonical spelling. `try_generate` renders the page of a resolved
 path for the canonical spelling of that path.
 
-The routes that render a page for each request are the routes that
-`LeptosRoutes` and `register_leptos_routes` register for the listings of a
-mode other than `SsrMode::Static`, the routes of the `render_app_*`
+The routes that render a page for each request are the routes of
+`leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes` for the
+listings of a mode other than `SsrMode::Static`, the routes of the `render_app_*`
 functions, a route on which the application binds a handler that answers
 with the response of the future of `handle_response_inner`, and the routes
 of `file_and_error_handler`

@@ -21,8 +21,33 @@ use crate::request::{Request, RequestAccessError};
 /// (path/query/headers/etc.).
 ///
 /// The extractor runs with the application state `()`, so `T` implements
-/// `FromRequest<()>`; an extractor that is implemented only for another
-/// application state cannot be named here.
+/// `FromRequest<()>`; [`extract_with_state`] runs an extractor that needs
+/// another application state.
+///
+/// ```compile_fail,E0277
+/// # use leptos_ntex_unofficial::extract;
+/// # use ntex::{http::Payload, web::{FromRequest, HttpRequest}};
+/// #[derive(Clone)]
+/// struct AppState(u32);
+///
+/// struct Limit(u32);
+///
+/// impl FromRequest<AppState> for Limit {
+///     type Error = std::convert::Infallible;
+///
+///     async fn from_request(
+///         st: &AppState,
+///         _: &HttpRequest,
+///         _: &mut Payload,
+///     ) -> Result<Self, Self::Error> {
+///         Ok(Limit(st.0))
+///     }
+/// }
+///
+/// async fn limit() -> u32 {
+///     extract::<Limit>().await.unwrap().0
+/// }
+/// ```
 ///
 /// # Errors
 ///
@@ -37,11 +62,57 @@ where
     T: ntex::web::FromRequest<()> + 'static,
     T::Error: Display,
 {
+    extract_with_state::<T, ()>(&()).await
+}
+
+/// Runs an ntex [`FromRequest`](ntex::web::FromRequest) extractor inside a
+/// server function, as [`extract`] does, with the application state `state`.
+///
+/// The adapter does not pass the state of the ntex application to a server
+/// function: the application passes it, for example through the additional
+/// context of its routes and `use_context`. The extractor receives a clone of
+/// `state`.
+///
+/// ```no_run
+/// # use leptos_ntex_unofficial::extract_with_state;
+/// # use ntex::{http::Payload, web::{FromRequest, HttpRequest}};
+/// #[derive(Clone)]
+/// struct AppState(u32);
+///
+/// struct Limit(u32);
+///
+/// impl FromRequest<AppState> for Limit {
+///     type Error = std::convert::Infallible;
+///
+///     async fn from_request(
+///         st: &AppState,
+///         _: &HttpRequest,
+///         _: &mut Payload,
+///     ) -> Result<Self, Self::Error> {
+///         Ok(Limit(st.0))
+///     }
+/// }
+///
+/// async fn limit(state: AppState) -> u32 {
+///     extract_with_state::<Limit, _>(&state).await.unwrap().0
+/// }
+/// ```
+///
+/// # Errors
+///
+/// As for [`extract`].
+pub async fn extract_with_state<T, St>(state: &St) -> Result<T, ServerFnErrorErr>
+where
+    T: ntex::web::FromRequest<St> + 'static,
+    T::Error: Display,
+    St: Clone + 'static,
+{
     let req = use_context::<Request>().ok_or_else(|| {
         ServerFnErrorErr::ServerError(
             "HttpRequest should have been provided via context".to_string(),
         )
     })?;
+    let state = state.clone();
     // The extractor holds a clone of the native request, so it lives in the
     // request scope beside it.
     let extraction = req
@@ -49,7 +120,7 @@ where
             let native = native.clone();
             Box::pin(async move {
                 let mut payload = Payload::None;
-                T::from_request(&(), &native, &mut payload)
+                T::from_request(&state, &native, &mut payload)
                     .await
                     .map_err(|e| ServerFnErrorErr::ServerError(e.to_string()))
             }) as Pin<Box<dyn Future<Output = Result<T, ServerFnErrorErr>>>>
@@ -61,7 +132,7 @@ where
         .map_err(unreadable)?
 }
 
-/// The error of [`extract`] for an access error of the request.
+/// The error of [`extract_with_state`] for an access error of the request.
 fn unreadable(error: RequestAccessError) -> ServerFnErrorErr {
     ServerFnErrorErr::ServerError(format!("Cannot access the request for extraction: {error}"))
 }

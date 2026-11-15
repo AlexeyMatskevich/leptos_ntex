@@ -89,11 +89,12 @@ use crate::routes::NtexPattern;
 /// reads, and what it answers when that body fails before its handler
 /// answered, and the section "Runtime and context" of the documentation of
 /// the crate what a panic of that body does.
-pub fn site_pkg_dir_service<St>(
+pub fn site_pkg_dir_service<St, In>(
     options: &LeptosOptions,
-) -> ntex::web::ScopeServices<St, (), (), ntex::service::Identity, ntex::web::stack::Filter<St, ()>>
+) -> ntex::web::ScopeServices<St, In, In, ntex::service::Identity, ntex::web::stack::Filter<St, In>>
 where
     St: State,
+    In: 'static,
 {
     // The directory that `site_pkg_dir` names, without a `/` at either end.
     let pkg_segment = options.site_pkg_dir.trim_matches('/');
@@ -109,7 +110,7 @@ where
     // for the requests after it.
     let canon_root: Arc<DirectoryCell> = Arc::default();
     let scope = crate::entry::scope(&NtexPattern::literal(&prefix));
-    let route = crate::entry::plain_route::<St, _, _, _>(
+    let route = crate::entry::plain_route::<St, In, _, _, _>(
         crate::entry::Methods::GetAndHead,
         move |req: HttpRequest, ()| {
             let dir = dir.clone();
@@ -128,7 +129,7 @@ where
         },
     );
     // The path of the directory itself names no file.
-    let directory = crate::entry::plain_route::<St, _, _, _>(
+    let directory = crate::entry::plain_route::<St, In, _, _, _>(
         crate::entry::Methods::GetAndHead,
         |_: HttpRequest, ()| async { Reply::refused(Refusal::NotFound, None) },
     );
@@ -211,12 +212,13 @@ fn package_tail(req: &HttpRequest) -> &str {
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn file_and_error_handler<IV, St>(
+pub fn file_and_error_handler<IV, St, In>(
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
-) -> Route<St>
+) -> Route<St, In>
 where
     IV: IntoView + 'static,
     St: State,
+    In: 'static,
 {
     file_and_error_handler_with_context(|| {}, shell)
 }
@@ -756,8 +758,8 @@ pub(crate) fn serve(
 /// The `500`, the `405` and the `404` of this list have an empty body, and
 /// neither `shell` nor `additional_context` runs for them.
 /// The field names `GET, HEAD`, first, when a `GET` request to the path would
-/// find a file of the site, and the methods of each page registered by
-/// [`LeptosRoutes`](crate::LeptosRoutes) or
+/// find a file of the site, and the methods of each page among the routes of
+/// `leptos_routes_service*`, [`LeptosRoutes`](crate::LeptosRoutes) and
 /// [`register_leptos_routes`](crate::register_leptos_routes) that the router
 /// of the `App` tried for the request, a path pattern of it matching the
 /// path of the request, and that did not take the request by its method; it
@@ -775,13 +777,14 @@ pub(crate) fn serve(
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn file_and_error_handler_with_context<IV, St>(
+pub fn file_and_error_handler_with_context<IV, St, In>(
     additional_context: impl Fn() + 'static + Clone + Send,
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
-) -> Route<St>
+) -> Route<St, In>
 where
     IV: IntoView + 'static,
     St: State,
+    In: 'static,
 {
     // The site root, which the first request that resolves it keeps for the
     // requests after it.
@@ -795,7 +798,7 @@ where
             shell.clone(),
         )
     };
-    crate::entry::route::<St, _, _, _>(crate::entry::Methods::Any, move || handler).into_route()
+    crate::entry::route::<St, In, _, _, _>(crate::entry::Methods::Any, move || handler).into_route()
 }
 
 /// The answer of the route of [`file_and_error_handler_with_context`] to the

@@ -100,7 +100,7 @@ async fn file_request(request: FileRequest) -> FileObservation {
     let app = test::init_service(
         NtexApp::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
-            .service(crate::site_pkg_dir_service::<()>(
+            .service(crate::site_pkg_dir_service::<(), ()>(
                 &LeptosOptions::builder()
                     .output_name("file_contract_pkg")
                     .site_root(root.to_string_lossy().into_owned())
@@ -1236,10 +1236,10 @@ async fn named_file_response(uri: &'static str) -> NamedFileResponse {
     let app = test::init_service(
         NtexApp::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options("")))
-            .service(crate::site_pkg_dir_service::<()>(&options("assets")))
+            .service(crate::site_pkg_dir_service::<(), ()>(&options("assets")))
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
+                crate::file_and_error_handler::<_, (), ()>(|_: LeptosOptions| {
                     view! { <h1>"Not Found Shell"</h1> }
                 }),
             ),
@@ -2231,12 +2231,12 @@ mod methods {
                                 ),
                         )
                         .configure(|cfg| {
-                            cfg.service(crate::site_pkg_dir_service::<()>(&options));
+                            cfg.service(crate::site_pkg_dir_service::<(), ()>(&options));
                             crate::register_leptos_routes(cfg, pages(), page);
                         })
                         .route(
                             "/{tail}*",
-                            crate::file_and_error_handler::<_, ()>(
+                            crate::file_and_error_handler::<_, (), ()>(
                                 |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
                             ),
                         ),
@@ -2384,7 +2384,7 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
         .site_root(root.to_string_lossy().into_owned())
         .site_pkg_dir("pkg")
         .build();
-    let package = crate::site_pkg_dir_service::<()>(&options);
+    let package = crate::site_pkg_dir_service::<(), ()>(&options);
     let app = NtexApp::new().default_service(ntex::web::to(|| async {
         ntex::web::HttpResponse::builder(StatusCode::IM_A_TEAPOT).build()
     }));
@@ -3084,12 +3084,12 @@ mod lookup {
             Route::Fallback => (
                 app.route(
                     "/{tail}*",
-                    crate::file_and_error_handler_with_context::<_, ()>(context, shell),
+                    crate::file_and_error_handler_with_context::<_, (), ()>(context, shell),
                 ),
                 format!("/{below}"),
             ),
             Route::Package => (
-                app.service(crate::site_pkg_dir_service::<()>(&options)),
+                app.service(crate::site_pkg_dir_service::<(), ()>(&options)),
                 format!("/pkg/{below}"),
             ),
         };

@@ -361,7 +361,7 @@ fn routes(
                 "/unsupported",
                 // The mode only names the route in the diagnostic that its
                 // builder writes.
-                crate::render::unsupported_ssr_mode_route::<()>(Method::Get, &SsrMode::Async)
+                crate::render::unsupported_ssr_mode_route::<(), ()>(Method::Get, &SsrMode::Async)
                     .into_route(),
             );
         }

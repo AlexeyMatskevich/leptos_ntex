@@ -443,7 +443,7 @@ async fn served_caller_context(entry: CallerEntry, caller_present: bool) -> Cont
             .leptos_routes_with_context(vec![listing], callback.clone(), || "page")
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler_with_context::<_, ()>(callback, |_| "shell"),
+                crate::file_and_error_handler_with_context::<_, (), ()>(callback, |_| "shell"),
             ),
     )
     .await;
@@ -885,7 +885,7 @@ async fn end_request(
             let waits = Arc::new(Mutex::new(Some(waits)));
             let app = test::init_service(ntex::web::App::new().with_config(ntex::web::WebAppConfig::new().set_value(options)).route(
                 "/{tail}*",
-                crate::file_and_error_handler_with_context::<_, ()>(
+                crate::file_and_error_handler_with_context::<_, (), ()>(
                     move || context.context(),
                     move |_| match stage {
                         Stage::ShellCancelledBeforeHeaders => {

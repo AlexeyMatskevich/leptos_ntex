@@ -1,7 +1,9 @@
 //! Adapter context consumers when a managed request becomes unavailable.
 
 use leptos::prelude::*;
-use leptos_ntex_unofficial::{Request, RequestScope, ResponseOptions, extract, redirect};
+use leptos_ntex_unofficial::{
+    Request, RequestScope, ResponseOptions, extract, extract_with_state, redirect,
+};
 use lets_expect::*;
 use ntex::{
     http::{Payload, StatusCode, header},
@@ -22,17 +24,45 @@ enum Access {
     Foreign,
 }
 
+#[derive(Clone, Copy)]
+enum Form {
+    /// `extract()`.
+    WithoutAState,
+    /// `extract_with_state(&state)` with a state of the application.
+    WithItsState,
+}
+
+/// An application state.
+#[derive(Clone, Debug)]
+struct AppState(u32);
+
 struct ExtractedPath(String);
 
-impl FromRequest<()> for ExtractedPath {
+impl<St> FromRequest<St> for ExtractedPath {
     type Error = Infallible;
 
-    async fn from_request(_: &(), req: &HttpRequest, _: &mut Payload) -> Result<Self, Self::Error> {
+    async fn from_request(_: &St, req: &HttpRequest, _: &mut Payload) -> Result<Self, Self::Error> {
         req.extensions()
             .get::<Arc<AtomicUsize>>()
             .expect("fixture supplies an extraction counter")
             .fetch_add(1, Ordering::SeqCst);
         Ok(Self(req.path().to_owned()))
+    }
+}
+
+/// An extractor that only an application with the state [`AppState`] has:
+/// the value of that state.
+struct StateValue(u32);
+
+impl FromRequest<AppState> for StateValue {
+    type Error = Infallible;
+
+    async fn from_request(
+        state: &AppState,
+        _: &HttpRequest,
+        _: &mut Payload,
+    ) -> Result<Self, Self::Error> {
+        Ok(Self(state.0))
     }
 }
 
@@ -117,14 +147,32 @@ fn contextual_redirect(access: Access) -> (Option<StatusCode>, String, bool) {
     )
 }
 
-fn contextual_extraction(access: Access) -> (Result<String, String>, usize) {
+fn contextual_extraction(access: Access, form: Form) -> (Result<String, String>, usize) {
     let fixture = ContextFixture::new(access);
-    let result = fixture.run(access, || {
-        futures::executor::block_on(extract::<ExtractedPath>())
+    let result = fixture.run(access, move || {
+        let extracted = match form {
+            Form::WithoutAState => futures::executor::block_on(extract::<ExtractedPath>()),
+            Form::WithItsState => futures::executor::block_on(extract_with_state::<
+                ExtractedPath,
+                AppState,
+            >(&AppState(1))),
+        };
+        extracted
             .map(|path| path.0)
             .map_err(|error| error.to_string())
     });
     (result, fixture.extractions.load(Ordering::SeqCst))
+}
+
+/// What an extractor of the state of the application receives when the
+/// application passes `state`.
+fn extracted_state(state: AppState) -> Result<u32, String> {
+    let fixture = ContextFixture::new(Access::Active);
+    fixture.run(Access::Active, move || {
+        futures::executor::block_on(extract_with_state::<StateValue, _>(&state))
+            .map(|value| value.0)
+            .map_err(|error| error.to_string())
+    })
 }
 
 fn rejects_before_extraction(
@@ -157,10 +205,17 @@ lets_expect! {
             }
         }
     }
-    expect(contextual_extraction(access)) as managed_request_extraction {
+    expect(contextual_extraction(access, form)) as managed_request_extraction {
         let access = Access::Active;
+        let form = Form::WithoutAState;
         to passes_the_request_head_to_the_extractor {
             equal((Ok("/context".to_owned()), 1_usize))
+        }
+        when the_application_passes_its_state {
+            let form = Form::WithItsState;
+            to passes_the_request_head_to_the_extractor {
+                equal((Ok("/context".to_owned()), 1_usize))
+            }
         }
         when the_request_scope_is_closed {
             let access = Access::Closed;
@@ -169,6 +224,14 @@ lets_expect! {
         when called_on_a_foreign_thread {
             let access = Access::Foreign;
             to reports_the_thread_error_before_extraction { rejects_before_extraction("thread") }
+        }
+    }
+    expect(extracted_state(state)) as an_extractor_of_the_application_state {
+        let state = AppState(7);
+        to receives_the_state_that_the_application_passes { equal(Ok(7)) }
+        when the_application_passes_another_state {
+            let state = AppState(11);
+            to receives_that_state { equal(Ok(11)) }
         }
     }
 }

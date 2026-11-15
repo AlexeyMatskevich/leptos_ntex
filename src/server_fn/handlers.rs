@@ -1,8 +1,8 @@
 //! Server-function request dispatch: the one builder of the routes of server
 //! functions, [`server_fn_route`], behind the catch-all
 //! [`handle_server_fns`] / [`handle_server_fns_with_context`] entry points
-//! and the routes that `LeptosRoutes` registers for the path of each
-//! function, and the settlement of the form redirect of a server function.
+//! and the routes that `leptos_routes_service_with_context` builds for the
+//! path of each function, and the settlement of the form redirect of a server function.
 
 use http::Uri;
 use ntex::http::{
@@ -420,12 +420,13 @@ async fn serve_server_fn(
 /// The route of server functions: built by [`entry::route`](crate::entry::route)
 /// for [`Methods::Any`] with a handler that runs [`serve_server_fn`] under
 /// `key`, with a clone of `additional_context`.
-pub(crate) fn server_fn_route<St>(
+pub(crate) fn server_fn_route<St, In>(
     key: ServerFnKey,
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
-) -> Bound<St>
+) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
 {
     crate::entry::route(Methods::Any, move || {
         move |admission: Admission, payload: Payload| {
@@ -470,9 +471,10 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn handle_server_fns<St>() -> Route<St>
+pub fn handle_server_fns<St, In>() -> Route<St, In>
 where
     St: State,
+    In: 'static,
 {
     handle_server_fns_with_context(|| {})
 }
@@ -553,11 +555,12 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn handle_server_fns_with_context<St>(
+pub fn handle_server_fns_with_context<St, In>(
     additional_context: impl Fn() + 'static + Clone + Send,
-) -> Route<St>
+) -> Route<St, In>
 where
     St: State,
+    In: 'static,
 {
     server_fn_route(
         ServerFnKey::RequestPath,

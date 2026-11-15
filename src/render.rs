@@ -83,8 +83,9 @@ pub(crate) fn ntex_method(method: Method) -> ntex::http::Method {
 /// Builds a route that serves `500 Internal Server Error` for an
 /// [`SsrMode`] this integration does not know how to render.
 ///
-/// [`SsrMode`] is `#[non_exhaustive]`, so the rendering `match` in
-/// [`LeptosRoutes`](crate::LeptosRoutes) needs a catch-all arm. Rather than
+/// [`SsrMode`] is `#[non_exhaustive]`, so the rendering `match` behind
+/// [`leptos_routes_service_with_context`](crate::leptos_routes_service_with_context)
+/// needs a catch-all arm. Rather than
 /// silently rendering an unknown future variant as out-of-order — which could
 /// emit subtly wrong output — or panicking the worker with `unreachable!()`,
 /// log and serve a typed 500. Mirrors `unsupported_ssr_mode_route` in
@@ -94,9 +95,10 @@ pub(crate) fn ntex_method(method: Method) -> ntex::http::Method {
 /// render routes do, so a HEAD to such a route for `GET` also 500s rather
 /// than passing the route by — a small, intentional divergence from the PR's
 /// GET-only registration.
-pub(crate) fn unsupported_ssr_mode_route<St>(method: Method, mode: &SsrMode) -> Bound<St>
+pub(crate) fn unsupported_ssr_mode_route<St, In>(method: Method, mode: &SsrMode) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
 {
     crate::diag::report(crate::diag::Level::Error, || {
         format!("unsupported SSR mode {mode:?} for this route; serving 500")
@@ -111,7 +113,7 @@ where
 /// `additional_context` through `stream_builder`, with the method that
 /// `provided` gives for `method`.
 #[allow(clippy::type_complexity)]
-fn handle_response<IV, St>(
+fn handle_response<IV, St, In>(
     method: Method,
     provided: RouteMethod,
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
@@ -121,9 +123,10 @@ fn handle_response<IV, St>(
         BoxedFnOnce<PinnedStream<String>>,
         bool,
     ) -> PinnedFuture<PinnedStream<String>>,
-) -> Bound<St>
+) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     let handler = move |admission: Admission, ()| {
@@ -139,7 +142,7 @@ where
             std::convert::identity,
         )
     };
-    crate::entry::route::<St, _, _, _>(Methods::of(method), move || handler)
+    crate::entry::route::<St, In, _, _, _>(Methods::of(method), move || handler)
 }
 
 /// Low-level building block: runs the SSR pipeline for a single request
@@ -387,12 +390,13 @@ impl PageSelection {
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn render_app_to_stream<IV, St>(
+pub fn render_app_to_stream<IV, St, In>(
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
-) -> Route<St>
+) -> Route<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     render_app_to_stream_with_context(|| {}, app_fn, method)
@@ -411,12 +415,13 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn render_app_to_stream_in_order<IV, St>(
+pub fn render_app_to_stream_in_order<IV, St, In>(
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
-) -> Route<St>
+) -> Route<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     render_app_to_stream_in_order_with_context(|| {}, app_fn, method)
@@ -431,12 +436,13 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn render_app_async<IV, St>(
+pub fn render_app_async<IV, St, In>(
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
-) -> Route<St>
+) -> Route<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     render_app_async_with_context(|| {}, app_fn, method)
@@ -449,13 +455,14 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn render_app_to_stream_with_context<IV, St>(
+pub fn render_app_to_stream_with_context<IV, St, In>(
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
-) -> Route<St>
+) -> Route<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     stream_route(
@@ -468,14 +475,15 @@ where
 }
 
 /// The route of [`render_app_to_stream_with_context`].
-pub(crate) fn stream_route<IV, St>(
+pub(crate) fn stream_route<IV, St, In>(
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
     provided: RouteMethod,
-) -> Bound<St>
+) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     stream_route_replacing_blocks(additional_context, app_fn, method, false, provided)
@@ -497,14 +505,15 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn render_app_to_stream_with_context_and_replace_blocks<IV, St>(
+pub fn render_app_to_stream_with_context_and_replace_blocks<IV, St, In>(
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
     replace_blocks: bool,
-) -> Route<St>
+) -> Route<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     stream_route_replacing_blocks(
@@ -518,15 +527,16 @@ where
 }
 
 /// The route of [`render_app_to_stream_with_context_and_replace_blocks`].
-pub(crate) fn stream_route_replacing_blocks<IV, St>(
+pub(crate) fn stream_route_replacing_blocks<IV, St, In>(
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
     replace_blocks: bool,
     provided: RouteMethod,
-) -> Bound<St>
+) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     // TODO(upstream): Leptos's HTML stream APIs (`to_html_stream_out_of_order`,
@@ -580,13 +590,14 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn render_app_to_stream_in_order_with_context<IV, St>(
+pub fn render_app_to_stream_in_order_with_context<IV, St, In>(
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
-) -> Route<St>
+) -> Route<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     in_order_route(
@@ -599,14 +610,15 @@ where
 }
 
 /// The route of [`render_app_to_stream_in_order_with_context`].
-pub(crate) fn in_order_route<IV, St>(
+pub(crate) fn in_order_route<IV, St, In>(
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
     provided: RouteMethod,
-) -> Bound<St>
+) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     handle_response(
@@ -644,13 +656,14 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn render_app_async_with_context<IV, St>(
+pub fn render_app_async_with_context<IV, St, In>(
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
-) -> Route<St>
+) -> Route<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     async_route(
@@ -663,14 +676,15 @@ where
 }
 
 /// The route of [`render_app_async_with_context`].
-pub(crate) fn async_route<IV, St>(
+pub(crate) fn async_route<IV, St, In>(
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     method: Method,
     provided: RouteMethod,
-) -> Bound<St>
+) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     handle_response(

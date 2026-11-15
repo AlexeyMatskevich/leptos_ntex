@@ -8,5 +8,5 @@ fails = [
 
 [[edit]]
 file = "src/lib.rs"
-find = "pub use extract::extract;\n"
-replace = "#[cfg(all())]\npub use extract::extract;\n"
+find = "pub use extract::{extract, extract_with_state};\n"
+replace = "#[cfg(all())]\npub use extract::{extract, extract_with_state};\n"

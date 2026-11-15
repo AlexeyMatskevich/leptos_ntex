@@ -204,7 +204,7 @@ impl WireServer {
                     Registration::Files => {
                         app.route("/{tail}*", file_and_error_handler(shell_with_options))
                     }
-                    Registration::Package => app.service(site_pkg_dir_service::<()>(&options)),
+                    Registration::Package => app.service(site_pkg_dir_service::<(), ()>(&options)),
                 }
             }
         });

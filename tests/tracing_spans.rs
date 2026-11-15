@@ -303,7 +303,7 @@ fn register(registration: Registration, options: &LeptosOptions, cfg: &mut Servi
             );
         }
         Registration::SitePkgDirService => {
-            cfg.service(adapter::site_pkg_dir_service::<()>(options));
+            cfg.service(adapter::site_pkg_dir_service::<(), ()>(options));
         }
     }
 }

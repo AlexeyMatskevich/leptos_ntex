@@ -712,16 +712,16 @@ pub(crate) fn passed(req: &HttpRequest) -> Vec<Method> {
 }
 
 /// A route of the adapter and the methods of a request that it takes.
-pub(crate) struct Bound<St: State> {
+pub(crate) struct Bound<St: State, In> {
     methods: Methods,
-    route: Route<St>,
+    route: Route<St, In>,
 }
 
-impl<St: State> Bound<St> {
+impl<St: State, In: 'static> Bound<St, In> {
     /// The route, with a guard that takes the methods of
     /// [`Methods::listed`], or without a guard of a method for
     /// [`Methods::Any`].
-    pub(crate) fn into_route(self) -> Route<St> {
+    pub(crate) fn into_route(self) -> Route<St, In> {
         match self.methods.listed() {
             Some(listed) => self.route.guard(Listed(listed)),
             None => self.route,
@@ -751,11 +751,11 @@ pub(crate) enum Unlisted {
 /// route of `routes` is of [`Methods::Any`], the resource takes a request of
 /// every method, whatever `unlisted` says.
 #[allow(clippy::disallowed_methods)]
-pub(crate) fn resource<St: State>(
+pub(crate) fn resource<St: State, In: 'static>(
     pattern: &NtexPattern,
-    routes: Vec<Bound<St>>,
+    routes: Vec<Bound<St, In>>,
     unlisted: Unlisted,
-) -> impl WebServiceFactory<St, ()> {
+) -> impl WebServiceFactory<St, In> + use<St, In> {
     let listed = routes
         .iter()
         .map(|bound| bound.methods.listed())
@@ -769,7 +769,7 @@ pub(crate) fn resource<St: State>(
             }
             allow
         });
-    let mut routes: Vec<Route<St>> = routes.into_iter().map(Bound::into_route).collect();
+    let mut routes: Vec<Route<St, In>> = routes.into_iter().map(Bound::into_route).collect();
     let resource = Resource::new(pattern.patterns());
     let resource = match (listed, unlisted) {
         (None, _) => resource,
@@ -784,13 +784,13 @@ pub(crate) fn resource<St: State>(
 
 /// A scope of the patterns of `pattern`.
 #[allow(clippy::disallowed_methods)]
-pub(crate) fn scope<St: State>(pattern: &NtexPattern) -> Scope<St, ()> {
+pub(crate) fn scope<St: State, In: 'static>(pattern: &NtexPattern) -> Scope<St, In> {
     Scope::new(pattern.patterns())
 }
 
 /// The route that answers each request with [`Refusal::UnlistedMethod`]
 /// of `allow`.
-fn unlisted_method<St: State>(allow: Vec<Method>) -> Bound<St> {
+fn unlisted_method<St: State, In: 'static>(allow: Vec<Method>) -> Bound<St, In> {
     plain_route(Methods::Any, move |_, ()| {
         let allow = allow.clone();
         async move { Reply::refused(Refusal::UnlistedMethod { allow }, None) }
@@ -827,9 +827,10 @@ impl BodyUse for () {
 /// as its rustdoc says, then `setup`, which gives the handler. Each request
 /// is answered through [`plain_route`]: the handler receives it as an
 /// [`Admission`], with what the [`BodyUse`] `B` gives of its body.
-pub(crate) fn route<St, B, H, Fut>(methods: Methods, setup: impl FnOnce() -> H) -> Bound<St>
+pub(crate) fn route<St, In, B, H, Fut>(methods: Methods, setup: impl FnOnce() -> H) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
     B: BodyUse,
     H: Fn(Admission, B) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
@@ -852,9 +853,10 @@ type Handler<B> = Box<dyn Fn(HttpRequest, B) -> LocalBoxFuture<'static, Reply>>;
 /// The handler receives the request and what the [`BodyUse`] `B` gives of
 /// its body. The route holds the handler in an
 /// [`AppHeld`](crate::owner::AppHeld).
-pub(crate) fn plain_route<St, B, H, Fut>(methods: Methods, handler: H) -> Bound<St>
+pub(crate) fn plain_route<St, In, B, H, Fut>(methods: Methods, handler: H) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
     B: BodyUse,
     H: Fn(HttpRequest, B) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
@@ -867,8 +869,10 @@ where
 }
 
 /// The route of [`plain_route`] for `handler`; one function for each
-/// `St` and `B`, whichever the handler.
-fn held<St: State, B: BodyUse>(handler: Rc<crate::owner::AppHeld<Handler<B>>>) -> Route<St> {
+/// `St`, `In` and `B`, whichever the handler.
+fn held<St: State, In: 'static, B: BodyUse>(
+    handler: Rc<crate::owner::AppHeld<Handler<B>>>,
+) -> Route<St, In> {
     bind(move |req, payload| {
         let handler = Rc::clone(&handler);
         let body = RequestBody::of_route(&req, payload);
@@ -939,13 +943,14 @@ where
     clippy::disallowed_methods,
     reason = "the routes of the adapter hand their handlers to ntex here"
 )]
-fn bind<St, H, Fut>(handler: H) -> Route<St>
+fn bind<St, In, H, Fut>(handler: H) -> Route<St, In>
 where
     St: State,
+    In: 'static,
     H: Fn(HttpRequest, Payload) -> Fut + 'static,
     Fut: Future<Output = HttpResponse> + 'static,
 {
-    Route::<St>::new().to(
+    Route::<St, In>::new().to(
         move |req: HttpRequest, payload: ntex::web::types::Payload| {
             handler(req, payload.into_inner())
         },

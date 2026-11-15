@@ -213,9 +213,10 @@ fn package_request() {
         .site_pkg_dir("pkg")
         .build();
     on_ntex(async move {
-        let app =
-            test::init_service(App::new().service(adapter::site_pkg_dir_service::<()>(&options)))
-                .await;
+        let app = test::init_service(
+            App::new().service(adapter::site_pkg_dir_service::<(), ()>(&options)),
+        )
+        .await;
         let _ = test::read_body(
             test::call_service(
                 &app,
@@ -298,6 +299,22 @@ fn start(name: &str) -> Option<fn()> {
             use adapter::LeptosRoutes;
             on_ntex(async { drop(App::default().leptos_routes(page_listing(), Page)) });
         },
+        "leptos_routes_service" => || {
+            on_ntex(async {
+                drop(App::default().service(adapter::leptos_routes_service(page_listing(), Page)))
+            });
+        },
+        "leptos_routes_service_with_context" => || {
+            on_ntex(async {
+                drop(
+                    App::default().service(adapter::leptos_routes_service_with_context(
+                        page_listing(),
+                        || {},
+                        Page,
+                    )),
+                )
+            });
+        },
         "site_pkg_dir_service" => package_request,
         "RequestRuntime" => || on_ntex(async {}),
         "REQUEST_RUNTIME" => || {
@@ -310,6 +327,12 @@ fn start(name: &str) -> Option<fn()> {
             drop(futures::executor::block_on(adapter::extract::<
                 ntex::web::HttpRequest,
             >()))
+        },
+        "extract_with_state" => || {
+            drop(futures::executor::block_on(adapter::extract_with_state::<
+                ntex::web::HttpRequest,
+                (),
+            >(&())))
         },
         "redirect" => || adapter::redirect("/"),
         "generate_request_and_parts" => || {

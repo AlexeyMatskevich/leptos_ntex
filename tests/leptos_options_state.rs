@@ -93,7 +93,7 @@ fn answers<St: State + Clone>(state: St, registered: bool) -> Vec<(u16, Body)> {
             }
         };
         let fallback = || {
-            adapter::file_and_error_handler::<_, St>(|_: LeptosOptions| {
+            adapter::file_and_error_handler::<_, St, _>(|_: LeptosOptions| {
                 view! { <p>"shell"</p> }
             })
         };

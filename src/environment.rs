@@ -44,7 +44,7 @@ enum Family {
 }
 
 impl RouteMethod {
-    /// The routes that `LeptosRoutes` registers for a listing, and the
+    /// The routes of `leptos_routes_service_with_context` for a listing, and the
     /// static renders of the static routes of a route list.
     pub(crate) const LISTING: RouteMethod = RouteMethod(Family::Listing);
     /// The routes of the `render_app_*_with_context` builders.
@@ -75,7 +75,7 @@ impl PageMethod {
 /// the contexts that it provides there.
 pub(crate) enum Environment {
     /// The render of a page: by a route of `render_app_*` or of
-    /// `LeptosRoutes`, by `handle_response_inner`, by the shell of the file
+    /// `leptos_routes_service_with_context`, by `handle_response_inner`, by the shell of the file
     /// fallback, or by a static generation.
     Page {
         /// The URL that the Leptos router reads.

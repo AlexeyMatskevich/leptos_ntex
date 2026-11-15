@@ -74,10 +74,11 @@ pub struct LeptosServerFnConfig {
     /// have the upgrade flag that
     /// [`RequestHead::upgrade`](ntex::http::RequestHead::upgrade) reads. The
     /// route of `handle_server_fns`, of `handle_server_fns_with_context` or of
-    /// the path of a server function that `LeptosRoutes` registers hands the
-    /// reader of that body to the service of the function, with what that
-    /// service makes of it; the other routes and that future hand it to no
-    /// handler. While a reader holds the body, the body is not read for the
+    /// the path of a server function among the routes of
+    /// `leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes`
+    /// hands the reader of that body to the service of the function, with
+    /// what that service makes of it; the other routes and that future hand
+    /// it to no handler. While a reader holds the body, the body is not read for the
     /// route. Otherwise the route, or that future, reads what is left of the
     /// body and drops it:
     ///
@@ -100,7 +101,8 @@ pub struct LeptosServerFnConfig {
     /// takes of them.
     ///
     /// The route of `handle_server_fns`, of `handle_server_fns_with_context`
-    /// or of the path of a server function that `LeptosRoutes` registers
+    /// or of the path of a server function among the routes of
+    /// `leptos_routes_service*`, `LeptosRoutes` and `register_leptos_routes`
     /// hands out the body of a request over HTTP/1 whose head has the upgrade
     /// flag as its reader, as it is. The
     /// routes that the functions of this crate build, and that future, drop

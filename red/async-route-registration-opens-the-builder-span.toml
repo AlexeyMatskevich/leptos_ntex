@@ -9,5 +9,5 @@ fails = [
 
 [[edit]]
 file = "src/render.rs"
-find = "pub(crate) fn async_route<IV, St>(\n"
-replace = "#[tracing::instrument(\n    name = \"render_app_async_with_context\",\n    level = \"trace\",\n    fields(error),\n    skip_all\n)]\npub(crate) fn async_route<IV, St>(\n"
+find = "pub(crate) fn async_route<IV, St, In>(\n"
+replace = "#[tracing::instrument(\n    name = \"render_app_async_with_context\",\n    level = \"trace\",\n    fields(error),\n    skip_all\n)]\npub(crate) fn async_route<IV, St, In>(\n"

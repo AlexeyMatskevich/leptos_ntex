@@ -44,7 +44,7 @@ async fn deferred_fragment(method: Method) -> (u16, bool, usize) {
             )
             .route(
                 "/",
-                crate::render_app_to_stream::<_, ()>(app_fn, leptos_router::Method::Get),
+                crate::render_app_to_stream::<_, (), ()>(app_fn, leptos_router::Method::Get),
             ),
     )
     .await;

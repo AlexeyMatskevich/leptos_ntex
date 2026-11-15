@@ -6,7 +6,7 @@ use leptos::{config::LeptosOptions, prelude::*};
 use leptos_meta::{MetaTags, provide_meta_context};
 use leptos_ntex_unofficial::{
     LeptosServerFnConfig, file_and_error_handler, generate_route_list_with_ssg, handle_server_fns,
-    register_leptos_routes, site_pkg_dir_service,
+    leptos_routes_service, site_pkg_dir_service,
 };
 use leptos_router::{
     SsrMode,
@@ -129,12 +129,11 @@ async fn serve_and_request(site_root: &std::path::Path) -> io::Result<()> {
                         .set_value(options.clone())
                         .set_value(LeptosServerFnConfig::new()),
                 )
-                .configure(move |cfg| {
-                    cfg.service(site_pkg_dir_service(&options));
-                    cfg.route("/api/{tail}*", handle_server_fns());
-                    let options = app_options.clone();
-                    register_leptos_routes(cfg, routes.clone(), move || shell(options.clone()));
-                })
+                .service(site_pkg_dir_service(&options))
+                .route("/api/{tail}*", handle_server_fns())
+                .service(leptos_routes_service(routes, move || {
+                    shell(app_options.clone())
+                }))
                 .route("/{tail}*", file_and_error_handler(shell))
         }
     })

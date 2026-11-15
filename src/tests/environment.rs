@@ -344,24 +344,26 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
         }
         Entry::BuilderRoute(builder) => {
             let route = match builder {
-                Builder::Stream => {
-                    crate::render_app_to_stream_with_context::<_, ()>(callback, page, Method::Get)
-                }
+                Builder::Stream => crate::render_app_to_stream_with_context::<_, (), ()>(
+                    callback,
+                    page,
+                    Method::Get,
+                ),
                 Builder::StreamReplacingBlocks => {
-                    crate::render_app_to_stream_with_context_and_replace_blocks::<_, ()>(
+                    crate::render_app_to_stream_with_context_and_replace_blocks::<_, (), ()>(
                         callback,
                         page,
                         Method::Get,
                         true,
                     )
                 }
-                Builder::InOrder => crate::render_app_to_stream_in_order_with_context::<_, ()>(
+                Builder::InOrder => crate::render_app_to_stream_in_order_with_context::<_, (), ()>(
                     callback,
                     page,
                     Method::Get,
                 ),
                 Builder::Async => {
-                    crate::render_app_async_with_context::<_, ()>(callback, page, Method::Get)
+                    crate::render_app_async_with_context::<_, (), ()>(callback, page, Method::Get)
                 }
             };
             let app = test::init_service(App::new().route("/page", route)).await;
@@ -390,9 +392,10 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
                     .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
                     .route(
                         "/{tail}*",
-                        crate::file_and_error_handler_with_context::<_, ()>(callback, move |_| {
-                            page()
-                        }),
+                        crate::file_and_error_handler_with_context::<_, (), ()>(
+                            callback,
+                            move |_| page(),
+                        ),
                     ),
             )
             .await;

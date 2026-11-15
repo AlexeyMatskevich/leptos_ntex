@@ -1,6 +1,7 @@
 //! Route-list generation and executor initialization.
 //!
 //! Hosts the [`NtexRouteListing`] type used by
+//! [`leptos_routes_service`](crate::leptos_routes_service) /
 //! [`LeptosRoutes`](crate::LeptosRoutes) /
 //! [`register_leptos_routes`](crate::register_leptos_routes), the
 //! `generate_route_list*` family, and [`try_init_executor`].
@@ -22,6 +23,7 @@ pub(crate) mod walk_gate;
 /// A route that this application can serve.
 ///
 /// Produced by [`generate_route_list`] and consumed by
+/// [`leptos_routes_service`](crate::leptos_routes_service),
 /// [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes) or
 /// [`register_leptos_routes`](crate::register_leptos_routes).
 #[derive(Clone, Debug)]
@@ -728,8 +730,9 @@ impl NtexRouteListing {
 }
 
 /// Walks the Leptos router tree and returns a list of routes that can be
-/// registered with ntex using [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes)
-/// or [`register_leptos_routes`](crate::register_leptos_routes).
+/// registered with ntex using [`leptos_routes_service`](crate::leptos_routes_service),
+/// [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes) or
+/// [`register_leptos_routes`](crate::register_leptos_routes).
 ///
 /// A route whose path has a required parameter, or a static segment with a
 /// text, after a wildcard has no listing, and neither has a route with a
@@ -793,8 +796,8 @@ impl NtexRouteListing {
 /// where that code starts no walk of these functions:
 ///
 /// - the calls and polls of the code of a page of a route of
-///   [`LeptosRoutes::leptos_routes`](crate::LeptosRoutes::leptos_routes)
-///   rendered as `OutOfOrder`, `PartiallyBlocked`, `InOrder` or `Async`, and
+///   `leptos_routes_service*`, [`LeptosRoutes`](crate::LeptosRoutes) or
+///   [`register_leptos_routes`](crate::register_leptos_routes) rendered as `OutOfOrder`, `PartiallyBlocked`, `InOrder` or `Async`, and
 ///   the `on_cleanup` hooks that run as the adapter cleans up the root Owner
 ///   of such a page;
 /// - the polls and the destruction, also before its first poll, of the future
@@ -804,13 +807,13 @@ impl NtexRouteListing {
 ///   route holds, as ntex drops the service of the route, for a route that a
 ///   `render_app_*` function, `file_and_error_handler`,
 ///   `file_and_error_handler_with_context` or
-///   `handle_server_fns_with_context` returns, or that
-///   `LeptosRoutes::leptos_routes` registers for the listing of a static
-///   route;
-/// - the destruction, as `LeptosRoutes::leptos_routes` returns, on an `App`
-///   or through [`register_leptos_routes`](crate::register_leptos_routes), of
-///   the app that it takes with no listing and of a listing that it takes
-///   excluded;
+///   `handle_server_fns_with_context` returns, or that is the route of
+///   `leptos_routes_service*`, `LeptosRoutes` or `register_leptos_routes` for
+///   the listing of a static route;
+/// - the destruction, as a `leptos_routes_service*` function, a method of
+///   `LeptosRoutes` or [`register_leptos_routes`](crate::register_leptos_routes)
+///   returns, of the app that it takes with no listing and of a listing that
+///   it takes excluded;
 /// - the destruction of the function of a
 ///   [`PanicResponse`](crate::PanicResponse) registered with `App::with_config`, as
 ///   ntex drops the service of the application;

@@ -1618,12 +1618,12 @@ async fn second_answer(first: First, second: Reader, between: Between) -> (u16, 
         App::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
             .configure(|cfg| {
-                cfg.service(crate::site_pkg_dir_service::<()>(&options));
+                cfg.service(crate::site_pkg_dir_service::<(), ()>(&options));
                 cfg.leptos_routes(pages, Pages);
             })
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
+                crate::file_and_error_handler::<_, (), ()>(|_: LeptosOptions| {
                     view! { <p>"Shell"</p> }
                 }),
             ),
@@ -1707,7 +1707,7 @@ async fn package_through_a_link() -> (u16, Body) {
     let app = test::init_service(
         App::new()
             .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
-            .service(crate::site_pkg_dir_service::<()>(&options)),
+            .service(crate::site_pkg_dir_service::<(), ()>(&options)),
     )
     .await;
     let request = test::TestRequest::with_uri("/pkg/app.js").to_request();
@@ -1740,7 +1740,7 @@ async fn fallback_below_an_unsearchable_directory() -> u16 {
             .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
+                crate::file_and_error_handler::<_, (), ()>(|_: LeptosOptions| {
                     view! { <p>"Shell"</p> }
                 }),
             ),
@@ -1773,7 +1773,7 @@ async fn fallback_through_a_missing_directory() -> (u16, Body, bool) {
             .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
+                crate::file_and_error_handler::<_, (), ()>(|_: LeptosOptions| {
                     view! { <p>"Shell"</p> }
                 }),
             ),
@@ -1815,7 +1815,7 @@ async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, bool); 2] {
             .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
+                crate::file_and_error_handler::<_, (), ()>(|_: LeptosOptions| {
                     view! { <p>"Shell"</p> }
                 }),
             ),

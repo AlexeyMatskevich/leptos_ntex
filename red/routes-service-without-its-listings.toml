@@ -1,0 +1,20 @@
+about = "leptos_routes_service registers the routes of none of its listings"
+spec = "tests/registration_places.rs"
+target = "registration_places"
+fails = [
+    "expect_the_answers_of_the_adapter::when_registered_on_an_app_before_its_first_service::to_answer_each_path",
+    "expect_the_answers_of_the_adapter::when_registered_on_an_app_before_its_first_service::when_the_application_has_a_state_of_its_own_and_a_filter::to_answer_each_path",
+    "expect_the_answers_of_the_adapter::when_registered_on_an_app_after_its_first_service::to_answer_each_path",
+    "expect_the_answers_of_the_adapter::when_registered_on_an_app_after_its_first_service::when_the_application_has_a_state_of_its_own_and_a_filter::to_answer_each_path",
+    "expect_the_answers_of_the_adapter::when_registered_on_a_service_config::to_answer_each_path",
+    "expect_the_answers_of_the_adapter::when_registered_on_a_service_config::when_the_application_has_a_state_of_its_own_and_a_filter::to_answer_each_path",
+    "expect_the_answers_of_the_adapter::when_registered_on_a_scope_before_its_first_service::to_answer_each_path_below_the_prefix",
+    "expect_the_answers_of_the_adapter::when_registered_on_a_scope_before_its_first_service::when_the_application_has_a_state_of_its_own_and_a_filter::to_answer_each_path_below_the_prefix",
+    "expect_the_answers_of_the_adapter::when_registered_on_a_scope_after_its_first_service::to_answer_each_path_below_the_prefix",
+    "expect_the_answers_of_the_adapter::when_registered_on_a_scope_after_its_first_service::when_the_application_has_a_state_of_its_own_and_a_filter::to_answer_each_path_below_the_prefix",
+]
+
+[[edit]]
+file = "src/leptos_routes.rs"
+find = "    leptos_routes_service_with_context(paths, || {}, app_fn)\n"
+replace = "    drop(paths);\n    leptos_routes_service_with_context(Vec::new(), || {}, app_fn)\n"

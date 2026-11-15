@@ -1,12 +1,12 @@
-//! The [`LeptosRoutes`] trait and its two implementations for ntex's
-//! [`App`] and [`&mut ServiceConfig`], plus the [`register_leptos_routes`]
-//! convenience wrapper.
+//! The routes of a Leptos app as one service, [`leptos_routes_service`],
+//! and the [`LeptosRoutes`] trait and [`register_leptos_routes`], which
+//! register it on ntex's [`App`] and [`&mut ServiceConfig`].
 
 use leptos::IntoView;
 use leptos_router::{Method, SsrMode};
 use ntex::error::Failure;
 use ntex::service::ServiceFactory;
-use ntex::web::{App, AppServices, ServiceConfig, State, WebError, WebRequest};
+use ntex::web::{App, AppServices, ServiceConfig, State, WebError, WebRequest, WebServiceFactory};
 use std::collections::HashSet;
 
 use crate::entry::{Bound, Unlisted};
@@ -23,6 +23,10 @@ use crate::static_routes::handle_static_route;
 /// Adds a list of [`NtexRouteListing`]s and a Leptos app to an ntex router,
 /// avoiding the need to use wildcards or to define every route manually.
 ///
+/// After the first service of an `App`, and in a scope, register the same
+/// routes with `.service(leptos_routes_service(paths, app_fn))`, as
+/// [`leptos_routes_service`] says.
+///
 /// The route of a listing that is not excluded is registered at its
 /// [`path`](NtexRouteListing::path). The route of a listing that a
 /// `generate_route_list*` function returns for a route that ends with a
@@ -35,8 +39,8 @@ use crate::static_routes::handle_static_route;
 /// `LeptosOptions`, and answers without them, as described for
 /// [`file_and_error_handler`](crate::file_and_error_handler).
 ///
-/// The route that both methods of both implementations register for the
-/// path of a server function is the route of
+/// The route that the methods of this trait register for the path of a
+/// server function is the route of
 /// [`handle_server_fns_with_context`](crate::handle_server_fns_with_context),
 /// with the `additional_context` of the call, except that it looks the
 /// function up by the path that it was registered for, not by the path of the
@@ -103,18 +107,20 @@ pub trait LeptosRoutes {
         IV: IntoView + 'static;
 }
 
-impl<St, M, F> LeptosRoutes for App<St, (), (), M, F>
+impl<St, In, Out, M, F> LeptosRoutes for App<St, In, Out, M, F>
 where
     St: State,
+    In: 'static,
+    Out: 'static,
     F: ServiceFactory<
             St,
-            WebRequest<()>,
-            Res = WebRequest<()>,
+            WebRequest<In>,
+            Res = WebRequest<Out>,
             Error = WebError<St, St::Error>,
             InitError = Failure,
         >,
 {
-    type Routed = AppServices<St, (), (), M, F>;
+    type Routed = AppServices<St, In, Out, M, F>;
 
     fn leptos_routes<IV>(
         self,
@@ -136,13 +142,18 @@ where
     where
         IV: IntoView + 'static,
     {
-        self.configure(move |cfg| mount(cfg, paths, additional_context, app_fn))
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
     }
 }
 
-impl<St> LeptosRoutes for &mut ServiceConfig<St>
+impl<St, In> LeptosRoutes for &mut ServiceConfig<St, In>
 where
     St: State,
+    In: 'static,
 {
     type Routed = Self;
 
@@ -166,24 +177,65 @@ where
     where
         IV: IntoView + 'static,
     {
-        mount(self, paths, additional_context, app_fn);
-        self
+        self.service(leptos_routes_service_with_context(
+            paths,
+            additional_context,
+            app_fn,
+        ))
     }
 }
 
-/// Registers on `cfg` the routes of a call of
-/// [`LeptosRoutes::leptos_routes_with_context`] on either receiver, under
-/// [`registration`].
-fn mount<IV, St>(
-    cfg: &mut ServiceConfig<St>,
+/// The routes that [`LeptosRoutes::leptos_routes`] registers, as one
+/// service that the application registers with the `service` method of an
+/// `App`, a `ServiceConfig` or a scope, before or after their first service.
+///
+/// ```no_run
+/// use leptos::prelude::*;
+/// use leptos_ntex_unofficial::{generate_route_list, leptos_routes_service};
+/// use ntex::web::{self, App};
+///
+/// # fn app() -> impl IntoView { "" }
+/// # fn run() {
+/// let routes = generate_route_list(app);
+/// let _ = App::default().service(web::scope("/app").service(leptos_routes_service(routes, app)));
+/// # }
+/// ```
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
+pub fn leptos_routes_service<IV, St, In>(
+    paths: Vec<NtexRouteListing>,
+    app_fn: impl Fn() -> IV + Clone + Send + 'static,
+) -> impl WebServiceFactory<St, In>
+where
+    IV: IntoView + 'static,
+    St: State,
+    In: 'static,
+{
+    leptos_routes_service_with_context(paths, || {}, app_fn)
+}
+
+/// The routes that [`LeptosRoutes::leptos_routes_with_context`] registers,
+/// as one service, as [`leptos_routes_service`] says.
+///
+/// # Panics
+///
+/// On a thread without a running ntex System and without an open
+/// [`RequestScope`](crate::RequestScope), as its rustdoc says.
+pub fn leptos_routes_service_with_context<IV, St, In>(
     paths: Vec<NtexRouteListing>,
     additional_context: impl Fn() + 'static + Clone + Send,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
-) where
-    St: State,
+) -> impl WebServiceFactory<St, In>
+where
     IV: IntoView + 'static,
+    St: State,
+    In: 'static,
 {
     registration(move || {
+        let mut services = Vec::new();
         let additional_context = AppContext::new(additional_context);
         let excluded = paths
             .iter()
@@ -216,7 +268,7 @@ fn mount<IV, St>(
                     )
                 });
             }
-            cfg.service(crate::entry::resource(
+            services.push(crate::entry::resource(
                 &route.pattern,
                 vec![server_fn_route(
                     ServerFnKey::Registered(route.path),
@@ -233,25 +285,27 @@ fn mount<IV, St>(
                     listing_route(listing, method, additional_context.clone(), app_fn.clone())
                 })
                 .collect();
-            cfg.service(crate::entry::resource(
+            services.push(crate::entry::resource(
                 &listing.pattern.unclaimed(&claimed),
                 routes,
                 Unlisted::ToFallback,
             ));
         }
-    });
+        services
+    })
 }
 
 /// The route of `listing` for `method`, built by the handler of the
 /// [`SsrMode`] of the listing.
-fn listing_route<IV, St>(
+fn listing_route<IV, St, In>(
     listing: &NtexRouteListing,
     method: Method,
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
-) -> Bound<St>
+) -> Bound<St, In>
 where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     let mode = listing.mode();
@@ -280,7 +334,7 @@ where
 }
 
 /// Runs `register`, the registration of a call of
-/// [`LeptosRoutes::leptos_routes_with_context`], which owns the arguments of
+/// [`leptos_routes_service_with_context`], which owns the arguments of
 /// that call, after [`registration_scope`](crate::request::registration_scope),
 /// under the [`app_run`](crate::routes::walk_gate::app_run) of the gate of the
 /// route walks: the clones that it makes of them, and their destruction after
@@ -333,12 +387,13 @@ fn registration<R>(register: impl FnOnce() -> R) -> R {
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn register_leptos_routes<IV, St>(
-    cfg: &mut ServiceConfig<St>,
+pub fn register_leptos_routes<IV, St, In>(
+    cfg: &mut ServiceConfig<St, In>,
     paths: Vec<NtexRouteListing>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
 ) where
     St: State,
+    In: 'static,
     IV: IntoView + 'static,
 {
     cfg.leptos_routes(paths, app_fn);
