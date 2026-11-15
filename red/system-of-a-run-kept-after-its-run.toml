@@ -1,0 +1,17 @@
+about = "a run of support::runtime keeps a clone of its System after the run ended, so the System and its blocking pool are never dropped"
+spec = "src/tests/system_lifetime.rs"
+target = "lib"
+timeout = 300
+fails = [
+    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_system_is_built_by_run::to_ends_after_the_system_returned",
+    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_system_is_built_by_run::when_the_future_of_the_run_unwinds_in_its_first_poll::to_ends_after_the_thread_of_the_system_ended",
+    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_system_is_built_by_run::when_the_future_of_the_run_unwinds_after_its_first_poll::to_ends_after_the_thread_of_the_system_ended",
+    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_system_is_built_by_run_with_the_default_runtime::to_ends_after_the_system_returned",
+    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_system_is_built_by_run_with_the_default_runtime::when_the_future_of_the_run_unwinds_in_its_first_poll::to_ends_after_the_thread_of_the_system_ended",
+    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_system_is_built_by_run_with_the_default_runtime::when_the_future_of_the_run_unwinds_after_its_first_poll::to_ends_after_the_thread_of_the_system_ended",
+]
+
+[[edit]]
+file = "tests/support/runtime.rs"
+find = "        system(\"ntex\", |builder| builder.testing().ping_interval(0), runner).block_on(make())\n"
+replace = "        let run = make();\n        system(\"ntex\", |builder| builder.testing().ping_interval(0), runner).block_on(async move {\n            std::mem::forget(ntex::rt::System::current());\n            run.await\n        })\n"

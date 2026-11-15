@@ -1,8 +1,8 @@
-about = "run_ntex_on without a RequestRuntime builds its System beside support::runtime::system, without the Runner that keeps it and without the receive timeout of that point"
+about = "run_ntex_on without a RequestRuntime builds its System beside support::runtime::system, and so with the latency sampler of ntex"
 spec = "src/tests/system_lifetime.rs"
 target = "lib"
 fails = [
-    "tests::system_lifetime::expect_the_worker_of_the_blocking_pool_that_ran_work_of_a_system::when_the_system_is_built_by_run_ntex_without_a_request_runtime::to_ends_after_the_system_returned",
+    "tests::system_lifetime::expect_the_latency_sampler_of_an_arbiter_of_a_system::when_the_arbiter_is_the_one_of_the_thread_of_a_system_built_by_run_ntex_without_a_request_runtime::to_is_off",
 ]
 
 [[edit]]

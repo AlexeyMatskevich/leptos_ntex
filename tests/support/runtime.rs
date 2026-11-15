@@ -28,10 +28,7 @@ use std::{
     future::{Future, poll_fn},
     panic::{self, AssertUnwindSafe},
     pin::pin,
-    sync::{
-        Mutex, PoisonError,
-        mpsc::{self, RecvTimeoutError},
-    },
+    sync::mpsc::{self, RecvTimeoutError},
     task::Poll,
     thread,
     time::Duration,
@@ -363,13 +360,29 @@ where
     })
 }
 
-/// How long a worker of the blocking pool of a System of [`system`] waits
-/// for work before it ends.
-pub const POOL_WORKER_IDLE: Duration = Duration::from_millis(100);
-
-/// Builds a System named `name`, with the options that `configure` sets,
-/// whose blocking pool ends a worker that waits for work for
-/// [`POOL_WORKER_IDLE`], and whose Runner is `runner` in [`Kept`].
+/// Builds a System named `name` with `runner` and the options that
+/// `configure` sets, and with the latency sampler of ntex off, whatever
+/// `configure` sets for it.
+///
+/// With the sampler on, ntex-rt 4.9 runs on the thread of the System and of
+/// each of its arbiters a task that sleeps for the sampling interval, 100 ms
+/// by default, and starts for the System a watchdog thread that logs an
+/// arbiter without a sample for longer than that interval and the ping
+/// threshold. A System of this function runs no such task and no such
+/// thread, so no sampler runs in the turns of [`settle`], and a leaf that
+/// blocks the thread of its System is not reported as a stalled arbiter.
+/// Its arbiters, and the System of an `ntex::web::test::server` started on
+/// it, take its configuration and so sample nothing either.
+///
+/// A leaf of the integration tests that builds its System itself, as an
+/// application does, keeps the sampler of ntex and does not depend on it:
+/// the sampler records the latency of its arbiter and nothing of the
+/// adapter, and its watchdog writes through `log`, for which no test of
+/// this package installs a logger.
+///
+/// The function keeps no System. ntex drops its clones of a System once its
+/// run returned, or once the thread of a run that unwound ended; the workers
+/// of its blocking pool end when the last clone drops.
 #[allow(
     clippy::disallowed_methods,
     reason = "the builder of a System that ci/clippy-library-tests/clippy.toml names"
@@ -380,44 +393,8 @@ pub fn system<R: ntex::rt::Runner>(
     runner: R,
 ) -> ntex::rt::SystemRunner {
     configure(ntex::rt::System::build().name(name))
-        .thread_pool_recv_timeout(POOL_WORKER_IDLE)
-        .build(Kept(runner))
-}
-
-/// A Runner that runs `R` and keeps, until the process ends, the System
-/// that is current on its thread after the first poll of what it runs,
-/// also when that poll unwinds.
-///
-/// In ntex-rt 3.17.2 a worker of the blocking pool of a System ends only
-/// when its wait for work times out, and once the System is dropped that
-/// wait returns at once, so the worker never ends. A kept System is never
-/// dropped, and its workers end after [`POOL_WORKER_IDLE`] without work.
-struct Kept<R>(R);
-
-impl<R: ntex::rt::Runner> ntex::rt::Runner for Kept<R> {
-    fn block_on(&self, future: ntex::rt::BlockFuture) -> thread::Result<()> {
-        let mut future = future;
-        let mut first = true;
-        self.0.block_on(Box::pin(poll_fn(move |cx| {
-            let _keep = std::mem::take(&mut first).then_some(KeepTheCurrentSystem);
-            future.as_mut().poll(cx)
-        })))
-    }
-}
-
-/// Keeps the System that is current on this thread when it drops.
-struct KeepTheCurrentSystem;
-
-impl Drop for KeepTheCurrentSystem {
-    fn drop(&mut self) {
-        static KEPT: Mutex<Vec<ntex::rt::System>> = Mutex::new(Vec::new());
-        if let Some(current) = ntex::rt::System::try_current() {
-            let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-            if !kept.iter().any(|system| system.id() == current.id()) {
-                kept.push(current);
-            }
-        }
-    }
+        .latency_interval(0)
+        .build(runner)
 }
 
 /// Awaits `event`, one named step of a scenario, and returns its output.

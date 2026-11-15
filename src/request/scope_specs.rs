@@ -257,26 +257,23 @@ fn on_a_thread(job: Job) {
 }
 
 /// Runs `run` on a new System of `runner` on this thread until it returns.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "builds a System of the Runner that a specification of this module gives"
-)]
 fn on_a_system(runner: impl ntex::rt::Runner, run: Run) {
-    ntex::rt::System::new("lazy", runner).block_on(run);
+    crate::tests::support::runtime::system("lazy", std::convert::identity, runner).block_on(run);
 }
 
 /// Runs `start` on a new System of `DefaultRuntime` on this thread, until
 /// `System::stop`.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "builds a System that runs until System::stop"
-)]
 fn until_stopped(start: Run) {
     let started: Box<dyn FnOnce() -> std::io::Result<()>> = Box::new(move || {
         drop(ntex::rt::spawn(start));
         Ok(())
     });
-    let _ = ntex::rt::System::new("lazy", ntex::rt::DefaultRuntime).run(started);
+    let _ = crate::tests::support::runtime::system(
+        "lazy",
+        std::convert::identity,
+        ntex::rt::DefaultRuntime,
+    )
+    .run(started);
 }
 
 /// Starts a worker of the current System, runs `job` on it, and returns the
