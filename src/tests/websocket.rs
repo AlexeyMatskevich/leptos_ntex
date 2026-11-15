@@ -74,12 +74,14 @@ async fn receive<E: std::fmt::Debug>(
 }
 async fn exchange(frames: Vec<ws::Message>, limit: usize) -> Observation {
     register_explicit::<EchoWebsocket>();
-    let server = test::server(move || async move {
+    let server = test::server(move |_: &()| async move {
         NtexApp::new()
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit(limit))
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(limit)),
+            )
             .route("/api/{tail}*", handle_server_fns())
-    })
-    .await;
+    });
     let connection = server.ws_at(EchoWebsocket::PATH).await.unwrap();
     let sink = connection.sink();
     let receiver = connection.receiver();
@@ -111,26 +113,26 @@ async fn selected_protocol(
     offers: Vec<&'static str>,
 ) -> Option<String> {
     register_explicit::<EchoWebsocket>();
-    let server = test::server(move || async move {
+    let server = test::server(move |_: &()| async move {
         NtexApp::new()
-            .state(crate::LeptosServerFnConfig {
-                ws_subprotocol: configured,
-                ..Default::default()
-            })
+            .with_config(
+                ntex::web::WebAppConfig::new().set_value(crate::LeptosServerFnConfig {
+                    ws_subprotocol: configured,
+                    ..Default::default()
+                }),
+            )
             .route("/api/{tail}*", handle_server_fns())
-    })
-    .await;
-    let mut builder = ntex::ws::WsClient::builder(server.url(EchoWebsocket::PATH));
-    builder
-        .address(server.addr())
-        .timeout(ntex::time::Seconds(2));
+    });
+    let mut config = ntex::ws::WsClientConfig::new()
+        .set_address(server.addr())
+        .set_handshake_timeout(ntex::time::Seconds(2));
     if !offers.is_empty() {
-        builder.protocols(offers);
+        config = config.set_protocols(offers).unwrap();
     }
-    let client = builder
-        .build(ntex::SharedCfg::new("protocol-spec"))
-        .await
-        .unwrap();
+    let client = ntex::ws::WsClient::new(
+        server.url(EchoWebsocket::PATH),
+        ntex::SharedCfg::new("protocol-spec").add(config),
+    );
     let connection = client.connect().await.unwrap();
     let selected = connection
         .response()
@@ -257,7 +259,7 @@ async fn slow_echo_websocket(
     > = input.into();
     Ok(input
         .then(|item| async move {
-            ntex::time::sleep(ntex::time::Millis(200)).await;
+            let _ = crate::tests::sent_sleep(ntex::time::Millis(200)).await;
             item
         })
         .into())
@@ -290,12 +292,14 @@ fn expected_sequence(count: usize) -> Vec<Observation> {
 async fn ordered_delivery(paced: bool) -> Vec<Observation> {
     register_explicit::<EchoWebsocket>();
     register_explicit::<SlowEchoWebsocket>();
-    let server = test::server(async || {
+    let server = test::server(async |_: &()| {
         NtexApp::new()
-            .state(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1))
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1)),
+            )
             .route("/api/{tail}*", handle_server_fns())
-    })
-    .await;
+    });
     let path = if paced {
         SlowEchoWebsocket::PATH
     } else {
@@ -320,7 +324,7 @@ async fn ordered_delivery(paced: bool) -> Vec<Observation> {
 async fn finite_output() -> Vec<Observation> {
     register_explicit::<FiniteEchoWebsocket>();
     let server =
-        test::server(async || NtexApp::new().route("/api/{tail}*", handle_server_fns())).await;
+        test::server(async |_: &()| NtexApp::new().route("/api/{tail}*", handle_server_fns()));
     let connection = server.ws_at(FiniteEchoWebsocket::PATH).await.unwrap();
     let sink = connection.sink();
     let receiver = connection.receiver();
@@ -578,7 +582,7 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Stepped
                     futures::future::Either::Left((response, _)) => response,
                     futures::future::Either::Right((_, answer)) => {
                         drop(answer);
-                        NtexServerResponse::from(ntex::web::HttpResponse::RequestTimeout().finish())
+                        NtexServerResponse::from(ntex::web::HttpResponse::RequestTimeout().build())
                     }
                 };
             }
@@ -2224,7 +2228,10 @@ fn read_by_the_function(last: LastWrite) -> Vec<Result<String, ServerFnError>> {
         };
         let mut peer = MemoryPeer::serve(
             NtexApp::new()
-                .state(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1))
+                .with_config(
+                    ntex::web::WebAppConfig::new()
+                        .set_value(crate::LeptosServerFnConfig::new().with_ws_channel_buffer(1)),
+                )
                 .route(
                     "/api/{tail}*",
                     crate::handle_server_fns_with_context(context),
@@ -2765,7 +2772,7 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Answers
             }
             finished.store(true, std::sync::atomic::Ordering::SeqCst);
             std::task::Poll::Ready(NtexServerResponse::of(
-                ntex::web::HttpResponse::Ok().finish(),
+                ntex::web::HttpResponse::Ok().build(),
             ))
         }))
     }
@@ -2860,7 +2867,7 @@ async fn polls_the_service_where_it_cannot_read(
         outcome,
         after,
     ));
-    ntex::web::HttpResponse::Ok().finish()
+    ntex::web::HttpResponse::Ok().build()
 }
 
 /// What the handler of a handshake saw of the future of `Upgrading` that it

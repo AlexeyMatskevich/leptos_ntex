@@ -12,7 +12,7 @@ use leptos_router::Method;
 use lets_expect::*;
 use ntex::{
     http::StatusCode,
-    web::{App, DefaultError, HttpResponse, ServiceConfig},
+    web::{App, HttpResponse, ServiceConfig},
 };
 use server_fn::{ServerFn, error::ServerFnError};
 use std::{
@@ -442,7 +442,7 @@ const SWITCHED_CHUNKS: [&str; 2] = ["switched ", "by its middleware"];
 /// turned off.
 fn answer_switching_without_chunks() -> MwRes {
     MwRes::from(
-        HttpResponse::build(ntex::http::StatusCode::SWITCHING_PROTOCOLS)
+        HttpResponse::builder(ntex::http::StatusCode::SWITCHING_PROTOCOLS)
             .no_chunking()
             .streaming(futures::stream::iter(SWITCHED_CHUNKS.map(|chunk| {
                 Ok::<_, std::convert::Infallible>(ntex::util::Bytes::from_static(chunk.as_bytes()))
@@ -521,10 +521,10 @@ impl ntex::http::body::MessageBody for Suffixed {
 /// the body of each response.
 struct BodyLayer(Layer);
 
-impl<S> ntex::service::Middleware<S, ntex::service::cfg::SharedCfg> for BodyLayer {
+impl<S, St> ntex::service::Middleware<S, St> for BodyLayer {
     type Service = BodyLayerService<S>;
 
-    fn create(&self, service: S, _: ntex::service::cfg::SharedCfg) -> Self::Service {
+    fn create(&self, _: &St, service: S) -> Self::Service {
         BodyLayerService {
             service,
             layer: self.0,
@@ -538,22 +538,19 @@ struct BodyLayerService<S> {
     layer: Layer,
 }
 
-impl<S, E> ntex::service::Service<ntex::web::WebRequest<E>> for BodyLayerService<S>
+impl<S, St, In> ntex::service::Service<St, ntex::web::WebRequest<In>> for BodyLayerService<S>
 where
-    S: ntex::service::Service<ntex::web::WebRequest<E>, Response = ntex::web::WebResponse>,
-    E: ntex::web::ErrorRenderer,
+    S: ntex::service::Service<St, ntex::web::WebRequest<In>, Res = ntex::web::WebResponse>,
 {
-    type Response = ntex::web::WebResponse;
+    type Res = ntex::web::WebResponse;
     type Error = S::Error;
 
-    ntex::forward_poll!(service);
-    ntex::forward_ready!(service);
-    ntex::forward_shutdown!(service);
+    ntex::forward!(St, service);
 
     async fn call(
         &self,
-        req: ntex::web::WebRequest<E>,
-        ctx: ntex::service::ServiceCtx<'_, Self>,
+        req: ntex::web::WebRequest<In>,
+        ctx: ntex::service::Ctx<'_, Self, St>,
     ) -> Result<ntex::web::WebResponse, S::Error> {
         use ntex::http::body::{Body, MessageBody, ResponseBody};
         let mut response = ctx.call(&self.service, req).await?;
@@ -696,7 +693,7 @@ async fn site(entry: Entry) -> Site {
 /// Registers on `cfg` the routes through which the request of `entry`
 /// reaches its handler. The routes whose builders take a context run
 /// [`context`].
-fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig<DefaultError>) {
+fn routes(entry: Entry, site: Site, cfg: &mut ServiceConfig) {
     match entry {
         Entry::RenderedOutOfOrder | Entry::RenderedWithoutRequestRuntime => {
             cfg.route(
@@ -1546,21 +1543,36 @@ fn stored_fields_not_of_the_file(entries: &[Entry]) -> Vec<(Entry, Form, String)
 /// The application of an entry over its `Site`: the options of the site,
 /// the payload limit [`LIMIT`], the routes of the entry, and `421
 /// Misdirected Request`, a status that no entry names, for a request that
-/// no route takes; with a base `App` and a payload limit, those added to
-/// that `App` in place of [`LIMIT`].
+/// no route takes; with a base `App`, a base configuration, routes
+/// registered before those of the entry and a payload limit, those added
+/// to that `App` in place of [`LIMIT`].
 macro_rules! application {
     ($entry:expr, $site:expr) => {
-        application!(App::new(), $entry, $site, LIMIT)
+        application!(
+            App::new(),
+            ntex::web::WebAppConfig::new(),
+            |_: &mut ServiceConfig| {},
+            $entry,
+            $site,
+            LIMIT
+        )
     };
-    ($app:expr, $entry:expr, $site:expr, $limit:expr) => {{
+    ($app:expr, $config:expr, $before:expr, $entry:expr, $site:expr, $limit:expr) => {{
         let entry: Entry = $entry;
         let site: Site = $site;
-        $app.state(site.options.clone())
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit($limit))
-            .default_service(ntex::web::to(|| async {
-                HttpResponse::build(StatusCode::MISDIRECTED_REQUEST).finish()
-            }))
-            .configure(move |cfg| routes(entry, site, cfg))
+        let before = $before;
+        $app.with_config(
+            $config
+                .set_value(site.options.clone())
+                .set_value(crate::LeptosServerFnConfig::new().with_payload_limit($limit)),
+        )
+        .configure(move |cfg| {
+            before(cfg);
+            routes(entry, site, cfg)
+        })
+        .default_service(ntex::web::to(|| async {
+            HttpResponse::builder(StatusCode::MISDIRECTED_REQUEST).build()
+        }))
     }};
 }
 
@@ -1625,7 +1637,15 @@ where
     on_stand(entry, move || async move {
         let site = site(entry).await;
         let root = site.root.clone();
-        let peer = MemoryPeer::serve(application!(entry, site).middleware(BodyLayer(layer))).await;
+        let peer = MemoryPeer::serve(application!(
+            App::new().middleware(BodyLayer(layer)),
+            ntex::web::WebAppConfig::new(),
+            |_: &mut ServiceConfig| {},
+            entry,
+            site,
+            LIMIT
+        ))
+        .await;
         let outcome = exchange(peer).await;
         drop(root);
         outcome
@@ -2488,7 +2508,7 @@ const SILENCED_BODY: &str = "set by its middleware";
 /// length [`SILENCED_BODY`].
 fn answer_with_a_body<const STATUS: u16>() -> MwRes {
     MwRes::from(
-        HttpResponse::build(StatusCode::from_u16(STATUS).expect("a status of the leaves"))
+        HttpResponse::builder(StatusCode::from_u16(STATUS).expect("a status of the leaves"))
             .body(SILENCED_BODY),
     )
 }
@@ -2535,7 +2555,7 @@ const HINTED_CHUNKS: [&str; 2] = ["hinted ", "by its middleware"];
 /// leaves as `HttpResponse::build` sets it.
 fn answer_hinting_with_a_stream() -> MwRes {
     MwRes::from(
-        HttpResponse::build(StatusCode::from_u16(103).expect("103 is a status")).streaming(
+        HttpResponse::builder(StatusCode::from_u16(103).expect("103 is a status")).streaming(
             futures::stream::iter(HINTED_CHUNKS.map(|chunk| {
                 Ok::<_, std::convert::Infallible>(ntex::util::Bytes::from_static(chunk.as_bytes()))
             })),
@@ -2770,7 +2790,15 @@ fn read_of_a_finished_service_response(
         Framing::ContentLength,
     ));
     on_stand(entry, move || async move {
+        let config = ntex::web::WebAppConfig::new();
+        let config = match answer_to_a_panic {
+            Some(status) => config.set_value(crate::PanicResponse::new(move |_| {
+                HttpResponse::builder(status).body(PANIC_BODY)
+            })),
+            None => config,
+        };
         let app = App::new()
+            .with_config(config)
             .route(
                 &call.target,
                 ntex::web::post().to(
@@ -2783,12 +2811,6 @@ fn read_of_a_finished_service_response(
                 "/next",
                 ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
             );
-        let app = match answer_to_a_panic {
-            Some(status) => app.state(crate::PanicResponse::new(move |_| {
-                HttpResponse::build(status).body(PANIC_BODY)
-            })),
-            None => app,
-        };
         let mut peer = MemoryPeer::serve(app).await;
         peer.send(&bytes);
         let ended = peer.read_to_end().await;
@@ -3117,14 +3139,36 @@ fn responses_under(
     on_stand(entry, move || async move {
         let site = site(entry).await;
         let root = site.root.clone();
-        let app = App::new().state(crate::entry::UnreadBodyIdle(IDLE)).route(
-            "/next",
-            ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
-        );
-        let app = application!(app, entry, site, BODY_LIMIT);
+        let config = ntex::web::WebAppConfig::new().set_value(crate::entry::UnreadBodyIdle(IDLE));
+        let next = |cfg: &mut ServiceConfig| {
+            cfg.route(
+                "/next",
+                ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
+            );
+        };
         let mut peer = match layer {
-            None => MemoryPeer::serve(app).await,
-            Some(layer) => MemoryPeer::serve(app.middleware(BodyLayer(layer))).await,
+            None => {
+                MemoryPeer::serve(application!(
+                    App::new(),
+                    config,
+                    next,
+                    entry,
+                    site,
+                    BODY_LIMIT
+                ))
+                .await
+            }
+            Some(layer) => {
+                MemoryPeer::serve(application!(
+                    App::new().middleware(BodyLayer(layer)),
+                    config,
+                    next,
+                    entry,
+                    site,
+                    BODY_LIMIT
+                ))
+                .await
+            }
         };
         peer.send(&bytes);
         let ended = peer.read_to_end().await;
@@ -3701,14 +3745,17 @@ fn responses_after_a_handler_that_panicked(framing: Framing) -> (Framing, usize)
     );
     crate::tests::run_ntex(async move {
         let app = App::new()
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT)),
+            )
             .route(
                 "/next",
                 ntex::web::get().to(async || HttpResponse::Ok().body(NEXT_BODY)),
             )
             .route(
                 "/",
-                crate::entry::plain_route::<DefaultError, _, _, _>(
+                crate::entry::plain_route::<(), _, _, _>(
                     crate::entry::Methods::Any,
                     |_, ()| async {
                         std::panic::resume_unwind(Box::new("the handler of the route unwinds"))

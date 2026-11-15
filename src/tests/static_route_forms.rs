@@ -190,7 +190,7 @@ async fn upstream_paths(segments: &[PathSegment], params: Params) -> usize {
 fn files_of_listed_paths(root: &Path, listings: &[crate::NtexRouteListing]) -> HashSet<PathBuf> {
     let mut router = ntex::router::Router::<()>::builder();
     for listing in listings {
-        router.rdef(ntex::router::ResourceDef::new(listing.path()), ());
+        router.resource(ntex::router::ResourceDef::new(listing.path()), ());
     }
     let router = router.build();
     request_paths()

@@ -752,12 +752,12 @@ impl MessageBody for Contained {
 }
 
 /// The wait of [`RequestBody::poll_discard`] for the next piece of a body
-/// on the routes of an application whose state holds no [`UnreadBodyIdle`].
+/// on the routes of an application whose configuration holds no [`UnreadBodyIdle`].
 const UNREAD_BODY_IDLE: Millis = Millis(5_000);
 
 /// The wait of [`RequestBody::poll_discard`] for the next piece of a body,
-/// in place of [`UNREAD_BODY_IDLE`], on the routes of an application whose
-/// state holds it.
+/// in place of [`UNREAD_BODY_IDLE`], on the routes of an application that
+/// registered it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct UnreadBodyIdle(pub(crate) Millis);
 
@@ -880,13 +880,13 @@ impl RequestBody {
 
     /// [`RequestBody::new`] for `payload`, the body of `req` to a route of
     /// the adapter: under the payload limit of server functions that the
-    /// state of the application gives for `req`, with the wait of the
-    /// [`UnreadBodyIdle`] of that state, or [`UNREAD_BODY_IDLE`] without
-    /// one.
+    /// configuration of the application gives for `req`, with the wait of the
+    /// [`UnreadBodyIdle`] of that configuration, or [`UNREAD_BODY_IDLE`]
+    /// without one.
     pub(crate) fn of_route(req: &HttpRequest, payload: Payload) -> Self {
         let limit = crate::config::server_fn_config(req).payload_limit;
         let idle = req
-            .app_state::<UnreadBodyIdle>()
+            .app_value::<UnreadBodyIdle>()
             .map_or(UNREAD_BODY_IDLE, |idle| idle.0);
         Self::new(req, payload, limit, idle)
     }

@@ -676,33 +676,37 @@ fn static_generation(caller_present: bool) -> ResultState {
             [Method::Get],
             vec![],
         )];
-        let app = test::init_service(App::new().state(options).leptos_routes_with_context(
-            routes,
-            move || {
-                provide_context(Marker(42));
-                *context_state.initial.lock().unwrap() = Some(marker());
-                let clean = context_state.clone();
-                on_cleanup(move || {
-                    clean.cleaned.fetch_add(1, Ordering::SeqCst);
-                });
-                let state = context_state.clone();
-                let probe = DropProbe::new(state.clone());
-                let response = expect_context::<ResponseOptions>();
-                Owner::current_shared_context()
-                    .unwrap()
-                    .defer_stream(Box::pin(async move {
-                        yield_once().await;
-                        let value = marker();
-                        *state.resumed.lock().unwrap() = Some(value);
-                        response.insert_header(
-                            HeaderName::from_static("x-context"),
-                            HeaderValue::from_str(&format!("context:{value:?}")).unwrap(),
-                        );
-                        drop(probe);
-                    }));
-            },
-            || view! { <html><head></head><body>"static scope"</body></html> },
-        ))
+        let app = test::init_service(
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .leptos_routes_with_context(
+                    routes,
+                    move || {
+                        provide_context(Marker(42));
+                        *context_state.initial.lock().unwrap() = Some(marker());
+                        let clean = context_state.clone();
+                        on_cleanup(move || {
+                            clean.cleaned.fetch_add(1, Ordering::SeqCst);
+                        });
+                        let state = context_state.clone();
+                        let probe = DropProbe::new(state.clone());
+                        let response = expect_context::<ResponseOptions>();
+                        Owner::current_shared_context()
+                            .unwrap()
+                            .defer_stream(Box::pin(async move {
+                                yield_once().await;
+                                let value = marker();
+                                *state.resumed.lock().unwrap() = Some(value);
+                                response.insert_header(
+                                    HeaderName::from_static("x-context"),
+                                    HeaderValue::from_str(&format!("context:{value:?}")).unwrap(),
+                                );
+                                drop(probe);
+                            }));
+                    },
+                    || view! { <html><head></head><body>"static scope"</body></html> },
+                ),
+        )
         .await;
         let response = test::call_service(
             &app,

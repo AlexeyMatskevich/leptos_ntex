@@ -555,43 +555,34 @@ fn options(site: &Site) -> LeptosOptions {
 /// The application of a worker, which serves `site`.
 async fn app(
     site: Site,
-) -> Rc<
-    ntex::Pipeline<
-        impl ntex::Service<
-            ntex::http::Request,
-            Response = ntex::web::WebResponse,
-            Error = ntex::web::Error,
-        >,
-    >,
-> {
+) -> Rc<ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>> {
     let app_fn = site.app_fn.clone();
     let app_copy = CallbackCopy::original(site.callback_copies.clone());
     let context_copy = CallbackCopy::original(site.callback_copies.clone());
     Rc::new(
-        test::init_service(App::new().state(options(&site)).leptos_routes_with_context(
-            site.routes(),
-            move || {
-                let _copy = &context_copy;
-            },
-            move || {
-                let _copy = &app_copy;
-                app_fn()
-            },
-        ))
+        test::init_service(
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options(&site)))
+                .leptos_routes_with_context(
+                    site.routes(),
+                    move || {
+                        let _copy = &context_copy;
+                    },
+                    move || {
+                        let _copy = &app_copy;
+                        app_fn()
+                    },
+                ),
+        )
         .await,
     )
 }
 
 /// A request for the page, a cache miss while it is not published, served by
 /// `app` in a task of this worker.
-fn miss<S>(app: &Rc<ntex::Pipeline<S>>) -> ntex::rt::JoinHandle<StatusCode>
-where
-    S: ntex::Service<
-            ntex::http::Request,
-            Response = ntex::web::WebResponse,
-            Error = ntex::web::Error,
-        > + 'static,
-{
+fn miss(
+    app: &Rc<ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>>,
+) -> ntex::rt::JoinHandle<StatusCode> {
     let app = app.clone();
     ntex::rt::spawn(async move {
         let response =

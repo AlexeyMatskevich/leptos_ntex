@@ -334,11 +334,15 @@ fn observe(kind: EntryKind, initial: InitialEntry) -> Observation {
                 .output_name("pending_static_entry")
                 .site_root(root.to_string_lossy().into_owned())
                 .build();
-            let app = test::init_service(App::new().state(options).leptos_routes_with_context(
-                routes,
-                move || provide_context(context.clone()),
-                shell,
-            ))
+            let app = test::init_service(
+                App::new()
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                    .leptos_routes_with_context(
+                        routes,
+                        move || provide_context(context.clone()),
+                        shell,
+                    ),
+            )
             .await;
             let first_uri = uri(first_name);
             let first_response = async {

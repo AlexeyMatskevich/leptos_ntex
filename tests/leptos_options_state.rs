@@ -1,12 +1,13 @@
-//! What the routes of the adapter that read `LeptosOptions` from the state of
-//! the application answer, with and without that state.
+//! What the routes of the adapter that read `LeptosOptions` from the
+//! configuration of the application answer, with and without them.
 //!
 //! The report about missing options is made once per process, so each case
 //! runs in a fresh child process: the parent re-executes this binary with the
 //! role [`process_role`] and the name of the case, and the child mounts a
 //! static page through `LeptosRoutes` on `App`, another through
-//! `register_leptos_routes`, and the fallback of `file_and_error_handler`,
-//! requests each of them twice, and prints what each request was answered.
+//! `register_leptos_routes` in a second application, and the fallback of
+//! `file_and_error_handler` in both, requests each of them twice, and prints
+//! what each request was answered.
 
 mod support;
 
@@ -16,24 +17,23 @@ use adapter::LeptosRoutes as _;
 use leptos::prelude::*;
 use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
 use lets_expect::*;
-use ntex::web::{
-    App, DefaultError, ErrorContainer, ErrorRenderer, HttpRequest, HttpResponse, test,
-};
+use ntex::web::{App, State, WebAppConfig, test};
 
-/// The paths that the child requests, in order.
-const REQUESTS: [&str; 6] = [
-    "/on-the-app",
-    "/on-the-app",
-    "/in-a-configuration",
-    "/in-a-configuration",
-    "/missing.txt",
-    "/missing.txt",
+/// The paths that the child requests, in order, and whether the application
+/// of `register_leptos_routes` answers each.
+const REQUESTS: [(&str, bool); 6] = [
+    ("/on-the-app", false),
+    ("/on-the-app", false),
+    ("/in-a-configuration", true),
+    ("/in-a-configuration", true),
+    ("/missing.txt", false),
+    ("/missing.txt", false),
 ];
 
 /// The line that the child writes to stderr when the options are missing.
 const MISSING_OPTIONS: &str = "error: leptos_ntex_unofficial: no `LeptosOptions` in the \
-     application state, so the routes of this adapter that read them answer 500; \
-     register them with `App::state(options)`";
+     application configuration, so the routes of this adapter that read them answer 500; \
+     register them with `App::with_config(WebAppConfig::new().set_value(options))`";
 
 /// What the body of an answer holds.
 #[derive(Clone, Copy, Debug)]
@@ -42,31 +42,16 @@ enum Body {
     Text,
 }
 
-/// An error renderer whose error type converts from no error of ntex.
+/// An application state whose error domain is its own.
+#[derive(Clone)]
 struct Bare;
 
-/// The error type of [`Bare`].
+/// The error domain of [`Bare`].
 #[derive(Debug)]
 struct BareError;
 
-impl std::fmt::Display for BareError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("bare error")
-    }
-}
-
-impl std::error::Error for BareError {}
-
-impl ntex::http::ResponseError for BareError {}
-
-impl ErrorContainer for BareError {
-    fn error_response(&self, _: &HttpRequest) -> HttpResponse {
-        HttpResponse::InternalServerError().finish()
-    }
-}
-
-impl ErrorRenderer for Bare {
-    type Container = BareError;
+impl State for Bare {
+    type Error = BareError;
 }
 
 #[component]
@@ -83,8 +68,9 @@ fn on_ntex<F: std::future::Future + 'static>(future: F) -> F::Output {
 }
 
 /// The status and the body of each of [`REQUESTS`] to an application with
-/// `renderer`, with the options in its state when `registered` holds.
-fn answers<Err: ErrorRenderer>(renderer: Err, registered: bool) -> Vec<(u16, Body)> {
+/// the state `state`, with the options in its configuration when
+/// `registered` holds.
+fn answers<St: State + Clone>(state: St, registered: bool) -> Vec<(u16, Body)> {
     let root = support::root::TempRoot::new("leptos_options_state");
     let options = LeptosOptions::builder()
         .output_name("leptos_options_state")
@@ -99,25 +85,45 @@ fn answers<Err: ErrorRenderer>(renderer: Err, registered: bool) -> Vec<(u16, Bod
                 vec![],
             )]
         };
-        let app = App::with(renderer);
-        let app = if registered { app.state(options) } else { app };
-        let app = test::init_service(
-            app.leptos_routes(static_page("/on-the-app"), Page)
+        let config = || {
+            if registered {
+                WebAppConfig::new().set_value(options.clone())
+            } else {
+                WebAppConfig::new()
+            }
+        };
+        let fallback = || {
+            adapter::file_and_error_handler::<_, St>(|_: LeptosOptions| {
+                view! { <p>"shell"</p> }
+            })
+        };
+        let on_the_app = test::init_service_st(
+            state.clone(),
+            App::<St>::new()
+                .with_config(config())
+                .leptos_routes(static_page("/on-the-app"), Page)
+                .route("/{tail}*", fallback()),
+        )
+        .await;
+        let in_a_configuration = test::init_service_st(
+            state,
+            App::<St>::new()
+                .with_config(config())
                 .configure(|cfg| {
                     adapter::register_leptos_routes(cfg, static_page("/in-a-configuration"), Page)
                 })
-                .route(
-                    "/{tail}*",
-                    adapter::file_and_error_handler::<_, Err>(|_: LeptosOptions| {
-                        view! { <p>"shell"</p> }
-                    }),
-                ),
+                .route("/{tail}*", fallback()),
         )
         .await;
         let mut answers = Vec::new();
-        for path in REQUESTS {
+        for (path, configured) in REQUESTS {
+            let app = if configured {
+                &in_a_configuration
+            } else {
+                &on_the_app
+            };
             let response =
-                test::call_service(&app, test::TestRequest::with_uri(path).to_request()).await;
+                test::call_service(app, test::TestRequest::with_uri(path).to_request()).await;
             let status = response.status().as_u16();
             let body = test::read_body(response).await;
             answers.push((
@@ -135,9 +141,9 @@ fn answers<Err: ErrorRenderer>(renderer: Err, registered: bool) -> Vec<(u16, Bod
 
 fn scenario(case: &str) {
     process::observed(match case {
-        "registered" => answers(DefaultError, true),
-        "missing" => answers(DefaultError, false),
-        "missing with a bare renderer" => answers(Bare, false),
+        "registered" => answers((), true),
+        "missing" => answers((), false),
+        "missing with a state of its own" => answers(Bare, false),
         _ => panic!("this spec has no case named {case}"),
     });
 }
@@ -167,7 +173,7 @@ lets_expect! {
             have(stderr_lines) equal(Vec::<String>::new())
         }
 
-        when the_options_are_not_in_its_state {
+        when the_options_are_not_in_its_configuration {
             let case = "missing";
 
             to answers_each_request_with_an_empty_500 {
@@ -178,8 +184,8 @@ lets_expect! {
                 have(stderr_lines) equal(vec![MISSING_OPTIONS.to_owned()])
             }
 
-            when its_error_renderer_converts_no_error_of_ntex {
-                let case = "missing with a bare renderer";
+            when its_state_has_an_error_domain_of_its_own {
+                let case = "missing with a state of its own";
 
                 to answers_each_request_with_an_empty_500 {
                     have(observation) equal(format!("{:?}", [(500, Body::Empty); 6]))

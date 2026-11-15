@@ -1,8 +1,9 @@
 //! Minimal extractor example for Leptos server functions.
 //!
 //! This shows how to implement a custom ntex `FromRequest` extractor that
-//! reads a session cookie and app state, then use it inside a Leptos
-//! `#[server]` function through `leptos_ntex_unofficial::extract`.
+//! reads a session cookie and a value that the application registered, then
+//! use it inside a Leptos `#[server]` function through
+//! `leptos_ntex_unofficial::extract`.
 //!
 //! Check it with:
 //!
@@ -15,8 +16,9 @@ use std::{collections::HashMap, fmt};
 use leptos::prelude::*;
 use leptos_ntex_unofficial::{NtexServerFnBackend, extract, handle_server_fns};
 use ntex::{
+    SharedCfg,
     http::{HttpMessage, Payload},
-    web::{self, App as NtexApp, ErrorRenderer, FromRequest, HttpRequest},
+    web::{self, App as NtexApp, FromRequest, HttpRequest, WebAppConfig},
 };
 
 const SESSION_COOKIE: &str = "session";
@@ -26,9 +28,9 @@ struct User {
     name: String,
 }
 
-// This is ordinary ntex application state: register it with `App::state` and
-// read it back from the request while extracting the current user.
-// See: https://ntex.rs/docs/application#state
+// This is an ordinary ntex application value: register it with
+// `WebAppConfig::set_value` and read it back from the request while extracting
+// the current user.
 struct AuthState {
     users_by_session: HashMap<String, User>,
 }
@@ -71,13 +73,14 @@ impl fmt::Display for CurrentUserError {
 
 // ntex request extractors are types that implement `FromRequest`.
 // See: https://ntex.rs/docs/extractors
-impl<Err> FromRequest<Err> for CurrentUser
-where
-    Err: ErrorRenderer,
-{
+impl<St> FromRequest<St> for CurrentUser {
     type Error = CurrentUserError;
 
-    async fn from_request(req: &HttpRequest, _payload: &mut Payload) -> Result<Self, Self::Error> {
+    async fn from_request(
+        _: &St,
+        req: &HttpRequest,
+        _payload: &mut Payload,
+    ) -> Result<Self, Self::Error> {
         let session = req
             .cookie(SESSION_COOKIE)
             .ok_or(CurrentUserError::MissingCookie)?
@@ -85,7 +88,7 @@ where
             .to_owned();
 
         let auth = req
-            .app_state::<AuthState>()
+            .app_value::<AuthState>()
             .ok_or(CurrentUserError::MissingState)?;
 
         auth.user_for_session(&session)
@@ -119,14 +122,12 @@ fn main() -> std::io::Result<()> {
 }
 
 async fn run() -> std::io::Result<()> {
-    web::server(|| async {
+    web::server(async |_: &()| {
         NtexApp::new()
-            // Make `AuthState` available to ntex handlers and extractors.
-            // See: https://ntex.rs/docs/extractors#application-state-extractor
-            .state(AuthState::demo())
+            .with_config(WebAppConfig::new().set_value(AuthState::demo()))
             .route("/api/{tail}*", handle_server_fns())
     })
-    .bind(("127.0.0.1", 3000))?
+    .bind(("127.0.0.1", 3000), SharedCfg::default())?
     .run()
     .await
 }

@@ -173,7 +173,7 @@ fn panic_answers(place: Place, status: u16) -> Vec<(u16, String)> {
         .output_name("transport_field_report")
         .build();
     let answer = adapter::PanicResponse::new(move |_| {
-        HttpResponse::build(StatusCode::from_u16(status).expect("the code of a status is valid"))
+        HttpResponse::builder(StatusCode::from_u16(status).expect("the code of a status is valid"))
             .body(PANIC_RESPONSE_BODY)
     });
     let path = match place {
@@ -187,8 +187,11 @@ fn panic_answers(place: Place, status: u16) -> Vec<(u16, String)> {
         .block_on(async move {
             let app = test::init_service(
                 App::new()
-                    .state(options)
-                    .state(answer)
+                    .with_config(
+                        ntex::web::WebAppConfig::new()
+                            .set_value(options)
+                            .set_value(answer),
+                    )
                     .route("/panic/{tail}*", adapter::handle_server_fns())
                     .route("/own", ntex::web::post().to(own_service)),
             )
@@ -249,7 +252,7 @@ enum Set {
 
 /// A route of `render_app_to_stream` whose page sets `set` through
 /// `ResponseOptions`.
-fn page_setting(set: Set) -> ntex::web::Route<ntex::web::DefaultError> {
+fn page_setting(set: Set) -> ntex::web::Route<()> {
     adapter::render_app_to_stream(
         move || {
             let options = use_context::<adapter::ResponseOptions>()
@@ -280,7 +283,7 @@ fn answers(first: Set, second: Set) -> Vec<u16> {
         .block_on(async move {
             let app = test::init_service(
                 App::new()
-                    .state(options)
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
                     .route("/first", page_setting(first))
                     .route("/second", page_setting(second)),
             )

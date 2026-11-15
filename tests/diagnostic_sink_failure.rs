@@ -453,7 +453,7 @@ fn page_route() -> String {
     .block_on(async {
         let app = test::init_service(ntex::web::App::new().route(
             "/",
-            leptos_ntex_unofficial::render_app_to_stream_with_context::<_, ntex::web::DefaultError>(
+            leptos_ntex_unofficial::render_app_to_stream_with_context::<_, ()>(
                 || {},
                 || "page",
                 leptos_router::Method::Get,

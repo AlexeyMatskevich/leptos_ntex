@@ -1057,7 +1057,7 @@ enum RouteProperty {
     /// The path of the URL that Leptos parses from `http://leptos<route>` is
     /// the route.
     KeptByLeptos,
-    /// `ntex::http::Uri` accepts the route, with no query, and its path is
+    /// `ntex::url::Url::parse_target` accepts the route, with no query, and its path is
     /// the route.
     KeptByTheUri,
 }
@@ -1088,9 +1088,12 @@ fn bytes_without(property: RouteProperty) -> Vec<u8> {
                             .as_deref()
                             != Ok(route.as_str())
                     }
-                    RouteProperty::KeptByTheUri => !route
-                        .parse::<ntex::http::Uri>()
-                        .is_ok_and(|uri| uri.query().is_none() && uri.path() == route),
+                    RouteProperty::KeptByTheUri => {
+                        !ntex::url::Url::parse_target(ntex::util::ByteString::from(route.as_str()))
+                            .is_ok_and(|uri| {
+                                uri.query().is_none() && uri.path().as_str() == route.as_str()
+                            })
+                    }
                 }
             })
         })
@@ -1147,7 +1150,7 @@ const PATH_STRINGS: &[&str] = &[
 ];
 
 /// The strings of [`PATH_STRINGS`], and the same strings repeated to 4 KiB,
-/// whose artifact has a route that `ntex::http::Uri` does not accept with no
+/// whose artifact has a route that `ntex::url::Url::parse_target` does not accept with no
 /// query as its own path, or whose segments decode to bytes other than those
 /// of the string.
 fn paths_whose_route_differs() -> Vec<String> {
@@ -1178,9 +1181,8 @@ fn paths_whose_route_differs() -> Vec<String> {
             };
             let route = artifact.route().as_str();
             let input = if path.is_empty() { "/" } else { path.as_str() };
-            let kept = route
-                .parse::<ntex::http::Uri>()
-                .is_ok_and(|uri| uri.query().is_none() && uri.path() == route);
+            let kept = ntex::url::Url::parse_target(ntex::util::ByteString::from(route))
+                .is_ok_and(|uri| uri.query().is_none() && uri.path().as_str() == route);
             !kept || decoded(route) != decoded(input)
         })
         .collect()

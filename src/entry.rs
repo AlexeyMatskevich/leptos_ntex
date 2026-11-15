@@ -51,7 +51,8 @@ use futures::future::LocalBoxFuture;
 use hydration_context::SsrSharedContext;
 use leptos::config::LeptosOptions;
 use ntex::http::{Method, Payload, RequestHead, header};
-use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Resource, Route, Scope};
+use ntex::web::dev::WebServiceFactory;
+use ntex::web::{HttpRequest, HttpResponse, Resource, Route, Scope, State};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -146,7 +147,7 @@ pub(crate) fn start<F: Future>(work: F) -> impl Future<Output = F::Output> {
 /// An answer that the adapter gives in place of the answer of a handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// The state of the application holds no `LeptosOptions`.
+    /// The application registered no `LeptosOptions`.
     MissingOptions,
     /// The thread of the handler has no open `RequestScope`, or
     /// [`Refusal::stopped`] gives it for [`Stopped::ScopeClosed`].
@@ -245,12 +246,12 @@ impl Refusal {
             Self::ApplicationPanic => {
                 static INFORMATIONAL: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
                 let registered = req
-                    .app_state::<crate::PanicResponse>()
+                    .app_value::<crate::PanicResponse>()
                     .and_then(|answer| answer.respond(req).ok())
                     .filter(|response| !reply::informational(response.status(), &INFORMATIONAL));
                 let built_by_the_application = registered.is_some();
                 let response =
-                    registered.unwrap_or_else(|| HttpResponse::InternalServerError().finish());
+                    registered.unwrap_or_else(|| HttpResponse::InternalServerError().build());
                 response.extensions_mut().insert(PanicAnswer);
                 if built_by_the_application {
                     return response;
@@ -262,17 +263,17 @@ impl Refusal {
             | Self::InformationalStatus
             | Self::LookupFailed
             | Self::StaticUnavailable
-            | Self::ValueUnavailable => HttpResponse::InternalServerError().finish(),
+            | Self::ValueUnavailable => HttpResponse::InternalServerError().build(),
             Self::UnsupportedSsrMode => HttpResponse::InternalServerError()
                 .body("This rendering mode is not supported."),
-            Self::NotFound => HttpResponse::NotFound().finish(),
-            Self::NotAcceptable => HttpResponse::NotAcceptable().finish(),
+            Self::NotFound => HttpResponse::NotFound().build(),
+            Self::NotAcceptable => HttpResponse::NotAcceptable().build(),
             Self::File { refusal, .. } => match refusal {
-                FileRefusal::PreconditionFailed => HttpResponse::PreconditionFailed().finish(),
+                FileRefusal::PreconditionFailed => HttpResponse::PreconditionFailed().build(),
                 FileRefusal::RangeNotSatisfiable { size } => HttpResponse::RangeNotSatisfiable()
                     .header(header::CONTENT_RANGE, format!("bytes */{size}"))
-                    .finish(),
-                FileRefusal::Unreadable => HttpResponse::InternalServerError().finish(),
+                    .build(),
+                FileRefusal::Unreadable => HttpResponse::InternalServerError().build(),
             },
             Self::UnknownServerFn { path } => HttpResponse::BadRequest().body(format!(
                 "Could not find a server function at the route {path}. \
@@ -289,8 +290,8 @@ impl Refusal {
                 )),
             Self::UnlistedMethod { allow } => HttpResponse::MethodNotAllowed()
                 .header(header::ALLOW, allow_field(allow))
-                .finish(),
-            Self::BodyFailed => HttpResponse::BadRequest().finish(),
+                .build(),
+            Self::BodyFailed => HttpResponse::BadRequest().build(),
             Self::PayloadTooLarge { limit } => HttpResponse::PayloadTooLarge()
                 .content_type("text/plain; charset=utf-8")
                 .body(format!("payload exceeds limit of {limit} bytes")),
@@ -314,9 +315,9 @@ impl Refusal {
                     | Requirement::Subprotocols
                     | Requirement::ConnectionHandedOver => HttpResponse::BadRequest(),
                 };
-                response.reason(requirement.reason()).finish()
+                response.reason(requirement.reason()).build()
             }
-            Self::Capacity => HttpResponse::ServiceUnavailable().finish(),
+            Self::Capacity => HttpResponse::ServiceUnavailable().build(),
         };
         response.headers_mut().insert(
             header::CACHE_CONTROL,
@@ -450,18 +451,18 @@ pub(crate) fn is_panic_answer(response: &HttpResponse) -> bool {
     response.extensions().contains::<PanicAnswer>()
 }
 
-/// The `LeptosOptions` that the application registered with `App::state`,
-/// read from the state that ntex resolves for `req`.
+/// The `LeptosOptions` that the application registered as a value of its
+/// `WebAppConfig`, read with `HttpRequest::app_value` of `req`.
 ///
 /// Without them the result is [`Refusal::MissingOptions`], and the first
 /// such result in a process writes an error about it.
 pub(crate) fn options(req: &HttpRequest) -> Result<LeptosOptions, Refusal> {
     static MISSING: crate::diag::ReportOnce = crate::diag::ReportOnce::new();
-    req.app_state::<LeptosOptions>().cloned().ok_or_else(|| {
+    req.app_value::<LeptosOptions>().cloned().ok_or_else(|| {
         MISSING.report(crate::diag::Level::Error, || {
-            "leptos_ntex_unofficial: no `LeptosOptions` in the application state, so \
+            "leptos_ntex_unofficial: no `LeptosOptions` in the application configuration, so \
              the routes of this adapter that read them answer 500; register them with \
-             `App::state(options)`"
+             `App::with_config(WebAppConfig::new().set_value(options))`"
                 .to_owned()
         });
         Refusal::MissingOptions
@@ -711,16 +712,16 @@ pub(crate) fn passed(req: &HttpRequest) -> Vec<Method> {
 }
 
 /// A route of the adapter and the methods of a request that it takes.
-pub(crate) struct Bound<Err: ErrorRenderer> {
+pub(crate) struct Bound<St: State> {
     methods: Methods,
-    route: Route<Err>,
+    route: Route<St>,
 }
 
-impl<Err: ErrorRenderer> Bound<Err> {
+impl<St: State> Bound<St> {
     /// The route, with a guard that takes the methods of
     /// [`Methods::listed`], or without a guard of a method for
     /// [`Methods::Any`].
-    pub(crate) fn into_route(self) -> Route<Err> {
+    pub(crate) fn into_route(self) -> Route<St> {
         match self.methods.listed() {
             Some(listed) => self.route.guard(Listed(listed)),
             None => self.route,
@@ -750,11 +751,11 @@ pub(crate) enum Unlisted {
 /// route of `routes` is of [`Methods::Any`], the resource takes a request of
 /// every method, whatever `unlisted` says.
 #[allow(clippy::disallowed_methods)]
-pub(crate) fn resource<Err: ErrorRenderer>(
+pub(crate) fn resource<St: State>(
     pattern: &NtexPattern,
-    routes: Vec<Bound<Err>>,
+    routes: Vec<Bound<St>>,
     unlisted: Unlisted,
-) -> Resource<Err> {
+) -> impl WebServiceFactory<St, ()> {
     let listed = routes
         .iter()
         .map(|bound| bound.methods.listed())
@@ -768,29 +769,28 @@ pub(crate) fn resource<Err: ErrorRenderer>(
             }
             allow
         });
-    let resource = routes
-        .into_iter()
-        .fold(Resource::new(pattern.patterns()), |resource, bound| {
-            resource.route(bound.into_route())
-        });
-    match (listed, unlisted) {
+    let mut routes: Vec<Route<St>> = routes.into_iter().map(Bound::into_route).collect();
+    let resource = Resource::new(pattern.patterns());
+    let resource = match (listed, unlisted) {
         (None, _) => resource,
         (Some(listed), Unlisted::ToFallback) => resource.guard(ListedOrPassed(listed)),
         (Some(allow), Unlisted::MethodNotAllowed) => {
-            resource.route(unlisted_method(allow).into_route())
+            routes.push(unlisted_method(allow).into_route());
+            resource
         }
-    }
+    };
+    resource.route(routes)
 }
 
 /// A scope of the patterns of `pattern`.
 #[allow(clippy::disallowed_methods)]
-pub(crate) fn scope<Err: ErrorRenderer>(pattern: &NtexPattern) -> Scope<Err> {
+pub(crate) fn scope<St: State>(pattern: &NtexPattern) -> Scope<St, ()> {
     Scope::new(pattern.patterns())
 }
 
 /// The route that answers each request with [`Refusal::UnlistedMethod`]
 /// of `allow`.
-fn unlisted_method<Err: ErrorRenderer>(allow: Vec<Method>) -> Bound<Err> {
+fn unlisted_method<St: State>(allow: Vec<Method>) -> Bound<St> {
     plain_route(Methods::Any, move |_, ()| {
         let allow = allow.clone();
         async move { Reply::refused(Refusal::UnlistedMethod { allow }, None) }
@@ -827,9 +827,9 @@ impl BodyUse for () {
 /// as its rustdoc says, then `setup`, which gives the handler. Each request
 /// is answered through [`plain_route`]: the handler receives it as an
 /// [`Admission`], with what the [`BodyUse`] `B` gives of its body.
-pub(crate) fn route<Err, B, H, Fut>(methods: Methods, setup: impl FnOnce() -> H) -> Bound<Err>
+pub(crate) fn route<St, B, H, Fut>(methods: Methods, setup: impl FnOnce() -> H) -> Bound<St>
 where
-    Err: ErrorRenderer,
+    St: State,
     B: BodyUse,
     H: Fn(Admission, B) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
@@ -852,9 +852,9 @@ type Handler<B> = Box<dyn Fn(HttpRequest, B) -> LocalBoxFuture<'static, Reply>>;
 /// The handler receives the request and what the [`BodyUse`] `B` gives of
 /// its body. The route holds the handler in an
 /// [`AppHeld`](crate::owner::AppHeld).
-pub(crate) fn plain_route<Err, B, H, Fut>(methods: Methods, handler: H) -> Bound<Err>
+pub(crate) fn plain_route<St, B, H, Fut>(methods: Methods, handler: H) -> Bound<St>
 where
-    Err: ErrorRenderer,
+    St: State,
     B: BodyUse,
     H: Fn(HttpRequest, B) -> Fut + 'static,
     Fut: Future<Output = Reply> + 'static,
@@ -867,10 +867,8 @@ where
 }
 
 /// The route of [`plain_route`] for `handler`; one function for each
-/// `Err` and `B`, whichever the handler.
-fn held<Err: ErrorRenderer, B: BodyUse>(
-    handler: Rc<crate::owner::AppHeld<Handler<B>>>,
-) -> Route<Err> {
+/// `St` and `B`, whichever the handler.
+fn held<St: State, B: BodyUse>(handler: Rc<crate::owner::AppHeld<Handler<B>>>) -> Route<St> {
     bind(move |req, payload| {
         let handler = Rc::clone(&handler);
         let body = RequestBody::of_route(&req, payload);
@@ -941,13 +939,13 @@ where
     clippy::disallowed_methods,
     reason = "the routes of the adapter hand their handlers to ntex here"
 )]
-fn bind<Err, H, Fut>(handler: H) -> Route<Err>
+fn bind<St, H, Fut>(handler: H) -> Route<St>
 where
-    Err: ErrorRenderer,
+    St: State,
     H: Fn(HttpRequest, Payload) -> Fut + 'static,
     Fut: Future<Output = HttpResponse> + 'static,
 {
-    Route::<Err>::new().to(
+    Route::<St>::new().to(
         move |req: HttpRequest, payload: ntex::web::types::Payload| {
             handler(req, payload.into_inner())
         },

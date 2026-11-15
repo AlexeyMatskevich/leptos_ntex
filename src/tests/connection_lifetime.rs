@@ -87,7 +87,7 @@ async fn lifetime(body_pending: bool, transport_disconnect: bool) -> LifetimeObs
     let app_retained = retained.clone();
     let (cleanup_tx, cleanup_rx) = oneshot::channel();
     let cleanup_tx = Arc::new(Mutex::new(Some(cleanup_tx)));
-    let server = test::server(move || {
+    let server = test::server(move |_: &()| {
         let fixture = fixture.clone();
         let cleanups = app_cleanups.clone();
         let retained = app_retained.clone();
@@ -109,8 +109,7 @@ async fn lifetime(body_pending: bool, transport_disconnect: bool) -> LifetimeObs
                 }),
             )
         }
-    })
-    .await;
+    });
     let connection = server.ws_at(PendingConnection::PATH).await.unwrap();
     let sink = connection.sink();
     let receiver = connection.receiver();

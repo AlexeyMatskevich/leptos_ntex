@@ -398,7 +398,7 @@ fn cloned_request_heads() -> [(String, Option<String>, Option<String>); 2] {
     [head, request].map(|request| {
         (
             request.uri().path().to_string(),
-            request.uri().query().map(str::to_string),
+            request.uri().query().map(|query| query.as_str().to_owned()),
             request
                 .headers()
                 .get("x-custom")

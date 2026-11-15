@@ -205,7 +205,7 @@ fn root_identity(relative: bool, existing: bool, suffix: RootSuffix) -> RootObse
         let context = signals.clone();
         let app = test::init_service(
             App::new()
-                .state(options_path(&site))
+                .with_config(ntex::web::WebAppConfig::new().set_value(options_path(&site)))
                 .leptos_routes_with_context(
                     routes,
                     move || provide_context(context.clone()),
@@ -277,11 +277,15 @@ fn namespace_identity(symlinks: bool) -> NamespaceObservation {
         let _close = CloseSubscriptions(signals.clone());
         signals.revision.store(1, Ordering::SeqCst);
         let context = signals.clone();
-        let app = test::init_service(App::new().state(options(&root)).leptos_routes_with_context(
-            routes,
-            move || provide_context(context.clone()),
-            shell,
-        ))
+        let app = test::init_service(
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
+                .leptos_routes_with_context(
+                    routes,
+                    move || provide_context(context.clone()),
+                    shell,
+                ),
+        )
         .await;
         let first =
             test::call_service(&app, test::TestRequest::with_uri("/first").to_request()).await;
@@ -451,13 +455,16 @@ mod file_alias {
             let _close = CloseSubscriptions(signals.clone());
             signals.revision.store(1, Ordering::SeqCst);
             let context = signals.clone();
-            let app =
-                test::init_service(App::new().state(options(&root)).leptos_routes_with_context(
-                    routes,
-                    move || provide_context(context.clone()),
-                    shell,
-                ))
-                .await;
+            let app = test::init_service(
+                App::new()
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
+                    .leptos_routes_with_context(
+                        routes,
+                        move || provide_context(context.clone()),
+                        shell,
+                    ),
+            )
+            .await;
             let first =
                 test::call_service(&app, test::TestRequest::with_uri(&first_uri).to_request())
                     .await;
@@ -586,15 +593,16 @@ mod lookup_error {
                 [leptos_router::Method::Get],
                 Vec::new(),
             );
-            let app = test::init_service(App::new().state(options_path(&site_root)).leptos_routes(
-                vec![route],
-                move || {
-                    renders.fetch_add(1, Ordering::SeqCst);
-                    expect_context::<leptos_ntex_unofficial::ResponseOptions>()
-                        .set_status(StatusCode::NOT_FOUND);
-                    "inline-error-with-denied-storage"
-                },
-            ))
+            let app = test::init_service(
+                App::new()
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options_path(&site_root)))
+                    .leptos_routes(vec![route], move || {
+                        renders.fetch_add(1, Ordering::SeqCst);
+                        expect_context::<leptos_ntex_unofficial::ResponseOptions>()
+                            .set_status(StatusCode::NOT_FOUND);
+                        "inline-error-with-denied-storage"
+                    }),
+            )
             .await;
             let response =
                 test::call_service(&app, test::TestRequest::with_uri(page).to_request()).await;

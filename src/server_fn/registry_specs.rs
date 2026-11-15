@@ -403,7 +403,7 @@ fn served_a_request_of_another_thread() -> (String, usize) {
     crate::register_explicit::<Unreached>();
     let request = std::thread::spawn(|| {
         let _scope = crate::RequestScope::new();
-        let (req, payload) = test::TestRequest::with_uri(Unreached::PATH)
+        let (req, payload, ()) = test::TestRequest::with_uri(Unreached::PATH)
             .method(HttpMethod::POST)
             .to_http_parts();
         NtexRequest::try_new(req, payload).expect("a request scope is open")

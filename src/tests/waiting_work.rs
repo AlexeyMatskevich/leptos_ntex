@@ -16,7 +16,7 @@ use super::*;
 use futures::channel::oneshot;
 use leptos_router::Method;
 use lets_expect::*;
-use ntex::web::{App, DefaultError, HttpRequest, ServiceConfig};
+use ntex::web::{App, HttpRequest, ServiceConfig};
 use server_fn::{ServerFn, error::ServerFnError};
 use std::{
     cell::Cell,
@@ -330,11 +330,7 @@ fn sent(entry: Waiting, body: Body) -> Vec<u8> {
 }
 
 /// Registers on `cfg` the route of `entry`.
-fn routes(
-    entry: Waiting,
-    pages: Vec<crate::NtexRouteListing>,
-    cfg: &mut ServiceConfig<DefaultError>,
-) {
+fn routes(entry: Waiting, pages: Vec<crate::NtexRouteListing>, cfg: &mut ServiceConfig) {
     match entry {
         Waiting::Page => {
             cfg.route(
@@ -429,10 +425,10 @@ fn waiting_place(entry: Waiting, site: &Site, pass: Pass) -> Option<crate::check
 /// completes or is dropped.
 struct Ending(Rc<Cell<Option<oneshot::Sender<()>>>>);
 
-impl<S> ntex::service::Middleware<S, ntex::service::cfg::SharedCfg> for Ending {
+impl<S, St> ntex::service::Middleware<S, St> for Ending {
     type Service = EndingService<S>;
 
-    fn create(&self, service: S, _: ntex::service::cfg::SharedCfg) -> Self::Service {
+    fn create(&self, _: &St, service: S) -> Self::Service {
         EndingService {
             service,
             ended: Rc::clone(&self.0),
@@ -457,22 +453,19 @@ impl Drop for OnEnd {
     }
 }
 
-impl<S, E> ntex::service::Service<ntex::web::WebRequest<E>> for EndingService<S>
+impl<S, St, In> ntex::service::Service<St, ntex::web::WebRequest<In>> for EndingService<S>
 where
-    S: ntex::service::Service<ntex::web::WebRequest<E>, Response = ntex::web::WebResponse>,
-    E: ntex::web::ErrorRenderer,
+    S: ntex::service::Service<St, ntex::web::WebRequest<In>, Res = ntex::web::WebResponse>,
 {
-    type Response = ntex::web::WebResponse;
+    type Res = ntex::web::WebResponse;
     type Error = S::Error;
 
-    ntex::forward_poll!(service);
-    ntex::forward_ready!(service);
-    ntex::forward_shutdown!(service);
+    ntex::forward!(St, service);
 
     async fn call(
         &self,
-        req: ntex::web::WebRequest<E>,
-        ctx: ntex::service::ServiceCtx<'_, Self>,
+        req: ntex::web::WebRequest<In>,
+        ctx: ntex::service::Ctx<'_, Self, St>,
     ) -> Result<ntex::web::WebResponse, S::Error> {
         let _on_end = OnEnd(self.ended.take());
         ctx.call(&self.service, req).await
@@ -494,11 +487,16 @@ fn ends_after_the_client_left(entry: Waiting, body: Body) -> bool {
             pages,
         } = site;
         let app = App::new()
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(options.clone())
+                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT)),
+            )
             .middleware(Ending(Rc::new(Cell::new(Some(ended)))))
-            .state(options.clone())
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
-            .service(crate::site_pkg_dir_service(&options))
-            .configure(move |cfg| routes(entry, pages, cfg));
+            .configure(move |cfg| {
+                cfg.service(crate::site_pkg_dir_service(&options));
+                routes(entry, pages, cfg);
+            });
         let peer = MemoryPeer::serve(app).await;
         peer.send(&sent(entry, body));
         gate.reached("the wait of the work of the route").await;
@@ -577,10 +575,10 @@ fn left_running(bodies: &[Body]) -> Vec<(Waiting, Body)> {
 /// request a body whose first poll yields an error.
 struct FailingBody;
 
-impl<S> ntex::service::Middleware<S, ntex::service::cfg::SharedCfg> for FailingBody {
+impl<S, St> ntex::service::Middleware<S, St> for FailingBody {
     type Service = FailingBodyService<S>;
 
-    fn create(&self, service: S, _: ntex::service::cfg::SharedCfg) -> Self::Service {
+    fn create(&self, _: &St, service: S) -> Self::Service {
         FailingBodyService { service }
     }
 }
@@ -590,22 +588,19 @@ struct FailingBodyService<S> {
     service: S,
 }
 
-impl<S, E> ntex::service::Service<ntex::web::WebRequest<E>> for FailingBodyService<S>
+impl<S, St, In> ntex::service::Service<St, ntex::web::WebRequest<In>> for FailingBodyService<S>
 where
-    S: ntex::service::Service<ntex::web::WebRequest<E>, Response = ntex::web::WebResponse>,
-    E: ntex::web::ErrorRenderer,
+    S: ntex::service::Service<St, ntex::web::WebRequest<In>, Res = ntex::web::WebResponse>,
 {
-    type Response = ntex::web::WebResponse;
+    type Res = ntex::web::WebResponse;
     type Error = S::Error;
 
-    ntex::forward_poll!(service);
-    ntex::forward_ready!(service);
-    ntex::forward_shutdown!(service);
+    ntex::forward!(St, service);
 
     async fn call(
         &self,
-        mut req: ntex::web::WebRequest<E>,
-        ctx: ntex::service::ServiceCtx<'_, Self>,
+        mut req: ntex::web::WebRequest<In>,
+        ctx: ntex::service::Ctx<'_, Self, St>,
     ) -> Result<ntex::web::WebResponse, S::Error> {
         req.set_payload(ntex::http::Payload::Stream(Box::pin(
             futures::stream::once(async { Err(ntex::http::error::PayloadError::Incomplete(None)) }),
@@ -753,7 +748,7 @@ impl Builder {
     }
 
     /// Registers on `cfg` the route of this builder.
-    fn routes(self, pages: Vec<crate::NtexRouteListing>, cfg: &mut ServiceConfig<DefaultError>) {
+    fn routes(self, pages: Vec<crate::NtexRouteListing>, cfg: &mut ServiceConfig) {
         let listed = || crate::generate_route_list(WaitingPages);
         match self {
             Self::RenderAppAsync => {
@@ -865,31 +860,46 @@ fn answer_to_a_failing_body(builder: Builder) -> Option<Answer> {
         } = site;
         let app = || {
             App::new()
+                .with_config(
+                    ntex::web::WebAppConfig::new()
+                        .set_value(options.clone())
+                        .set_value(
+                            crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT),
+                        ),
+                )
                 .middleware(FailingBody)
-                .state(options.clone())
-                .state(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
-                .service(crate::site_pkg_dir_service(&options))
         };
+        let package = || crate::site_pkg_dir_service(&options);
         let listed = || crate::generate_route_list(WaitingPages);
+        // `LeptosRoutes` on an `App` takes no service registered before it,
+        // so the package service follows the pages there.
         let mut peer = match builder {
             Builder::AppLeptosRoutes => {
-                MemoryPeer::serve(crate::LeptosRoutes::leptos_routes(
-                    app(),
-                    listed(),
-                    WaitingPages,
-                ))
+                MemoryPeer::serve(
+                    crate::LeptosRoutes::leptos_routes(app(), listed(), WaitingPages)
+                        .service(package()),
+                )
                 .await
             }
             Builder::AppLeptosRoutesWithContext => {
-                MemoryPeer::serve(crate::LeptosRoutes::leptos_routes_with_context(
-                    app(),
-                    listed(),
-                    || {},
-                    WaitingPages,
-                ))
+                MemoryPeer::serve(
+                    crate::LeptosRoutes::leptos_routes_with_context(
+                        app(),
+                        listed(),
+                        || {},
+                        WaitingPages,
+                    )
+                    .service(package()),
+                )
                 .await
             }
-            _ => MemoryPeer::serve(app().configure(move |cfg| builder.routes(pages, cfg))).await,
+            _ => {
+                MemoryPeer::serve(app().configure(move |cfg| {
+                    cfg.service(package());
+                    builder.routes(pages, cfg);
+                }))
+                .await
+            }
         };
         let call = builder.request().body([vec![b'a'; SHORT]]);
         peer.send(&wire::request(
@@ -971,11 +981,16 @@ fn answer_at_the_first_poll(route: AtTheFirstPoll) -> Option<(u16, bool)> {
         } = site(entry).await;
         Held(Arc::new(Mutex::new(None))).for_the_row();
         let app = App::new()
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(options.clone())
+                    .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT)),
+            )
             .middleware(FailingBody)
-            .state(options.clone())
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
-            .service(crate::site_pkg_dir_service(&options))
-            .configure(move |cfg| routes(entry, pages, cfg));
+            .configure(move |cfg| {
+                cfg.service(crate::site_pkg_dir_service(&options));
+                routes(entry, pages, cfg);
+            });
         let mut peer = MemoryPeer::serve(app).await;
         let call = match route {
             AtTheFirstPoll::PackageOtherMethod => Call {
@@ -1089,9 +1104,12 @@ fn counted_after_the_head(framing: Framing) -> Result<Vec<u8>, String> {
             crate::register_explicit::<CountsItsInput>();
             let (mut gate, pass) = gate();
             MIDDLEWARE_PASS.with(|held| *held.borrow_mut() = Some(pass));
-            let app = App::new()
-                .state(crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT))
-                .route("/api/{tail}*", crate::handle_server_fns());
+            let app =
+                App::new()
+                    .with_config(ntex::web::WebAppConfig::new().set_value(
+                        crate::LeptosServerFnConfig::new().with_payload_limit(BODY_LIMIT),
+                    ))
+                    .route("/api/{tail}*", crate::handle_server_fns());
             let mut peer = MemoryPeer::serve(app).await;
             peer.send(&bytes[..head]);
             gate.reached("the wait of the middleware of the function")

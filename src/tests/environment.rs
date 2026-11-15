@@ -20,7 +20,7 @@ use leptos_router::{
     static_routes::{StaticParamsMap, StaticRoute},
 };
 use lets_expect::lets_expect;
-use ntex::web::{App, DefaultError, test};
+use ntex::web::{App, test};
 use server_fn::ServerFnError;
 use std::sync::{Arc, Mutex};
 
@@ -344,28 +344,25 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
         }
         Entry::BuilderRoute(builder) => {
             let route = match builder {
-                Builder::Stream => crate::render_app_to_stream_with_context::<_, DefaultError>(
-                    callback,
-                    page,
-                    Method::Get,
-                ),
+                Builder::Stream => {
+                    crate::render_app_to_stream_with_context::<_, ()>(callback, page, Method::Get)
+                }
                 Builder::StreamReplacingBlocks => {
-                    crate::render_app_to_stream_with_context_and_replace_blocks::<_, DefaultError>(
+                    crate::render_app_to_stream_with_context_and_replace_blocks::<_, ()>(
                         callback,
                         page,
                         Method::Get,
                         true,
                     )
                 }
-                Builder::InOrder => crate::render_app_to_stream_in_order_with_context::<
-                    _,
-                    DefaultError,
-                >(callback, page, Method::Get),
-                Builder::Async => crate::render_app_async_with_context::<_, DefaultError>(
+                Builder::InOrder => crate::render_app_to_stream_in_order_with_context::<_, ()>(
                     callback,
                     page,
                     Method::Get,
                 ),
+                Builder::Async => {
+                    crate::render_app_async_with_context::<_, ()>(callback, page, Method::Get)
+                }
             };
             let app = test::init_service(App::new().route("/page", route)).await;
             let _ = test::read_body(
@@ -388,13 +385,16 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
         Entry::Shell | Entry::FoundFile | Entry::NotAcceptableFile => {
             let root = TempRoot::new("environment_files");
             std::fs::write(root.path().join("file.txt"), "file").unwrap();
-            let app = test::init_service(App::new().state(options(&root)).route(
-                "/{tail}*",
-                crate::file_and_error_handler_with_context::<_, DefaultError>(
-                    callback,
-                    move |_| page(),
-                ),
-            ))
+            let app = test::init_service(
+                App::new()
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
+                    .route(
+                        "/{tail}*",
+                        crate::file_and_error_handler_with_context::<_, ()>(callback, move |_| {
+                            page()
+                        }),
+                    ),
+            )
             .await;
             let request = match entry {
                 Entry::Shell => request(ntex::http::Method::GET, "/missing"),
@@ -437,7 +437,7 @@ async fn observed(entry: Entry, islands: bool) -> Observations {
                 drop(generator);
                 let app = test::init_service(
                     App::new()
-                        .state(options(&root))
+                        .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
                         .leptos_routes_with_context(routes, callback, app_fn),
                 )
                 .await;

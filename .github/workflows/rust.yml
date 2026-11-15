@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.88.0", stable]
+        toolchain: ["1.97.0", stable]
         runtime: ["", "ntex/tokio", "ntex/neon-polling"]
         features: ["", "cookie", "tracing", "islands-router", "cookie,tracing", "cookie,islands-router", "tracing,islands-router", "cookie,tracing,islands-router"]
     steps:
@@ -85,7 +85,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
-          toolchain: "1.88.0"
+          toolchain: "1.97.0"
           targets: x86_64-pc-windows-gnu
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -157,7 +157,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master
         with:
-          toolchain: "1.88.0"
+          toolchain: "1.97.0"
       - name: Resolve each direct dependency to its lower bound
         env:
           RUSTC_BOOTSTRAP: "1"
@@ -194,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.88.0", stable]
+        toolchain: ["1.97.0", stable]
         lock: [none, repository, latest-tag, previous-tag]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1

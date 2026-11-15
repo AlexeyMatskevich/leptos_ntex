@@ -52,7 +52,7 @@ fn sent(name: &'static str, values: &'static [&'static str]) -> Result<Vec<Strin
                 .build();
             let mut peer = MemoryPeer::serve(
                 App::new()
-                    .state(options)
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
                     .route("/", crate::render_app_to_stream(page, Method::Get)),
             )
             .await;
@@ -112,7 +112,7 @@ fn two_calls_on_one_connection(answerer: Answerer, close: bool) -> Result<Vec<u1
             crate::register_explicit::<CloseConnection>();
             let mut peer = MemoryPeer::serve(
                 App::new()
-                    .state(options)
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
                     .route("/", crate::render_app_to_stream(page, Method::Get))
                     .route("/api/{tail}*", crate::handle_server_fns()),
             )

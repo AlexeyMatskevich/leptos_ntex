@@ -99,8 +99,8 @@ async fn file_request(request: FileRequest) -> FileObservation {
     let set_content_type = request.set_content_type;
     let app = test::init_service(
         NtexApp::new()
-            .state(options.clone())
-            .service(crate::site_pkg_dir_service::<ntex::web::DefaultError>(
+            .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
+            .service(crate::site_pkg_dir_service::<()>(
                 &LeptosOptions::builder()
                     .output_name("file_contract_pkg")
                     .site_root(root.to_string_lossy().into_owned())
@@ -905,7 +905,7 @@ mod conditional_fields {
             .build();
         let app = ntex::web::test::init_service(
             ntex::web::App::new()
-                .state(opts)
+                .with_config(ntex::web::WebAppConfig::new().set_value(opts))
                 .route("/{tail}*", file_and_error_handler(|_| "missing")),
         )
         .await;
@@ -966,7 +966,7 @@ async fn boundary_file_response(pre_epoch: bool) -> (StatusCode, String, bool, b
         .build();
     let app = test::init_service(
         NtexApp::new()
-            .state(options)
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .route("/{tail}*", crate::file_and_error_handler(|_| "missing")),
     )
     .await;
@@ -1018,7 +1018,7 @@ mod date_ranges {
             .build();
         let app = test::init_service(
             NtexApp::new()
-                .state(options)
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
                 .route("/{tail}*", crate::file_and_error_handler(|_| "missing")),
         )
         .await;
@@ -1098,21 +1098,25 @@ async fn found_file_with_context_fields(
         .output_name("found_file_with_context_fields")
         .site_root(root.to_string_lossy().into_owned())
         .build();
-    let app = test::init_service(NtexApp::new().state(options).route(
-        "/{tail}*",
-        crate::file_and_error_handler_with_context(
-            move || {
-                let response_options = use_context::<crate::ResponseOptions>().unwrap();
-                response_options.insert_header(
-                    header::CONTENT_LANGUAGE,
-                    header::HeaderValue::from_static("de"),
-                );
-                response_options
-                    .insert_header(header::VARY, header::HeaderValue::from_static(vary));
-            },
-            |_: LeptosOptions| "missing",
-        ),
-    ))
+    let app = test::init_service(
+        NtexApp::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
+            .route(
+                "/{tail}*",
+                crate::file_and_error_handler_with_context(
+                    move || {
+                        let response_options = use_context::<crate::ResponseOptions>().unwrap();
+                        response_options.insert_header(
+                            header::CONTENT_LANGUAGE,
+                            header::HeaderValue::from_static("de"),
+                        );
+                        response_options
+                            .insert_header(header::VARY, header::HeaderValue::from_static(vary));
+                    },
+                    |_: LeptosOptions| "missing",
+                ),
+            ),
+    )
     .await;
     let mut request = test::TestRequest::with_uri("/dated.txt");
     for (name, value) in headers {
@@ -1231,13 +1235,11 @@ async fn named_file_response(uri: &'static str) -> NamedFileResponse {
     };
     let app = test::init_service(
         NtexApp::new()
-            .state(options(""))
-            .service(crate::site_pkg_dir_service::<ntex::web::DefaultError>(
-                &options("assets"),
-            ))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options("")))
+            .service(crate::site_pkg_dir_service::<()>(&options("assets")))
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler::<_, ntex::web::DefaultError>(|_: LeptosOptions| {
+                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
                     view! { <h1>"Not Found Shell"</h1> }
                 }),
             ),
@@ -1306,7 +1308,7 @@ lets_expect! {
 /// pages of `pages` with `LeptosRoutes`, the route of
 /// `render_app_async` for `GET` at `/rendered`, and the fallback. Its site
 /// holds `hello.txt`, `user/card.txt`, `docs/guide.txt` and `shop/note.txt`, and its payload limit of server
-/// functions is `LIMIT`; its state holds its `LeptosOptions` but where a
+/// functions is `LIMIT`; it registers its `LeptosOptions` but where a
 /// context says otherwise. Each answer is asked of the four mounts
 /// of `MOUNTS`.
 mod methods {
@@ -1318,7 +1320,7 @@ mod methods {
     use crate::{LeptosRoutes, NtexRouteListing};
     use futures::StreamExt;
     use leptos_router::{Method as Listed, SsrMode, static_routes::StaticRoute};
-    use ntex::web::{DefaultError, HttpResponse, Route};
+    use ntex::web::{HttpResponse, Route};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -1574,7 +1576,7 @@ mod methods {
         WithinTheLimitWithTheUpgradeFlag,
     }
 
-    /// Whether the state of the application holds its `LeptosOptions`.
+    /// Whether the application registers its `LeptosOptions`.
     #[derive(Clone, Copy, Debug)]
     enum State {
         WithLeptosOptions,
@@ -1625,7 +1627,7 @@ mod methods {
 
     /// The fallback of `fallback`, whose shell and `additional_context` set
     /// `ran`.
-    fn fallback_route(fallback: Fallback, ran: Arc<AtomicBool>) -> Route<DefaultError> {
+    fn fallback_route(fallback: Fallback, ran: Arc<AtomicBool>) -> Route<()> {
         let shell = {
             let ran = ran.clone();
             move |_: LeptosOptions| {
@@ -1653,14 +1655,14 @@ mod methods {
     }
 
     /// The route of the application for `methods`, answered with [`OWN`].
-    fn own_route(methods: &[&'static str]) -> Route<DefaultError> {
+    fn own_route(methods: &[&'static str]) -> Route<()> {
         let methods = methods
             .iter()
             .map(|method| HttpMethod::from_bytes(method.as_bytes()).unwrap())
             .collect();
         ntex::web::route()
             .guard(OwnMethods(methods))
-            .to(|| async { HttpResponse::build(StatusCode::from_u16(OWN).unwrap()).finish() })
+            .to(|| async { HttpResponse::builder(StatusCode::from_u16(OWN).unwrap()).build() })
     }
 
     /// The answers to `requests`, each a method and a body, to each path of
@@ -1714,19 +1716,23 @@ mod methods {
         });
         let (fallback, registration) = mount;
         let ran = Arc::new(AtomicBool::new(false));
-        let mut app =
-            NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(LIMIT));
+        let mut config = ntex::web::WebAppConfig::new()
+            .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(LIMIT));
         if let State::WithLeptosOptions = state {
-            app = app.state(options);
+            config = config.set_value(options);
         }
-        if let Some((pattern, Order::BeforeThePages)) = own {
-            app = app.route(pattern, own_route(&target.methods()));
-        }
-        app = match registration {
-            Registration::App => app.leptos_routes(pages(), page),
-            Registration::ServiceConfig => app.configure(|cfg| {
+        let app = NtexApp::new().with_config(config);
+        // `LeptosRoutes` on an `App` takes no route registered before it, so
+        // a route before the pages goes through the `ServiceConfig`.
+        let mut app = match (registration, own) {
+            (Registration::App, Some((_, Order::BeforeThePages)))
+            | (Registration::ServiceConfig, _) => app.configure(|cfg| {
+                if let Some((pattern, Order::BeforeThePages)) = own {
+                    cfg.route(pattern, own_route(&target.methods()));
+                }
                 cfg.leptos_routes(pages(), page);
             }),
+            (Registration::App, _) => app.leptos_routes(pages(), page),
         };
         if let Some((pattern, Order::AfterThePages)) = own {
             app = app.route(pattern, own_route(&target.methods()));
@@ -2216,15 +2222,21 @@ mod methods {
                     .build();
                 let mut peer = MemoryPeer::serve(
                     NtexApp::new()
-                        .state(options.clone())
-                        .state(crate::LeptosServerFnConfig::new().with_payload_limit(WIRE_LIMIT))
-                        .service(crate::site_pkg_dir_service::<DefaultError>(&options))
+                        .with_config(
+                            ntex::web::WebAppConfig::new()
+                                .set_value(options.clone())
+                                .set_value(
+                                    crate::LeptosServerFnConfig::new()
+                                        .with_payload_limit(WIRE_LIMIT),
+                                ),
+                        )
                         .configure(|cfg| {
+                            cfg.service(crate::site_pkg_dir_service::<()>(&options));
                             crate::register_leptos_routes(cfg, pages(), page);
                         })
                         .route(
                             "/{tail}*",
-                            crate::file_and_error_handler::<_, DefaultError>(
+                            crate::file_and_error_handler::<_, ()>(
                                 |_: LeptosOptions| view! { <h1>"Not Found Shell"</h1> },
                             ),
                         ),
@@ -2372,9 +2384,9 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
         .site_root(root.to_string_lossy().into_owned())
         .site_pkg_dir("pkg")
         .build();
-    let package = crate::site_pkg_dir_service::<ntex::web::DefaultError>(&options);
+    let package = crate::site_pkg_dir_service::<()>(&options);
     let app = NtexApp::new().default_service(ntex::web::to(|| async {
-        ntex::web::HttpResponse::build(StatusCode::IM_A_TEAPOT).finish()
+        ntex::web::HttpResponse::builder(StatusCode::IM_A_TEAPOT).build()
     }));
     // The part of the path of a request before the segment of the directory.
     let prefix = match mount {
@@ -2413,7 +2425,7 @@ async fn package_mount_answers(mount: Mount, spelling: Spelling) -> MountAnswers
                 .to_request();
             let response = test::call_service(&app, request).await;
             let status = response.status().as_u16();
-            let size = response.response().body().size();
+            let size = response.body().size();
             let allow = response
                 .headers()
                 .get(header::ALLOW)
@@ -3050,34 +3062,34 @@ mod lookup {
                 view! { <h1>"Not Found Shell"</h1> }
             }
         };
-        let mut app = NtexApp::new().state(options.clone());
-        if let Page::ForPostAtEachName = page {
-            assert!(
-                matches!(route, Route::Fallback),
-                "the rows register a page only with the fallback, whose answer reads the pages that passed the request"
-            );
-            let listing = NtexRouteListing::new(
-                "/{name}".to_owned(),
-                SsrMode::Async,
-                vec![Listed::Post],
-                Vec::new(),
-            );
-            app = app.leptos_routes(vec![listing], page_view);
-        }
+        let app =
+            NtexApp::new().with_config(ntex::web::WebAppConfig::new().set_value(options.clone()));
+        let app = match page {
+            Page::None => app.configure(|_| {}),
+            Page::ForPostAtEachName => {
+                assert!(
+                    matches!(route, Route::Fallback),
+                    "the rows register a page only with the fallback, whose answer reads the pages that passed the request"
+                );
+                let listing = NtexRouteListing::new(
+                    "/{name}".to_owned(),
+                    SsrMode::Async,
+                    vec![Listed::Post],
+                    Vec::new(),
+                );
+                app.leptos_routes(vec![listing], page_view)
+            }
+        };
         let (app, uri) = match route {
             Route::Fallback => (
                 app.route(
                     "/{tail}*",
-                    crate::file_and_error_handler_with_context::<_, ntex::web::DefaultError>(
-                        context, shell,
-                    ),
+                    crate::file_and_error_handler_with_context::<_, ()>(context, shell),
                 ),
                 format!("/{below}"),
             ),
             Route::Package => (
-                app.service(crate::site_pkg_dir_service::<ntex::web::DefaultError>(
-                    &options,
-                )),
+                app.service(crate::site_pkg_dir_service::<()>(&options)),
                 format!("/pkg/{below}"),
             ),
         };

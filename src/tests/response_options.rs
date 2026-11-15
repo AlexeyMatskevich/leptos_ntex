@@ -579,7 +579,7 @@ fn committed_by(entry: Entry) -> Seen {
             let kept = kept.clone();
             move || provide_context(kept.clone())
         };
-        let app = App::new().state(options);
+        let app = App::new().with_config(ntex::web::WebAppConfig::new().set_value(options));
         let mut peer = match entry {
             Entry::Page => {
                 let kept = kept.clone();
@@ -721,10 +721,12 @@ async fn suspended(kept: Kept) -> Seen {
     };
     let app = ntex::web::test::init_service(
         App::new()
-            .state(
-                LeptosOptions::builder()
-                    .output_name("response_options_commit")
-                    .build(),
+            .with_config(
+                ntex::web::WebAppConfig::new().set_value(
+                    LeptosOptions::builder()
+                        .output_name("response_options_commit")
+                        .build(),
+                ),
             )
             .route(
                 "/",

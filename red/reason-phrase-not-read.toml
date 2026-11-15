@@ -14,5 +14,5 @@ replace = "            .map(|_| String::new())\n            .expect(\"a complete
 
 [[edit]]
 file = "tests/support/http.rs"
-find = "    let reason = response.response().head().reason().to_owned();\n"
+find = "    let reason = response.head().reason().to_owned();\n"
 replace = "    let reason = String::new();\n"

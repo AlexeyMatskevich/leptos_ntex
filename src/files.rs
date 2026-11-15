@@ -7,7 +7,7 @@ use ntex::http::{
     Method, StatusCode,
     header::{self, ContentEncoding},
 };
-use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
+use ntex::web::{HttpRequest, HttpResponse, Route, State};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,14 +31,14 @@ use crate::routes::NtexPattern;
 /// Handy for registering the JS/WASM/CSS assets produced by `cargo-leptos`:
 ///
 /// ```no_run
-/// use ntex::web::App as NtexApp;
+/// use ntex::web::{App as NtexApp, WebAppConfig};
 /// use leptos::config::LeptosOptions;
 /// use leptos_ntex_unofficial::site_pkg_dir_service;
 ///
 /// # fn example(options: LeptosOptions) {
-/// let _app = NtexApp::new()
-///     .state(options.clone())
-///     .service(site_pkg_dir_service::<ntex::web::DefaultError>(&options));
+/// let _app = NtexApp::default()
+///     .with_config(WebAppConfig::new().set_value(options.clone()))
+///     .service(site_pkg_dir_service(&options));
 /// # }
 /// ```
 ///
@@ -89,9 +89,11 @@ use crate::routes::NtexPattern;
 /// reads, and what it answers when that body fails before its handler
 /// answered, and the section "Runtime and context" of the documentation of
 /// the crate what a panic of that body does.
-pub fn site_pkg_dir_service<Err>(options: &LeptosOptions) -> ntex::web::Scope<Err>
+pub fn site_pkg_dir_service<St>(
+    options: &LeptosOptions,
+) -> ntex::web::ScopeServices<St, (), (), ntex::service::Identity, ntex::web::stack::Filter<St, ()>>
 where
-    Err: ErrorRenderer,
+    St: State,
 {
     // The directory that `site_pkg_dir` names, without a `/` at either end.
     let pkg_segment = options.site_pkg_dir.trim_matches('/');
@@ -107,7 +109,7 @@ where
     // for the requests after it.
     let canon_root: Arc<DirectoryCell> = Arc::default();
     let scope = crate::entry::scope(&NtexPattern::literal(&prefix));
-    let route = crate::entry::plain_route::<Err, _, _, _>(
+    let route = crate::entry::plain_route::<St, _, _, _>(
         crate::entry::Methods::GetAndHead,
         move |req: HttpRequest, ()| {
             let dir = dir.clone();
@@ -126,7 +128,7 @@ where
         },
     );
     // The path of the directory itself names no file.
-    let directory = crate::entry::plain_route::<Err, _, _, _>(
+    let directory = crate::entry::plain_route::<St, _, _, _>(
         crate::entry::Methods::GetAndHead,
         |_: HttpRequest, ()| async { Reply::refused(Refusal::NotFound, None) },
     );
@@ -175,16 +177,16 @@ fn package_tail(req: &HttpRequest) -> &str {
 /// Useful as a catch-all after route registration:
 ///
 /// ```no_run
-/// use ntex::web::App as NtexApp;
+/// use ntex::web::{App as NtexApp, WebAppConfig};
 /// use leptos_ntex_unofficial::file_and_error_handler;
 /// use leptos::config::LeptosOptions;
 /// # use leptos::prelude::*;
 /// # fn shell(_: LeptosOptions) -> impl IntoView { "" }
 ///
 /// # fn example(options: LeptosOptions) {
-/// let _app = NtexApp::new()
-///     .state(options)
-///     .route("/{tail}*", file_and_error_handler::<_, ntex::web::DefaultError>(shell));
+/// let _app = NtexApp::default()
+///     .with_config(WebAppConfig::new().set_value(options))
+///     .route("/{tail}*", file_and_error_handler(shell));
 /// # }
 /// ```
 ///
@@ -197,10 +199,11 @@ fn package_tail(req: &HttpRequest) -> &str {
 /// before this handler ever runs. `{tail}*` is ntex's cross-segment tail match
 /// and is required for this catch-all to see nested paths.
 ///
-/// # Application state
+/// # Application configuration
 ///
-/// The route reads `LeptosOptions` from the state that the application
-/// registers with [`App::state`](ntex::web::App::state). When they are not
+/// The route reads `LeptosOptions` from the values of the `WebAppConfig` that
+/// the application registers with
+/// [`App::with_config`](ntex::web::App::with_config). When they are not
 /// there, it answers `500` with an empty body, and an error about the
 /// missing options is written to stderr once per process.
 ///
@@ -208,12 +211,12 @@ fn package_tail(req: &HttpRequest) -> &str {
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn file_and_error_handler<IV, Err>(
+pub fn file_and_error_handler<IV, St>(
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
-) -> Route<Err>
+) -> Route<St>
 where
     IV: IntoView + 'static,
-    Err: ErrorRenderer,
+    St: State,
 {
     file_and_error_handler_with_context(|| {}, shell)
 }
@@ -733,8 +736,8 @@ pub(crate) fn serve(
 /// says what the route does with the body of an HTTP/1 request that nothing
 /// reads, and what it answers when that body fails before its handler
 /// answered.
-/// Without `LeptosOptions` in the application state, it answers as the
-/// section "Application state" of the documentation of
+/// Without `LeptosOptions` in the application configuration, it answers as
+/// the section "Application configuration" of the documentation of
 /// [`file_and_error_handler`] says. Otherwise, unless that body fails before
 /// this answer, it gives the first of these answers that applies to the
 /// request:
@@ -772,13 +775,13 @@ pub(crate) fn serve(
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn file_and_error_handler_with_context<IV, Err>(
+pub fn file_and_error_handler_with_context<IV, St>(
     additional_context: impl Fn() + 'static + Clone + Send,
     shell: impl Fn(LeptosOptions) -> IV + 'static + Clone + Send,
-) -> Route<Err>
+) -> Route<St>
 where
     IV: IntoView + 'static,
-    Err: ErrorRenderer,
+    St: State,
 {
     // The site root, which the first request that resolves it keeps for the
     // requests after it.
@@ -792,7 +795,7 @@ where
             shell.clone(),
         )
     };
-    crate::entry::route::<Err, _, _, _>(crate::entry::Methods::Any, move || handler).into_route()
+    crate::entry::route::<St, _, _, _>(crate::entry::Methods::Any, move || handler).into_route()
 }
 
 /// The answer of the route of [`file_and_error_handler_with_context`] to the
@@ -923,7 +926,7 @@ async fn site_file(
 ) -> Asset {
     look_up(
         Source::Site(canon_root.clone(), PathBuf::from(&*options.site_root)),
-        req.uri().path().to_owned(),
+        req.uri().path().as_str().to_owned(),
         0,
         accepted_encodings(req),
     )

@@ -1,6 +1,6 @@
 //! Which functions of `ntex::web` take a handler, a service that answers
-//! requests or a path pattern, in the release of `ntex` that Cargo resolves
-//! for this package.
+//! requests, the function of a middleware, a service as it is or a path
+//! pattern, in the release of `ntex` that Cargo resolves for this package.
 //!
 //! [`functions_taking`] reads the sources of that release in its src/web
 //! directory, which Cargo names (`cargo metadata`), with `syn`. Its area is
@@ -12,7 +12,8 @@
 //! against what a new macro declares.
 //!
 //! The public functions among them that take a handler, a service that
-//! answers requests or a path pattern, and the public functions among them
+//! answers requests, the function of a middleware, a service as it is or a
+//! path pattern, and the public functions among them
 //! whose body calls
 //! `take_guards`, a private method of `Route` ([`calls_take_guards`] gives
 //! the area of that reading), are compared with the entries of the
@@ -73,13 +74,20 @@ struct Node {
 /// What a function takes, read from the bounds on its type parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Takes {
-    /// A parameter bound by `Handler`.
+    /// A parameter bound by `Handler` or `HandlerSt`.
     Handler,
-    /// A parameter bound by `IntoServiceFactory<S, WebRequest<..>, ..>`,
-    /// where `S` is bound by `ServiceFactory<.., Response = WebResponse>`.
+    /// A parameter bound by `IntoServiceFactory<S, St, WebRequest<..>>`,
+    /// where `S` is bound by `ServiceFactory<.., Res = WebResponse>`.
     AnsweringService,
-    /// As [`Takes::AnsweringService`], with `Response = WebRequest<..>`.
+    /// As [`Takes::AnsweringService`], with `Res = WebRequest<..>`.
     PassingService,
+    /// A parameter bound by `AsyncFn(WebRequest<..>, ..)`: the function of a
+    /// middleware, which may answer a request itself.
+    MiddlewareFunction,
+    /// A parameter that reaches a bound `Service<St, WebRequest<..>, ..>` or
+    /// `ServiceFactory<St, WebRequest<..>, ..>`: a service taken as it is,
+    /// without `IntoServiceFactory`.
+    WrappedService,
     /// A parameter bound by `IntoPattern`, a path pattern of ntex-router.
     Pattern,
 }
@@ -238,29 +246,31 @@ fn quote_type(ty: &Type) -> String {
     }
 }
 
-/// Whether `bound` is `IntoServiceFactory` with a `WebRequest` as its second
-/// type argument.
+/// Whether `bound` is `IntoServiceFactory` with a `WebRequest` as its third
+/// type argument, the request of the service after its state.
 fn reads_a_service(bound: &syn::Path) -> bool {
     last(bound) == "IntoServiceFactory"
         && type_arguments(bound)
-            .get(1)
+            .get(2)
             .map(|ty| type_name(ty))
             .as_deref()
             == Some("WebRequest")
 }
 
 /// What `path`, a trait bound among `bounds`, says that a function takes:
-/// [`Takes::Handler`] for a bound whose last segment is `Handler`;
-/// [`Takes::Pattern`] for a bound whose last segment is `IntoPattern`; for a
-/// bound for which [`reads_a_service`] holds,
-/// `IntoServiceFactory<S, WebRequest<..>>`, the `Response` of the first
+/// [`Takes::Handler`] for a bound whose last segment is `Handler` or
+/// `HandlerSt`; [`Takes::Pattern`] for a bound whose last segment is
+/// `IntoPattern`; for a bound for which [`reads_a_service`] holds,
+/// `IntoServiceFactory<S, St, WebRequest<..>>`, the `Res` of the first
 /// `ServiceFactory` bound of `S` that has one: [`Takes::AnsweringService`]
 /// for a path whose last segment is `WebResponse`, [`Takes::PassingService`]
-/// for `WebRequest`, and a panic for any other `Response` or for none;
-/// `None` for any other bound.
+/// for `WebRequest`, and a panic for any other `Res` or for none; `None` for
+/// any other bound. A bound for which [`reads_a_middleware_function`] holds
+/// is [`Takes::MiddlewareFunction`].
 fn reading(path: &syn::Path, bounds: &BTreeMap<String, Vec<&syn::Path>>) -> Option<Takes> {
     match last(path).as_str() {
-        "Handler" => Some(Takes::Handler),
+        "Handler" | "HandlerSt" => Some(Takes::Handler),
+        "AsyncFn" if reads_a_middleware_function(path) => Some(Takes::MiddlewareFunction),
         "IntoPattern" => Some(Takes::Pattern),
         "IntoServiceFactory" if reads_a_service(path) => {
             let service = type_arguments(path)
@@ -275,7 +285,7 @@ fn reading(path: &syn::Path, bounds: &BTreeMap<String, Vec<&syn::Path>>) -> Opti
                 .find_map(|bound| match bound.segments.last().map(|s| &s.arguments) {
                     Some(PathArguments::AngleBracketed(arguments)) => {
                         arguments.args.iter().find_map(|argument| match argument {
-                            GenericArgument::AssocType(assoc) if assoc.ident == "Response" => {
+                            GenericArgument::AssocType(assoc) if assoc.ident == "Res" => {
                                 Some(type_name(&assoc.ty))
                             }
                             _ => None,
@@ -296,8 +306,29 @@ fn reading(path: &syn::Path, bounds: &BTreeMap<String, Vec<&syn::Path>>) -> Opti
     }
 }
 
+/// Whether `bound` is `AsyncFn` whose first input is a `WebRequest`.
+fn reads_a_middleware_function(bound: &syn::Path) -> bool {
+    last(bound) == "AsyncFn"
+        && matches!(
+            bound.segments.last().map(|segment| &segment.arguments),
+            Some(PathArguments::Parenthesized(arguments))
+                if arguments.inputs.first().map(type_name).as_deref() == Some("WebRequest")
+        )
+}
+
+/// Whether `bound` is `Service` or `ServiceFactory` with a `WebRequest` as
+/// its second type argument, the request of the service after its state.
+fn wraps_a_service(bound: &syn::Path) -> bool {
+    matches!(last(bound).as_str(), "Service" | "ServiceFactory")
+        && type_arguments(bound)
+            .get(1)
+            .map(|ty| type_name(ty))
+            .as_deref()
+            == Some("WebRequest")
+}
+
 /// The identifiers by which [`reading`] recognizes what it reads.
-const READ_NAMES: [&str; 3] = ["Handler", "IntoPattern", "WebRequest"];
+const READ_NAMES: [&str; 4] = ["Handler", "HandlerSt", "IntoPattern", "WebRequest"];
 
 /// The first segment of each path without a qualified self in `ty`.
 fn first_segments(ty: &Type) -> BTreeSet<String> {
@@ -327,6 +358,8 @@ struct Reach<'a, 'b> {
     /// How many trait bounds, fn-pointer types and bounded types of
     /// where-predicates enclose the visited node.
     depth: usize,
+    /// Whether the walk reached a bound for which [`wraps_a_service`] holds.
+    wrapped: bool,
 }
 
 impl<'a> Reach<'a, '_> {
@@ -369,6 +402,10 @@ impl<'a> Visit<'a> for Reach<'a, '_> {
         {
             return;
         }
+        if wraps_a_service(&bound.path) {
+            self.wrapped = true;
+            return;
+        }
         self.depth += 1;
         syn::visit::visit_trait_bound(self, bound);
         self.depth -= 1;
@@ -409,7 +446,9 @@ impl<'a> Visit<'a> for Reach<'a, '_> {
 }
 
 /// What a function with `generics` and `inputs` takes: [`reading`] of each
-/// trait bound that [`bounds`] collects from them.
+/// trait bound that [`bounds`] collects from them, and
+/// [`Takes::WrappedService`] when the walk below reaches a trait bound for
+/// which [`wraps_a_service`] holds.
 ///
 /// The area of this reading is the type of each typed parameter in
 /// `inputs`, walked by the visitor of `syn` together with what it reaches:
@@ -417,7 +456,8 @@ impl<'a> Visit<'a> for Reach<'a, '_> {
 /// without a qualified self names, its declared bounds and each
 /// where-predicate whose bounded type names it so, transitively. The walk
 /// does not enter a trait bound that is one of the bounds collected by
-/// [`bounds`] and that [`reading`] reads, nor a path whose last segment is
+/// [`bounds`] and that [`reading`] reads, nor a trait bound for which
+/// [`wraps_a_service`] holds, nor a path whose last segment is
 /// `WebRequest` and that no trait bound, no fn-pointer type and no bounded
 /// type of a where-predicate encloses. A path segment of [`READ_NAMES`]
 /// that the walk reaches panics, so that the rule is revisited.
@@ -432,21 +472,25 @@ fn takes<'a>(
         .copied()
         .filter(|path| reading(path, &bounds).is_some())
         .collect();
+    let mut wrapped = false;
     for input in inputs {
         if let FnArg::Typed(input) = input {
-            Reach {
+            let mut reach = Reach {
                 generics,
                 read: &read,
                 reached: BTreeSet::new(),
                 depth: 0,
-            }
-            .visit_type(&input.ty);
+                wrapped: false,
+            };
+            reach.visit_type(&input.ty);
+            wrapped |= reach.wrapped;
         }
     }
     bounds
         .values()
         .flatten()
         .filter_map(|path| reading(path, &bounds))
+        .chain(wrapped.then_some(Takes::WrappedService))
         .collect()
 }
 
@@ -473,11 +517,16 @@ struct Function {
 }
 
 impl Function {
-    /// `<owner>::<name>`, or `<name>` without an owner.
+    /// `<owner>::<name>`; without an owner, `<name>` for a function of a
+    /// file directly in src/web, and `<directory>::<name>` for one of a file
+    /// in a subdirectory, the module through whose `mod.rs` it is public.
     fn path(&self) -> String {
-        match &self.owner {
-            Some(owner) => format!("{owner}::{}", self.name),
-            None => self.name.clone(),
+        match (&self.owner, self.file.rsplit_once('/')) {
+            (Some(owner), _) => format!("{owner}::{}", self.name),
+            (None, Some((directory, _))) => {
+                format!("{}::{}", directory.replace('/', "::"), self.name)
+            }
+            (None, None) => self.name.clone(),
         }
     }
 
@@ -1188,15 +1237,21 @@ fn request_item_macros() -> Vec<String> {
 }
 
 /// The public functions declared in src/web of the resolved `ntex` that
-/// take a handler or a service that answers requests, as
-/// [`Function::path`] writes them.
+/// take a handler, a service that answers requests, the function of a
+/// middleware or a service taken as it is, as [`Function::path`] writes
+/// them.
 fn public_binding_functions() -> BTreeSet<String> {
-    [Takes::Handler, Takes::AnsweringService]
-        .into_iter()
-        .flat_map(declared_functions_taking)
-        .filter(|function| function.visibility == "pub")
-        .map(|function| function.path())
-        .collect()
+    [
+        Takes::Handler,
+        Takes::AnsweringService,
+        Takes::MiddlewareFunction,
+        Takes::WrappedService,
+    ]
+    .into_iter()
+    .flat_map(declared_functions_taking)
+    .filter(|function| function.visibility == "pub")
+    .map(|function| function.path())
+    .collect()
 }
 
 /// The public functions of [`public_binding_functions`] that no
@@ -1309,25 +1364,36 @@ lets_expect! {
     expect(functions_taking(kind)) as the_functions_of_ntex_web {
         let kind = Takes::Handler;
 
-        to are_three_public_ones_and_the_private_wrapper_that_calls_a_handler {
+        to are_eight_public_ones_and_the_functions_of_the_two_private_wrappers_that_call_a_handler {
             equal(vec![
+                "handler.rs HandlerStWrapper::create (pub(..))".to_owned(),
+                "handler.rs <HandlerStWrapper as HandlerFn>::call (private)".to_owned(),
+                "handler.rs HandlerWrapper::create (pub(..))".to_owned(),
                 "handler.rs <HandlerWrapper as HandlerFn>::call (private)".to_owned(),
                 "resource.rs Resource::to (pub)".to_owned(),
+                "resource.rs Resource::to_with_state (pub)".to_owned(),
+                "resource.rs ResourceServices::to (pub)".to_owned(),
+                "resource.rs ResourceServices::to_with_state (pub)".to_owned(),
                 "route.rs Route::to (pub)".to_owned(),
+                "route.rs Route::to_with_state (pub)".to_owned(),
                 "util.rs to (pub)".to_owned(),
+                "util.rs to_with_state (pub)".to_owned(),
             ])
         }
 
         when they_take_a_service_that_answers_requests {
             let kind = Takes::AnsweringService;
 
-            to are_three_default_services_finish_and_register_service {
+            to are_six_default_services_build_and_register_service {
                 equal(vec![
                     "app.rs App::default_service (pub)".to_owned(),
+                    "app.rs AppServices::default_service (pub)".to_owned(),
                     "resource.rs Resource::default_service (pub)".to_owned(),
+                    "resource.rs ResourceServices::default_service (pub)".to_owned(),
                     "scope.rs Scope::default_service (pub)".to_owned(),
+                    "scope.rs ScopeServices::default_service (pub)".to_owned(),
                     "service.rs WebServiceConfig::register_service (pub)".to_owned(),
-                    "service.rs WebServiceAdapter::finish (pub)".to_owned(),
+                    "service.rs WebServiceAdapter::build (pub)".to_owned(),
                 ])
             }
         }
@@ -1358,9 +1424,36 @@ lets_expect! {
                 ])
             }
         }
+
+        when they_take_the_function_of_a_middleware {
+            let kind = Takes::MiddlewareFunction;
+
+            to are_from_fn_and_the_functions_of_its_middleware {
+                equal(vec![
+                    "middleware/from_fn.rs middleware::from_fn (pub)".to_owned(),
+                    "middleware/from_fn.rs <FromFn as Middleware>::create (private)".to_owned(),
+                    "middleware/from_fn.rs <FromFnService as Service>::call (private)".to_owned(),
+                    "middleware/from_fn.rs <FromFnService as Service>::bind (private)".to_owned(),
+                    "middleware/from_fn.rs <FromFnService as Service>::ready (private)".to_owned(),
+                    "middleware/from_fn.rs <FromFnService as Service>::shutdown (private)".to_owned(),
+                    "middleware/from_fn.rs <NextService as Service>::call (private)".to_owned(),
+                ])
+            }
+        }
+
+        when they_take_a_service_as_it_is {
+            let kind = Takes::WrappedService;
+
+            to are_the_constructor_of_the_application_factory_and_the_middleware_of_from_fn {
+                equal(vec![
+                    "app_service.rs AppFactory::new (pub(..))".to_owned(),
+                    "middleware/from_fn.rs <FromFn as Middleware>::create (private)".to_owned(),
+                ])
+            }
+        }
     }
 
-    expect(binding_functions_allowed()) as the_public_functions_of_ntex_web_that_take_a_handler_or_an_answering_service {
+    expect(binding_functions_allowed()) as the_public_functions_of_ntex_web_that_take_a_handler_an_answering_service_the_function_of_a_middleware_or_a_service_as_it_is {
         to are_each_a_disallowed_method_of_the_production_lint { equal(Vec::<String>::new()) }
     }
 
@@ -1391,17 +1484,19 @@ lets_expect! {
     }
 
     expect(disallowed_methods_binding_nothing()) as the_disallowed_methods_of_ntex_web_in_the_production_lint {
-        to name_each_a_public_function_of_ntex_web_that_takes_a_handler_an_answering_service_a_path_pattern_or_the_guards_of_a_route {
+        to name_each_a_public_function_of_ntex_web_that_takes_a_handler_an_answering_service_the_function_of_a_middleware_a_service_as_it_is_a_path_pattern_or_the_guards_of_a_route {
             equal(Vec::<String>::new())
         }
     }
 
     expect(functions_taking_route_guards()) as the_functions_of_ntex_web_that_call_take_guards {
-        to are_the_route_methods_of_the_app_the_service_config_and_the_scope {
+        to are_the_route_methods_of_the_app_the_service_config_the_scope_and_the_builders_of_their_services {
             equal(vec![
                 "app.rs App::route (pub)".to_owned(),
+                "app.rs AppServices::route (pub)".to_owned(),
                 "config.rs ServiceConfig::route (pub)".to_owned(),
                 "scope.rs Scope::route (pub)".to_owned(),
+                "scope.rs ScopeServices::route (pub)".to_owned(),
             ])
         }
     }
@@ -1424,8 +1519,12 @@ lets_expect! {
             to is_compared_as_that_method { equal(Entry::Compared(Named::NtexWeb("App::route".to_owned()))) }
         }
         when it_names_a_method_of_ntex_web_dev {
-            let path = "ntex::web::dev::WebServiceAdapter::finish";
-            to is_compared_as_that_method { equal(Entry::Compared(Named::NtexWeb("WebServiceAdapter::finish".to_owned()))) }
+            let path = "ntex::web::dev::WebServiceAdapter::build";
+            to is_compared_as_that_method { equal(Entry::Compared(Named::NtexWeb("WebServiceAdapter::build".to_owned()))) }
+        }
+        when it_names_a_function_of_a_module_of_ntex_web {
+            let path = "ntex::web::middleware::from_fn";
+            to is_compared_as_that_function_of_its_module { equal(Entry::Compared(Named::NtexWeb("middleware::from_fn".to_owned()))) }
         }
         when it_names_a_function_of_the_request_module {
             let path = "leptos_ntex_unofficial::request::f";
@@ -1482,7 +1581,7 @@ lets_expect! {
     }
 
     expect(functions_of_taking_route_guards(source)) as a_declared_function_that_calls_take_guards {
-        let source = "impl<Err> App<Err> { pub fn route(self, path: &str, mut route: Route<Err>) -> Self { self.service(Resource::new(path).add_guards(route.take_guards()).route(route)) } }";
+        let source = "impl<St> App<St> { pub fn route(self, path: &str, mut route: Route<St>) -> AppServices<St> { self.service(Resource::new(path).add_guards(route.take_guards()).route(route)) } }";
 
         to is_read_through_its_method_call { equal(vec!["declared.rs App::route (pub)".to_owned()]) }
 
@@ -1505,34 +1604,22 @@ lets_expect! {
     }
 
     expect(functions_of(source, Takes::AnsweringService)) as a_declared_function_that_takes_a_service_of_a_web_request {
-        let source = "pub fn service<F, S, Err>(service: F) where F: IntoServiceFactory<S, WebRequest<Err>>, S: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
+        let source = "pub fn service<F, S, St, In>(service: F) where F: IntoServiceFactory<S, St, WebRequest<In>>, S: ServiceFactory<St, WebRequest<In>, Res = WebResponse> {}";
 
         to is_read_through_its_into_service_factory_bound {
             equal(vec!["declared.rs service (pub)".to_owned()])
         }
 
         when its_parameter_is_bound_by_service_factory_itself {
-            let source = "pub fn service<S, Err>(service: S) where S: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
-            to panic
-        }
-        when its_parameter_is_bound_by_service {
-            let source = "pub fn service<S, Err>(service: S) where S: Service<WebRequest<Err>, Response = WebResponse> {}";
-            to panic
-        }
-        when its_parameter_is_an_impl_argument_bound_by_service {
-            let source = "pub fn service<Err>(service: impl Service<WebRequest<Err>, Response = WebResponse>) {}";
-            to panic
-        }
-        when its_parameter_is_a_reference_to_a_type_bound_by_service {
-            let source = "pub fn service<S, Err>(service: &S) where S: Service<WebRequest<Err>, Response = WebResponse> {}";
-            to panic
+            let source = "pub fn service<S, St, In>(service: S) where S: ServiceFactory<St, WebRequest<In>, Res = WebResponse> {}";
+            to takes_no_service_through_into_service_factory { equal(Vec::<String>::new()) }
         }
         when the_bound_of_its_parameter_names_a_web_request_only_as_its_response {
-            let source = "pub fn filter<S, Err>(service: S) where S: ServiceFactory<Request, Response = WebRequest<Err>> {}";
+            let source = "pub fn filter<S, St, In>(service: S) where S: ServiceFactory<St, Request, Res = WebRequest<In>> {}";
             to panic
         }
         when the_bound_of_its_parameter_names_a_web_request_as_the_argument_of_a_closure {
-            let source = "pub fn service<F, Err>(service: F) where F: Fn(WebRequest<Err>) -> WebResponse {}";
+            let source = "pub fn service<F, In>(service: F) where F: Fn(WebRequest<In>) -> WebResponse {}";
             to panic
         }
         when the_bound_of_its_parameter_names_no_web_request {
@@ -1540,68 +1627,102 @@ lets_expect! {
             to takes_no_service_of_a_web_request { equal(Vec::<String>::new()) }
         }
         when its_parameter_is_an_impl_argument_of_the_into_service_factory_form {
-            let source = "pub fn service<U, Err>(service: impl IntoServiceFactory<U, WebRequest<Err>>) where U: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
+            let source = "pub fn service<U, St, In>(service: impl IntoServiceFactory<U, St, WebRequest<In>>) where U: ServiceFactory<St, WebRequest<In>, Res = WebResponse> {}";
             to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
         }
-        when its_parameter_is_a_web_request_whose_error_renderer_reaches_a_service_of_a_web_request {
-            let source = "impl<S, Err> Service<WebRequest<Err>> for WebMiddleware<S, Err> where S: Service<WebRequest<Err>, Response = WebResponse>, Err: ErrorRenderer, Err::Container: From<S::Error> { async fn call(&self, req: WebRequest<Err>, ctx: ServiceCtx<'_, Self>) -> Result<Self::Response, Self::Error> { todo!() } }";
+        when its_parameters_are_a_web_request_and_the_context_of_its_state {
+            let source = "impl<S, St, In> Service<St, WebRequest<In>> for WebMiddleware<S, St> where S: Service<St, WebRequest<In>, Res = WebResponse>, S::Error: WebResponseError<St, St::Error>, St: State { async fn call(&self, req: WebRequest<In>, ctx: Ctx<'_, Self, St>) -> Result<Self::Res, Self::Error> { todo!() } }";
             to takes_no_service_of_a_web_request { equal(Vec::<String>::new()) }
         }
 
         when the_type_of_its_parameter_writes_the_bound_itself {
-            when as_a_boxed_trait_object {
-                let source = "pub fn service<Err>(service: Box<dyn Service<WebRequest<Err>, Response = WebResponse>>) {}";
-                to panic
-            }
-            when as_a_reference_to_a_trait_object {
-                let source = "pub fn service<Err>(service: &dyn ServiceFactory<WebRequest<Err>, Response = WebResponse>) {}";
-                to panic
-            }
             when as_a_trait_object_of_the_into_service_factory_form {
-                let source = "pub fn service<U, Err>(service: Box<dyn IntoServiceFactory<U, WebRequest<Err>>>) where U: ServiceFactory<WebRequest<Err>, Response = WebResponse> {}";
+                let source = "pub fn service<U, St, In>(service: Box<dyn IntoServiceFactory<U, St, WebRequest<In>>>) where U: ServiceFactory<St, WebRequest<In>, Res = WebResponse> {}";
                 to panic
             }
             when as_a_trait_object_of_handler {
-                let source = "pub fn service<Args, Err>(service: Box<dyn Handler<Args, Err>>) {}";
+                let source = "pub fn service<St, Args>(service: Box<dyn Handler<St, Args>>) {}";
                 to panic
             }
             when as_the_input_of_a_function_pointer {
-                let source = "pub fn service<Err>(service: fn(WebRequest<Err>) -> WebResponse) {}";
-                to panic
-            }
-        }
-
-        when the_type_of_its_parameter_reaches_the_bound_through_a_type_parameter {
-            when named_in_an_impl_argument {
-                let source = "pub fn service<S, Err>(service: impl Fn(S)) where S: Service<WebRequest<Err>, Response = WebResponse> {}";
-                to panic
-            }
-            when named_by_the_bound_of_another_type_parameter {
-                let source = "pub fn service<F, S, Err>(service: F) where F: Fn(S), S: Service<WebRequest<Err>, Response = WebResponse> {}";
-                to panic
-            }
-            when whose_associated_type_it_is {
-                let source = "pub fn service<T, Err>(service: T::Service) where T: ServiceFactory<WebRequest<Err>> {}";
-                to panic
-            }
-            when bound_by_a_where_predicate_on_a_reference_to_it {
-                let source = "pub fn service<S, Err>(service: S) where for<'a> &'a S: Service<WebRequest<Err>> {}";
+                let source = "pub fn service<In>(service: fn(WebRequest<In>) -> WebResponse) {}";
                 to panic
             }
         }
     }
 
+    expect(functions_of(source, Takes::WrappedService)) as a_declared_function_that_takes_a_service_of_a_web_request_as_it_is {
+        let source = "pub fn service<S, St, In>(service: S) where S: ServiceFactory<St, WebRequest<In>, Res = WebResponse> {}";
+
+        to is_read_through_the_service_factory_bound_of_its_parameter {
+            equal(vec!["declared.rs service (pub)".to_owned()])
+        }
+
+        when its_parameter_is_bound_by_service {
+            let source = "pub fn service<S, St, In>(service: S) where S: Service<St, WebRequest<In>, Res = WebResponse> {}";
+            to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_is_an_impl_argument_bound_by_service {
+            let source = "pub fn service<St, In>(service: impl Service<St, WebRequest<In>, Res = WebResponse>) {}";
+            to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_is_a_reference_to_a_type_bound_by_service {
+            let source = "pub fn service<S, St, In>(service: &S) where S: Service<St, WebRequest<In>, Res = WebResponse> {}";
+            to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_is_a_boxed_trait_object {
+            let source = "pub fn service<St, In>(service: Box<dyn Service<St, WebRequest<In>, Res = WebResponse>>) {}";
+            to is_read_through_that_trait_object { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_is_a_reference_to_a_trait_object {
+            let source = "pub fn service<St, In>(service: &dyn ServiceFactory<St, WebRequest<In>, Res = WebResponse>) {}";
+            to is_read_through_that_trait_object { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_names_in_an_impl_argument_a_type_bound_by_service {
+            let source = "pub fn service<S, St, In>(service: impl Fn(S)) where S: Service<St, WebRequest<In>, Res = WebResponse> {}";
+            to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_reaches_the_bound_through_the_bound_of_another_type_parameter {
+            let source = "pub fn service<F, S, St, In>(service: F) where F: Fn(S), S: Service<St, WebRequest<In>, Res = WebResponse> {}";
+            to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_is_an_associated_type_of_a_type_bound_by_service_factory {
+            let source = "pub fn service<T, St, In>(service: T::Service) where T: ServiceFactory<St, WebRequest<In>> {}";
+            to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when its_parameter_is_bound_by_a_where_predicate_on_a_reference_to_it {
+            let source = "pub fn service<S, St, In>(service: S) where for<'a> &'a S: Service<St, WebRequest<In>> {}";
+            to is_read_through_that_bound { equal(vec!["declared.rs service (pub)".to_owned()]) }
+        }
+        when the_service_takes_another_request {
+            let source = "pub fn service<S, St>(service: S) where S: Service<St, Request, Res = Response> {}";
+            to takes_no_service_of_a_web_request { equal(Vec::<String>::new()) }
+        }
+    }
+
+    expect(functions_of(source, Takes::MiddlewareFunction)) as a_declared_function_that_takes_the_function_of_a_middleware {
+        let source = "pub fn from_fn<F, S, St, In>(f: F) -> FromFn<F, S, St, In> where F: AsyncFn(WebRequest<In>, Next<'_, S, St>) -> Result<WebResponse, WebError<St, St::Error>> {}";
+
+        to is_read_through_its_async_fn_bound { equal(vec!["declared.rs from_fn (pub)".to_owned()]) }
+
+        when the_async_fn_takes_no_web_request {
+            let source = "pub fn to<F, R>(handler: F) where F: AsyncFn() -> R {}";
+            to takes_no_function_of_a_middleware { equal(Vec::<String>::new()) }
+        }
+    }
+
     expect(item_macros()) as the_macros_written_as_items_in_ntex_web {
-        to are_the_twelve_known_names {
+        to are_the_thirteen_known_names {
             equal(vec![
                 "all_tuples!".to_owned(),
                 "all_tuples_enumerated!".to_owned(),
                 "assert_handler!".to_owned(),
-                "forward_poll!".to_owned(),
-                "forward_ready!".to_owned(),
-                "forward_shutdown!".to_owned(),
+                "assert_handler_st!".to_owned(),
+                "forward!".to_owned(),
                 "macro_rules! assert_handler".to_owned(),
+                "macro_rules! assert_handler_st".to_owned(),
                 "macro_rules! factory_tuple".to_owned(),
+                "macro_rules! factory_tuple_no_state".to_owned(),
                 "macro_rules! tuple_from_req".to_owned(),
                 "macro_rules! tuple_routes".to_owned(),
                 "macro_rules! tuple_web_service".to_owned(),

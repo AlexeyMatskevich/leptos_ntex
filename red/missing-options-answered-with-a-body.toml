@@ -1,12 +1,12 @@
-about = "a route that finds no LeptosOptions in the state of the application answers 500 with a body"
+about = "a route that finds no LeptosOptions in the configuration of the application answers 500 with a body"
 spec = "tests/leptos_options_state.rs"
 target = "leptos_options_state"
 fails = [
-    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_state::to_answers_each_request_with_an_empty_500",
-    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_state::when_its_error_renderer_converts_no_error_of_ntex::to_answers_each_request_with_an_empty_500",
+    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_configuration::to_answers_each_request_with_an_empty_500",
+    "expect_an_application_with_static_pages_and_the_file_fallback::when_the_options_are_not_in_its_configuration::when_its_state_has_an_error_domain_of_its_own::to_answers_each_request_with_an_empty_500",
 ]
 
 [[edit]]
 file = "src/entry.rs"
-find = "            Self::MissingOptions\n            | Self::MissingScope\n            | Self::InformationalStatus\n            | Self::LookupFailed\n            | Self::StaticUnavailable\n            | Self::ValueUnavailable => HttpResponse::InternalServerError().finish(),\n"
-replace = "            Self::MissingOptions => HttpResponse::InternalServerError()\n                .body(\"App state is not configured, to configure use App::state()\"),\n            Self::MissingScope\n            | Self::InformationalStatus\n            | Self::LookupFailed\n            | Self::StaticUnavailable\n            | Self::ValueUnavailable => HttpResponse::InternalServerError().finish(),\n"
+find = "            Self::MissingOptions\n            | Self::MissingScope\n            | Self::InformationalStatus\n            | Self::LookupFailed\n            | Self::StaticUnavailable\n            | Self::ValueUnavailable => HttpResponse::InternalServerError().build(),\n"
+replace = "            Self::MissingOptions => HttpResponse::InternalServerError()\n                .body(\"App state is not configured, to configure use App::state()\"),\n            Self::MissingScope\n            | Self::InformationalStatus\n            | Self::LookupFailed\n            | Self::StaticUnavailable\n            | Self::ValueUnavailable => HttpResponse::InternalServerError().build(),\n"

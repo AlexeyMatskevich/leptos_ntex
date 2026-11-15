@@ -1,10 +1,11 @@
-about = "the request of a static render is built from the route without parsing the route as a URI first, so a route longer than the URI parser accepts panics the request builder"
-spec = "src/tests/static_routes.rs"
+about = "the request of a static render is built from the route without refusing a route that the target parser of ntex does not parse, so a route longer than that parser accepts panics the request builder"
+spec = "src/synthetic_specs.rs"
 target = "lib"
-fails = ["tests::static_routes::expect_the_generated_long_route::when_the_route_is_one_byte_longer::to_fails_without_rendering_and_publishes_the_others"]
+fails = ["synthetic::specs::expect_the_static_render_request::when_the_route_is_longer_than_the_target_parser_of_ntex_accepts::to_is_refused_as_an_invalid_target"]
 
 [[edit]]
 file = "src/synthetic.rs"
-find = """    route.as_str().parse::<Uri>().map_err(InvalidTarget)?;
+find = """    Url::parse_target(ntex::util::ByteString::from(route.as_str())).map_err(InvalidTarget)?;
 """
-replace = ""
+replace = """    let _ = Url::parse_target(ntex::util::ByteString::from(route.as_str())).map_err(InvalidTarget);
+"""

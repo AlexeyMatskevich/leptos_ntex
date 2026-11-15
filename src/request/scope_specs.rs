@@ -192,12 +192,12 @@ fn backend() -> Backend {
     let name = std::any::type_name::<ntex::rt::JoinError>();
     if name.contains("rt_tokio") {
         Backend::Tokio
-    } else if name.contains("rt_default") {
+    } else if name.ends_with("::rt::JoinError") {
         Backend::Neon
     } else {
         panic!(
-            "backend() is written for the default and tokio runtimes of ntex-rt 3.17, whose \
-             JoinError is in rt_default or rt_tokio; revisit it for {name}"
+            "backend() is written for the default and tokio runtimes of ntex-rt 4.9, whose \
+             JoinError is in rt or rt_tokio; revisit it for {name}"
         )
     }
 }

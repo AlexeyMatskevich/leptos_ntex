@@ -210,7 +210,7 @@ impl Probe {
     /// destroyed after its end.
     fn holding_response(&self) -> HttpResponse {
         HttpResponse::Ok()
-            .finish()
+            .build()
             .set_body(Body::from_message(HoldingBody {
                 _destructor: self.destructor(),
                 ends: self.destroyed == Destroyed::AfterReady,
@@ -250,7 +250,7 @@ impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerRespons
         let probe = expect_context::<Probe>();
         match probe.held {
             Held::ServiceFuture => Box::pin(
-                probe.holding(|| crate::NtexServerResponse::from(HttpResponse::Ok().finish())),
+                probe.holding(|| crate::NtexServerResponse::from(HttpResponse::Ok().build())),
             ),
             _ => {
                 let response = crate::NtexServerResponse::from(probe.holding_response());

@@ -50,7 +50,7 @@ use lets_expect::*;
 use ntex::{
     http::{Payload, error::PayloadError},
     util::{Bytes, Stream},
-    web::{self, App, DefaultError, HttpRequest, HttpResponse, ServiceConfig},
+    web::{self, App, HttpRequest, HttpResponse, ServiceConfig},
 };
 use server_fn::ServerFn;
 use std::{
@@ -154,7 +154,7 @@ enum Length {
     /// No `content-length` line: the request has no body.
     Undeclared,
     /// `content-length: 16`, the length of [`BEYOND`], to an application
-    /// whose state holds a `LeptosServerFnConfig` with the payload limit
+    /// that registered a `LeptosServerFnConfig` with the payload limit
     /// [`LIMIT`].
     DeclaredBeyond,
 }
@@ -165,10 +165,10 @@ enum Length {
 #[derive(Clone)]
 struct Substitutes(Arc<Mutex<Option<ThreadId>>>);
 
-impl<S> ntex::service::Middleware<S, ntex::service::cfg::SharedCfg> for Substitutes {
+impl<S, St> ntex::service::Middleware<S, St> for Substitutes {
     type Service = SubstitutesService<S>;
 
-    fn create(&self, service: S, _: ntex::service::cfg::SharedCfg) -> Self::Service {
+    fn create(&self, _: &St, service: S) -> Self::Service {
         SubstitutesService {
             service,
             worker: Arc::clone(&self.0),
@@ -182,22 +182,19 @@ struct SubstitutesService<S> {
     worker: Arc<Mutex<Option<ThreadId>>>,
 }
 
-impl<S, E> ntex::service::Service<web::WebRequest<E>> for SubstitutesService<S>
+impl<S, St, In> ntex::service::Service<St, web::WebRequest<In>> for SubstitutesService<S>
 where
-    S: ntex::service::Service<web::WebRequest<E>, Response = web::WebResponse>,
-    E: web::ErrorRenderer,
+    S: ntex::service::Service<St, web::WebRequest<In>, Res = web::WebResponse>,
 {
-    type Response = web::WebResponse;
+    type Res = web::WebResponse;
     type Error = S::Error;
 
-    ntex::forward_poll!(service);
-    ntex::forward_ready!(service);
-    ntex::forward_shutdown!(service);
+    ntex::forward!(St, service);
 
     async fn call(
         &self,
-        mut req: web::WebRequest<E>,
-        ctx: ntex::service::ServiceCtx<'_, Self>,
+        mut req: web::WebRequest<In>,
+        ctx: ntex::service::Ctx<'_, Self, St>,
     ) -> Result<web::WebResponse, S::Error> {
         *self.worker.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(std::thread::current().id());
@@ -318,7 +315,7 @@ fn routes(
     entry: Entry,
     pages: Vec<crate::NtexRouteListing>,
     options: &LeptosOptions,
-    cfg: &mut ServiceConfig<DefaultError>,
+    cfg: &mut ServiceConfig,
 ) {
     match entry {
         Entry::Page => {
@@ -364,11 +361,8 @@ fn routes(
                 "/unsupported",
                 // The mode only names the route in the diagnostic that its
                 // builder writes.
-                crate::render::unsupported_ssr_mode_route::<DefaultError>(
-                    Method::Get,
-                    &SsrMode::Async,
-                )
-                .into_route(),
+                crate::render::unsupported_ssr_mode_route::<()>(Method::Get, &SsrMode::Async)
+                    .into_route(),
             );
         }
     }
@@ -455,7 +449,7 @@ struct Answered {
 fn teapot(calls: Arc<AtomicUsize>) -> crate::PanicResponse {
     crate::PanicResponse::new(move |_| {
         calls.fetch_add(1, Ordering::SeqCst);
-        HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).body("teapot")
+        HttpResponse::builder(ntex::http::StatusCode::IM_A_TEAPOT).body("teapot")
     })
 }
 
@@ -489,26 +483,24 @@ fn answered(entry: Entry, length: Length, panic: Panic) -> Answered {
         let substitutes = Substitutes(Arc::clone(&worker));
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
-        let server = ntex::web::test::server(move || {
+        let server = ntex::web::test::server(move |_: &()| {
             let options = options.clone();
             let pages = pages.clone();
             let substitutes = substitutes.clone();
             let counted = Arc::clone(&counted);
             async move {
-                let app = App::new()
-                    .middleware(substitutes)
-                    .state(options.clone())
-                    .state(teapot(counted));
-                let app = match length {
-                    Length::Undeclared => app,
-                    Length::DeclaredBeyond => {
-                        app.state(crate::LeptosServerFnConfig::new().with_payload_limit(LIMIT))
-                    }
+                let config = ntex::web::WebAppConfig::new()
+                    .set_value(options.clone())
+                    .set_value(teapot(counted));
+                let config = match length {
+                    Length::Undeclared => config,
+                    Length::DeclaredBeyond => config
+                        .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(LIMIT)),
                 };
+                let app = App::new().with_config(config).middleware(substitutes);
                 app.configure(move |cfg| routes(entry, pages, &options, cfg))
             }
-        })
-        .await;
+        });
         let address = server.addr();
         let own = answer(address, &call(entry, length, Some(panic)));
         let next = answer(address, &call(entry, length, None));

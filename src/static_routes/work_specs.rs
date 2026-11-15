@@ -185,7 +185,7 @@ async fn requests(case: RequestCase) -> (Vec<StatusCode>, usize, bool, usize) {
     renders.store(0, Ordering::SeqCst);
     let app = test::init_service(
         App::new()
-            .state(options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
             .leptos_routes(routes, app_fn),
     )
     .await;
@@ -232,7 +232,7 @@ async fn miss_while_the_slot_is_held() -> (bool, StatusCode) {
     let runtime = routes[0].runtime.clone();
     let app = test::init_service(
         App::new()
-            .state(options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
             .leptos_routes(routes, app_fn),
     )
     .await;
@@ -543,7 +543,7 @@ async fn hand_composed(bind_generator: bool) -> (Vec<StatusCode>, usize) {
     }
     let app = test::init_service(
         App::new()
-            .state(options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
             .leptos_routes(routes, app_fn),
     )
     .await;
@@ -963,7 +963,7 @@ async fn default_failed_publication() -> (StatusCode, usize, usize) {
     );
     let app = test::init_service(
         App::new()
-            .state(options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
             .leptos_routes(routes, app_fn),
     )
     .await;
@@ -1839,7 +1839,7 @@ async fn requested_paths(
     renders.store(0, Ordering::SeqCst);
     let app = test::init_service(
         App::new()
-            .state(options.clone())
+            .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
             .leptos_routes(routes, app_fn),
     )
     .await;
@@ -2323,13 +2323,13 @@ async fn offered_render(root: OfferingRoot, policy: WorkPolicy, offer: Offer) ->
     renders.store(0, Ordering::SeqCst);
     let generation_app = test::init_service(
         App::new()
-            .state(options(&generation_root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options(&generation_root)))
             .leptos_routes(routes.clone(), app_fn.clone()),
     )
     .await;
     let caller_app = test::init_service(
         App::new()
-            .state(options(&caller_root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options(&caller_root)))
             .leptos_routes(routes, app_fn),
     )
     .await;

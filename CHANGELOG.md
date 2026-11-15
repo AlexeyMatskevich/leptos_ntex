@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- Require `ntex` 4.8 and `ntex-files` 4.4, and Rust 1.97, the
+  `rust-version` of both; an application depends on `ntex = "4"`. With 0.8.0,
+  the crate required `ntex` 3, `ntex-files` 3 and Rust 1.88.
+  Migration:
+  - Type parameters `Err: ErrorRenderer` are now `St: State`; drop
+    `::<_, DefaultError>`.
+  - Replace `App::state(value)` with
+    `App::with_config(WebAppConfig::new().set_value(value))`, with every
+    value in one `WebAppConfig`.
+  - `LeptosRoutes` gains the associated type `Routed`; on `App` it is
+    `AppServices`.
+  - `site_pkg_dir_service` returns `ScopeServices`, which has no `guard` and
+    no `middleware`.
+  - `App::service` and `App::configure` return `AppServices`, which has no
+    `configure` and no `leptos_routes`: register `site_pkg_dir_service` and
+    the routes inside one `App::configure`.
+  - `extract_with_err` is removed; `extract` takes `T: FromRequest<()>`.
 - Return `Pin<Box<dyn Future<Output = HttpResponse>>>`, which is not `Send`,
   from `handle_response_inner`: code that requires `Send` of the future, such
   as `tokio::spawn`, no longer compiles. With 0.8.0 the future had a `Send`
@@ -16,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The `send_wrapper` dependency is removed.
   Migration: await the future on the thread that calls `handle_response_inner`,
   and name its type as above where code names it.
-- Require `T: 'static` of `extract` and `extract_with_err`.
+- Require `T: 'static` of `extract`.
   Migration: extract a type that owns its data.
 - Make the fields of `NtexRequest` and `NtexServerResponse` private, and keep
   their native values in the request scope, as the rustdoc of `NtexRequest`
@@ -373,7 +390,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add `PanicResponse`. An application registers it with `App::state` to set
+- Add `PanicResponse`. An application registers it with `App::with_config` to set
   the response to a request whose application code panicked before the
   adapter returned the response of that request; without it, that response
   stays `500 Internal Server Error` with an empty body. The documentation of
@@ -1283,8 +1300,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handlers of 0.8.0 did, for example for a response that a server-function
   middleware gave in place of the response of the function.
 - Raise the minimum versions of direct dependencies to the versions that this
-  repository's `Cargo.lock` held when they were raised: `ntex` 3.12.3,
-  `ntex-rt` 3.17.2, `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn`
+  repository's `Cargo.lock` held when they were raised: `leptos` 0.8.20, `leptos_router` 0.8.15, `server_fn`
   0.8.13, `hydration_context` 0.3.1, `bytes` 1.12.1, `futures` 0.3.34,
   `serde_json` 1.0.151, `mime` 0.3.17, `percent-encoding` 2.3.2 and, with the
   `tracing` feature, `tracing` 0.1.44. On the manifest of 0.8.0,
@@ -1293,18 +1309,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which `leptos_router` 0.8.13 required as `2.5`, required `percent-encoding`
   2.3.1 or later.
 - Hold every ntex crate in `Cargo.lock` to its minor release line there. The
-  requirements on `ntex`, `ntex-files` and `ntex-rt` are now tilde
-  requirements (`~3.12.3`, `~3.2.0`, `~3.17.2`), and the manifest states a
-  tilde requirement for each other ntex crate in `Cargo.lock`, for example
-  `ntex-http` `~1.2.0`, `ntex-bytes` `~1.9.0` and `ntex-net` `~3.15.0`, in a
-  dependency table conditional on `cfg(any())`. Two releases outside these
-  lines did not work with the locked versions. `ntex-http` 1.3.0 removed
-  `impl FromIterator for HeaderMap`, which `ntex` 3.12.3 uses, and `ntex`
-  3.12.3 did not compile with it. With `ntex-bytes` 1.10.0 in place of 1.9.0,
-  three WebSocket specs of this crate failed on macOS: binary messages of
-  65537 and 131072 bytes ended in close code 1002 instead of being echoed, and
-  a message of 131073 bytes, one byte over the configured limit, in 1002
-  instead of 1009.
+  requirements on `ntex` and `ntex-files` are now tilde requirements, and the
+  manifest states a tilde requirement for each other ntex crate in
+  `Cargo.lock` in a dependency table conditional on `cfg(any())`.
 - Require `leptos_integration_utils` `>=0.8.8, <=0.8.9` instead of `0.8.8`.
   This crate renders pages with its own pipeline in place of
   `ExtendResponse::from_app` of `leptos_integration_utils`, and that pipeline
@@ -1775,9 +1782,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RequestRuntime` at compile time, its build dependency on `ntex-rt`, and the
   unit-returning implementation it chose for releases such as `ntex-rt`
   3.15.7, which declared `Runner::block_on` without a return value.
-  `RequestRuntime` implements `block_on` as `ntex-rt` 3.17.2 declares it,
+  `RequestRuntime` implements `block_on` as `ntex-rt` 4.9.0 declares it,
   returning `Result<(), Box<dyn Any + Send>>`. The manifest requires `ntex-rt`
-  `~3.17.2`, which excludes 3.15.7 and every other release before 3.17.2.
+  `~4.9.0`.
 - Remove the `docsrs` documentation configuration: the crate attribute
   `#![cfg_attr(docsrs, feature(doc_cfg))]` and the `rustdoc-args` of
   `[package.metadata.docs.rs]`. docs.rs still documents all features. In

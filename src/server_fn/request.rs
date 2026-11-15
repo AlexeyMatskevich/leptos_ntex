@@ -53,7 +53,7 @@ struct Snapshot {
 impl Snapshot {
     fn of(request: &HttpRequest) -> Self {
         Self {
-            query: request.uri().query().map(str::to_owned),
+            query: request.uri().query().map(|query| query.as_str().to_owned()),
             content_type: header(request, "Content-Type"),
             accept: crate::response::accept(request.headers()).map(Cow::into_owned),
             referer: header(request, "Referer"),
@@ -509,7 +509,10 @@ mod tests {
         for (name, value) in headers {
             builder = builder.header(*name, *value);
         }
-        NtexRequest::from(builder.to_http_parts())
+        {
+            let (req, payload, ()) = builder.to_http_parts();
+            NtexRequest::from((req, payload))
+        }
     }
 
     fn header_value(headers: &[(&str, &str)]) -> Option<String> {
@@ -538,7 +541,10 @@ mod tests {
         for line in lines {
             builder = builder.header("Accept", *line);
         }
-        let req = NtexRequest::from(builder.to_http_parts());
+        let req = {
+            let (req, payload, ()) = builder.to_http_parts();
+            NtexRequest::from((req, payload))
+        };
         <NtexRequest as Req<E, E, E>>::accepts(&req).map(|value| value.into_owned())
     }
 
@@ -765,7 +771,7 @@ mod tests {
         use futures::StreamExt;
         crate::tests::run_ntex(async move {
             let http_req = test::TestRequest::default()
-                .state(crate::LeptosServerFnConfig::new().with_payload_limit(16))
+                .app_value(crate::LeptosServerFnConfig::new().with_payload_limit(16))
                 .to_http_request();
             let chunks = futures::stream::iter([
                 Ok(NBytes::from_static(b"AAAAAA")),

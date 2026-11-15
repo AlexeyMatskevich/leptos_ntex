@@ -146,7 +146,7 @@ fn refused_upgrade(requirement: Requirement) -> RefusedUpgrade {
 /// and the error it returns.
 fn upgrade_refusal(request: TestRequest) -> RefusedUpgrade {
     let _scope = crate::RequestScope::new();
-    let (request, payload) = request.to_http_parts();
+    let (request, payload, ()) = request.to_http_parts();
     let upgrade = <crate::NtexRequest as server_fn::request::Req<
         ServerFnError,
         ServerFnError,
@@ -1002,7 +1002,7 @@ async fn incoming_storage(text: bool) -> IncomingStorage {
         inner: CheckedCodec::new(256 * 1024),
         capacities: Default::default(),
     };
-    let outgoing = ws::Codec::new().client_mode();
+    let outgoing = ws::Codec::new().set_client_mode();
     let small_message = || {
         if text {
             Message::Text("x".repeat(24).into())
@@ -1012,12 +1012,12 @@ async fn incoming_storage(text: bool) -> IncomingStorage {
     };
     let mut frames = ntex::util::BytePages::default();
     outgoing
-        .encodev(
+        .encode(
             Message::Binary(NBytes::from(vec![b'L'; 128 * 1024])),
             &mut frames,
         )
         .unwrap();
-    outgoing.encodev(small_message(), &mut frames).unwrap();
+    outgoing.encode(small_message(), &mut frames).unwrap();
     client.write(frames.freeze());
     let receive = || {
         ntex::time::timeout(
@@ -1039,7 +1039,7 @@ async fn incoming_storage(text: bool) -> IncomingStorage {
     for index in 0..4 {
         if index > 0 {
             let mut frame = ntex::util::BytePages::default();
-            outgoing.encodev(small_message(), &mut frame).unwrap();
+            outgoing.encode(small_message(), &mut frame).unwrap();
             client.write(frame.freeze());
         }
         let frame = receive()
@@ -1106,7 +1106,7 @@ fn the_extension_dropped(held: Held) -> bool {
         }
     }
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let response = HttpResponse::Ok().finish();
+    let response = HttpResponse::Ok().build();
     response.extensions_mut().insert(Flag(Arc::clone(&dropped)));
     let alive = match held {
         Held::Dropped => {
@@ -1203,7 +1203,7 @@ fn the_scope_after_prepare(offered: Offered, afterwards: Afterwards) -> ScopeAft
                 if let Some(observed) = observed.lock().or_poisoned().take() {
                     let _ = observed.send(seen);
                 }
-                HttpResponse::Ok().finish()
+                HttpResponse::Ok().build()
             }
         };
         let peer =
@@ -1351,9 +1351,9 @@ lets_expect! {
                 }
             }
             when by_a_frame_that_ntex_refuses {
-                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::BadOpCode));
+                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::InvalidOpcode(3)));
                 to closes_with_1002_and_waits_for_the_end_of_the_client {
-                    equal((closing_with(CloseCode::Protocol, "Bad web socket op code"), Wait::PeerEnd))
+                    equal((closing_with(CloseCode::Protocol, "Invalid opcode: 3"), Wait::PeerEnd))
                 }
             }
             when by_invalid_text {

@@ -34,7 +34,7 @@ use leptos_router::{
     static_routes::{StaticParamsMap, StaticRoute},
 };
 use lets_expect::*;
-use ntex::web::{self, App, DefaultError, HttpRequest, ServiceConfig, test};
+use ntex::web::{self, App, HttpRequest, ServiceConfig, test};
 use std::{collections::HashMap, path::Path};
 use support::surface::{Runs, SURFACE};
 
@@ -108,7 +108,7 @@ impl Call {
 /// How the route of a name of the surface is mounted, and the request that
 /// runs it.
 struct Row {
-    mount: fn(&mut ServiceConfig<DefaultError>, &LeptosOptions),
+    mount: fn(&mut ServiceConfig, &LeptosOptions),
     call: Call,
 }
 
@@ -286,7 +286,7 @@ fn site() -> (support::root::TempRoot, LeptosOptions) {
 }
 
 /// Mounts the route of each name of `names` that has a row.
-fn mount_rows(cfg: &mut ServiceConfig<DefaultError>, options: &LeptosOptions, names: &[&str]) {
+fn mount_rows(cfg: &mut ServiceConfig, options: &LeptosOptions, names: &[&str]) {
     for name in names {
         if let Some(row) = row(name) {
             (row.mount)(cfg, options);
@@ -351,10 +351,14 @@ fn served(form: Form) -> Served {
 async fn unserved_in_process() -> Vec<String> {
     let names = routes_of_the_surface();
     let (_root, options) = site();
-    let app = test::init_service(App::new().state(options.clone()).configure({
-        let names = names.clone();
-        move |cfg| mount_rows(cfg, &options, &names)
-    }))
+    let app = test::init_service(
+        App::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
+            .configure({
+                let names = names.clone();
+                move |cfg| mount_rows(cfg, &options, &names)
+            }),
+    )
     .await;
     let mut statuses = HashMap::new();
     for name in &names {
@@ -380,19 +384,19 @@ async fn unserved_by_a_server() -> Vec<String> {
     let address = listener.local_addr().unwrap();
     let server = web::server({
         let names = names.clone();
-        move || {
+        move |_: &()| {
             let options = options.clone();
             let names = names.clone();
             async move {
                 App::new()
-                    .state(options.clone())
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
                     .configure(move |cfg| mount_rows(cfg, &options, &names))
             }
         }
     })
     .workers(1)
     .disable_signals()
-    .listen(listener)
+    .listen(listener, ntex::SharedCfg::default())
     .unwrap()
     .run();
     let mut statuses = HashMap::new();
@@ -483,49 +487,42 @@ async fn served_under_ntex_test() {
 /// `LeptosRoutes`.
 fn register(name: &str) -> Option<fn()> {
     Some(match name {
-        "render_app_async" => || {
-            drop(adapter::render_app_async::<_, DefaultError>(
-                Page,
-                Method::Get,
-            ))
-        },
+        "render_app_async" => || drop(adapter::render_app_async::<_, ()>(Page, Method::Get)),
         "render_app_async_with_context" => || {
-            drop(adapter::render_app_async_with_context::<_, DefaultError>(
+            drop(adapter::render_app_async_with_context::<_, ()>(
                 || {},
                 Page,
                 Method::Get,
             ))
         },
-        "render_app_to_stream" => || {
-            drop(adapter::render_app_to_stream::<_, DefaultError>(
-                Page,
-                Method::Get,
-            ))
-        },
+        "render_app_to_stream" => {
+            || drop(adapter::render_app_to_stream::<_, ()>(Page, Method::Get))
+        }
         "render_app_to_stream_in_order" => || {
-            drop(adapter::render_app_to_stream_in_order::<_, DefaultError>(
+            drop(adapter::render_app_to_stream_in_order::<_, ()>(
                 Page,
                 Method::Get,
             ))
         },
         "render_app_to_stream_in_order_with_context" => || {
-            drop(adapter::render_app_to_stream_in_order_with_context::<
-                _,
-                DefaultError,
-            >(|| {}, Page, Method::Get))
-        },
-        "render_app_to_stream_with_context" => || {
             drop(
-                adapter::render_app_to_stream_with_context::<_, DefaultError>(
+                adapter::render_app_to_stream_in_order_with_context::<_, ()>(
                     || {},
                     Page,
                     Method::Get,
                 ),
             )
         },
+        "render_app_to_stream_with_context" => || {
+            drop(adapter::render_app_to_stream_with_context::<_, ()>(
+                || {},
+                Page,
+                Method::Get,
+            ))
+        },
         "render_app_to_stream_with_context_and_replace_blocks" => || {
             drop(
-                adapter::render_app_to_stream_with_context_and_replace_blocks::<_, DefaultError>(
+                adapter::render_app_to_stream_with_context_and_replace_blocks::<_, ()>(
                     || {},
                     Page,
                     Method::Get,
@@ -534,33 +531,31 @@ fn register(name: &str) -> Option<fn()> {
             )
         },
         "file_and_error_handler" => || {
-            drop(adapter::file_and_error_handler::<_, DefaultError>(
+            drop(adapter::file_and_error_handler::<_, ()>(
                 |_: LeptosOptions| Page(),
             ))
         },
         "file_and_error_handler_with_context" => || {
-            drop(adapter::file_and_error_handler_with_context::<
-                _,
-                DefaultError,
-            >(|| {}, |_: LeptosOptions| Page()))
-        },
-        "handle_server_fns" => || drop(adapter::handle_server_fns::<DefaultError>()),
-        "handle_server_fns_with_context" => || {
-            drop(adapter::handle_server_fns_with_context::<DefaultError>(
+            drop(adapter::file_and_error_handler_with_context::<_, ()>(
                 || {},
+                |_: LeptosOptions| Page(),
             ))
         },
+        "handle_server_fns" => || drop(adapter::handle_server_fns::<()>()),
+        "handle_server_fns_with_context" => {
+            || drop(adapter::handle_server_fns_with_context::<()>(|| {}))
+        }
         "LeptosRoutes" => || {
-            drop(App::new().leptos_routes(listing("/leptos_routes"), Page));
+            drop(App::default().leptos_routes(listing("/leptos_routes"), Page));
         },
         "register_leptos_routes" => || {
-            drop(App::new().configure(|cfg| {
+            drop(App::default().configure(|cfg| {
                 adapter::register_leptos_routes(cfg, listing("/register_leptos_routes"), Page)
             }));
         },
         "site_pkg_dir_service" => || {
             let (_root, options) = site();
-            drop(adapter::site_pkg_dir_service::<DefaultError>(&options));
+            drop(adapter::site_pkg_dir_service::<()>(&options));
         },
         _ => return None,
     })
@@ -684,7 +679,7 @@ enum Ask {
     OtherSpelling,
     /// A request of a static page that static generation published.
     StoredPage,
-    /// A request of a file or a static page when the application state holds
+    /// A request of a file or a static page when the application registered
     /// no `LeptosOptions`.
     MissingOptions,
 }
@@ -788,7 +783,7 @@ fn asked(name: &str, ask: &str) -> test::TestRequest {
         request
             .header("content-type", "application/x-www-form-urlencoded")
             .header("content-length", body.len().to_string())
-            .set_payload(body)
+            .payload(body)
     };
     match ask {
         "Application" => call.to_request(),
@@ -829,12 +824,14 @@ fn answer_after_the_scope_closed(name: &str, ask: &str) -> u16 {
         drop(generator);
     }
     let scope = adapter::RequestScope::new();
-    let app = App::new().state(adapter::LeptosServerFnConfig::new().with_payload_limit(4));
-    let app = if ask == "MissingOptions" {
-        app
+    let config = ntex::web::WebAppConfig::new()
+        .set_value(adapter::LeptosServerFnConfig::new().with_payload_limit(4));
+    let config = if ask == "MissingOptions" {
+        config
     } else {
-        app.state(options.clone())
+        config.set_value(options.clone())
     };
+    let app = App::new().with_config(config);
     let name_of_route = name.to_owned();
     let mount_options = options.clone();
     let app = app.configure(move |cfg| match name_of_route.as_str() {
@@ -1039,7 +1036,10 @@ fn caught<T: std::fmt::Debug>(attempt: impl FnOnce() -> T) -> String {
 fn server_fn_values_on_a_system() -> Vec<String> {
     std::thread::spawn(|| {
         ntex::rt::System::new("plain", ntex::rt::DefaultRuntime).block_on(async {
-            let parts = || test::TestRequest::with_uri("/plain").to_http_parts();
+            let parts = || {
+                let (req, payload, ()) = test::TestRequest::with_uri("/plain").to_http_parts();
+                (req, payload)
+            };
             vec![
                 format!(
                     "NtexRequest::from {}",
@@ -1050,7 +1050,7 @@ fn server_fn_values_on_a_system() -> Vec<String> {
                 format!(
                     "NtexServerResponse::from {}",
                     caught(
-                        || adapter::NtexServerResponse::from(web::HttpResponse::Ok().finish())
+                        || adapter::NtexServerResponse::from(web::HttpResponse::Ok().build())
                             .try_take()
                             .map(|response| response.status().as_u16())
                     )

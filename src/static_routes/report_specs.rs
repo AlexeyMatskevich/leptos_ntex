@@ -187,13 +187,7 @@ async fn site(
 ) -> (
     Arc<StaticRuntime>,
     Option<StaticRoutePolicy>,
-    ntex::Pipeline<
-        impl ntex::Service<
-            ntex::http::Request,
-            Response = ntex::web::WebResponse,
-            Error = ntex::web::Error,
-        >,
-    >,
+    ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>,
 ) {
     let app_fn = {
         let page = page.clone();
@@ -213,21 +207,16 @@ async fn site(
     let runtime = routes[0].runtime.clone();
     let app = test::init_service(
         App::new()
-            .state(options(root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options(root)))
             .leptos_routes(routes, app_fn),
     )
     .await;
     (runtime, policy, app)
 }
 
-async fn miss<S>(app: &ntex::Pipeline<S>) -> StatusCode
-where
-    S: ntex::Service<
-            ntex::http::Request,
-            Response = ntex::web::WebResponse,
-            Error = ntex::web::Error,
-        >,
-{
+async fn miss(
+    app: &ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>,
+) -> StatusCode {
     let response = test::call_service(app, test::TestRequest::with_uri(PAGE).to_request()).await;
     let status = response.status();
     let _ = test::read_body(response).await;
@@ -554,7 +543,7 @@ async fn regeneration_without_route_parameters() -> Served {
     let reports = crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &runtime);
     let app = test::init_service(
         App::new()
-            .state(options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(options(&root)))
             .leptos_routes(routes, || "page"),
     )
     .await;

@@ -1,9 +1,0 @@
-about = "a Close frame of more than 125 bytes of payload, which the parser of ntex returns without its payload and without taking it, is read as a Close without a payload"
-spec = "tests/support_specs.rs"
-target = "support_specs"
-fails = ["expect_frames_read_after_a_switching_protocols_head::when_a_close_has_126_bytes_of_payload::to_is_refused_by_the_stand"]
-
-[[edit]]
-file = "tests/support/ws.rs"
-find = "    if opcode == OpCode::Close && payload.is_none() && length > 2 {\n        outside(\n            \"a Close without a payload after a header longer than two bytes\",\n            bytes,\n        );\n    }\n"
-replace = ""

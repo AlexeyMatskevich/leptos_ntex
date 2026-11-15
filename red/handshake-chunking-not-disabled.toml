@@ -1,9 +1,0 @@
-about = "the WebSocket handshake response is built without no_chunking(), and Transfer-Encoding is still removed from its headers"
-spec = "src/tests/protocol_contract.rs"
-target = "lib"
-fails = ["tests::protocol_contract::expect_the_echo_function_on_the_wire::to_answers_with_the_upgrade_lines_and_the_accept_value_of_the_key", "tests::protocol_contract::expect_the_echo_function_on_the_wire::when_in_memory::to_answers_with_the_upgrade_lines_and_the_accept_value_of_the_key"]
-
-[[edit]]
-file = "src/server_fn/websocket.rs"
-find = "        .no_chunking()\n"
-replace = ""

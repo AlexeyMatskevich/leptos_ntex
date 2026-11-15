@@ -27,7 +27,7 @@ use leptos_router::{
     static_routes::StaticRoute,
 };
 use lets_expect::lets_expect;
-use ntex::web::{App, DefaultError, test};
+use ntex::web::{App, test};
 
 /// What the path that [`Directory::locate`] is given names, in a site
 /// root `site` that holds the regular file `file` ("INSIDE") and the
@@ -1616,12 +1616,14 @@ async fn second_answer(first: First, second: Reader, between: Between) -> (u16, 
     let (pages, _) = crate::generate_route_list_with_ssg(Pages);
     let app = test::init_service(
         App::new()
-            .state(options.clone())
-            .service(crate::site_pkg_dir_service::<DefaultError>(&options))
-            .leptos_routes(pages, Pages)
+            .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
+            .configure(|cfg| {
+                cfg.service(crate::site_pkg_dir_service::<()>(&options));
+                cfg.leptos_routes(pages, Pages);
+            })
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler::<_, DefaultError>(|_: LeptosOptions| {
+                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
                     view! { <p>"Shell"</p> }
                 }),
             ),
@@ -1704,8 +1706,8 @@ async fn package_through_a_link() -> (u16, Body) {
         .build();
     let app = test::init_service(
         App::new()
-            .state(options.clone())
-            .service(crate::site_pkg_dir_service::<DefaultError>(&options)),
+            .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
+            .service(crate::site_pkg_dir_service::<()>(&options)),
     )
     .await;
     let request = test::TestRequest::with_uri("/pkg/app.js").to_request();
@@ -1733,12 +1735,16 @@ async fn fallback_below_an_unsearchable_directory() -> u16 {
         .output_name("site_root_unsearchable")
         .site_root(locked.join("site").to_string_lossy().into_owned())
         .build();
-    let app = test::init_service(App::new().state(options).route(
-        "/{tail}*",
-        crate::file_and_error_handler::<_, DefaultError>(|_: LeptosOptions| {
-            view! { <p>"Shell"</p> }
-        }),
-    ))
+    let app = test::init_service(
+        App::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
+            .route(
+                "/{tail}*",
+                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
+                    view! { <p>"Shell"</p> }
+                }),
+            ),
+    )
     .await;
     let request = test::TestRequest::with_uri("/hello.txt").to_request();
     test::call_service(&app, request).await.status().as_u16()
@@ -1762,12 +1768,16 @@ async fn fallback_through_a_missing_directory() -> (u16, Body, bool) {
                 .into_owned(),
         )
         .build();
-    let app = test::init_service(App::new().state(options).route(
-        "/{tail}*",
-        crate::file_and_error_handler::<_, DefaultError>(|_: LeptosOptions| {
-            view! { <p>"Shell"</p> }
-        }),
-    ))
+    let app = test::init_service(
+        App::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
+            .route(
+                "/{tail}*",
+                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
+                    view! { <p>"Shell"</p> }
+                }),
+            ),
+    )
     .await;
     let request = test::TestRequest::with_uri("/hello.txt").to_request();
     let response = test::call_service(&app, request).await;
@@ -1800,12 +1810,16 @@ async fn fallback_through_a_link_up_from_a_regular_file() -> [(u16, bool); 2] {
         .output_name("site_root_link_up_from_a_file")
         .site_root(site.to_string_lossy().into_owned())
         .build();
-    let app = test::init_service(App::new().state(options).route(
-        "/{tail}*",
-        crate::file_and_error_handler::<_, DefaultError>(|_: LeptosOptions| {
-            view! { <p>"Shell"</p> }
-        }),
-    ))
+    let app = test::init_service(
+        App::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
+            .route(
+                "/{tail}*",
+                crate::file_and_error_handler::<_, ()>(|_: LeptosOptions| {
+                    view! { <p>"Shell"</p> }
+                }),
+            ),
+    )
     .await;
     let mut answers = [(0, false); 2];
     for (answer, uri) in answers.iter_mut().zip(["/absolute.txt", "/relative.txt"]) {

@@ -15,9 +15,10 @@ use leptos_router::{
     static_routes::StaticRoute,
 };
 use ntex::{
+    SharedCfg,
     client::Client,
     http::{Method, StatusCode, header},
-    web::{self, App as NtexApp},
+    web::{self, App as NtexApp, WebAppConfig},
 };
 use std::{io, net::TcpListener};
 
@@ -117,31 +118,31 @@ async fn serve_and_request(site_root: &std::path::Path) -> io::Result<()> {
 
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let address = listener.local_addr()?;
-    let server = web::server(move || {
+    let server = web::server(move |_: &()| {
         let routes = routes.clone();
         let options = options.clone();
         async move {
             let app_options = options.clone();
             NtexApp::new()
-                .state(options.clone())
-                .state(LeptosServerFnConfig::new())
-                .service(site_pkg_dir_service::<web::DefaultError>(&options))
-                .route("/api/{tail}*", handle_server_fns())
+                .with_config(
+                    WebAppConfig::new()
+                        .set_value(options.clone())
+                        .set_value(LeptosServerFnConfig::new()),
+                )
                 .configure(move |cfg| {
+                    cfg.service(site_pkg_dir_service(&options));
+                    cfg.route("/api/{tail}*", handle_server_fns());
                     let options = app_options.clone();
                     register_leptos_routes(cfg, routes.clone(), move || shell(options.clone()));
                 })
-                .route(
-                    "/{tail}*",
-                    file_and_error_handler::<_, web::DefaultError>(shell),
-                )
+                .route("/{tail}*", file_and_error_handler(shell))
         }
     })
     .workers(1)
-    .listen(listener)?
+    .listen(listener, SharedCfg::default())?
     .run();
 
-    let client = Client::new().await;
+    let client = Client::new();
     let mut failures = Vec::new();
     for request in &REQUESTS {
         let outcome = send(&client, &format!("http://{address}"), request).await;

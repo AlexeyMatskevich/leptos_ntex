@@ -57,21 +57,21 @@ enum Registrar {
 impl Registrar {
     /// `app` with the routes of `paths` and `app_fn` registered through the
     /// implementation of `LeptosRoutes` that this names.
-    fn register<M, T, Err, IV>(
+    fn register<St, M, F, IV>(
         self,
-        app: NtexApp<M, T, Err>,
+        app: NtexApp<St, (), (), M, F>,
         paths: Vec<crate::NtexRouteListing>,
         app_fn: impl Fn() -> IV + Clone + Send + 'static,
-    ) -> NtexApp<M, T, Err>
+    ) -> ntex::web::AppServices<St, (), (), M, F>
     where
-        T: ntex::service::ServiceFactory<
-                ntex::web::WebRequest<Err>,
-                ntex::service::cfg::SharedCfg,
-                Response = ntex::web::WebRequest<Err>,
-                Error = Err::Container,
-                InitError = (),
+        St: ntex::web::State,
+        F: ntex::service::ServiceFactory<
+                St,
+                ntex::web::WebRequest<()>,
+                Res = ntex::web::WebRequest<()>,
+                Error = ntex::web::WebError<St, St::Error>,
+                InitError = ntex::error::Failure,
             >,
-        Err: ntex::web::ErrorRenderer,
         IV: IntoView + 'static,
     {
         match self {
@@ -1751,7 +1751,7 @@ enum ServiceEnd {
 /// that builds it first holds the only copies of the value.
 async fn a_server_of_a_route(value: Creating) -> test::TestServer {
     let slot = Arc::new(Mutex::new(Some(value)));
-    test::server(move || {
+    test::server(move |_: &()| {
         let held = Arc::new(Mutex::new(slot.lock().unwrap().take()));
         async move {
             NtexApp::new().route(
@@ -1765,7 +1765,6 @@ async fn a_server_of_a_route(value: Creating) -> test::TestServer {
             )
         }
     })
-    .await
 }
 
 /// [`a_walk_beside_a_destructor`], `first` starting first, of a value that
@@ -1931,7 +1930,7 @@ fn a_registration(registrar: Registrar, argument: Argument, value: Creating) -> 
         };
     let app_fn = Arc::new(app_fn);
     let app_fn = move || app_fn();
-    registrar.register(NtexApp::new(), paths, app_fn)
+    registrar.register(NtexApp::default(), paths, app_fn)
 }
 
 /// [`a_walk_beside_a_destructor`], `first` starting first, of a value that
@@ -2044,7 +2043,7 @@ impl server_fn::middleware::Service<crate::NtexRequest, crate::NtexServerRespons
 /// What holds the value of [`a_walk_beside_the_end_of_a_holder`].
 #[derive(Clone, Copy, Debug)]
 enum Holder {
-    /// The function of a `PanicResponse` registered with `App::state`,
+    /// The function of a `PanicResponse` registered with `App::with_config`,
     /// destroyed as the service of the app is dropped.
     APanicResponse,
     /// The middleware of the server function of the service of
@@ -2067,9 +2066,14 @@ async fn a_walk_beside_the_end_of_a_holder(first: First, holder: Holder) -> bool
                     let held: Shared = Arc::new(Mutex::new(value));
                     let answer = crate::PanicResponse::new(move |_| {
                         let _held = &held;
-                        ntex::web::HttpResponse::InternalServerError().finish()
+                        ntex::web::HttpResponse::InternalServerError().build()
                     });
-                    let service = test::init_service(NtexApp::new().state(answer)).await;
+                    let service = test::init_service(
+                        NtexApp::new()
+                            .with_config(ntex::web::WebAppConfig::new().set_value(answer))
+                            .configure(|_| {}),
+                    )
+                    .await;
                     cue.destroy().await;
                     drop(service);
                 }

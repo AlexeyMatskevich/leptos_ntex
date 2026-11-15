@@ -23,7 +23,7 @@ leptos = { version = "0.8", features = ["ssr", "nonce"] }
 leptos_meta = { version = "0.8", features = ["ssr"] }
 leptos_router = { version = "0.8", features = ["ssr"] }
 leptos-ntex-unofficial = "0.8"
-ntex = "3"
+ntex = "4"
 ```
 
 The manifest of this crate requires `ntex` and each other ntex crate in its
@@ -60,7 +60,7 @@ fn shell() -> impl IntoView {
 #[ntex::main]
 async fn main() -> std::io::Result<()> {
     let routes = generate_route_list(App);
-    web::server(move || {
+    web::server(move |_: &()| {
         let routes = routes.clone();
         async move {
             NtexApp::new().configure(move |cfg| {
@@ -68,7 +68,7 @@ async fn main() -> std::io::Result<()> {
             })
         }
     })
-    .bind(("127.0.0.1", 3000))?
+    .bind(("127.0.0.1", 3000), ntex::SharedCfg::default())?
     .run()
     .await
 }
@@ -92,7 +92,7 @@ cargo check --example auth_extractor --features cookie
 
 Most applications want three ntex registrations:
 
-1. app state containing `LeptosOptions`;
+1. an application configuration containing `LeptosOptions`;
 2. a static bundle service for `site_pkg_dir`;
 3. generated Leptos routes plus a final file/404 fallback.
 
@@ -102,26 +102,24 @@ use leptos_ntex_unofficial::{
     file_and_error_handler, register_leptos_routes, site_pkg_dir_service,
     LeptosServerFnConfig, NtexRouteListing,
 };
-use ntex::web::App as NtexApp;
+use ntex::web::{App as NtexApp, WebAppConfig};
 
 # fn app() -> impl IntoView { "" }
 # fn shell(_: LeptosOptions) -> impl IntoView { app() }
 # fn example(options: LeptosOptions, routes: Vec<NtexRouteListing>) {
-let _app = NtexApp::new()
-    .state(options.clone())
-    .state(
-        LeptosServerFnConfig::new()
-            .with_payload_limit(8 * 1024 * 1024)
-            .with_ws_channel_buffer(512),
+let _app = NtexApp::default()
+    .with_config(
+        WebAppConfig::new().set_value(options.clone()).set_value(
+            LeptosServerFnConfig::new()
+                .with_payload_limit(8 * 1024 * 1024)
+                .with_ws_channel_buffer(512),
+        ),
     )
-    .service(site_pkg_dir_service::<ntex::web::DefaultError>(&options))
     .configure(move |cfg| {
+        cfg.service(site_pkg_dir_service(&options));
         register_leptos_routes(cfg, routes.clone(), app);
     })
-    .route(
-        "/{tail}*",
-        file_and_error_handler::<_, ntex::web::DefaultError>(shell),
-    );
+    .route("/{tail}*", file_and_error_handler(shell));
 # }
 ```
 
@@ -169,7 +167,7 @@ carries its `Content-Encoding` field, so `Compress` leaves it as it is.
 | `file_and_error_handler` | Serves files from `site_root`, falls back to a shell on 404 or answers otherwise, as its documentation gives |
 | `site_pkg_dir_service` | Serves `cargo-leptos`-produced JS/WASM/CSS bundle, including `.br`/`.gz` siblings |
 | `NtexServerFnBackend` | Use as `server = leptos_ntex_unofficial::NtexServerFnBackend` on `#[server]` |
-| `extract`, `extract_with_err` | Extract ntex extractors (e.g. `HttpRequest`) from a server function |
+| `extract` | Extract ntex extractors (e.g. `HttpRequest`) from a server function |
 | `redirect(path)` | Issue a redirect from inside a server function |
 | `ResponseOptions` | Mutate response headers/status from inside a server function |
 | `LeptosServerFnConfig` | Configure payload limit, WebSocket buffer, WS subprotocol |
@@ -207,14 +205,16 @@ no user input, such as numeric ids.
 
 ```rust,no_run
 use leptos_ntex_unofficial::{handle_server_fns, LeptosServerFnConfig};
-use ntex::web::App as NtexApp;
+use ntex::web::{App as NtexApp, WebAppConfig};
 
-let _app = NtexApp::new()
-    .state(
-        LeptosServerFnConfig::new()
-            .with_payload_limit(8 * 1024 * 1024) // 8 MiB
-            .with_ws_channel_buffer(512)
-            .with_ws_subprotocol("graphql-ws"),
+let _app = NtexApp::default()
+    .with_config(
+        WebAppConfig::new().set_value(
+            LeptosServerFnConfig::new()
+                .with_payload_limit(8 * 1024 * 1024) // 8 MiB
+                .with_ws_channel_buffer(512)
+                .with_ws_subprotocol("graphql-ws"),
+        ),
     )
     .route("/api/{tail}*", handle_server_fns());
 ```

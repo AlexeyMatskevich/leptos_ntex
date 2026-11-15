@@ -88,10 +88,14 @@ fn page_vary(entry: PageEntry, with_header: bool) -> (StatusCode, Vec<String>) {
                 "/page",
             ),
             PageEntry::Shell => (
-                test::init_service(App::new().state(options).route(
-                    "/{tail}*",
-                    crate::file_and_error_handler::<_, ntex::web::DefaultError>(move |_| page()),
-                ))
+                test::init_service(
+                    App::new()
+                        .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                        .route(
+                            "/{tail}*",
+                            crate::file_and_error_handler::<_, ()>(move |_| page()),
+                        ),
+                )
                 .await,
                 "/missing",
             ),

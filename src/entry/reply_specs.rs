@@ -73,7 +73,7 @@ async fn scope(version: Version, fails: bool) -> Observation {
         None => false,
     };
     Observation {
-        terminated: io.is_closed(),
+        terminated: !io.is_active(),
         original_result,
         original_size,
     }
@@ -245,7 +245,7 @@ async fn head_of_a_truncated_file() -> AfterTruncation {
         .build();
     let mut peer = MemoryPeer::serve(
         ntex::web::App::new()
-            .state(options)
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .service(ntex::web::resource("/next").to(async || HttpResponse::Ok().body("next")))
             .route(
                 "/{tail}*",
@@ -386,7 +386,7 @@ fn applied(authorship: Authorship) -> Applied {
             ntex::http::header::HeaderValue::from_static("x-app"),
         );
     }
-    let mut response = HttpResponse::BadRequest().finish();
+    let mut response = HttpResponse::BadRequest().build();
     apply(&mut response, parts, authorship);
     Applied {
         status: response.status().as_u16(),
@@ -759,20 +759,20 @@ fn answer_to_a_panic(registered: Registered) -> (u16, bool, Vec<String>) {
     match registered {
         Registered::Nothing => {}
         Registered::Status(code) => {
-            request = request.state(crate::PanicResponse::new(move |_| {
-                HttpResponse::build(status(code)).finish()
+            request = request.app_value(crate::PanicResponse::new(move |_| {
+                HttpResponse::builder(status(code)).build()
             }));
         }
         Registered::StatusWithCacheControl(code, cache_control) => {
-            request = request.state(crate::PanicResponse::new(move |_| {
-                HttpResponse::build(status(code))
+            request = request.app_value(crate::PanicResponse::new(move |_| {
+                HttpResponse::builder(status(code))
                     .header(header::CACHE_CONTROL, cache_control)
-                    .finish()
+                    .build()
             }));
         }
         Registered::Panicking => {
             // `resume_unwind` does not invoke the panic hook.
-            request = request.state(crate::PanicResponse::new(|_| {
+            request = request.app_value(crate::PanicResponse::new(|_| {
                 std::panic::resume_unwind(Box::new("the panic response panics"))
             }));
         }
@@ -1319,7 +1319,7 @@ fn vary_of_a_server_fn(chained: Chained, context: Option<&'static str>) -> Vec<S
     use server_fn::response::Res;
     let request = ntex::web::test::TestRequest::default().to_http_request();
     let scope = crate::RequestScope::new();
-    let mut response = crate::NtexServerResponse::from(HttpResponse::Ok().finish());
+    let mut response = crate::NtexServerResponse::from(HttpResponse::Ok().build());
     if let Chained::SettledRedirect = chained {
         response.redirect("/next");
     }
@@ -1899,8 +1899,8 @@ fn status_of_a_finished_reply(before: BeforeTheFinish) -> u16 {
         BeforeTheFinish::TheScopeOfTheLifeCloses => drop(scope),
     }
     let request = ntex::web::test::TestRequest::default()
-        .state(crate::PanicResponse::new(|_| {
-            HttpResponse::build(StatusCode::IM_A_TEAPOT).finish()
+        .app_value(crate::PanicResponse::new(|_| {
+            HttpResponse::builder(StatusCode::IM_A_TEAPOT).build()
         }))
         .to_http_request();
     let body = PageBody::of(
@@ -2082,7 +2082,7 @@ fn prepared(
         SizeOfTheBody::Sized => Body::from(Bytes::from_static(b"abc")),
         SizeOfTheBody::Stream => Body::from_message(OneBody(Some(Ok(Bytes::from_static(b"abc"))))),
     };
-    let mut response = HttpResponse::build(StatusCode::from_u16(status).unwrap());
+    let mut response = HttpResponse::builder(StatusCode::from_u16(status).unwrap());
     if matches!(lines, FramingLines::Both | FramingLines::TransferEncoding) {
         response.header(header::TRANSFER_ENCODING, "chunked");
     }

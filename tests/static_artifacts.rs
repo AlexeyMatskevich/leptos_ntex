@@ -80,20 +80,24 @@ fn run(segment: String, legacy: bool, condition: Condition, read_only: bool) -> 
             .output_name("static_artifacts")
             .site_root(root.0.to_string_lossy().into_owned())
             .build();
-        let app = test::init_service(App::new().state(options).configure(|cfg| {
-            register_leptos_routes(cfg, routes, || {
-                let response = expect_context::<ResponseOptions>();
-                response.insert_header(
-                    header::CONTENT_LANGUAGE,
-                    header::HeaderValue::from_static("ru"),
-                );
-                response.insert_header(
-                    header::CONTENT_LOCATION,
-                    header::HeaderValue::from_static("/canonical"),
-                );
-                "existing-public-body"
-            })
-        }))
+        let app = test::init_service(
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .configure(|cfg| {
+                    register_leptos_routes(cfg, routes, || {
+                        let response = expect_context::<ResponseOptions>();
+                        response.insert_header(
+                            header::CONTENT_LANGUAGE,
+                            header::HeaderValue::from_static("ru"),
+                        );
+                        response.insert_header(
+                            header::CONTENT_LOCATION,
+                            header::HeaderValue::from_static("/canonical"),
+                        );
+                        "existing-public-body"
+                    })
+                }),
+        )
         .await;
         let first = test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;
         let status = first.status();

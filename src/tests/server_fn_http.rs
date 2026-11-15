@@ -234,7 +234,7 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Answeri
                     NtexServerResponse::from(
                         ntex::web::HttpResponse::Found()
                             .header(header::LOCATION, IDENTITY_PROVIDER)
-                            .finish(),
+                            .build(),
                     )
                 })
             }
@@ -244,7 +244,7 @@ impl server_fn::middleware::Service<NtexRequest, NtexServerResponse> for Answeri
                     NtexServerResponse::from(
                         ntex::web::HttpResponse::Created()
                             .header(header::LOCATION, "http://other.test/items/1")
-                            .finish(),
+                            .build(),
                     )
                 })
             }
@@ -408,17 +408,14 @@ impl Mount {
     const BY_PATH: [Self; 2] = [Self::PerPathConfig, Self::PerPathApp];
 
     /// `app` with the routes of this mount.
-    fn on<M, T>(
-        self,
-        app: NtexApp<M, T, ntex::web::DefaultError>,
-    ) -> NtexApp<M, T, ntex::web::DefaultError>
+    fn on<M, F>(self, app: NtexApp<(), (), (), M, F>) -> ntex::web::AppServices<(), (), (), M, F>
     where
-        T: ntex::service::ServiceFactory<
-                ntex::web::WebRequest<ntex::web::DefaultError>,
-                ntex::service::cfg::SharedCfg,
-                Response = ntex::web::WebRequest<ntex::web::DefaultError>,
-                Error = <ntex::web::DefaultError as ntex::web::ErrorRenderer>::Container,
-                InitError = (),
+        F: ntex::service::ServiceFactory<
+                (),
+                ntex::web::WebRequest<()>,
+                Res = ntex::web::WebRequest<()>,
+                Error = ntex::web::WebError<(), ntex::web::DefaultError>,
+                InitError = ntex::error::Failure,
             >,
     {
         use crate::LeptosRoutes;
@@ -509,19 +506,17 @@ async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapsh
     register_explicit::<CreatedElsewhere>();
     register_explicit::<Replaced>();
     register_explicit::<RedirectedResponse>();
-    let mut app =
-        NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(spec.limit));
-    match registration {
-        Registration::Mounted(mount) => {
-            app = mount.on(app);
-        }
-        Registration::OwnHandler => {
-            app = app.route(
-                "/api/{tail}*",
-                ntex::web::post().to(applications_own_handler),
-            );
-        }
-    }
+    let app = NtexApp::new().with_config(
+        ntex::web::WebAppConfig::new()
+            .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(spec.limit)),
+    );
+    let app = match registration {
+        Registration::Mounted(mount) => mount.on(app),
+        Registration::OwnHandler => app.route(
+            "/api/{tail}*",
+            ntex::web::post().to(applications_own_handler),
+        ),
+    };
     let app = test::init_service(app).await;
     let mut request = test::TestRequest::with_uri(&spec.uri)
         .method(spec.method)
@@ -533,7 +528,7 @@ async fn served(spec: RequestSpec, registration: Registration) -> ResponseSnapsh
                 "application/x-www-form-urlencoded"
             },
         )
-        .set_payload(spec.body);
+        .payload(spec.body);
     for value in spec.hosts {
         request = request.header(header::HOST, value);
     }
@@ -750,8 +745,10 @@ async fn unused_body(case: UnusedBody, flag: UpgradeFlag, mount: Mount) -> (Stat
     register_explicit::<EchoName>();
     let limit = 64;
     let app = test::init_service(
-        mount
-            .on(NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(limit))),
+        mount.on(NtexApp::new().with_config(
+            ntex::web::WebAppConfig::new()
+                .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(limit)),
+        )),
     )
     .await;
     let (uri, method) = match case {
@@ -979,7 +976,7 @@ async fn answer_inside_a_scope() -> ResponseSnapshot {
         .method(Method::POST)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .header(header::ACCEPT, "application/json")
-        .set_payload("name=Bob")
+        .payload("name=Bob")
         .to_request();
     let response = test::call_service(&app, request).await;
     ResponseSnapshot {
@@ -1047,8 +1044,8 @@ async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16
     };
     let own = || {
         ntex::web::route().method(method.clone()).to(|| async {
-            ntex::web::HttpResponse::build(StatusCode::from_u16(APPLICATION_STATUS).unwrap())
-                .finish()
+            ntex::web::HttpResponse::builder(StatusCode::from_u16(APPLICATION_STATUS).unwrap())
+                .build()
         })
     };
     let mut answers = Vec::new();
@@ -1056,7 +1053,12 @@ async fn handled_alongside(alongside: Alongside, after: bool) -> Vec<(Mount, u16
         let app = if after {
             mount.on(NtexApp::new()).route(path, own())
         } else {
-            mount.on(NtexApp::new().route(path, own()))
+            // `LeptosRoutes` on an `App` takes no route registered before
+            // it, so the routes go through the `ServiceConfig`.
+            NtexApp::new().configure(|cfg| {
+                cfg.route(path, own());
+                register_leptos_routes(cfg, crate::generate_route_list(UnitApp), unit_shell);
+            })
         };
         let app = test::init_service(app).await;
         let request = test::TestRequest::with_uri(EchoName::PATH)
@@ -1697,7 +1699,10 @@ async fn rejected_response(rejection: Rejection, per_path: bool) -> ResponseSnap
     use crate::LeptosRoutes;
     register_explicit::<EchoWebsocket>();
     register_explicit::<EchoName>();
-    let app = NtexApp::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(1));
+    let app = NtexApp::new().with_config(
+        ntex::web::WebAppConfig::new()
+            .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(1)),
+    );
     let app = if per_path {
         app.leptos_routes_with_context(Vec::new(), rejected_response_context, || ())
     } else {
@@ -1711,7 +1716,7 @@ async fn rejected_response(rejection: Rejection, per_path: bool) -> ResponseSnap
         Rejection::PayloadOverflow => test::TestRequest::with_uri(EchoName::PATH)
             .method(Method::POST)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .set_payload("name=Alice"),
+            .payload("name=Alice"),
         Rejection::MissingUpgrade => {
             test::TestRequest::with_uri(EchoWebsocket::PATH).method(Method::GET)
         }

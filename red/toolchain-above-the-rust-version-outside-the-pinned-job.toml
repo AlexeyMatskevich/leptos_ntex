@@ -5,5 +5,5 @@ fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
 
 [[edit]]
 file = ".github/workflows/rust.yml"
-find = "          toolchain: \"1.88.0\"\n          targets: x86_64-pc-windows-gnu\n"
+find = "          toolchain: \"1.97.0\"\n          targets: x86_64-pc-windows-gnu\n"
 replace = "          toolchain: \"1.100.0\"\n          targets: x86_64-pc-windows-gnu\n"

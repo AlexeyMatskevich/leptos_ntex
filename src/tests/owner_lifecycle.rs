@@ -439,14 +439,11 @@ async fn served_caller_context(entry: CallerEntry, caller_present: bool) -> Cont
     );
     let app = test::init_service(
         ntex::web::App::new()
-            .state(options)
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .leptos_routes_with_context(vec![listing], callback.clone(), || "page")
             .route(
                 "/{tail}*",
-                crate::file_and_error_handler_with_context::<_, ntex::web::DefaultError>(
-                    callback,
-                    |_| "shell",
-                ),
+                crate::file_and_error_handler_with_context::<_, ()>(callback, |_| "shell"),
             ),
     )
     .await;
@@ -886,9 +883,9 @@ async fn end_request(
             let context = probe.clone();
             let (waits, shell_waits) = futures::channel::oneshot::channel::<()>();
             let waits = Arc::new(Mutex::new(Some(waits)));
-            let app = test::init_service(ntex::web::App::new().state(options).route(
+            let app = test::init_service(ntex::web::App::new().with_config(ntex::web::WebAppConfig::new().set_value(options)).route(
                 "/{tail}*",
-                crate::file_and_error_handler_with_context::<_, ntex::web::DefaultError>(
+                crate::file_and_error_handler_with_context::<_, ()>(
                     move || context.context(),
                     move |_| match stage {
                         Stage::ShellCancelledBeforeHeaders => {
@@ -997,7 +994,7 @@ async fn end_request(
             let context = probe.clone();
             let app = test::init_service(
                 ntex::web::App::new()
-                    .state(options)
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
                     .leptos_routes_with_context(routes, move || context.context(), app_fn),
             )
             .await;
@@ -1031,10 +1028,12 @@ async fn end_request(
             let context = probe.clone();
             let app = test::init_service(
                 ntex::web::App::new()
-                    .state(
-                        LeptosOptions::builder()
-                            .output_name("cleanup_hook_scope")
-                            .build(),
+                    .with_config(
+                        ntex::web::WebAppConfig::new().set_value(
+                            LeptosOptions::builder()
+                                .output_name("cleanup_hook_scope")
+                                .build(),
+                        ),
                     )
                     .route(
                         "/page",
@@ -1371,8 +1370,8 @@ fn after_the_request_scope_closes(waits: PageWaits, runner: SystemRuns) -> (bool
             || "page",
             test::TestRequest::get()
                 .uri("/")
-                .state(crate::PanicResponse::new(|_| {
-                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
+                .app_value(crate::PanicResponse::new(|_| {
+                    ntex::web::HttpResponse::builder(ntex::http::StatusCode::IM_A_TEAPOT).build()
                 }))
                 .to_http_request(),
             ntex::http::Payload::None,
@@ -1473,9 +1472,12 @@ fn dispatch_after_the_request_scope_closes(runner: SystemRuns) -> (u16, bool) {
         let waits = DispatchWaits(Arc::new(Mutex::new(Some(waits))));
         let app = test::init_service(
             ntex::web::App::new()
-                .state(crate::PanicResponse::new(|_| {
-                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
-                }))
+                .with_config(
+                    ntex::web::WebAppConfig::new().set_value(crate::PanicResponse::new(|_| {
+                        ntex::web::HttpResponse::builder(ntex::http::StatusCode::IM_A_TEAPOT)
+                            .build()
+                    })),
+                )
                 .service(ntex::web::resource("/scope_close/waits").route(
                     crate::handle_server_fns_with_context(move || provide_context(waits.clone())),
                 )),
@@ -1575,8 +1577,8 @@ fn answered_by_a_cleanup_hook_of_a_page(runner: SystemRuns) -> (Option<(u16, boo
             page,
             test::TestRequest::get()
                 .uri("/")
-                .state(crate::PanicResponse::new(|_| {
-                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
+                .app_value(crate::PanicResponse::new(|_| {
+                    ntex::web::HttpResponse::builder(ntex::http::StatusCode::IM_A_TEAPOT).build()
                 }))
                 .to_http_request(),
             ntex::http::Payload::None,
@@ -1639,9 +1641,12 @@ fn dispatched_after_its_middleware_closed_its_scope(runner: SystemRuns) -> (u16,
         let runs = Runs::default();
         let app = test::init_service(
             ntex::web::App::new()
-                .state(crate::PanicResponse::new(|_| {
-                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
-                }))
+                .with_config(
+                    ntex::web::WebAppConfig::new().set_value(crate::PanicResponse::new(|_| {
+                        ntex::web::HttpResponse::builder(ntex::http::StatusCode::IM_A_TEAPOT)
+                            .build()
+                    })),
+                )
                 .service(
                     ntex::web::resource("/scope_close/closed_by_its_middleware").route(
                         crate::handle_server_fns_with_context({

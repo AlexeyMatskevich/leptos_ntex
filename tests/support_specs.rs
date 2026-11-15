@@ -1151,7 +1151,7 @@ fn served(calls: Vec<Call>, step_ms: u64, setup: Setup) -> Ended<Vec<Seen>> {
                         "/silent",
                         ntex::web::get().to(async || {
                             futures::future::pending::<()>().await;
-                            HttpResponse::Ok().finish()
+                            HttpResponse::Ok().build()
                         }),
                     ),
             )
@@ -1214,7 +1214,7 @@ fn settled_write(call: Call) -> Ended<SettledWrite> {
                         "/silent",
                         ntex::web::get().to(async || {
                             futures::future::pending::<()>().await;
-                            HttpResponse::Ok().finish()
+                            HttpResponse::Ok().build()
                         }),
                     ),
             )
@@ -1280,7 +1280,7 @@ fn delivered(call: Call) -> Ended<Delivered> {
                                 .collect(),
                             chunks,
                         });
-                        HttpResponse::Ok().finish()
+                        HttpResponse::Ok().build()
                     }
                 },
             )))
@@ -1348,7 +1348,7 @@ fn the_reason_phrase(source: ReasonSource) -> String {
                     if let Some(reason) = reason {
                         response.reason(reason);
                     }
-                    response.finish()
+                    response.build()
                 },
             )))
             .await;
@@ -2115,22 +2115,22 @@ lets_expect! {
                 }))
             }
         }
-        when its_target_does_not_parse_as_a_uri {
-            let call = Call::get("/a b");
+        when its_target_does_not_parse_as_a_request_target {
+            let call = Call::get("");
             to is_refused_by_the_stand {
-                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a URI, valid header lines and body chunks; it cannot deliver the target \"/a b\"".to_owned()))
+                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a request target, valid header lines and body chunks; it cannot deliver the target \"\"".to_owned()))
             }
         }
         when its_method_is_not_a_token {
             let call = Call { method: "G T", ..Call::get("/") };
             to is_refused_by_the_stand {
-                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a URI, valid header lines and body chunks; it cannot deliver the method \"G T\"".to_owned()))
+                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a request target, valid header lines and body chunks; it cannot deliver the method \"G T\"".to_owned()))
             }
         }
         when a_header_line_has_a_line_break {
             let call = Call::get("/").header("x-a", "1\r\nx-b: 2");
             to is_refused_by_the_stand {
-                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a URI, valid header lines and body chunks; it cannot deliver the header line \"x-a\": \"1\\r\\nx-b: 2\"".to_owned()))
+                equal(Ended::Failed("the in-process stand delivers a method, a target that parses as a request target, valid header lines and body chunks; it cannot deliver the header line \"x-a\": \"1\\r\\nx-b: 2\"".to_owned()))
             }
         }
     }
@@ -2557,7 +2557,7 @@ lets_expect! {
         when a_close_has_126_bytes_of_payload {
             let frames = [&[0x88, 0x7e, 0x00, 0x7e][..], &pattern(126)].concat();
             to is_refused_by_the_stand {
-                equal(Ended::Failed(refused("a Close without a payload after a header longer than two bytes", &frames)))
+                equal(Ended::Failed(refused("Invalid control frame length: 126", &frames)))
             }
         }
         when a_ping_has_126_bytes_of_payload {

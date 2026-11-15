@@ -604,13 +604,13 @@ pub(crate) fn respond(
             (response, true)
         }
         Decision::NotModified => {
-            let response = HttpResponse::build(StatusCode::NOT_MODIFIED)
+            let response = HttpResponse::builder(StatusCode::NOT_MODIFIED)
                 .header(header::CONTENT_TYPE, representation.media_type.to_string())
                 .header(header::ACCEPT_RANGES, "bytes")
-                .finish();
+                .build();
             (response, false)
         }
-        Decision::Bare => return Ok(HttpResponse::build(base).finish()),
+        Decision::Bare => return Ok(HttpResponse::builder(base).build()),
         Decision::PreconditionFailed => return Err(FileRefusal::PreconditionFailed),
         Decision::Unsatisfiable => {
             return Err(FileRefusal::RangeNotSatisfiable {

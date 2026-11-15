@@ -80,10 +80,7 @@ pub struct Frame {
 ///
 /// The area of this reader: a frame that `ntex::ws::Parser` reads as a
 /// client reads it, that is unmasked, with an opcode that RFC 6455 defines
-/// and, for a Ping or a Pong, a payload of at most 125 bytes, other than a
-/// Close that the parser returns without a payload after a header longer
-/// than two bytes: it returns a Close with a payload of more than 125 bytes
-/// so, without taking the payload. The frame holds the FIN bit, the opcode
+/// and, for a control frame, a payload of at most 125 bytes. The frame holds the FIN bit, the opcode
 /// and the payload; the RSV bits and the form of the payload length are not
 /// read.
 ///
@@ -99,12 +96,6 @@ fn frame(bytes: &[u8]) -> Option<(Frame, usize)> {
         Err(error) => outside(&error.to_string(), bytes),
     };
     let length = bytes.len() - buffer.len();
-    if opcode == OpCode::Close && payload.is_none() && length > 2 {
-        outside(
-            "a Close without a payload after a header longer than two bytes",
-            bytes,
-        );
-    }
     let frame = Frame {
         fin,
         opcode,

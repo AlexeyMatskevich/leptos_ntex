@@ -61,15 +61,16 @@ async fn handshake_with_protocol(
     configured: Option<&'static str>,
 ) -> HandshakeObservation {
     register_explicit::<EchoWebsocket>();
-    let server = test::server(move || async move {
+    let server = test::server(move |_: &()| async move {
         App::new()
-            .state(LeptosServerFnConfig {
-                ws_subprotocol: configured,
-                ..Default::default()
-            })
+            .with_config(
+                ntex::web::WebAppConfig::new().set_value(LeptosServerFnConfig {
+                    ws_subprotocol: configured,
+                    ..Default::default()
+                }),
+            )
             .route("/api/{tail}*", handle_server_fns())
-    })
-    .await;
+    });
     let address = server.addr();
     let request = request_headers(key, upgrade, connection, version, extra);
     let headers = ntex::rt::spawn_blocking(move || {
@@ -163,7 +164,7 @@ enum Handshake {
     InHttp10,
     /// `connection: keep-alive, Upgrade`, with `content-length: 0` after
     /// the `upgrade` line.
-    ThatNtexDoesNotFlagAsAnUpgrade,
+    WithKeepAliveBeforeUpgrade,
 }
 
 /// `call` with the values of its lines `name` replaced by `value`.
@@ -229,7 +230,7 @@ fn sent(handshake: Handshake, target: &str) -> (Call, Version) {
             (call.header("sec-websocket-protocol", list), Version::Http11)
         }
         Handshake::InHttp10 => (call, Version::Http10),
-        Handshake::ThatNtexDoesNotFlagAsAnUpgrade => (
+        Handshake::WithKeepAliveBeforeUpgrade => (
             replaced(call, "connection", "keep-alive, Upgrade").body([Vec::<u8>::new()]),
             Version::Http11,
         ),
@@ -381,7 +382,7 @@ fn handed(received: Received) -> Handed {
                         connection: request.io().is_some(),
                         taken: request.head().take_io().is_some(),
                     });
-                    web::HttpResponse::Ok().finish()
+                    web::HttpResponse::Ok().build()
                 }
             }),
         ))
@@ -453,11 +454,9 @@ lets_expect! {
                 equal(refused("Invalid Sec-WebSocket-Protocol"))
             }
         }
-        when ntex_does_not_flag_the_request_as_an_upgrade {
-            let handshake = Handshake::ThatNtexDoesNotFlagAsAnUpgrade;
-            to is_refused_for_its_connection_before_the_function_runs {
-                equal(refused("Connection upgrade is not available"))
-            }
+        when the_connection_line_lists_keep_alive_before_upgrade {
+            let handshake = Handshake::WithKeepAliveBeforeUpgrade;
+            to switches_protocols_after_the_function_ran { equal(switched()) }
         }
     }
     expect(answered_for_each(versions)) as a_handshake_by_the_value_of_its_version_line {
@@ -506,14 +505,14 @@ lets_expect! {
         }
         when it_asks_for_an_upgrade_in_its_connection_line_only {
             let received = Received::DecodedWithAConnectionUpgradeLineOnly;
-            to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
-                equal(Handed { upgrade: true, connection: true, taken: true })
-            }
-        }
-        when ntex_does_not_flag_it_as_an_upgrade {
-            let received = Received::Decoded(Handshake::ThatNtexDoesNotFlagAsAnUpgrade);
             to carries_a_connection_that_take_io_does_not_return {
                 equal(Handed { upgrade: false, connection: true, taken: false })
+            }
+        }
+        when its_connection_line_lists_keep_alive_before_upgrade {
+            let received = Received::Decoded(Handshake::WithKeepAliveBeforeUpgrade);
+            to carries_the_upgrade_flag_and_a_connection_that_take_io_returns {
+                equal(Handed { upgrade: true, connection: true, taken: true })
             }
         }
         when it_does_not_ask_for_an_upgrade {
@@ -575,26 +574,25 @@ impl std::future::Future for Yield {
 /// `connection: close`, is sent after the first answer is read.
 fn the_next_answer(answered: Answered) -> Option<u16> {
     support::runtime::run(move || async move {
-        let server = test::server(async || {
+        let server = test::server(async |_: &()| {
             App::new()
                 .route(
                     "/error",
-                    web::get().to(|| async { web::HttpResponse::InternalServerError().finish() }),
+                    web::get().to(|| async { web::HttpResponse::InternalServerError().build() }),
                 )
                 .route(
                     "/dropping",
                     web::get().to(|payload: web::types::Payload| async move {
                         drop(payload);
                         Yield::default().await;
-                        web::HttpResponse::Ok().finish()
+                        web::HttpResponse::Ok().build()
                     }),
                 )
                 .route(
                     "/{tail}*",
-                    web::get().to(|| async { web::HttpResponse::Ok().finish() }),
+                    web::get().to(|| async { web::HttpResponse::Ok().build() }),
                 )
-        })
-        .await;
+        });
         let first = match answered {
             Answered::Handshake => support::ws::handshake("/"),
             Answered::HandshakeWithAnError => support::ws::handshake("/error"),
@@ -733,12 +731,11 @@ fn on_the_wire(head: Head, frames: Vec<Frame>) -> OnTheWire {
 
 async fn echo_server(config: LeptosServerFnConfig) -> test::TestServer {
     register_explicit::<EchoWebsocket>();
-    test::server(move || async move {
+    test::server(move |_: &()| async move {
         App::new()
-            .state(config)
+            .with_config(ntex::web::WebAppConfig::new().set_value(config))
             .route("/api/{tail}*", handle_server_fns())
     })
-    .await
 }
 
 /// Exchanges `exchange` with the echo function, served with `config`, over a
@@ -947,17 +944,19 @@ async fn echo_upgrade(req: web::HttpRequest, payload: web::types::Payload) -> we
 }
 
 async fn frame_exchange(frames: Vec<u8>) -> FrameObservation {
-    let server = test::server(async || App::new().route("/ws", web::get().to(echo_upgrade))).await;
+    let server = test::server(async |_: &()| App::new().route("/ws", web::get().to(echo_upgrade)));
     exchange_with(server, frames).await
 }
 
 async fn frame_exchange_under(frames: Vec<u8>, limit: usize) -> FrameObservation {
-    let server = test::server(move || async move {
+    let server = test::server(move |_: &()| async move {
         App::new()
-            .state(LeptosServerFnConfig::new().with_payload_limit(limit))
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(LeptosServerFnConfig::new().with_payload_limit(limit)),
+            )
             .route("/ws", web::get().to(echo_upgrade))
-    })
-    .await;
+    });
     exchange_with(server, frames).await
 }
 
@@ -1131,18 +1130,22 @@ lets_expect! {
 }
 
 async fn large_message(size: usize) -> FrameObservation {
-    let server = test::server(async || {
+    let server = test::server(async |_: &()| {
         App::new()
-            .state(LeptosServerFnConfig::new().with_payload_limit(131072))
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(LeptosServerFnConfig::new().with_payload_limit(131072)),
+            )
             .route("/ws", web::get().to(echo_upgrade))
-    })
-    .await;
-    let mut builder = ws::WsClient::builder(server.url("/ws"));
-    builder.address(server.addr()).max_frame_size(262144);
-    let client = builder
-        .build(ntex::SharedCfg::new("message-limit-spec"))
-        .await
-        .unwrap();
+    });
+    let client = ws::WsClient::new(
+        server.url("/ws"),
+        ntex::SharedCfg::new("message-limit-spec").add(
+            ws::WsClientConfig::new()
+                .set_address(server.addr())
+                .set_max_frame_size(262144),
+        ),
+    );
     let connection = client.connect().await.unwrap().seal();
     let sink = connection.sink();
     let receiver = connection.receiver();
@@ -1191,13 +1194,15 @@ struct InputResponseObservation {
 async fn input_response(path: &'static str, input: &'static str) -> InputResponseObservation {
     register_explicit::<DrainStreamingInput>();
     register_explicit::<MirrorResponse>();
-    let server = test::server(async || {
+    let server = test::server(async |_: &()| {
         App::new()
-            .state(LeptosServerFnConfig::new().with_payload_limit(4))
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(LeptosServerFnConfig::new().with_payload_limit(4)),
+            )
             .route("/api/{tail}*", handle_server_fns())
             .route("/response-contract/{tail}*", handle_server_fns())
-    })
-    .await;
+    });
     let address = server.addr();
     let bytes = ntex::rt::spawn_blocking(move || {
         let mut socket = std::net::TcpStream::connect(address).unwrap();
@@ -1211,11 +1216,15 @@ async fn input_response(path: &'static str, input: &'static str) -> InputRespons
         socket.write_all(request.as_bytes()).unwrap();
         let mut bytes = Vec::new();
         // A successful response ends at its HTTP framing boundary. A failed
-        // response must end in EOF: a timeout is never accepted as termination.
+        // response must end in EOF or a reset: a timeout is never accepted as
+        // termination.
         loop {
             let mut byte = [0];
-            if socket.read(&mut byte).expect("response bytes or peer termination") == 0 {
-                break;
+            match socket.read(&mut byte) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if wire::is_reset(&error) => break,
+                Err(error) => panic!("response bytes or peer termination: {error}"),
             }
             bytes.push(byte[0]);
             assert!(bytes.len() < 8192, "bounded fixture response");
@@ -1278,7 +1287,7 @@ fn terminate_without_replacing_response(actual: &InputResponseObservation) -> As
         Ok(())
     } else {
         Err(AssertionError::new(vec![format!(
-            "expected EOF with no response or only the original 200 headers, got {actual:?}"
+            "expected EOF or a reset with no response or only the original 200 headers, got {actual:?}"
         )]))
     }
 }
@@ -1329,12 +1338,14 @@ struct ResponseObservation {
 
 async fn streamed_response(overflows: bool) -> ResponseObservation {
     register_explicit::<MirrorResponse>();
-    let server = test::server(async || {
+    let server = test::server(async |_: &()| {
         App::new()
-            .state(LeptosServerFnConfig::new().with_payload_limit(4))
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(LeptosServerFnConfig::new().with_payload_limit(4)),
+            )
             .route("/response-contract/{tail}*", handle_server_fns())
-    })
-    .await;
+    });
     let address = server.addr();
     let bytes = ntex::rt::spawn_blocking(move || {
         let mut socket = std::net::TcpStream::connect(address).unwrap();
@@ -1350,7 +1361,11 @@ async fn streamed_response(overflows: bool) -> ResponseObservation {
         if overflows { socket.write_all(b"4\r\nefgh\r\n0\r\n\r\n").unwrap(); }
         else { socket.write_all(b"0\r\n\r\n").unwrap(); }
         if overflows {
-            socket.read_to_end(&mut bytes).expect("peer closes failed response");
+            match socket.read_to_end(&mut bytes) {
+                Ok(_) => {}
+                Err(error) if wire::is_reset(&error) => {}
+                Err(error) => panic!("peer closes failed response: {error}"),
+            }
         } else {
             while !bytes.ends_with(b"0\r\n\r\n") {
                 let mut byte = [0];

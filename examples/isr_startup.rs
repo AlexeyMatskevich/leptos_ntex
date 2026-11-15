@@ -25,8 +25,9 @@ use leptos_router::{
     static_routes::StaticRoute,
 };
 use ntex::{
+    SharedCfg,
     http::header,
-    web::{self, App, HttpResponse, types::State},
+    web::{self, App, HttpRequest, HttpResponse, WebAppConfig},
 };
 use std::sync::{
     Arc, Mutex,
@@ -73,7 +74,10 @@ fn shell(page: PublicPage) -> impl IntoView {
     }
 }
 
-async fn refresh(page: State<PublicPage>) -> HttpResponse {
+async fn refresh(req: HttpRequest) -> HttpResponse {
+    let Some(page) = req.app_value::<PublicPage>() else {
+        return HttpResponse::InternalServerError().body("No public page registered");
+    };
     page.revision.fetch_add(1, Ordering::SeqCst);
     let mut updates = page.updates.lock().expect("page updates lock");
     match updates.as_mut().map(|sender| sender.try_send(())) {
@@ -160,20 +164,23 @@ async fn run() -> std::io::Result<()> {
             .await
             .map_err(std::io::Error::other)?;
     }
-    web::server(move || {
+    web::server(move |_: &()| {
         let options = options.clone();
         let routes = routes.clone();
         let app_fn = app_fn.clone();
         let page = page.clone();
         async move {
-            let mut app = App::new().state(options).state(page);
-            if !prebuilt {
-                app = app.route("/refresh", web::post().to(refresh));
-            }
-            app.configure(move |cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone()))
+            App::new()
+                .with_config(WebAppConfig::new().set_value(options).set_value(page))
+                .configure(move |cfg| {
+                    if !prebuilt {
+                        cfg.route("/refresh", web::post().to(refresh));
+                    }
+                    register_leptos_routes(cfg, routes.clone(), app_fn.clone());
+                })
         }
     })
-    .bind(("127.0.0.1", 3000))?
+    .bind(("127.0.0.1", 3000), SharedCfg::default())?
     .run()
     .await
 }

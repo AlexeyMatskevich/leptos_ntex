@@ -103,7 +103,7 @@ fn answer(when: When) -> u16 {
         .block_on(async move {
             let app = test::init_service(
                 App::new()
-                    .state(options)
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
                     .route("/late/{tail}*", adapter::handle_server_fns()),
             )
             .await;

@@ -1,14 +1,14 @@
-about = "Cargo.toml and job `test` take Rust 1.85 while other jobs of the CI workflow still write 1.88.0"
+about = "Cargo.toml and job `test` take Rust 1.85 while other jobs of the CI workflow still write 1.97.0"
 spec = "tests/source_claims.rs"
 target = "source_claims"
 fails = ["expect_the_test_matrix::to_runs_every_declared_configuration"]
 
 [[edit]]
 file = "Cargo.toml"
-find = "rust-version = \"1.88\"\n"
+find = "rust-version = \"1.97\"\n"
 replace = "rust-version = \"1.85\"\n"
 
 [[edit]]
 file = ".github/workflows/rust.yml"
-find = "        toolchain: [\"1.88.0\", stable]\n        runtime:"
+find = "        toolchain: [\"1.97.0\", stable]\n        runtime:"
 replace = "        toolchain: [\"1.85.0\", stable]\n        runtime:"

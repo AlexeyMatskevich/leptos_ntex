@@ -507,12 +507,12 @@ async fn readers_of(head: Head) -> (usize, usize) {
 }
 
 /// The wait for the next piece of the body that [`RequestBody::of_route`]
-/// makes for a request with a [`Producer`], to an application whose state
-/// holds an [`UnreadBodyIdle`] of `idle` when there is one.
+/// makes for a request with a [`Producer`], to an application that
+/// registered an [`UnreadBodyIdle`] of `idle` when there is one.
 fn wait_of_route(idle: Option<Millis>) -> Option<Millis> {
     let mut request = TestRequest::default();
     if let Some(idle) = idle {
-        request = request.state(UnreadBodyIdle(idle));
+        request = request.app_value(UnreadBodyIdle(idle));
     }
     let req = request.to_http_request();
     let (_sender, pieces) = mpsc::unbounded();
@@ -785,7 +785,7 @@ async fn panicking(head: Head, moment: Moment, panic: Panic) -> Seen {
             .await
             .map(|()| Gave::Ended {
                 failed,
-                terminated: io.is_closed(),
+                terminated: !io.is_active(),
             })
         }
         Moment::InTheReader => {

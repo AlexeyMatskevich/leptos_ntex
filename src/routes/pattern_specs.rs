@@ -491,7 +491,7 @@ fn repeated_names(paths: Vec<Vec<(PathSegment, &'static str)>>) -> Vec<String> {
                 continue;
             };
             let mut router = ntex::router::Router::<()>::builder();
-            router.rdef(definition, ());
+            router.resource(definition, ());
             let router = router.build();
             let mut matched = ntex::router::Path::new(request.as_str());
             if router.recognize(&mut matched).is_none() {
@@ -627,7 +627,7 @@ fn listing_router<C: MatchNestedRoutes>(
         .filter_map(|segments| ListedRoute::of(RouteListing::from_path(segments.clone())).ok())
     {
         for pattern in listed.patterns() {
-            router.rdef(ntex::router::ResourceDef::new(pattern.patterns()), ());
+            router.resource(ntex::router::ResourceDef::new(pattern.patterns()), ());
         }
     }
     (segments, router.build())
@@ -1248,7 +1248,7 @@ fn misread_literals(texts: Vec<String>) -> Vec<String> {
                 format!("/{text}")
             };
             let mut router = ntex::router::Router::<()>::builder();
-            router.rdef(definition, ());
+            router.resource(definition, ());
             let router = router.build();
             let parts: Vec<&str> = path.split('/').collect();
             let parameters = parts
@@ -1334,7 +1334,7 @@ fn texts_over(alphabet: &[char], length: usize) -> Vec<String> {
 }
 
 /// Each text of `texts` for which [`compared`] gives a text other than
-/// `unquote` of the `Uri` of ntex-router, with both. A text for which
+/// `unquote` of the `Url` of ntex-router, with both. A text for which
 /// `compared` gives `None` is left out: `unquote` builds its `String` with
 /// `from_utf8_unchecked`.
 fn readings_unlike_those_of_ntex_router(texts: Vec<String>) -> Vec<String> {
@@ -1342,7 +1342,7 @@ fn readings_unlike_those_of_ntex_router(texts: Vec<String>) -> Vec<String> {
         .into_iter()
         .filter_map(|text| {
             let ours = compared(&text)?;
-            let theirs = <ntex::http::Uri as ntex::router::ResourcePath>::unquote(&text);
+            let theirs = <ntex::url::Url as ntex::router::ResourcePath>::unquote(&text);
             (ours != theirs).then(|| format!("{text:?}: {ours:?}, ntex-router: {theirs:?}"))
         })
         .collect()
@@ -1472,7 +1472,8 @@ fn octet_texts(place: Place, octets: Octets) -> Vec<Encoded> {
             let raw = path.replace(&triple, &char::from(octet).to_string());
             if octet != b'/'
                 && octet != b'%'
-                && ntex::http::Uri::try_from(raw.as_str()).is_ok_and(|uri| uri.path() == raw)
+                && ntex::url::Url::parse_target(ntex::util::ByteString::from(raw.as_str()))
+                    .is_ok_and(|uri| uri.path().as_str() == raw)
             {
                 taken.push(raw);
             }
@@ -1496,9 +1497,9 @@ fn octet_texts(place: Place, octets: Octets) -> Vec<Encoded> {
 /// For each case of `cases`, the panic of `ResourceDef::new` of ntex-router
 /// on the patterns of [`NtexPattern::literal`] of its text, or each request
 /// path of the case at which a router of those patterns alone, reading the
-/// path as the `Uri` of a request, disagrees with the case, takes it with
+/// path as the `Url` of a request, disagrees with the case, takes it with
 /// two parameters of the same name or a parameter whose name holds a
-/// character other than `_`, or that `Uri` does not parse.
+/// character other than `_`, or that `Url` does not parse.
 fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
     cases
         .into_iter()
@@ -1516,7 +1517,7 @@ fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
                 return vec![format!("{text:?}: ResourceDef::new panics on {patterns:?}")];
             };
             let mut router = ntex::router::Router::<()>::builder();
-            router.rdef(definition, ());
+            router.resource(definition, ());
             let router = router.build();
             let expected = taken
                 .into_iter()
@@ -1524,8 +1525,10 @@ fn misread_encoded_literals(cases: Vec<Encoded>) -> Vec<String> {
                 .chain(refused.into_iter().map(|probe| (probe, false)));
             expected
                 .filter_map(|(probe, expected)| {
-                    let Ok(uri) = ntex::http::Uri::try_from(probe.as_str()) else {
-                        return Some(format!("{text:?} {probe:?}: Uri does not parse it"));
+                    let Ok(uri) =
+                        ntex::url::Url::parse_target(ntex::util::ByteString::from(probe.as_str()))
+                    else {
+                        return Some(format!("{text:?} {probe:?}: Url does not parse it"));
                     };
                     let mut matched = ntex::router::Path::new(uri);
                     let taken = router.recognize(&mut matched).is_some();

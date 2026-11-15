@@ -33,7 +33,7 @@ fn streamed_storage(sizes: &[usize], last: LastCut, limit: usize) -> StreamedSto
     let sizes = sizes.to_vec();
     crate::tests::run_ntex(async move {
         let http_req = test::TestRequest::default()
-            .state(crate::LeptosServerFnConfig::new().with_payload_limit(limit))
+            .app_value(crate::LeptosServerFnConfig::new().with_payload_limit(limit))
             .to_http_request();
         let mut buffer = NBytesMut::with_capacity(4096);
         for (i, size) in sizes.iter().enumerate() {

@@ -187,30 +187,27 @@ impl WireServer {
             .site_root(root.path().to_string_lossy().to_string())
             .site_pkg_dir("pkg")
             .build();
-        let server = test::server(move || {
+        let server = test::server(move |_: &()| {
             let options = options.clone();
             async move {
-                let app = NtexApp::new().state(options.clone());
+                let app = NtexApp::new()
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()));
                 match registration {
                     Registration::Config => app.configure(|cfg| {
                         register_leptos_routes(cfg, generate_route_list(App), shell);
                     }),
                     Registration::App => app.leptos_routes(generate_route_list(App), shell),
-                    Registration::Catchall => app
-                        .route("/api/{tail}*", handle_server_fns())
-                        .configure(|cfg| {
-                            register_leptos_routes(cfg, generate_route_list(App), shell);
-                        }),
+                    Registration::Catchall => app.configure(|cfg| {
+                        cfg.route("/api/{tail}*", handle_server_fns());
+                        register_leptos_routes(cfg, generate_route_list(App), shell);
+                    }),
                     Registration::Files => {
                         app.route("/{tail}*", file_and_error_handler(shell_with_options))
                     }
-                    Registration::Package => {
-                        app.service(site_pkg_dir_service::<ntex::web::DefaultError>(&options))
-                    }
+                    Registration::Package => app.service(site_pkg_dir_service::<()>(&options)),
                 }
             }
-        })
-        .await;
+        });
         Self {
             server,
             _root: root,

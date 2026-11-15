@@ -102,7 +102,7 @@ async fn observe(startup: bool) -> Observation {
         drop(generator);
         let app = test::init_service(
             App::new()
-                .state(options.clone())
+                .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
                 .leptos_routes_with_context(
                     routes.clone(),
                     || provide_context(Marker(10)),
@@ -120,11 +120,11 @@ async fn observe(startup: bool) -> Observation {
         let signals = signals.clone();
         move || shell("updated", signals.clone())
     };
-    let app = test::init_service(App::new().state(options).leptos_routes_with_context(
-        routes,
-        || provide_context(Marker(20)),
-        updated,
-    ))
+    let app = test::init_service(
+        App::new()
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
+            .leptos_routes_with_context(routes, || provide_context(Marker(20)), updated),
+    )
     .await;
     let response =
         test::call_service(&app, test::TestRequest::with_uri("/template").to_request()).await;

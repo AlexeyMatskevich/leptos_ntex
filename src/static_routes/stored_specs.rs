@@ -370,7 +370,7 @@ mod outcome {
             crate::checkpoint::watch_of(crate::checkpoint::Observed::Reported, &routes[0].runtime);
         let app = test::init_service(
             App::new()
-                .state(options.clone())
+                .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
                 .leptos_routes(routes, app_fn),
         )
         .await;

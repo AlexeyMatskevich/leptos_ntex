@@ -56,7 +56,6 @@ surface! {
     LeptosServerFnConfig: No,
     PanicResponse: No,
     extract: No,
-    extract_with_err: No,
     file_and_error_handler: ApplicationRoute,
     file_and_error_handler_with_context: ApplicationRoute,
     site_pkg_dir_service: PlainRoute,

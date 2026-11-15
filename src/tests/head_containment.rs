@@ -38,13 +38,13 @@ async fn deferred_fragment(method: Method) -> (u16, bool, usize) {
     };
     let app = test::init_service(
         App::new()
-            .state(LeptosOptions::builder().output_name("head").build())
+            .with_config(
+                ntex::web::WebAppConfig::new()
+                    .set_value(LeptosOptions::builder().output_name("head").build()),
+            )
             .route(
                 "/",
-                crate::render_app_to_stream::<_, ntex::web::DefaultError>(
-                    app_fn,
-                    leptos_router::Method::Get,
-                ),
+                crate::render_app_to_stream::<_, ()>(app_fn, leptos_router::Method::Get),
             ),
     )
     .await;

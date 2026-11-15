@@ -515,11 +515,14 @@ fn panic_in_scope(scope: Scope, origin: Origin) -> Outcome {
         }
         let ended = match scope {
             Scope::PageOfARequest | Scope::StaticPageOfACacheMiss => {
-                let app =
-                    test::init_service(NtexApp::new().state(options).configure(|cfg| {
-                        register_leptos_routes(cfg, routes.clone(), app_fn.clone())
-                    }))
-                    .await;
+                let app = test::init_service(
+                    NtexApp::new()
+                        .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                        .configure(|cfg| {
+                            register_leptos_routes(cfg, routes.clone(), app_fn.clone())
+                        }),
+                )
+                .await;
                 let target = match scope {
                     Scope::PageOfARequest => "/p",
                     _ => "/s",
@@ -1192,7 +1195,7 @@ fn regenerated_after(
         });
         let app = test::init_service(
             NtexApp::new()
-                .state(options.clone())
+                .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
                 .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
         )
         .await;
@@ -2032,9 +2035,13 @@ fn kept_by(keeper: Keeper, trigger: Trigger) -> Kept {
                 }
                 Trigger::CacheMiss => {
                     drop(generator);
-                    let app = test::init_service(NtexApp::new().state(options.clone()).configure(
-                        |cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone()),
-                    ))
+                    let app = test::init_service(
+                        NtexApp::new()
+                            .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
+                            .configure(|cfg| {
+                                register_leptos_routes(cfg, routes.clone(), app_fn.clone())
+                            }),
+                    )
                     .await;
                     let response =
                         test::call_service(&app, test::TestRequest::with_uri("/k/x").to_request())
@@ -2123,10 +2130,12 @@ fn generation_task_panic() -> Outcome {
         let routes = crate::generate_route_list(app_fn);
         let app = test::init_service(
             NtexApp::new()
-                .state(options)
-                .state(crate::PanicResponse::new(|_| {
-                    ntex::web::HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT).finish()
-                }))
+                .with_config(ntex::web::WebAppConfig::new().set_value(options).set_value(
+                    crate::PanicResponse::new(|_| {
+                        ntex::web::HttpResponse::builder(ntex::http::StatusCode::IM_A_TEAPOT)
+                            .build()
+                    }),
+                ))
                 .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn)),
         )
         .await;

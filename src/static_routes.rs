@@ -37,7 +37,7 @@ use leptos::{IntoView, config::LeptosOptions, reactive::owner::Owner};
 use leptos_meta::ServerMetaContext;
 use leptos_router::{RouteList, static_routes::RegenerationFn};
 use ntex::http::{StatusCode, header};
-use ntex::web::{ErrorRenderer, HttpResponse};
+use ntex::web::{HttpResponse, State};
 use or_poisoned::OrPoisoned;
 #[cfg(test)]
 use publication_fixture::{is_stray_entry, publish, static_path, write_at_site_root};
@@ -123,7 +123,7 @@ impl RenderedPage {
     /// besides the status.
     pub(crate) fn into_response(self) -> (HttpResponse, ResponseParts) {
         (
-            HttpResponse::build(self.status)
+            HttpResponse::builder(self.status)
                 .content_type(crate::response::HTML_UTF8.as_ref())
                 .body(self.html),
             self.parts,
@@ -2026,15 +2026,15 @@ impl std::fmt::Display for Incomplete {
 
 impl std::error::Error for Incomplete {}
 
-pub(crate) fn handle_static_route<IV, Err>(
+pub(crate) fn handle_static_route<IV, St>(
     method: leptos_router::Method,
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
     app_fn: impl Fn() -> IV + Clone + Send + 'static,
     regenerate: Vec<RegenerationFn>,
     runtime: Arc<StaticRuntime>,
-) -> crate::entry::Bound<Err>
+) -> crate::entry::Bound<St>
 where
-    Err: ErrorRenderer,
+    St: State,
     IV: IntoView + 'static,
 {
     // The site root, which the first read that resolves it keeps for the
@@ -2052,7 +2052,7 @@ where
                 Ok(options) => options,
                 Err(refusal) => return Reply::refused(refusal, None),
             };
-            let requested = req.uri().path();
+            let requested = req.uri().path().as_str();
             let Ok(artifact) = ArtifactPath::parse(requested) else {
                 return Reply::refused(Refusal::NotFound, None);
             };
@@ -2153,7 +2153,7 @@ where
             crate::files::serve(file, req, parts)
         }
     };
-    crate::entry::route::<Err, _, _, _>(crate::entry::Methods::of(method), move || handler)
+    crate::entry::route::<St, _, _, _>(crate::entry::Methods::of(method), move || handler)
 }
 
 /// What a read of the stored page of a static route found.

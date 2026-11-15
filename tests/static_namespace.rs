@@ -80,18 +80,22 @@ fn run(existing: bool, obstruction: Obstruction) -> Observation {
             .output_name("static_namespace")
             .site_root(root.0.to_string_lossy().into_owned())
             .build();
-        let app = test::init_service(App::new().state(options).configure(|cfg| {
-            register_leptos_routes(cfg, routes, move || {
-                render_calls.fetch_add(1, Ordering::SeqCst);
-                let response = expect_context::<ResponseOptions>();
-                response.set_status(StatusCode::CREATED);
-                response.insert_header(
-                    header::HeaderName::from_static("x-saved-representation"),
-                    header::HeaderValue::from_static("captured"),
-                );
-                "public-namespace-body"
-            });
-        }))
+        let app = test::init_service(
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .configure(|cfg| {
+                    register_leptos_routes(cfg, routes, move || {
+                        render_calls.fetch_add(1, Ordering::SeqCst);
+                        let response = expect_context::<ResponseOptions>();
+                        response.set_status(StatusCode::CREATED);
+                        response.insert_header(
+                            header::HeaderName::from_static("x-saved-representation"),
+                            header::HeaderValue::from_static("captured"),
+                        );
+                        "public-namespace-body"
+                    });
+                }),
+        )
         .await;
         let metadata_directory = root.0.join(METADATA_DIRECTORY);
         let saved_body = if existing {
@@ -339,30 +343,34 @@ mod metadata_namespace {
                 .output_name("static_namespace")
                 .site_root(path.to_string_lossy().into_owned())
                 .build();
-            let app = test::init_service(App::new().state(options).configure(|cfg| {
-                register_leptos_routes(cfg, routes, move || {
-                    let first = render_calls.fetch_add(1, Ordering::SeqCst) == 0;
-                    let response = expect_context::<ResponseOptions>();
-                    response.set_status(if first {
-                        StatusCode::CREATED
-                    } else {
-                        StatusCode::NON_AUTHORITATIVE_INFORMATION
-                    });
-                    response.insert_header(
-                        header::HeaderName::from_static("x-namespace-revision"),
-                        header::HeaderValue::from_static(if first {
-                            "saved"
-                        } else {
-                            "regenerated"
-                        }),
-                    );
-                    if first {
-                        "saved-namespace-body"
-                    } else {
-                        "regenerated-namespace-body"
-                    }
-                });
-            }))
+            let app = test::init_service(
+                App::new()
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                    .configure(|cfg| {
+                        register_leptos_routes(cfg, routes, move || {
+                            let first = render_calls.fetch_add(1, Ordering::SeqCst) == 0;
+                            let response = expect_context::<ResponseOptions>();
+                            response.set_status(if first {
+                                StatusCode::CREATED
+                            } else {
+                                StatusCode::NON_AUTHORITATIVE_INFORMATION
+                            });
+                            response.insert_header(
+                                header::HeaderName::from_static("x-namespace-revision"),
+                                header::HeaderValue::from_static(if first {
+                                    "saved"
+                                } else {
+                                    "regenerated"
+                                }),
+                            );
+                            if first {
+                                "saved-namespace-body"
+                            } else {
+                                "regenerated-namespace-body"
+                            }
+                        });
+                    }),
+            )
             .await;
             let initial =
                 test::call_service(&app, test::TestRequest::with_uri(&uri).to_request()).await;

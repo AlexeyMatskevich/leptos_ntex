@@ -206,7 +206,7 @@ async fn observe(case: RequestCase) -> Observation {
         .build();
     let app = test::init_service(
         App::new()
-            .state(options)
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .configure(|cfg| register_leptos_routes(cfg, routes, app_fn)),
     )
     .await;
@@ -674,13 +674,7 @@ mod revalidation {
         root: &Path,
         body: &'static str,
         renders: Arc<AtomicUsize>,
-    ) -> ntex::Pipeline<
-        impl ntex::Service<
-            ntex::http::Request,
-            Response = ntex::web::WebResponse,
-            Error = ntex::web::Error,
-        >,
-    > {
+    ) -> ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError> {
         let app_fn = move || {
             renders.fetch_add(1, Ordering::Relaxed);
             let response = expect_context::<ResponseOptions>();
@@ -699,7 +693,7 @@ mod revalidation {
         )];
         test::init_service(
             App::new()
-                .state(options(root))
+                .with_config(ntex::web::WebAppConfig::new().set_value(options(root)))
                 .configure(|cfg| register_leptos_routes(cfg, routes, app_fn)),
         )
         .await
@@ -707,17 +701,10 @@ mod revalidation {
 
     /// The status and the `ETag` of the answer of `app` to `request` for
     /// `/page`.
-    async fn answer<S>(
-        app: &ntex::Pipeline<S>,
+    async fn answer(
+        app: &ntex::Pipeline<ntex::http::Request, ntex::http::Response, ntex::web::WebError>,
         request: test::TestRequest,
-    ) -> (StatusCode, Option<header::HeaderValue>)
-    where
-        S: ntex::Service<
-                ntex::http::Request,
-                Response = ntex::web::WebResponse,
-                Error = ntex::web::Error,
-            >,
-    {
+    ) -> (StatusCode, Option<header::HeaderValue>) {
         let response = test::call_service(app, request.uri("/page").to_request()).await;
         let status = response.status();
         let tag = response.headers().get(header::ETAG).cloned();

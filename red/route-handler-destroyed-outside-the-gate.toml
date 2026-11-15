@@ -25,5 +25,5 @@ replace = "        route: held(Rc::new(handler)),\n"
 
 [[edit]]
 file = "src/entry.rs"
-find = "fn held<Err: ErrorRenderer, B: BodyUse>(\n    handler: Rc<crate::owner::AppHeld<Handler<B>>>,\n) -> Route<Err> {\n"
-replace = "fn held<Err: ErrorRenderer, B: BodyUse>(handler: Rc<Handler<B>>) -> Route<Err> {\n"
+find = "fn held<St: State, B: BodyUse>(handler: Rc<crate::owner::AppHeld<Handler<B>>>) -> Route<St> {\n"
+replace = "fn held<St: State, B: BodyUse>(handler: Rc<Handler<B>>) -> Route<St> {\n"

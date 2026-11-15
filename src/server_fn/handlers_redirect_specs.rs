@@ -35,7 +35,7 @@ fn settled(status: u16, targets: &[&str]) -> (u16, Option<String>) {
 fn settled_for(request: &HttpRequest, status: u16, targets: &[&str]) -> (u16, Option<String>) {
     let _scope = crate::RequestScope::new();
     let mut response = NtexServerResponse::from(
-        HttpResponse::build(ntex::http::StatusCode::from_u16(status).unwrap()).finish(),
+        HttpResponse::builder(ntex::http::StatusCode::from_u16(status).unwrap()).build(),
     );
     for target in targets {
         response.redirect(target);
@@ -239,7 +239,7 @@ fn read_by_the_settlement(targets: &[&str]) -> Option<FormRedirectRead> {
         .header("host", "example.test")
         .to_http_request();
     let _scope = crate::RequestScope::new();
-    let mut response = NtexServerResponse::from(HttpResponse::InternalServerError().finish());
+    let mut response = NtexServerResponse::from(HttpResponse::InternalServerError().build());
     for target in targets {
         response.redirect(target);
     }

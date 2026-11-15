@@ -115,7 +115,7 @@ use crate::owner::{
 };
 use leptos_router::Method;
 use lets_expect::*;
-use ntex::web::{self, App, DefaultError, HttpRequest, HttpResponse, Route};
+use ntex::web::{self, App, HttpRequest, HttpResponse, Route};
 use server_fn::{ServerFn, codec::TextStream};
 use std::{
     io::{ErrorKind, Read, Write},
@@ -281,7 +281,7 @@ enum OwnService {
     BodyReadByTheHandler,
 }
 
-/// What the application registers with `App::state` to answer the panic of
+/// What the application registers with `App::with_config` to answer the panic of
 /// a request, as [`crate::PanicResponse`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answering {
@@ -508,7 +508,7 @@ impl Probe {
         let read = self.read.clone();
         Some(crate::PanicResponse::new(move |_| {
             calls.fetch_add(1, Ordering::SeqCst);
-            let mut teapot = HttpResponse::build(ntex::http::StatusCode::IM_A_TEAPOT);
+            let mut teapot = HttpResponse::builder(ntex::http::StatusCode::IM_A_TEAPOT);
             match answering {
                 Answering::Default | Answering::Teapot => teapot.body("teapot"),
                 Answering::Panics => fail_with(answering.payload()),
@@ -936,7 +936,7 @@ async fn own_service(
         use ntex::http::body::MessageBody;
         let mut body = response.take_body();
         while let Some(Ok(_)) = std::future::poll_fn(|cx| body.poll_next_chunk(cx)).await {}
-        return HttpResponse::BadGateway().finish();
+        return HttpResponse::BadGateway().build();
     }
     if crate::PanicResponse::is_answer(&response) {
         return response;
@@ -1098,7 +1098,7 @@ impl server_fn::middleware::Layer<crate::NtexRequest, crate::NtexServerResponse>
 
 /// The path of the route of `case`, the route, and the target of its
 /// request.
-fn route_of(probe: &Probe) -> (&'static str, Route<DefaultError>, String) {
+fn route_of(probe: &Probe) -> (&'static str, Route<()>, String) {
     let case = probe.case;
     let context = probe.context();
     match case {
@@ -1468,17 +1468,18 @@ fn serve(case: PanicCase, answering: Answering) -> Served {
             static_runtime: Arc::default(),
         };
         let served = probe.clone();
-        let server = ntex::web::test::server(move || {
+        let server = ntex::web::test::server(move |_: &()| {
             let probe = served.clone();
             let options = options.clone();
             async move {
                 let (path, route, _) = route_of(&probe);
                 let slow = probe.clone();
-                let app = App::new().state(options);
-                let app = match probe.panic_response() {
-                    Some(response) => app.state(response),
-                    None => app,
+                let config = ntex::web::WebAppConfig::new().set_value(options);
+                let config = match probe.panic_response() {
+                    Some(response) => config.set_value(response),
+                    None => config,
                 };
+                let app = App::new().with_config(config);
                 app.route(
                     "/slow",
                     web::get().to(move || {
@@ -1499,8 +1500,7 @@ fn serve(case: PanicCase, answering: Answering) -> Served {
                 )
                 .route(path, route)
             }
-        })
-        .await;
+        });
         let address = server.addr();
         let slow = call("/slow", None);
         let bystander = send(address, &slow);

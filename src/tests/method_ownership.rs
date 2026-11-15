@@ -48,7 +48,7 @@ use leptos::config::LeptosOptions;
 use leptos_router::{Method as Listed, SsrMode, static_routes::StaticRoute};
 use lets_expect::*;
 use ntex::http::{Method, StatusCode};
-use ntex::web::{App, DefaultError, HttpResponse, test};
+use ntex::web::{App, HttpResponse, test};
 
 /// The status of the default service of the application.
 const DEFAULT: u16 = 418;
@@ -172,10 +172,10 @@ fn page() -> impl leptos::IntoView {
 }
 
 /// The route of the application: `PUT`, answered with [`OWN`].
-fn own_route() -> ntex::web::Route<DefaultError> {
+fn own_route() -> ntex::web::Route<()> {
     ntex::web::route()
         .method(Method::PUT)
-        .to(|| async { HttpResponse::build(StatusCode::from_u16(OWN).unwrap()).finish() })
+        .to(|| async { HttpResponse::builder(StatusCode::from_u16(OWN).unwrap()).build() })
 }
 
 /// The status and the `Allow` field of the answer to a request of each
@@ -197,29 +197,40 @@ async fn answers(
         };
         (pattern, order)
     });
-    let mut app = App::new().default_service(ntex::web::to(|| async {
-        HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).finish()
-    }));
-    if let Some((pattern, Order::Before)) = own {
-        app = app.route(pattern, own_route());
-    }
-    app = match (listing, registration) {
-        (None, _) => app.service(crate::site_pkg_dir_service(
-            &LeptosOptions::builder()
-                .output_name("method_ownership")
-                .site_root("/nonexistent-site-root-of-method-ownership")
-                .site_pkg_dir("pkg")
-                .build(),
-        )),
-        (Some(listing), Registration::App) => app.leptos_routes(vec![listing], page),
-        (Some(listing), Registration::ServiceConfig) => app.configure(move |cfg| {
-            cfg.leptos_routes(vec![listing], page);
+    // `LeptosRoutes` on an `App` takes no route registered before it, so
+    // a route before the routes of the adapter goes through the
+    // `ServiceConfig`.
+    let mut app = match (listing, registration, own) {
+        (Some(listing), Registration::App, own) if !matches!(own, Some((_, Order::Before))) => {
+            App::new().leptos_routes(vec![listing], page)
+        }
+        (listing, _, own) => App::new().configure(move |cfg| {
+            if let Some((pattern, Order::Before)) = own {
+                cfg.route(pattern, own_route());
+            }
+            match listing {
+                None => {
+                    cfg.service(crate::site_pkg_dir_service(
+                        &LeptosOptions::builder()
+                            .output_name("method_ownership")
+                            .site_root("/nonexistent-site-root-of-method-ownership")
+                            .site_pkg_dir("pkg")
+                            .build(),
+                    ));
+                }
+                Some(listing) => {
+                    cfg.leptos_routes(vec![listing], page);
+                }
+            }
         }),
     };
     if let Some((pattern, Order::After)) = own {
         app = app.route(pattern, own_route());
     }
-    let app = test::init_service(app).await;
+    let app = test::init_service(app.default_service(ntex::web::to(|| async {
+        HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
+    })))
+    .await;
     let mut answers = Vec::new();
     for method in METHODS {
         let request = test::TestRequest::with_uri(path)
@@ -321,14 +332,14 @@ enum Routes {
 }
 
 /// A route of `methods` that answers [`ROUTE`].
-fn answering(methods: Methods) -> Bound<DefaultError> {
+fn answering(methods: Methods) -> Bound<()> {
     crate::entry::plain_route(methods, |_, ()| async move {
         Reply::refused(Refusal::NotAcceptable, None)
     })
 }
 
 /// A route of `methods` that answers [`ANY_ROUTE`].
-fn answering_any(methods: Methods) -> Bound<DefaultError> {
+fn answering_any(methods: Methods) -> Bound<()> {
     crate::entry::plain_route(methods, |_, ()| async move {
         Reply::refused(Refusal::NotFound, None)
     })
@@ -359,7 +370,7 @@ async fn resource_answers(
     };
     let app = App::new()
         .default_service(ntex::web::to(|| async {
-            HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).finish()
+            HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
         }))
         .service(crate::entry::resource(
             &crate::routes::NtexPattern::literal("/resource"),
@@ -428,7 +439,10 @@ enum Refuser {
 async fn body_of_an_unlisted_method(refuser: Refuser, chunks: usize, upgrade: bool) -> (u16, bool) {
     use futures::StreamExt;
     use std::sync::atomic::{AtomicBool, Ordering};
-    let app = App::new().state(crate::LeptosServerFnConfig::new().with_payload_limit(64));
+    let app = App::new().with_config(
+        ntex::web::WebAppConfig::new()
+            .set_value(crate::LeptosServerFnConfig::new().with_payload_limit(64)),
+    );
     let (app, path) = match refuser {
         Refuser::AResource => (
             app.service(crate::entry::resource(
@@ -491,9 +505,9 @@ async fn package_answers(path: &'static str) -> Vec<(&'static str, u16, Option<S
     let app = test::init_service(
         App::new()
             .default_service(ntex::web::to(|| async {
-                HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).finish()
+                HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
             }))
-            .service(crate::site_pkg_dir_service::<DefaultError>(
+            .service(crate::site_pkg_dir_service::<()>(
                 &LeptosOptions::builder()
                     .output_name("method_ownership")
                     .site_root(root.to_string_lossy().into_owned())
@@ -503,7 +517,7 @@ async fn package_answers(path: &'static str) -> Vec<(&'static str, u16, Option<S
             .route(
                 "/{tail}*",
                 ntex::web::to(|| async {
-                    HttpResponse::build(StatusCode::from_u16(OWN).unwrap()).finish()
+                    HttpResponse::builder(StatusCode::from_u16(OWN).unwrap()).build()
                 }),
             ),
     )
@@ -591,7 +605,7 @@ async fn on_one_connection(
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("app.js"), "console.log(1);").unwrap();
     let app = App::new()
-        .service(crate::site_pkg_dir_service::<DefaultError>(
+        .service(crate::site_pkg_dir_service::<()>(
             &LeptosOptions::builder()
                 .output_name("method_ownership")
                 .site_root(root.to_string_lossy().into_owned())
@@ -607,7 +621,7 @@ async fn on_one_connection(
         Fallback::OfItsOwn => app.default_service(ntex::web::to(
             |mut body: ntex::web::types::Payload| async move {
                 while let Some(Ok(_)) = ntex::util::stream_recv(&mut body).await {}
-                HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).body("default")
+                HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).body("default")
             },
         )),
     };
@@ -739,10 +753,8 @@ enum RegisteredBy {
 /// [`DEFAULT`] and which registers there, by `registered_by`, the route
 /// `ntex::web::get()` that answers `200`.
 async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16) {
-    let get = || ntex::web::get().to(|| async { HttpResponse::Ok().finish() });
-    let app = App::new().default_service(ntex::web::to(|| async {
-        HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).finish()
-    }));
+    let get = || ntex::web::get().to(|| async { HttpResponse::Ok().build() });
+    let app = App::new();
     let app = match registered_by {
         RegisteredBy::App => app.route("/scope/guarded", get()),
         RegisteredBy::ServiceConfig => app.configure(move |cfg| {
@@ -751,7 +763,10 @@ async fn ntex_route_answers(registered_by: RegisteredBy) -> (u16, u16) {
         RegisteredBy::Scope => app.service(ntex::web::scope("/scope").route("/guarded", get())),
         RegisteredBy::Resource => app.service(ntex::web::resource("/scope/guarded").route(get())),
     };
-    let app = test::init_service(app).await;
+    let app = test::init_service(app.default_service(ntex::web::to(|| async {
+        HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
+    })))
+    .await;
     let mut statuses = Vec::new();
     for method in [Method::GET, Method::PUT] {
         let request = test::TestRequest::with_uri("/scope/guarded")
@@ -783,7 +798,7 @@ const NOT_BUILDERS: [&str; 7] = [
 /// renders [`page`]; `None` for another name.
 /// `render_app_to_stream_with_context_and_replace_blocks` is called with
 /// `replace_blocks` set.
-fn builder_route(name: &str, listed: Listed) -> Option<ntex::web::Route<DefaultError>> {
+fn builder_route(name: &str, listed: Listed) -> Option<ntex::web::Route<()>> {
     Some(match name {
         "render_app_to_stream" => crate::render_app_to_stream(page, listed),
         "render_app_to_stream_in_order" => crate::render_app_to_stream_in_order(page, listed),
@@ -857,7 +872,7 @@ async fn builder_answers(listed: Listed) -> Vec<(String, Statuses)> {
         all.push(review("no builder of the public surface".to_owned()));
     }
     let mut app = App::new().default_service(ntex::web::to(|| async {
-        HttpResponse::build(StatusCode::from_u16(DEFAULT).unwrap()).finish()
+        HttpResponse::builder(StatusCode::from_u16(DEFAULT).unwrap()).build()
     }));
     let mut built = Vec::new();
     for name in names {

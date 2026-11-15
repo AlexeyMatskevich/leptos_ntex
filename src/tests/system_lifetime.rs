@@ -115,7 +115,7 @@ fn a_pool_worker_of(builder: BuiltBy) -> PoolWorker {
                 .block_on(probe.hand_over());
         }
         BuiltBy::TestServer => support::runtime::run(move || async move {
-            let server = ntex::web::test::server(move || {
+            let server = ntex::web::test::server(move |_: &()| {
                 let probe = probe.clone();
                 async move {
                     App::new().route(
@@ -124,13 +124,12 @@ fn a_pool_worker_of(builder: BuiltBy) -> PoolWorker {
                             let probe = probe.clone();
                             async move {
                                 probe.hand_over().await;
-                                HttpResponse::Ok().finish()
+                                HttpResponse::Ok().build()
                             }
                         }),
                     )
                 }
-            })
-            .await;
+            });
             let response = server.get("/").send().await.expect("the server answers");
             assert_eq!(response.status(), ntex::http::StatusCode::OK);
         }),

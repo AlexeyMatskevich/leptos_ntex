@@ -778,9 +778,10 @@ mod server_fn_values {
 
     /// An extractor that waits once and gives the path of the request.
     struct PathAfterAWait(String);
-    impl<Err> ntex::web::FromRequest<Err> for PathAfterAWait {
+    impl<St> ntex::web::FromRequest<St> for PathAfterAWait {
         type Error = std::convert::Infallible;
         async fn from_request(
+            _: &St,
             req: &ntex::web::HttpRequest,
             _: &mut Payload,
         ) -> Result<Self, Self::Error> {
@@ -893,7 +894,7 @@ mod server_fn_values {
     /// A request to `uri` whose native request and body record their
     /// destructors in `seen`.
     fn with_body(uri: &str, seen: &Seen) -> NtexRequest {
-        let (native, _) = TestRequest::with_uri(uri).to_http_parts();
+        let (native, _, ()) = TestRequest::with_uri(uri).to_http_parts();
         native.extensions_mut().insert(Recorded(seen.clone()));
         let body = Payload::from_stream(Body {
             _recorded: Recorded(seen.clone()),
@@ -910,7 +911,7 @@ mod server_fn_values {
         fn of(value: Value, seen: &Seen) -> Self {
             match value {
                 Value::Request => {
-                    let (native, payload) = TestRequest::with_uri("/managed?q=1")
+                    let (native, payload, ()) = TestRequest::with_uri("/managed?q=1")
                         .header(header::CONTENT_TYPE, "text/plain")
                         .header(header::ACCEPT, "text/html")
                         .header(header::REFERER, "/form")
@@ -919,7 +920,7 @@ mod server_fn_values {
                     Self::Request(NtexRequest::try_new(native, payload).unwrap())
                 }
                 Value::Response => {
-                    let native = ntex::web::HttpResponse::Ok().finish();
+                    let native = ntex::web::HttpResponse::Ok().build();
                     native.extensions_mut().insert(Recorded(seen.clone()));
                     Self::Response(NtexServerResponse::try_new(native).unwrap())
                 }
@@ -1267,7 +1268,7 @@ mod server_fn_values {
     /// Creates an `NtexRequest` on this thread and drops it, which opens the
     /// scope of the adapter on the thread of an ntex System and collects it.
     fn create_a_request() {
-        let (native, payload) = TestRequest::default().to_http_parts();
+        let (native, payload, ()) = TestRequest::default().to_http_parts();
         drop(NtexRequest::try_new(native, payload));
     }
 
@@ -1626,7 +1627,8 @@ mod server_fn_values {
     }
 
     fn request_parts() -> (ntex::web::HttpRequest, ntex::http::Payload) {
-        TestRequest::with_uri("/managed").to_http_parts()
+        let (req, payload, ()) = TestRequest::with_uri("/managed").to_http_parts();
+        (req, payload)
     }
 
     fn request_try_new() -> Result<NtexRequest, AccessError> {
@@ -1644,11 +1646,11 @@ mod server_fn_values {
     }
 
     fn response_try_new() -> Result<NtexServerResponse, AccessError> {
-        NtexServerResponse::try_new(ntex::web::HttpResponse::Ok().finish())
+        NtexServerResponse::try_new(ntex::web::HttpResponse::Ok().build())
     }
 
     fn response_from() -> Result<NtexServerResponse, ()> {
-        let response = ntex::web::HttpResponse::Ok().finish();
+        let response = ntex::web::HttpResponse::Ok().build();
         Ok(NtexServerResponse::from(response))
     }
 

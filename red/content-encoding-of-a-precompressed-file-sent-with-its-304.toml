@@ -7,5 +7,5 @@ fails = [
 
 [[edit]]
 file = "src/representation.rs"
-find = "                .header(header::ACCEPT_RANGES, \"bytes\")\n                .finish();\n            (response, false)\n"
-replace = "                .header(header::ACCEPT_RANGES, \"bytes\")\n                .finish();\n            (response, true)\n"
+find = "                .header(header::ACCEPT_RANGES, \"bytes\")\n                .build();\n            (response, false)\n"
+replace = "                .header(header::ACCEPT_RANGES, \"bytes\")\n                .build();\n            (response, true)\n"

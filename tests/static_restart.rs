@@ -115,17 +115,16 @@ async fn child_worker(role: String, root: String) {
         generate_route_list_with_exclusions_and_ssg_and_context(app_fn.clone(), None, || {});
     let mut generator = Some(generator);
     let server_options = options.clone();
-    let server = test::server(move || {
+    let server = test::server(move |_: &()| {
         let options = server_options.clone();
         let routes = routes.clone();
         let app_fn = app_fn.clone();
         async move {
             App::new()
-                .state(options)
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
                 .configure(move |cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone()))
         }
-    })
-    .await;
+    });
     emit(
         json!({"event":"ready", "pid":std::process::id(), "subscriptions":state.subscriptions.load(Ordering::SeqCst)}),
     );

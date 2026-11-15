@@ -1,7 +1,7 @@
 about = "the production lint does not disallow Resource::to of ntex, so the library could bind a handler with it outside entry::bind"
 spec = "tests/ntex_handler_binding.rs"
 target = "ntex_handler_binding"
-fails = ["expect_the_public_functions_of_ntex_web_that_take_a_handler_or_an_answering_service::to_are_each_a_disallowed_method_of_the_production_lint"]
+fails = ["expect_the_public_functions_of_ntex_web_that_take_a_handler_an_answering_service_the_function_of_a_middleware_or_a_service_as_it_is::to_are_each_a_disallowed_method_of_the_production_lint"]
 
 [[edit]]
 file = "ci/clippy-production/clippy.toml"

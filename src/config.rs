@@ -12,8 +12,8 @@ use std::sync::Arc;
 /// message (2 MiB).
 ///
 /// Matches ntex's own default [`PayloadConfig`](ntex::web::types::PayloadConfig)
-/// limit. Override per-app by registering a [`LeptosServerFnConfig`] via
-/// [`App::state`](ntex::web::App::state).
+/// limit. Override per-app by registering a [`LeptosServerFnConfig`] as a
+/// value of the application's [`WebAppConfig`](ntex::web::WebAppConfig).
 pub const DEFAULT_PAYLOAD_LIMIT: usize = 2 * 1024 * 1024;
 
 /// Default channel buffer size for the incoming / outgoing WebSocket
@@ -24,21 +24,25 @@ pub const DEFAULT_WS_CHANNEL_BUFFER: usize = 2048;
 
 /// Tunables for the server-function dispatcher.
 ///
-/// Register via [`App::state`](ntex::web::App::state) to override the
+/// Register it with
+/// `App::with_config(WebAppConfig::new().set_value(config))` to override the
 /// built-in defaults per application. Missing configuration falls back to
-/// [`DEFAULT_PAYLOAD_LIMIT`] and [`DEFAULT_WS_CHANNEL_BUFFER`].
+/// [`DEFAULT_PAYLOAD_LIMIT`] and [`DEFAULT_WS_CHANNEL_BUFFER`]. Each call of
+/// [`App::with_config`](ntex::web::App::with_config) replaces the
+/// configuration of the call before it, so the values that the adapter reads
+/// go into one `WebAppConfig`.
 ///
 /// ```no_run
-/// use ntex::web::App as NtexApp;
+/// use ntex::web::{App as NtexApp, WebAppConfig};
 /// use leptos_ntex_unofficial::{handle_server_fns, LeptosServerFnConfig};
 ///
 /// # fn example() {
-/// let _app = NtexApp::new()
-///     .state(LeptosServerFnConfig {
+/// let _app = NtexApp::default()
+///     .with_config(WebAppConfig::new().set_value(LeptosServerFnConfig {
 ///         payload_limit: 8 * 1024 * 1024, // 8 MiB
 ///         ws_channel_buffer: 512,
 ///         ws_subprotocol: Some("graphql-ws"),
-///     })
+///     }))
 ///     .route("/api/{tail}*", handle_server_fns());
 /// # }
 /// ```
@@ -186,7 +190,8 @@ impl Default for LeptosServerFnConfig {
 /// response of that request when application code panicked before the
 /// adapter returned that response.
 ///
-/// Register it with [`App::state`](ntex::web::App::state). Without one, the
+/// Register it with
+/// `App::with_config(WebAppConfig::new().set_value(response))`. Without one, the
 /// adapter answers such a request with `500 Internal Server Error` and an
 /// empty body. Where the adapter answers a panic of application code this
 /// way is given by the [documentation of the crate](crate) and of
@@ -212,14 +217,16 @@ impl Default for LeptosServerFnConfig {
 ///
 /// ```no_run
 /// use leptos_ntex_unofficial::PanicResponse;
-/// use ntex::web::{App, HttpResponse};
+/// use ntex::web::{App, HttpResponse, WebAppConfig};
 ///
 /// # fn example() {
-/// let _app = App::new().state(PanicResponse::new(|_req| {
-///     HttpResponse::InternalServerError()
-///         .content_type("text/html; charset=utf-8")
-///         .body("<h1>Something went wrong</h1>")
-/// }));
+/// let _app = App::default().with_config(WebAppConfig::new().set_value(PanicResponse::new(
+///     |_req| {
+///         HttpResponse::InternalServerError()
+///             .content_type("text/html; charset=utf-8")
+///             .body("<h1>Something went wrong</h1>")
+///     },
+/// )));
 /// # }
 /// ```
 #[derive(Clone)]
@@ -286,7 +293,7 @@ pub(crate) fn ws_channel_capacity(configured: usize) -> usize {
 }
 
 pub(crate) fn server_fn_config(req: &HttpRequest) -> LeptosServerFnConfig {
-    req.app_state::<LeptosServerFnConfig>()
+    req.app_value::<LeptosServerFnConfig>()
         .copied()
         .unwrap_or_default()
 }

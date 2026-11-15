@@ -602,13 +602,7 @@ fn switching_protocols(
     protocol: Option<header::HeaderValue>,
     application: header::HeaderMap,
 ) -> HttpResponse {
-    // While chunking is on, the head of this 101 carries
-    // `Transfer-Encoding: chunked` even with that field removed from the
-    // response below, since the HTTP/1 encoder of ntex 3.12.3 frames the head
-    // of a 101 as that of a streamed body. Disable chunking explicitly.
-    let mut response = ws::handshake_response(request.head())
-        .no_chunking()
-        .finish();
+    let mut response = ws::handshake_response(request.head()).build();
     for (name, value) in application.iter() {
         response.headers_mut().append(name.clone(), value.clone());
     }
@@ -788,7 +782,12 @@ pub(crate) struct CheckedCodec {
 impl CheckedCodec {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
-            codec: ws::Codec::new().max_size(limit.max(125)),
+            // The adapter checks the text of a message and the size of a
+            // message itself, so ntex only limits the size of a frame.
+            codec: ws::Codec::new()
+                .max_size(limit.max(125))
+                .max_message_size(usize::MAX)
+                .validate_utf8(false),
         }
     }
 }
@@ -964,7 +963,7 @@ fn poll_frame<U: Decoder>(
         Poll::Ready(Err(RecvError::PeerGone(_))) => Poll::Ready(Recv::Gone),
         // The connection arms no timer on its transport, so the timeout is
         // not its own; this read cleared the flag.
-        Poll::Ready(Err(RecvError::KeepAlive)) => Poll::Ready(Recv::Again),
+        Poll::Ready(Err(RecvError::Timeout)) => Poll::Ready(Recv::Again),
         // `poll_recv` registers no waker when it reports backpressure;
         // waiting for the flush does.
         Poll::Ready(Err(RecvError::WriteBackpressure)) => match io.poll_flush(cx, false) {
@@ -1314,15 +1313,7 @@ async fn close(
     )
     .await;
     io.close();
-    // A close that the transport completes in order wakes the dispatch
-    // task of the transport, not this future, so the task registers as
-    // that task while it awaits the disconnect.
-    let mut disconnected = io.on_disconnect();
-    poll_fn(|cx| {
-        io.poll_dispatch(cx);
-        Pin::new(&mut disconnected).poll(cx)
-    })
-    .await;
+    io.on_disconnect().await;
 }
 
 /// What the closing wait read from the peer.

@@ -11,15 +11,13 @@ use futures::stream;
 use lets_expect::{AssertionError, AssertionResult};
 use ntex::{
     http::{
-        Method, Payload, Request, Uri,
+        Method, Payload, Request, Response,
         header::{HeaderName, HeaderValue},
     },
-    service::{Pipeline, Service},
-    util::Bytes,
-    web::{
-        WebResponse,
-        test::{TestRequest, read_body},
-    },
+    service::Pipeline,
+    url::Url,
+    util::{ByteString, Bytes},
+    web::test::{TestRequest, read_body},
 };
 
 use super::runtime::fail;
@@ -129,17 +127,16 @@ pub struct Snapshot {
 ///
 /// Fails the leaf through `super::runtime::fail`, with a message that names
 /// what the stand cannot deliver, when the method is not a valid method
-/// name, when the target does not parse as a URI, or when a header line is
+/// name, when `ntex::url::Url::parse_target` refuses the target, or when a header line is
 /// not a valid name and value; such a call exists only on a wire stand. Panics when the
 /// service fails or the body of the response fails.
-pub async fn call<S, E>(service: &Pipeline<S>, call: Call) -> Snapshot
+pub async fn call<E>(service: &Pipeline<Request, Response, E>, call: Call) -> Snapshot
 where
-    S: Service<Request, Response = WebResponse, Error = E>,
-    E: std::fmt::Debug,
+    E: std::fmt::Debug + 'static,
 {
     let method = Method::from_bytes(call.method.as_bytes())
         .unwrap_or_else(|_| refuse(format!("the method {:?}", call.method)));
-    if Uri::try_from(call.target.as_str()).is_err() {
+    if Url::parse_target(ByteString::from(call.target.as_str())).is_err() {
         refuse(format!("the target {:?}", call.target));
     }
     let mut request = TestRequest::default().method(method).uri(&call.target);
@@ -167,7 +164,7 @@ where
         .await
         .expect("the service answers the call");
     let status = response.status().as_u16();
-    let reason = response.response().head().reason().to_owned();
+    let reason = response.head().reason().to_owned();
     let mut by_name = BTreeMap::<String, Vec<Vec<u8>>>::new();
     for (name, value) in response.headers() {
         by_name
@@ -192,7 +189,7 @@ where
 
 fn refuse(what: String) -> ! {
     fail(format!(
-        "the in-process stand delivers a method, a target that parses as a URI, valid header lines and body chunks; it cannot deliver {what}"
+        "the in-process stand delivers a method, a target that parses as a request target, valid header lines and body chunks; it cannot deliver {what}"
     ))
 }
 

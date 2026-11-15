@@ -281,7 +281,9 @@ fn SuspendedView() -> impl IntoView {
                 }
                 // Without a release, a real delay keeps the resource pending
                 // while the shell renders in ordinary fixtures.
-                None => ntex::time::sleep(ntex::time::Millis(50)).await,
+                None => {
+                    let _ = sent_sleep(ntex::time::Millis(50)).await;
+                }
             }
             String::from("RESOLVED-CONTENT")
         },
@@ -527,12 +529,12 @@ fn mw_redirect_to_login() -> MwRes {
     MwRes::from(
         ntex::web::HttpResponse::Found()
             .header(ntex::http::header::LOCATION, "/login")
-            .finish(),
+            .build(),
     )
 }
 
 fn mw_not_modified() -> MwRes {
-    MwRes::from(ntex::web::HttpResponse::NotModified().finish())
+    MwRes::from(ntex::web::HttpResponse::NotModified().build())
 }
 
 #[server(
@@ -652,6 +654,18 @@ async fn multi_location() -> Result<(), ServerFnError> {
 /// counts them.
 pub(crate) fn run_ntex<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T {
     run_ntex_expecting_panics(0, future)
+}
+
+/// A wait of `duration` that a `Send` future can hold: a task of the current
+/// runtime sleeps, since the timers of ntex are not `Send`, and the receiver
+/// completes once that task ends.
+pub(crate) fn sent_sleep(duration: ntex::time::Millis) -> futures::channel::oneshot::Receiver<()> {
+    let (slept, wait) = futures::channel::oneshot::channel();
+    drop(ntex::rt::spawn(async move {
+        ntex::time::sleep(duration).await;
+        let _ = slept.send(());
+    }));
+    wait
 }
 
 /// What runs the ntex System of [`run_ntex_on`].

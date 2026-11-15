@@ -42,19 +42,42 @@ struct Flow {
 /// current runtime.
 fn flow(config: &LeptosServerFnConfig) -> Flow {
     let (client, server) = IoTest::create();
-    flow_over(client, server, config, None)
+    flow_over(client, server, config, None, ntex::SharedCfg::default())
+}
+
+/// [`flow`] whose server half has the configuration of [`pressing`].
+fn pressing_flow(config: &LeptosServerFnConfig) -> Flow {
+    let (client, server) = IoTest::create();
+    flow_over(client, server, config, None, pressing())
+}
+
+/// The write watermark of [`pressing`].
+const WRITE_WATERMARK: usize = 8 * 1024;
+
+/// The configuration of a server half whose transport presses back on
+/// writes once it holds [`WRITE_WATERMARK`] bytes of output.
+fn pressing() -> ntex::SharedCfg {
+    ntex::SharedCfg::new("pressing-stand")
+        .add(ntex::io::IoConfig::new().set_write_backpressure(WRITE_WATERMARK))
+        .build()
+}
+
+/// A message whose frame holds more bytes than [`WRITE_WATERMARK`].
+fn over_the_write_watermark() -> Bytes {
+    Bytes::from(vec![0; WRITE_WATERMARK])
 }
 
 /// [`flow`] over the halves `client` and `server` of a transport, whose
-/// connection waits for at most `closing_wait` while it closes, when
-/// given.
+/// server half has the configuration `shared`, and whose connection waits
+/// for at most `closing_wait` while it closes, when given.
 fn flow_over(
     client: IoTest,
     server: IoTest,
     config: &LeptosServerFnConfig,
     closing_wait: Option<ntex::time::Millis>,
+    shared: ntex::SharedCfg,
 ) -> Flow {
-    let io = Io::new(server, ntex::SharedCfg::default());
+    let io = Io::new(server, shared);
     let server_half = io.get_ref();
     let (cancel, ended) = oneshot::channel();
     let stop = ScopeStop::default();
@@ -122,9 +145,7 @@ enum Output {
     /// Nothing.
     Idle,
     /// [`READY_OUTPUT`] messages of [`READY_PAYLOAD`] bytes. Their frames
-    /// hold fewer bytes than the high watermark of the write buffer of a
-    /// connection of ntex-io 3.13.1 with the default configuration of
-    /// `ntex::SharedCfg`, `16 * 1024 - 24` bytes, so the transport takes
+    /// hold fewer bytes than [`WRITE_WATERMARK`], so the transport takes
     /// writes after them.
     ReadyBelowTheWriteWatermark,
 }
@@ -153,15 +174,15 @@ struct PausedConsumer {
     ended: bool,
 }
 
-/// Sends [`SENT`] messages, each carrying its index, over a connection
-/// with `buffer` as `ws_channel_buffer`, gives the output what `output`
+/// Sends [`SENT`] messages, each carrying its index, over a
+/// [`pressing_flow`] with `buffer` as `ws_channel_buffer`, gives the output what `output`
 /// names once the input holds a message and the runtime settled, counts
 /// the messages that the input holds, reads the input until a settled
 /// runtime brings no more messages, and then terminates the server half of
 /// the transport and reads the input to its end.
 fn a_paused_consumer(buffer: usize, output: Output) -> PausedConsumer {
     runtime::run(move || async move {
-        let mut flow = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
+        let mut flow = pressing_flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
         for index in 0..SENT {
             flow.peer
                 .send(&client::client_frame(FINAL_BINARY, &index.to_be_bytes()));
@@ -183,11 +204,11 @@ fn a_paused_consumer(buffer: usize, output: Output) -> PausedConsumer {
                 "the frames of the output stay below the write watermark"
             );
         }
-        let undecoded = flow.peer.untaken() + flow.io.with_read_buf(|bytes| bytes.len());
+        let undecoded = flow.peer.untaken() + flow.io.with_read_dst(|bytes| bytes.len());
         let taken = SENT as usize - undecoded / MESSAGE_FRAME;
         let encoded = flow
             .io
-            .with_write_buf(|bytes| bytes.len())
+            .with_write_src(|bytes| bytes.len())
             .expect("the transport is open")
             / READY_FRAME;
         let mut delivered = Vec::new();
@@ -394,7 +415,7 @@ fn a_peer_that_stops_reading(buffer: usize) -> StoppedPeer {
         .await;
         let sent = producer.sent.get();
         let encoded = io
-            .with_write_buf(|buffer| buffer.len())
+            .with_write_src(|buffer| buffer.len())
             .expect("the transport is open");
         let frames = peer.frames(PRODUCED as usize).await;
         StoppedPeer {
@@ -634,9 +655,14 @@ lets_expect! {
 /// The client half and the boxed server half of a new transport of
 /// `ntex::io::testing`; the server may write nothing to the client.
 fn transport() -> (IoTest, IoBoxed) {
+    transport_with(ntex::SharedCfg::default())
+}
+
+/// [`transport`] whose server half has the configuration `shared`.
+fn transport_with(shared: ntex::SharedCfg) -> (IoTest, IoBoxed) {
     let (client, server) = IoTest::create();
     client.remote_buffer_cap(0);
-    (client, Io::new(server, ntex::SharedCfg::default()).boxed())
+    (client, Io::new(server, shared).boxed())
 }
 
 /// The codec of a connection with the default configuration.
@@ -743,42 +769,28 @@ lets_expect! {
     }
 }
 
-/// What two reads returned after a timeout was flagged and its timer
-/// stopped.
-#[derive(Debug)]
-struct TimeoutReads {
-    first: Polled,
-    second: Polled,
-}
-
 /// Starts a timer of one second on the server half of a [`transport`],
 /// flags a timeout on it with `IoRef::notify_timeout`, stops the timer
-/// with `IoRef::stop_timer`, and calls [`poll_frame`] twice with a waker
-/// that wakes no task.
-fn reads_after_a_stopped_timer() -> TimeoutReads {
+/// with `IoRef::stop_timer`, and calls [`poll_frame`] with a waker that
+/// wakes no task.
+fn read_after_a_stopped_timer() -> Polled {
     runtime::run(|| async {
         let (_client, io) = transport();
         let codec = codec();
         io.start_timer(ntex::time::Seconds(1));
         io.notify_timeout();
         io.stop_timer();
-        let read = || {
-            polled(poll_frame(
-                &io,
-                &codec,
-                &mut Context::from_waker(Waker::noop()),
-            ))
-        };
-        let first = read();
-        let second = read();
-        TimeoutReads { first, second }
+        polled(poll_frame(
+            &io,
+            &codec,
+            &mut Context::from_waker(Waker::noop()),
+        ))
     })
 }
 
 lets_expect! {
-    expect(reads_after_a_stopped_timer()) as a_timeout_flagged_before_its_timer_stopped {
-        to outlives_the_timer { have(first) equal(Polled::Again) }
-        to is_cleared_by_the_read_that_reports_it { have(second) equal(Polled::Pending) }
+    expect(read_after_a_stopped_timer()) as a_timeout_flagged_before_its_timer_stopped {
+        to is_cleared_by_the_stop_of_the_timer { equal(Polled::Pending) }
     }
 }
 
@@ -1143,6 +1155,7 @@ fn a_closing(ending: Ending, then: Then) -> Closing {
             server,
             &LeptosServerFnConfig::new().with_payload_limit(CLOSING_LIMIT),
             Some(A_LONG_CLOSING_WAIT),
+            ntex::SharedCfg::default(),
         );
         let mut peer = Some(peer);
         let mut output = Some(output);
@@ -1368,6 +1381,7 @@ fn the_close_for_the_client(ending: Ending, closing_wait: ntex::time::Millis) ->
             server,
             &LeptosServerFnConfig::new(),
             Some(closing_wait),
+            ntex::SharedCfg::default(),
         );
         let mut output = Some(output);
         if let Ending::TheOutputEnds = ending {
@@ -2090,9 +2104,9 @@ lets_expect! {
     }
 }
 
-/// Over a connection with 1 as `ws_channel_buffer` whose client does not
-/// read: gives the output a message of 16 KiB, which the transport cannot
-/// write; once the transport presses back on writes, has the client send a
+/// Over a [`pressing_flow`] with 1 as `ws_channel_buffer` whose client
+/// does not read: gives the output [`over_the_write_watermark`], which the
+/// transport cannot write; once the transport presses back on writes, has the client send a
 /// message that carries 0 and waits until the server half took its bytes;
 /// drops the output; lets the client read that message; and returns what
 /// the input gives up to its end. The connection takes the frame of the
@@ -2106,9 +2120,9 @@ fn a_message_taken_as_the_output_ends() -> Vec<Seen> {
             mut output,
             ended: _ended,
             stop: _,
-        } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(1));
+        } = pressing_flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(1));
         output
-            .try_send(Bytes::from(vec![0; 16 * 1024]))
+            .try_send(over_the_write_watermark())
             .expect("the output has room");
         reached("the transport pressing back on writes", || {
             io.is_wr_backpressure()
@@ -2205,7 +2219,8 @@ struct Found {
 /// Runs [`pump`], in a task of its own, over the server half of a
 /// [`transport`] and the channels of a connection with 1 as
 /// `ws_channel_buffer` and [`CLOSING_LIMIT`] as `payload_limit`, whose
-/// input nobody reads. Gives the output a message of 16 KiB, which the
+/// input nobody reads and whose server half has the configuration of
+/// [`pressing`]. Gives the output [`over_the_write_watermark`], which the
 /// transport cannot write; once the transport presses back on writes, has
 /// the client send what `pressed` names and waits until the server half
 /// took its bytes; marks the [`ScopeStop`] of the connection as `scope`
@@ -2219,7 +2234,7 @@ fn an_output_ended_while_writes_are_pressed_back(
     released: Released,
 ) -> Found {
     runtime::run(move || async move {
-        let (client, io) = transport();
+        let (client, io) = transport_with(pressing());
         let server_half = io.get_ref();
         let stop = ScopeStop::default();
         let (connection, (_input, mut output)) = Connection::new::<ServerFnError>(
@@ -2246,7 +2261,7 @@ fn an_output_ended_while_writes_are_pressed_back(
             }
         });
         output
-            .try_send(Bytes::from(vec![0; 16 * 1024]))
+            .try_send(over_the_write_watermark())
             .expect("the output has room");
         reached("the transport pressing back on writes", || {
             server_half.is_wr_backpressure()
@@ -2911,8 +2926,8 @@ lets_expect! {
             // other than the default one are not crossed with the input and
             // the held message.
             when by_a_frame_that_ntex_refuses {
-                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::BadOpCode));
-                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"Bad web socket op code"))])) }
+                let end = End::Violation(FrameError::Ntex(ws::error::ProtocolError::InvalidOpcode(3)));
+                to ends_after_the_terminal_error { equal(ended_after(vec![Err(Bytes::from_static(b"Invalid opcode: 3"))])) }
             }
             when by_invalid_text {
                 let end = End::Violation(FrameError::InvalidText);
@@ -3267,17 +3282,16 @@ const STREAMED: usize = 32;
 
 /// The payload size of each output message of that function. A frame of
 /// a server takes a header of four bytes before a payload of 126 to 65535
-/// bytes and one of ten bytes before a longer payload; the write buffer of
-/// a connection of ntex-io 3.13.1 with the default configuration of
-/// `ntex::SharedCfg` presses back on writes once it holds its high
-/// watermark, `16 * 1024 - 24` bytes.
+/// bytes and one of ten bytes before a longer payload; the server half of
+/// that connection presses back on writes once it holds
+/// [`WRITE_WATERMARK`] bytes.
 #[derive(Clone, Copy, Debug)]
 enum Streamed {
     /// 1024 bytes.
     OneKibibyte,
-    /// 16355 bytes: a frame of one byte less than the high watermark.
+    /// A frame of one byte less than [`WRITE_WATERMARK`].
     OneByteBelowTheWriteWatermark,
-    /// 16356 bytes: a frame of the high watermark.
+    /// A frame of [`WRITE_WATERMARK`] bytes.
     AtTheWriteWatermark,
     /// 1048576 bytes.
     OneMebibyte,
@@ -3287,8 +3301,8 @@ impl Streamed {
     fn payload(self) -> usize {
         match self {
             Self::OneKibibyte => 1024,
-            Self::OneByteBelowTheWriteWatermark => 16_355,
-            Self::AtTheWriteWatermark => 16_356,
+            Self::OneByteBelowTheWriteWatermark => WRITE_WATERMARK - 5,
+            Self::AtTheWriteWatermark => WRITE_WATERMARK - 4,
             Self::OneMebibyte => 1 << 20,
         }
     }
@@ -3357,8 +3371,8 @@ struct DuringOutput {
 }
 
 /// Streams [`STREAMED`] messages of `streamed` from the server function
-/// of a connection with `buffer` as `ws_channel_buffer` whose client reads
-/// nothing until the transport presses back on writes. The client then
+/// of a [`pressing_flow`] with `buffer` as `ws_channel_buffer` whose client
+/// reads nothing until the transport presses back on writes. The client then
 /// writes `incoming`; once the server half has taken those bytes from the
 /// transport, the output messages that its write buffer holds are counted,
 /// and the client reads frames up to the first that is not binary.
@@ -3370,7 +3384,7 @@ fn a_frame_during_output(buffer: usize, streamed: Streamed, incoming: Incoming) 
             mut input,
             output,
             ..
-        } = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
+        } = pressing_flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
         stream_output(output, streamed);
         reached("the transport pressing back on writes", || {
             io.is_wr_backpressure()
@@ -3383,7 +3397,7 @@ fn a_frame_during_output(buffer: usize, streamed: Streamed, incoming: Incoming) 
         .await;
         runtime::settle().await;
         let written = io
-            .with_write_buf(|buffer| buffer.len())
+            .with_write_src(|buffer| buffer.len())
             .expect("the transport is open")
             / streamed.frame();
         let mut binaries: usize = 0;
@@ -3494,14 +3508,15 @@ lets_expect! {
 }
 
 /// Sends `buffer + 2` messages over a connection with `buffer` as
-/// `ws_channel_buffer` whose input nobody reads, then gives its output one
-/// message of 16 KiB, which its client does not read, and returns the
+/// `ws_channel_buffer` whose input nobody reads and whose server half has
+/// the configuration of [`pressing`], then gives its output
+/// [`over_the_write_watermark`], which its client does not read, and returns the
 /// number of messages that the input gives once the transport presses back
 /// on writes: those it holds, and those it holds after them once the
 /// runtime settled.
 fn a_held_message_while_writes_are_pressed_back(buffer: usize) -> usize {
     runtime::run(move || async move {
-        let mut flow = flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
+        let mut flow = pressing_flow(&LeptosServerFnConfig::new().with_ws_channel_buffer(buffer));
         for index in 0..buffer + 2 {
             flow.peer.send(&message(index as u32));
         }
@@ -3511,7 +3526,7 @@ fn a_held_message_while_writes_are_pressed_back(buffer: usize) -> usize {
         .await;
         runtime::settle().await;
         flow.output
-            .try_send(Bytes::from(vec![0; 16 * 1024]))
+            .try_send(over_the_write_watermark())
             .expect("the output has room");
         reached("the transport pressing back on writes", || {
             flow.io.is_wr_backpressure()
@@ -3586,7 +3601,7 @@ fn a_flood_while_the_input_is_not_read() -> Flood {
             runtime::settle().await;
         }
         let untaken = peer.untaken();
-        let read_buffer = io.with_read_buf(|bytes| bytes.len());
+        let read_buffer = io.with_read_dst(|bytes| bytes.len());
         drop(peer);
         runtime::settle().await;
         let ended_before_reading = !matches!(ended.try_recv(), Ok(None));

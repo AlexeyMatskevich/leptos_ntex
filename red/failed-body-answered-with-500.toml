@@ -8,8 +8,8 @@ fails = [
 [[edit]]
 file = "src/entry.rs"
 find = """
-            Self::BodyFailed => HttpResponse::BadRequest().finish(),
+            Self::BodyFailed => HttpResponse::BadRequest().build(),
 """
 replace = """
-            Self::BodyFailed => HttpResponse::InternalServerError().finish(),
+            Self::BodyFailed => HttpResponse::InternalServerError().build(),
 """

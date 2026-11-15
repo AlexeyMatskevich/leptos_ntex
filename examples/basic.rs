@@ -80,7 +80,7 @@ fn main() -> std::io::Result<()> {
 async fn run() -> std::io::Result<()> {
     let routes = generate_route_list(App);
 
-    web::server(move || {
+    web::server(move |_: &()| {
         let routes = routes.clone();
         async move {
             NtexApp::new().configure(move |cfg| {
@@ -88,7 +88,7 @@ async fn run() -> std::io::Result<()> {
             })
         }
     })
-    .bind(("127.0.0.1", 3000))?
+    .bind(("127.0.0.1", 3000), ntex::SharedCfg::default())?
     .run()
     .await
 }

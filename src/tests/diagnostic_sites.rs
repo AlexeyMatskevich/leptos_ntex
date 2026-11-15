@@ -59,7 +59,7 @@ const SITES: [Site; 9] = [
 fn reach(site: Site) -> String {
     match site {
         Site::UnsupportedSsrModeRoute => {
-            let route = crate::render::unsupported_ssr_mode_route::<ntex::web::DefaultError>(
+            let route = crate::render::unsupported_ssr_mode_route::<()>(
                 leptos_router::Method::Get,
                 &leptos_router::SsrMode::Async,
             );

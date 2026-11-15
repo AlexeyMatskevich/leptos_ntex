@@ -244,7 +244,7 @@ async fn static_request(request: StaticRequest) -> StaticObservation {
     }
     let app = test::init_service(
         NtexApp::new()
-            .state(options)
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
@@ -595,7 +595,7 @@ async fn concurrent_regeneration(delete_after_first: bool) -> RegenerationObserv
     let routes = crate::generate_route_list(app_fn.clone());
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
@@ -691,7 +691,7 @@ async fn repeated_static_hits() -> RepeatedStaticObservation {
         .expect("static generation");
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
@@ -797,7 +797,7 @@ async fn terminated_regeneration_inner(
     let runtime = routes[0].runtime.clone();
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
@@ -865,11 +865,13 @@ async fn static_method_response(
         methods,
         Vec::new(),
     )];
-    let app = NtexApp::new().state(
-        LeptosOptions::builder()
-            .output_name("static_method_contract")
-            .site_root(root.to_string_lossy().into_owned())
-            .build(),
+    let app = NtexApp::new().with_config(
+        ntex::web::WebAppConfig::new().set_value(
+            LeptosOptions::builder()
+                .output_name("static_method_contract")
+                .site_root(root.to_string_lossy().into_owned())
+                .build(),
+        ),
     );
     let app = if configuration {
         app.configure(|cfg| {
@@ -1095,7 +1097,7 @@ async fn regeneration_scope_inner(
             drop(generator);
             let app = test::init_service(
                 NtexApp::new()
-                    .state(options)
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options))
                     .leptos_routes_with_context(routes, additional, app_fn),
             )
             .await;
@@ -1208,7 +1210,7 @@ async fn static_name_request(uri: &'static str, file: &'static str) -> StaticNam
     let (routes, _generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
@@ -1302,7 +1304,7 @@ async fn colliding_directory_request(
     let (routes, _generator) = crate::generate_route_list_with_ssg(StaticSplatApp);
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), StaticSplatApp)),
     )
     .await;
@@ -1512,7 +1514,7 @@ async fn alias_request(first: &'static str) -> AliasObservation {
     let (routes, _generator) = crate::generate_route_list_with_ssg(StaticAliasApp);
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), StaticAliasApp)),
     )
     .await;
@@ -1608,7 +1610,7 @@ async fn spelling_request(
     let (routes, _generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
@@ -1857,7 +1859,7 @@ async fn empty_segment_request(
     let (routes, _generator) = crate::generate_route_list_with_ssg(app_fn.clone());
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
     )
     .await;
@@ -1951,7 +1953,7 @@ async fn spelling_alias_request(
     let (routes, _generator) = crate::generate_route_list_with_ssg(StaticRestApp);
     let app = test::init_service(
         NtexApp::new()
-            .state(static_options(&root))
+            .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
             .configure(|cfg| register_leptos_routes(cfg, routes.clone(), StaticRestApp)),
     )
     .await;
@@ -2132,7 +2134,7 @@ fn long_route_request(uri: String) -> Option<String> {
             let (routes, _generator) = crate::generate_route_list_with_ssg(app_fn.clone());
             let app = test::init_service(
                 NtexApp::new()
-                    .state(static_options(&root))
+                    .with_config(ntex::web::WebAppConfig::new().set_value(static_options(&root)))
                     .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
             )
             .await;
@@ -2376,7 +2378,7 @@ fn param_generation(slug: &'static str, file: &'static str, uri: &'static str) -
             .and_then(|body| shown_slug(&body));
         let app = test::init_service(
             NtexApp::new()
-                .state(options)
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
                 .configure(|cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone())),
         )
         .await;
@@ -2539,7 +2541,7 @@ fn slash_parent_generation() -> SlashParentGeneration {
         let pages = pages_under(&root);
         let app = test::init_service(
             NtexApp::new()
-                .state(options)
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
                 .configure(|cfg| register_leptos_routes(cfg, routes.clone(), slash_parent_app)),
         )
         .await;
@@ -2666,11 +2668,16 @@ fn observed_requests(start: RenderStart) -> Vec<ObservedRequest> {
             }
             RenderStart::Visitor => {
                 drop(generator);
-                let app =
-                    test::init_service(NtexApp::new().state(static_options(&root)).configure(
-                        |cfg| register_leptos_routes(cfg, routes.clone(), app_fn.clone()),
-                    ))
-                    .await;
+                let app = test::init_service(
+                    NtexApp::new()
+                        .with_config(
+                            ntex::web::WebAppConfig::new().set_value(static_options(&root)),
+                        )
+                        .configure(|cfg| {
+                            register_leptos_routes(cfg, routes.clone(), app_fn.clone())
+                        }),
+                )
+                .await;
                 let response = test::call_service(
                     &app,
                     test::TestRequest::with_uri("/observed")
@@ -3526,7 +3533,7 @@ fn regeneration_run(render: InstallingRender) -> RegenerationRun {
                 drop(generator);
                 let app = test::init_service(
                     NtexApp::new()
-                        .state(options)
+                        .with_config(ntex::web::WebAppConfig::new().set_value(options))
                         .leptos_routes_with_context(routes, context, app_fn),
                 )
                 .await;

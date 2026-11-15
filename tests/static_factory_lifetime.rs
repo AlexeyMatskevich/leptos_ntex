@@ -254,9 +254,12 @@ fn run(startup: bool, outcome: FactoryOutcome, ending: StreamEnding) -> Result<O
                 })
             } else {
                 drop(generator);
-                let app =
-                    test::init_service(App::new().state(options).leptos_routes(routes, app_fn))
-                        .await;
+                let app = test::init_service(
+                    App::new()
+                        .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                        .leptos_routes(routes, app_fn),
+                )
+                .await;
                 let response = test::call_service(
                     &app,
                     test::TestRequest::with_uri("/parent/child").to_request(),

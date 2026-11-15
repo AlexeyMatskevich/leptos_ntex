@@ -812,7 +812,7 @@ impl NtexRouteListing {
 ///   the app that it takes with no listing and of a listing that it takes
 ///   excluded;
 /// - the destruction of the function of a
-///   [`PanicResponse`](crate::PanicResponse) registered with `App::state`, as
+///   [`PanicResponse`](crate::PanicResponse) registered with `App::with_config`, as
 ///   ntex drops the service of the application;
 /// - the destruction of the middleware of the function of a service that
 ///   [`get_server_fn_service`](crate::get_server_fn_service) returned, as the

@@ -433,7 +433,7 @@ pub(crate) fn server_fn_methods(path: &str) -> Vec<HttpMethod> {
 ///
 /// async fn no_content(req: HttpRequest, payload: Payload) -> HttpResponse {
 ///     let Some(mut service) = get_server_fn_service(req.path(), req.method()) else {
-///         return HttpResponse::NotFound().finish();
+///         return HttpResponse::NotFound().build();
 ///     };
 ///     let response = service
 ///         .run(NtexRequest::from((req, payload.into_inner())))

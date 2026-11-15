@@ -17,6 +17,7 @@
 //! `PageUrl::of` for the URL of a request target.
 
 use super::*;
+use crate::NtexRouteListing;
 use crate::path::PathRefusal;
 use crate::render::PageUrl;
 use crate::tests::support::{
@@ -25,11 +26,10 @@ use crate::tests::support::{
     surface::{Runs, SURFACE},
     wire::{self, Delimiter, Framing, MemoryPeer, Version},
 };
-use crate::{LeptosRoutes, NtexRouteListing};
 use leptos::config::LeptosOptions;
 use leptos_router::{Method as Listed, hooks::use_location};
 use lets_expect::*;
-use ntex::web::{App as NtexApp, DefaultError, HttpRequest, ServiceConfig, test, types::Payload};
+use ntex::web::{App as NtexApp, HttpRequest, ServiceConfig, test, types::Payload};
 
 /// The modes of the listings: each mode of `SsrMode` that renders a page for
 /// each request. `SsrMode::Static` is left out: the paths that a static
@@ -241,7 +241,7 @@ fn routes() -> Vec<Mounted> {
 }
 
 /// The route of the builder `name` for `listed`.
-fn builder_route(name: &str, listed: Listed) -> ntex::web::Route<DefaultError> {
+fn builder_route(name: &str, listed: Listed) -> ntex::web::Route<()> {
     match name {
         "render_app_to_stream" => crate::render_app_to_stream(LocatedApp, listed),
         "render_app_to_stream_in_order" => crate::render_app_to_stream_in_order(LocatedApp, listed),
@@ -290,7 +290,7 @@ fn listing(prefix: &str, mode: &SsrMode, listed: Listed) -> NtexRouteListing {
 }
 
 /// Mounts on `cfg` each route of `routes` that is not a listing on the `App`.
-fn configure(cfg: &mut ServiceConfig<DefaultError>, routes: &[Mounted]) {
+fn configure(cfg: &mut ServiceConfig, routes: &[Mounted]) {
     let registered = routes
         .iter()
         .filter_map(|mounted| match &mounted.renders {
@@ -340,14 +340,18 @@ macro_rules! application {
             })
             .collect();
         NtexApp::new()
-            .state(
-                LeptosOptions::builder()
-                    .output_name("page_paths")
-                    .site_root($root)
-                    .build(),
+            .with_config(
+                ntex::web::WebAppConfig::new().set_value(
+                    LeptosOptions::builder()
+                        .output_name("page_paths")
+                        .site_root($root)
+                        .build(),
+                ),
             )
-            .leptos_routes(on_the_app, LocatedApp)
-            .configure(move |cfg| configure(cfg, &routes))
+            .configure(move |cfg| {
+                crate::register_leptos_routes(cfg, on_the_app, LocatedApp);
+                configure(cfg, &routes);
+            })
     }};
 }
 

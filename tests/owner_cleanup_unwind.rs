@@ -237,15 +237,19 @@ fn serve(page: Page, hook: Hook) -> u16 {
             [Method::Get],
             vec![],
         )];
-        let app = test::init_service(App::new().state(options).configure(move |cfg| {
-            register_leptos_routes(cfg, routes, move || {
-                register_hook(matches!(hook, Hook::Panics));
-                if let Page::Panics = page {
-                    panic!("{PAGE_PANIC}");
-                }
-                view! { <p>"page"</p> }
-            })
-        }))
+        let app = test::init_service(
+            App::new()
+                .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                .configure(move |cfg| {
+                    register_leptos_routes(cfg, routes, move || {
+                        register_hook(matches!(hook, Hook::Panics));
+                        if let Page::Panics = page {
+                            panic!("{PAGE_PANIC}");
+                        }
+                        view! { <p>"page"</p> }
+                    })
+                }),
+        )
         .await;
         let response =
             test::call_service(&app, test::TestRequest::with_uri("/").to_request()).await;

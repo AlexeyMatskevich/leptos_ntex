@@ -5,7 +5,7 @@ use leptos_ntex_unofficial::{Request, RequestScope, ResponseOptions, extract, re
 use lets_expect::*;
 use ntex::{
     http::{Payload, StatusCode, header},
-    web::{DefaultError, FromRequest, HttpRequest, test},
+    web::{FromRequest, HttpRequest, test},
 };
 use std::{
     convert::Infallible,
@@ -24,10 +24,10 @@ enum Access {
 
 struct ExtractedPath(String);
 
-impl FromRequest<DefaultError> for ExtractedPath {
+impl FromRequest<()> for ExtractedPath {
     type Error = Infallible;
 
-    async fn from_request(req: &HttpRequest, _: &mut Payload) -> Result<Self, Self::Error> {
+    async fn from_request(_: &(), req: &HttpRequest, _: &mut Payload) -> Result<Self, Self::Error> {
         req.extensions()
             .get::<Arc<AtomicUsize>>()
             .expect("fixture supplies an extraction counter")

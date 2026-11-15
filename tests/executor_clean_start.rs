@@ -32,7 +32,7 @@ use leptos::prelude::*;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_router::{Method, RouteList, SsrMode};
 use lets_expect::*;
-use ntex::web::{App, DefaultError, test};
+use ntex::web::{App, test};
 use support::surface::{Runs, SURFACE};
 
 /// The child's outcomes when the start installed the executor of the
@@ -200,7 +200,7 @@ fn page_listing() -> Vec<adapter::NtexRouteListing> {
 }
 
 /// Builds the route that `route` gives on a System, without a request.
-fn registration(route: fn() -> ntex::web::Route<DefaultError>) {
+fn registration(route: fn() -> ntex::web::Route<()>) {
     on_ntex(async move { drop(route()) });
 }
 
@@ -213,10 +213,9 @@ fn package_request() {
         .site_pkg_dir("pkg")
         .build();
     on_ntex(async move {
-        let app = test::init_service(
-            App::new().service(adapter::site_pkg_dir_service::<DefaultError>(&options)),
-        )
-        .await;
+        let app =
+            test::init_service(App::new().service(adapter::site_pkg_dir_service::<()>(&options)))
+                .await;
         let _ = test::read_body(
             test::call_service(
                 &app,
@@ -297,7 +296,7 @@ fn start(name: &str) -> Option<fn()> {
         }
         "LeptosRoutes" => || {
             use adapter::LeptosRoutes;
-            on_ntex(async { drop(App::new().leptos_routes(page_listing(), Page)) });
+            on_ntex(async { drop(App::default().leptos_routes(page_listing(), Page)) });
         },
         "site_pkg_dir_service" => package_request,
         "RequestRuntime" => || on_ntex(async {}),
@@ -312,15 +311,9 @@ fn start(name: &str) -> Option<fn()> {
                 ntex::web::HttpRequest,
             >()))
         },
-        "extract_with_err" => || {
-            drop(futures::executor::block_on(adapter::extract_with_err::<
-                ntex::web::HttpRequest,
-                DefaultError,
-            >()))
-        },
         "redirect" => || adapter::redirect("/"),
         "generate_request_and_parts" => || {
-            let (req, payload) = test::TestRequest::get().to_http_parts();
+            let (req, payload, ()) = test::TestRequest::get().to_http_parts();
             drop(adapter::generate_request_and_parts(req, payload));
         },
         "register_explicit" => adapter::register_explicit::<Registered>,
@@ -330,7 +323,7 @@ fn start(name: &str) -> Option<fn()> {
         "register_leptos_routes" => {
             || {
                 on_ntex(async {
-                    drop(App::new().configure(|cfg| {
+                    drop(App::default().configure(|cfg| {
                         adapter::register_leptos_routes(cfg, page_listing(), Page)
                     }))
                 });

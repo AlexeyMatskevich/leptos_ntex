@@ -4,11 +4,12 @@
 //! and the routes that `LeptosRoutes` registers for the path of each
 //! function, and the settlement of the form redirect of a server function.
 
+use http::Uri;
 use ntex::http::{
-    Payload, Uri,
+    Payload,
     header::{self, HeaderValue},
 };
-use ntex::web::{ErrorRenderer, HttpRequest, HttpResponse, Route};
+use ntex::web::{HttpRequest, HttpResponse, Route, State};
 use server_fn::{ServerFnTraitObj, middleware::BoxedService};
 
 use crate::config::{PayloadTooLarge, content_length_exceeds, server_fn_config};
@@ -419,12 +420,12 @@ async fn serve_server_fn(
 /// The route of server functions: built by [`entry::route`](crate::entry::route)
 /// for [`Methods::Any`] with a handler that runs [`serve_server_fn`] under
 /// `key`, with a clone of `additional_context`.
-pub(crate) fn server_fn_route<Err>(
+pub(crate) fn server_fn_route<St>(
     key: ServerFnKey,
     additional_context: AppContext<impl Fn() + 'static + Clone + Send>,
-) -> Bound<Err>
+) -> Bound<St>
 where
-    Err: ErrorRenderer,
+    St: State,
 {
     crate::entry::route(Methods::Any, move || {
         move |admission: Admission, payload: Payload| {
@@ -443,10 +444,10 @@ where
 /// use leptos_ntex_unofficial::handle_server_fns;
 ///
 /// # fn main() -> std::io::Result<()> {
-/// web::server(|| async {
+/// web::server(async |_: &()| {
 ///     NtexApp::new().route("/api/{tail}*", handle_server_fns())
 /// })
-/// .bind(("127.0.0.1", 3000))?
+/// .bind(("127.0.0.1", 3000), ntex::SharedCfg::default())?
 /// .run();
 /// # Ok(())
 /// # }
@@ -469,9 +470,9 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn handle_server_fns<Err>() -> Route<Err>
+pub fn handle_server_fns<St>() -> Route<St>
 where
-    Err: ErrorRenderer,
+    St: State,
 {
     handle_server_fns_with_context(|| {})
 }
@@ -552,11 +553,11 @@ where
 ///
 /// On a thread without a running ntex System and without an open
 /// [`RequestScope`](crate::RequestScope), as its rustdoc says.
-pub fn handle_server_fns_with_context<Err>(
+pub fn handle_server_fns_with_context<St>(
     additional_context: impl Fn() + 'static + Clone + Send,
-) -> Route<Err>
+) -> Route<St>
 where
-    Err: ErrorRenderer,
+    St: State,
 {
     server_fn_route(
         ServerFnKey::RequestPath,

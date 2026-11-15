@@ -466,20 +466,24 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                     .site_root(root.path().to_string_lossy().into_owned())
                     .site_pkg_dir("")
                     .build();
-                let app = test::init_service(ntex::web::App::new().state(options).route(
-                    "/{tail}*",
-                    crate::file_and_error_handler_with_context::<_, ntex::web::DefaultError>(
-                        move || context.context(),
-                        |_| view! { <p>"missing"</p> },
-                    ),
-                ))
+                let app = test::init_service(
+                    ntex::web::App::new()
+                        .with_config(ntex::web::WebAppConfig::new().set_value(options))
+                        .route(
+                            "/{tail}*",
+                            crate::file_and_error_handler_with_context::<_, ()>(
+                                move || context.context(),
+                                |_| view! { <p>"missing"</p> },
+                            ),
+                        ),
+                )
                 .await;
                 let uri = match kind {
                     LifeKind::FileHit => "/hello.txt",
                     _ => "/missing.txt",
                 };
                 let request = test::TestRequest::with_uri(uri).to_request();
-                let response = async { test::call_service(&app, request).await.into_parts().0 };
+                let response = async { test::call_service(&app, request).await };
                 end_response(end, &mut events, response).await;
             }
             LifeKind::StaticRender => {
@@ -499,12 +503,12 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                 drop(generator);
                 let app = test::init_service(
                     ntex::web::App::new()
-                        .state(options)
+                        .with_config(ntex::web::WebAppConfig::new().set_value(options))
                         .leptos_routes_with_context(routes, move || context.context(), static_app),
                 )
                 .await;
                 let request = test::TestRequest::with_uri("/static").to_request();
-                let response = async { test::call_service(&app, request).await.into_parts().0 };
+                let response = async { test::call_service(&app, request).await };
                 end_response(end, &mut events, response).await;
             }
             LifeKind::GeneratorContext => {
@@ -583,7 +587,7 @@ fn task_fate(api: SpawnApi, kind: LifeKind, end: End) -> TaskFate {
                 let request = test::TestRequest::post()
                     .uri("/task_ownership/probe")
                     .to_request();
-                let response = async { test::call_service(&app, request).await.into_parts().0 };
+                let response = async { test::call_service(&app, request).await };
                 end_response(end, &mut events, response).await;
             }
         }

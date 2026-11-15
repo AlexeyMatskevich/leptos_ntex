@@ -18,7 +18,7 @@ use leptos::prelude::*;
 use leptos_integration_utils::{BoxedFnOnce, PinnedFuture, PinnedStream};
 use leptos_router::{Method, SsrMode, static_routes::StaticRoute};
 use lets_expect::*;
-use ntex::web::{App, DefaultError, HttpRequest, ServiceConfig, test};
+use ntex::web::{App, HttpRequest, ServiceConfig, test};
 use std::cell::RefCell;
 use std::sync::{Mutex, Once};
 use tracing::{Event, Metadata, Subscriber, field::Field, span};
@@ -249,7 +249,7 @@ fn listing(rendered: Rendered) -> Vec<adapter::NtexRouteListing> {
 }
 
 /// The route of `builder` for `GET`.
-fn built(builder: Builder) -> ntex::web::Route<DefaultError> {
+fn built(builder: Builder) -> ntex::web::Route<()> {
     match builder {
         Builder::ToStream => adapter::render_app_to_stream(app, Method::Get),
         Builder::ToStreamWithContext => {
@@ -276,11 +276,7 @@ fn built(builder: Builder) -> ntex::web::Route<DefaultError> {
 
 /// Registers the routes of `registration` on a configuration of the
 /// application.
-fn register(
-    registration: Registration,
-    options: &LeptosOptions,
-    cfg: &mut ServiceConfig<DefaultError>,
-) {
+fn register(registration: Registration, options: &LeptosOptions, cfg: &mut ServiceConfig) {
     match registration {
         Registration::LeptosRoutes(rendered) => {
             cfg.leptos_routes(listing(rendered), app);
@@ -307,7 +303,7 @@ fn register(
             );
         }
         Registration::SitePkgDirService => {
-            cfg.service(adapter::site_pkg_dir_service::<DefaultError>(options));
+            cfg.service(adapter::site_pkg_dir_service::<()>(options));
         }
     }
 }
@@ -371,7 +367,7 @@ fn answering(request: Answered) -> Vec<String> {
         let service = match registration {
             Some(registration) => {
                 let application = App::new()
-                    .state(options.clone())
+                    .with_config(ntex::web::WebAppConfig::new().set_value(options.clone()))
                     .configure(|cfg| register(registration, &options, cfg));
                 JOURNAL.with(|journal| journal.borrow_mut().clear());
                 test::init_service(application).await

@@ -497,7 +497,7 @@ fn mismatches(forms: Vec<Form>) -> Vec<String> {
 /// Each text of `cases` whose route, a static segment of that text, the walk
 /// does not treat as the case says, with what it does: for
 /// [`Outcome::Served`], `generate_route_list` gives the route a listing,
-/// `/<text>` parses as a `Uri` with that path, and `GET /<text>` to the
+/// `/<text>` parses as a `Url` request target with that path, and `GET /<text>` to the
 /// routes that `LeptosRoutes` registers for the listing renders [`PAGE`];
 /// for [`Outcome::Unlisted`], `generate_route_list` gives no listing.
 fn walked_unlike(cases: Vec<(String, Outcome)>) -> Vec<String> {
@@ -517,7 +517,8 @@ fn walked_unlike(cases: Vec<(String, Outcome)>) -> Vec<String> {
             }
             Outcome::Served => {
                 let uri = format!("/{text}");
-                if ntex::http::Uri::try_from(uri.as_str()).is_ok_and(|parsed| parsed.path() == uri)
+                if ntex::url::Url::parse_target(ntex::util::ByteString::from(uri.as_str()))
+                    .is_ok_and(|parsed| parsed.path().as_str() == uri)
                 {
                     served.push((text, uri, listings));
                 } else {
@@ -814,9 +815,12 @@ async fn answer_at_the_prefix(
     let app = match own {
         Own::Before => {
             test::init_service(
-                App::new()
-                    .route("/files", own_route())
-                    .leptos_routes(listings, app(Form::FilesWildcard)),
+                // `LeptosRoutes` on an `App` takes no route registered
+                // before it, so the routes go through the `ServiceConfig`.
+                App::new().configure(|cfg| {
+                    cfg.route("/files", own_route());
+                    cfg.leptos_routes(listings, app(Form::FilesWildcard));
+                }),
             )
             .await
         }
@@ -887,7 +891,7 @@ async fn answer_beside_the_file_fallback(
     let listings = crate::generate_route_list(app(Form::FilesWildcard));
     let app = test::init_service(
         App::new()
-            .state(options)
+            .with_config(ntex::web::WebAppConfig::new().set_value(options))
             .leptos_routes(listings, app(Form::FilesWildcard))
             .route("/{tail}*", crate::file_and_error_handler(|_| "SHELL")),
     )
