@@ -1109,12 +1109,11 @@ mod tests {
     use std::sync::Mutex;
 
     // ----- generate_route_list_with_exclusions_and_ssg_and_context -------
-    // The "most general form" backing every public `generate_route_list*`
-    // entry point. Two behaviors are otherwise untested anywhere in the
-    // repo: (1) the `additional_context` closure actually runs during route
-    // generation, and (2) the placeholder listing synthesized for an
-    // excluded path carries the documented defaults (not leaked real route
-    // data) alongside `exclude == true`.
+    // The most general form, behind every public `generate_route_list*`:
+    // (1) the `additional_context` closure runs during route generation, and
+    // (2) the placeholder listing made for an excluded path carries the
+    // documented defaults, not the data of the real route, with
+    // `exclude == true`.
     use leptos::prelude::*;
 
     #[component]

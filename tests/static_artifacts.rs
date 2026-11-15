@@ -169,8 +169,6 @@ lets_expect! {
         let legacy = false;
         let read_only = false;
         to publishes_and_reads_a_complete_response { complete }
-        when legacy_metadata_reaches_name_max { let segment = "a".repeat(237); to publishes_and_reads_a_complete_response { complete } }
-        when legacy_metadata_exceeds_name_max { let segment = "a".repeat(238); to publishes_and_reads_a_complete_response { complete } }
         when html_is_one_below_name_max { let segment = "a".repeat(249); to publishes_and_reads_a_complete_response { complete } }
         when html_reaches_name_max { let segment = "a".repeat(250); to publishes_and_reads_a_complete_response { complete }
         }

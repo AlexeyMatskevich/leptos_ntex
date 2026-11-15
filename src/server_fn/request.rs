@@ -584,9 +584,8 @@ mod tests {
         }
     }
 
-    // `header()`'s shared primitive uses `String::from_utf8_lossy`, silently
-    // replacing malformed bytes with U+FFFD rather than failing. No existing
-    // leaf supplies a non-UTF-8 header value, so this axis was unpinned.
+    // `header()` decodes with `String::from_utf8_lossy`: bytes that are not
+    // UTF-8 become U+FFFD and the value is still returned.
     fn header_value_from_bytes(value: &'static [u8]) -> Option<String> {
         let req = test::TestRequest::with_uri("/")
             .header("x-probe", value)

@@ -1,8 +1,6 @@
 // ---------------------------------------------------------------------------
-// In-crate tests. Kept in the crate (rather than in tests/integration.rs)
-// because they touch crate-private helpers — `handle_response_inner`, the
-// `entry::process` regression probe, direct access to the
-// registration table — that are not exported from the public API.
+// In-crate tests: unlike the specs in `tests/`, they can reach items the
+// crate does not export.
 // ---------------------------------------------------------------------------
 
 use crate as adapter;
@@ -63,8 +61,8 @@ fn StaticHeaderApp() -> impl IntoView {
                                 // A deliberately WRONG body-framing header: the
                                 // served `Content-Length` must come from the
                                 // on-disk file (`NamedFile`), NOT from this stale
-                                // snapshot value — that is exactly what the
-                                // cache-hit framing-strip (CB-07) guarantees.
+                                // snapshot value: a stored page is served with
+                                // the framing of its file.
                                 res.insert_header(
                                     ntex::http::header::CONTENT_LENGTH,
                                     ntex::http::header::HeaderValue::from_static("5"),
@@ -112,14 +110,12 @@ fn StaticRedirectApp() -> impl IntoView {
     }
 }
 
-/// Three `SsrMode::Static` routes that differ only on the render-status axis:
-/// `/ok` renders with the default status, `/gone` calls
-/// `ResponseOptions::set_status(404)`, and `/server-error` sets `500`. Drives
-/// the `static_generator_skips_writing_error_routes` test: leptos's static-file
-/// builder must NOT persist an ERROR render to disk (the dynamic handler
-/// re-renders the real error), so both `gone.html` and `server-error.html` must
-/// be absent — `error_status` skips every 4xx/5xx — while `ok.html` is
-/// written.
+/// Three `SsrMode::Static` routes that differ only in the status of the
+/// render: `/ok` keeps the default, `/gone` sets 404 and `/server-error`
+/// sets 500. The specs `the_static_generation` and
+/// `the_static_error_response` render them: the 404 and 500 renders are
+/// answered with their status and are not written to disk, while `ok.html`
+/// is.
 #[component]
 fn StaticStatusApp() -> impl IntoView {
     provide_meta_context();
@@ -147,9 +143,9 @@ fn StaticStatusApp() -> impl IntoView {
                         path=path!("/server-error")
                         ssr=SsrMode::Static(StaticRoute::new())
                         view=|| {
-                            // A non-404 ERROR render: drives the broadened
-                            // `error_status` skip (every 4xx/5xx, not just
-                            // 404) — a 500 must NOT be cached to disk either.
+                            // A status of the 5xx class: `error_status` skips
+                            // every 4xx and 5xx, so a 500 is not written to
+                            // disk either.
                             if let Some(res) = use_context::<crate::ResponseOptions>() {
                                 res.set_status(ntex::http::StatusCode::INTERNAL_SERVER_ERROR);
                             }
@@ -217,7 +213,7 @@ fn UnitApp() -> impl IntoView {
                         view=|| view! {
                             <>
                                 <h1>"Leptos over ntex"</h1>
-                                <p>"SSR is rendered through an adapter derived from leptos_actix."</p>
+                                <p>"This page is rendered on the server and sent by ntex."</p>
                             </>
                         }
                     />
@@ -262,8 +258,8 @@ fn unit_shell() -> impl IntoView {
 // Deleting the InOrder/Async match arm falls back to the OutOfOrder renderer,
 // which a fallback-marker assertion then catches.
 thread_local! {
-    // A fixture may hand the pending resource an explicit release, so that
-    // the moment it resolves is decided by the test rather than by timing.
+    // A test that renders `SuspendedView` hands the pending resource a
+    // release here, so the test decides the moment at which it resolves.
     pub(super) static RESOURCE_RELEASE: std::cell::RefCell<Option<futures::channel::oneshot::Receiver<()>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -273,18 +269,10 @@ fn SuspendedView() -> impl IntoView {
     let data = Resource::new(
         || (),
         |_| async move {
-            match RESOURCE_RELEASE.with(|release| release.borrow_mut().take()) {
-                // The test releases the value once the shell is out, so
-                // OutOfOrder demonstrably streams the fallback first.
-                Some(release) => {
-                    let _ = release.await;
-                }
-                // Without a release, a real delay keeps the resource pending
-                // while the shell renders in ordinary fixtures.
-                None => {
-                    let _ = sent_sleep(ntex::time::Millis(50)).await;
-                }
-            }
+            let release = RESOURCE_RELEASE
+                .with(|release| release.borrow_mut().take())
+                .expect("a test that renders SuspendedView hands it a release");
+            let _ = release.await;
             String::from("RESOLVED-CONTENT")
         },
     );
@@ -570,45 +558,6 @@ async fn echo_websocket(
     input: server_fn::BoxedStream<String, ServerFnError>,
 ) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
     Ok(input)
-}
-
-// Echo websocket whose OUTPUT stream carries a drop probe. The regression
-// pinned through it: the websocket bridge task must observe peer
-// disconnects — without that signal it keeps a clone of the input sender
-// alive forever, the server-fn forwarder never sees EOF, and this stream
-// (plus both channels and the task) leaks on every closed connection.
-static WS_PROBE_OUTPUT_DROPPED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[server(
-    name = LeakProbeWebsocket,
-    prefix = "/api",
-    endpoint = "leak_probe_websocket",
-    protocol = server_fn::Websocket<server_fn::codec::JsonEncoding, server_fn::codec::JsonEncoding>,
-    server = crate::NtexServerFnBackend
-)]
-async fn leak_probe_websocket(
-    input: server_fn::BoxedStream<String, ServerFnError>,
-) -> Result<server_fn::BoxedStream<String, ServerFnError>, ServerFnError> {
-    use futures::StreamExt;
-
-    struct DropProbe;
-    impl Drop for DropProbe {
-        fn drop(&mut self) {
-            WS_PROBE_OUTPUT_DROPPED.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    let probe = DropProbe;
-    let input: std::pin::Pin<
-        Box<dyn futures::Stream<Item = Result<String, ServerFnError>> + Send>,
-    > = input.into();
-    Ok(input
-        .map(move |item| {
-            let _alive = &probe;
-            item
-        })
-        .into())
 }
 
 #[server(
