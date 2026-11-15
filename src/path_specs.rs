@@ -1057,9 +1057,16 @@ enum RouteProperty {
     /// The path of the URL that Leptos parses from `http://leptos<route>` is
     /// the route.
     KeptByLeptos,
-    /// `ntex::url::Url::parse_target` accepts the route, with no query, and its path is
-    /// the route.
-    KeptByTheUri,
+    /// The request of a static render of the route is built, with no query,
+    /// and its path is the route.
+    KeptByTheStaticRenderRequest,
+}
+
+/// Whether the request of a static render of `route` is built, with no
+/// query, and its path is `route`.
+fn kept_by_the_static_render_request(route: &RoutePath) -> bool {
+    crate::synthetic::static_render_request(route)
+        .is_ok_and(|request| request.query_string().is_empty() && request.path() == route.as_str())
 }
 
 /// The bytes 0x00 to 0xFF for which a spelling of the byte has a route that
@@ -1088,11 +1095,10 @@ fn bytes_without(property: RouteProperty) -> Vec<u8> {
                             .as_deref()
                             != Ok(route.as_str())
                     }
-                    RouteProperty::KeptByTheUri => {
-                        !ntex::url::Url::parse_target(ntex::util::ByteString::from(route.as_str()))
-                            .is_ok_and(|uri| {
-                                uri.query().is_none() && uri.path().as_str() == route.as_str()
-                            })
+                    RouteProperty::KeptByTheStaticRenderRequest => {
+                        !kept_by_the_static_render_request(
+                            &RoutePath::canonical(&path).expect("a route"),
+                        )
                     }
                 }
             })
@@ -1116,8 +1122,8 @@ lets_expect! {
             to is_kept_as_the_path_for_each_byte { equal(Vec::<u8>::new()) }
         }
 
-        when the_uri_parser_parses_it {
-            let property = RouteProperty::KeptByTheUri;
+        when a_static_render_requests_it {
+            let property = RouteProperty::KeptByTheStaticRenderRequest;
             to is_kept_as_the_path_without_a_query_for_each_byte { equal(Vec::<u8>::new()) }
         }
     }
@@ -1150,9 +1156,9 @@ const PATH_STRINGS: &[&str] = &[
 ];
 
 /// The strings of [`PATH_STRINGS`], and the same strings repeated to 4 KiB,
-/// whose artifact has a route that `ntex::url::Url::parse_target` does not accept with no
-/// query as its own path, or whose segments decode to bytes other than those
-/// of the string.
+/// whose artifact has a route that the request of a static render does not
+/// keep with no query as its own path, or whose segments decode to bytes
+/// other than those of the string.
 fn paths_whose_route_differs() -> Vec<String> {
     let decoded = |path: &str| {
         path.split('/')
@@ -1179,11 +1185,9 @@ fn paths_whose_route_differs() -> Vec<String> {
             let Ok(artifact) = ArtifactPath::parse(path) else {
                 return false;
             };
-            let route = artifact.route().as_str();
+            let route = artifact.route();
             let input = if path.is_empty() { "/" } else { path.as_str() };
-            let kept = ntex::url::Url::parse_target(ntex::util::ByteString::from(route))
-                .is_ok_and(|uri| uri.query().is_none() && uri.path().as_str() == route);
-            !kept || decoded(route) != decoded(input)
+            !kept_by_the_static_render_request(route) || decoded(route.as_str()) != decoded(input)
         })
         .collect()
 }

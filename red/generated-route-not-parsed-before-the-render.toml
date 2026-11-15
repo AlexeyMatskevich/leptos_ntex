@@ -1,0 +1,13 @@
+about = "the request of a static render is built without refusing a route that the target parser of ntex does not parse, so try_generate panics on a route whose names are stored but which is longer than that parser accepts"
+spec = "src/tests/static_routes.rs"
+target = "lib"
+fails = [
+    "tests::static_routes::expect_the_generated_long_route::when_only_the_target_parser_refuses_the_route::to_fails_without_rendering_and_publishes_the_others",
+]
+
+[[edit]]
+file = "src/synthetic.rs"
+find = """    Url::parse_target(ntex::util::ByteString::from(route.as_str())).map_err(|_| InvalidTarget)?;
+"""
+replace = """    let _ = Url::parse_target(ntex::util::ByteString::from(route.as_str())).map_err(|_| InvalidTarget);
+"""

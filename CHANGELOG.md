@@ -84,9 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rendered as the path before that character; such paths are now rendered in
   their percent-encoded form, and the page reads a parameter value that holds
   a space, `?` or `#` as it was resolved. A resolved path whose
-  percent-encoded form is longer than 65534 bytes, the most that `http::Uri`
-  accepts, is not rendered: `try_generate` returns it among its failures; the
-  render of a resolved path longer than 65534 bytes panicked in 0.8.0. 0.8.0
+  percent-encoded form is longer than 65535 bytes, the most that
+  `ntex::url::Url::parse_target` accepts, is not rendered: `try_generate`
+  returns it among its failures; the render of a resolved path longer than
+  65534 bytes, the most that `http::Uri` accepts, panicked in 0.8.0. 0.8.0
   also left empty segments out of the name of the file: a request for
   `/files//a/x` that a static route answered stored the page rendered for that
   path in `files/a/x.html`. A static route now answers a path with an empty

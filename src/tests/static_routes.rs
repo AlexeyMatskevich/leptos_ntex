@@ -2150,16 +2150,16 @@ fn long_route_request(uri: String) -> Option<String> {
     })
 }
 
-// `http::Uri` accepts at most 65534 bytes. A name this long cannot be stored,
-// so the page is not rendered. The route that
+// `Url::parse_target` of ntex accepts at most 65535 bytes. A name this long
+// cannot be stored, so the page is not rendered. The route that
 // `RoutePath::canonical` writes for a path that spells it in another way is
-// up to three times as long as the path. A route longer than 65534 bytes thus
+// up to three times as long as the path. A route longer than 65535 bytes thus
 // differs from the request path it comes from, and that request is refused as
 // the comment above the spelling check of `handle_static_route` says.
 lets_expect::lets_expect! {
     expect(long_route_request(uri)) as the_static_request_for_a_long_route {
-        // The route is the path: 7 + 65527 = 65534 bytes.
-        let uri = format!("/files/{}", "x".repeat(65_527));
+        // The route is the path: 7 + 65528 = 65535 bytes.
+        let uri = format!("/files/{}", "x".repeat(65_528));
 
         to is_refused_without_rendering {
             equal(outcome(LongRouteRequest {
@@ -2170,8 +2170,8 @@ lets_expect::lets_expect! {
         }
 
         when the_path_spells_otherwise_a_route_longer_than_the_uri_parser_accepts {
-            // The route writes each `%` as `%25`: 9 + 3 × 21842 = 65535 bytes.
-            let uri = format!("/files/xx{}", "%".repeat(21_842));
+            // The route writes each `%` as `%25`: 10 + 3 × 21842 = 65536 bytes.
+            let uri = format!("/files/xxx{}", "%".repeat(21_842));
             to is_refused_without_rendering {
                 equal(outcome(LongRouteRequest {
                     status: StatusCode::NOT_FOUND,
@@ -2181,9 +2181,9 @@ lets_expect::lets_expect! {
             }
 
             when it_grows_by_text_outside_ascii {
-                // The route writes each `é` as `%C3%A9`: 9 + 6 × 10921 = 65535
+                // The route writes each `é` as `%C3%A9`: 10 + 6 × 10921 = 65536
                 // bytes.
-                let uri = format!("/files/xx{}", "é".repeat(10_921));
+                let uri = format!("/files/xxx{}", "é".repeat(10_921));
                 to is_refused_without_rendering {
                     equal(outcome(LongRouteRequest {
                         status: StatusCode::NOT_FOUND,
@@ -2275,23 +2275,40 @@ fn long_route_generation(slug: String) -> Option<String> {
 
 lets_expect::lets_expect! {
     expect(long_route_generation(slug)) as the_generated_long_route {
-        // The route is 6 + 2 + 3 × 21842 = 65534 bytes, the most that
-        // `http::Uri` accepts.
-        let slug = format!("xx{}", "%".repeat(21_842));
+        // The route is 6 + 3 + 3 × 21842 = 65535 bytes, the most that
+        // `Url::parse_target` of ntex accepts.
+        let slug = format!("xxx{}", "%".repeat(21_842));
 
         to fails_without_rendering_and_publishes_the_others {
             equal(outcome(LongRouteGeneration {
-                failed: vec![format!("/docs/xx{}", "%".repeat(21_842))],
+                failed: vec![format!("/docs/xxx{}", "%".repeat(21_842))],
                 rendered: 1,
                 published: vec!["plain.html".to_owned()],
             }))
         }
 
         when the_route_is_one_byte_longer {
-            let slug = format!("xxx{}", "%".repeat(21_842));
+            let slug = format!("xxxx{}", "%".repeat(21_842));
             to fails_without_rendering_and_publishes_the_others {
                 equal(outcome(LongRouteGeneration {
-                    failed: vec![format!("/docs/xxx{}", "%".repeat(21_842))],
+                    failed: vec![format!("/docs/xxxx{}", "%".repeat(21_842))],
+                    rendered: 1,
+                    published: vec!["plain.html".to_owned()],
+                }))
+            }
+        }
+
+        when only_the_target_parser_refuses_the_route {
+            // Each name is stored, and the route is
+            // 6 + 325 × 201 + 205 = 65536 bytes.
+            let slug = format!("{}{}", format!("{}/", "x".repeat(200)).repeat(325), "x".repeat(205));
+            to fails_without_rendering_and_publishes_the_others {
+                equal(outcome(LongRouteGeneration {
+                    failed: vec![format!(
+                        "/docs/{}{}",
+                        format!("{}/", "x".repeat(200)).repeat(325),
+                        "x".repeat(205)
+                    )],
                     rendered: 1,
                     published: vec!["plain.html".to_owned()],
                 }))
